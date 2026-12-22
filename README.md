@@ -2,20 +2,22 @@
 
 A Programming Language like Lean but Run Very Fast.
 
-Rue 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**，適合寫系統程式、應用程式與 AI 程式。
+Rue 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫作業系統、應用程式、AI 程式，也可以當作高階綜合（HLS）語言設計電路，並且**證明作業系統與電路的正確性**。
 
 > **狀態：規劃階段。** 目前還沒有可以執行的編譯器，請先看 [路線圖](doc/roadmap.md)。
 
 ## 特色（規劃中）
 
 - **證明零成本**：以 Quantitative Type Theory (QTT) 為核心，標成 `0` 次的證明、型別與索引在編譯後完全刪除。
-- **不用 GC**：Perceus 精確參考計數，搭配 FBIP 記憶體重用，純函數式程式也能原地修改資料。
-- **線性型別**：`1` 次的值對應 Rust 的 ownership，熱點路徑可以完全不做參考計數。
+- **不用 GC**：Perceus 精確參考計數，搭配 FBIP 記憶體重用；`1` 次（線性）的值對應 Rust 的 ownership。
 - **資料表示由使用者掌控**：scalar 不裝箱、struct 攤平、單態化。
-- **小而可信的 kernel**：除了 kernel，其他部分都不必被信任。用 Rust 寫的 kernel 會永久保留，當作獨立的驗證器。
-- **能寫系統程式**：`partial def`、`unsafe`、裸指標、`repr(C)`、C FFI。
+- **作業系統**：freestanding 模式、`unsafe`、MMIO、inline assembly、中斷；目標是在 RISC-V 上開機。
+- **硬體設計**：同一個函數可以在 CPU 上執行，也可以合成成 SystemVerilog；`Bits n` 的寬度和時鐘域都寫在型別裡。
+- **端到端驗證**：作業系統的證明和 CPU 電路的證明，在同一份用 Rue 寫的 RISC-V ISA 規格上接合。
+- **小而可信的 kernel**：`rue-check` 是不連結 elaborator 的獨立檢查器，會印出定理的陳述與它依賴的所有公理。
+- **為 AI 作者設計**：elaborator 只接受唯一解、不猜測；錯誤訊息是結構化資料；附有給 AI 讀的寫作指南。
 - **AI**：在型別中檢查 tensor 形狀、編譯期自動微分、GPU 後端。
-- **自舉**：第一版用 Rust 撰寫，最終以 Rue 自舉；之後只要有 C 編譯器就能重建。
+- **自舉**：第一版用 Rust 撰寫；後端從一開始就用 Rue 寫，先由 VM 直譯執行。自舉後只要有 C 編譯器就能重建。
 
 ## 範例（暫定語法）
 
@@ -28,63 +30,69 @@ inductive Vec (α : Type) : Nat → Type where
 def head {0 n : Nat} (v : Vec α (n + 1)) : α :=
   match v with
   | cons x _ => x
-
--- buf 是線性的，編譯器可以原地修改
-def push (1 buf : Buffer) (x : u8) : Buffer := ...
-
--- 可以不終止（例如伺服器主迴圈），但不能拿來當證明
-partial def serve (s : Socket) : IO Unit := ...
 ```
 
-## 編譯流程
+作業系統：
+
+```rue
+-- 頁表映射：合約說明它只改動 va 這一頁的映射
+def map (1 pt : PageTable) (va : VAddr) (pa : PAddr) (f : Flags) : PageTable
+  requires aligned va ∧ aligned pa
+  ensures  ∀ v, lookup result v = if page v = page va then some (pa, f) else lookup pt v
+```
+
+電路：
+
+```rue
+-- 8 位元計數器：軟體裡是串流函數，硬體裡是一個暫存器加一個加法器
+def counter {0 d : Domain} (en : Signal d Bool) : Signal d (Bits 8) :=
+  mealy (fun s e => (if e then s + 1 else s, s)) 0 en
+
+theorem counter_spec : ∀ t, (counter (pure true)).at t = Bits.ofNat t := by
+  ...
+```
+
+## 架構
 
 ```mermaid
 flowchart LR
-  SRC[".rue"] --> ELAB[Parser / Elaborator]
-  ELAB --> CORE[(".core")]
-  CORE --> KERNEL[Kernel]
-  CORE --> LOWER["Erasure / 單態化 / Perceus"]
-  LOWER --> IR[(".ir")]
-  IR --> C[C 後端] --> BIN[執行檔]
+  SRC[".rue"] --> FE[Parser / Elaborator]
+  FE --> CORE[(".core")]
+  CORE --> CHECK["Kernel / rue-check"]
+  CORE --> ERASE[Erasure]
+  ERASE --> VM[VM]
+  ERASE --> IR[(".ir")] --> C["C / RISC-V"] --> BIN["執行檔 / 作業系統映像"]
+  ERASE --> RTL[(".rtl")] --> SV[SystemVerilog] --> FPGA[FPGA]
 ```
 
-`.core` 與 `.ir` 都是文字格式，可以用來除錯，也用來在自舉時比對 Rust 版與 Rue 版編譯器的輸出。
+`.core`、`.ir`、`.rtl` 都是文字格式，可以用來除錯，也用來在自舉時比對輸出。
+
+## 最終目標
+
+用 Rue 寫 RISC-V 的 ISA 規格、設計一顆 CPU、寫一個作業系統，分別證明 CPU 符合 ISA、作業系統符合它的規格，組合成一條端到端定理，再讓這個作業系統在這顆 CPU（FPGA）上開機。
 
 ## 預計的專案結構
 
 | 路徑 | 內容 |
 |---|---|
-| `crates/` | 用 Rust 寫的 stage 0 編譯器（`rue-syntax`、`rue-core`、`rue-elab`、`rue-lower`、`rue-codegen-c`、`ruec`） |
-| `runtime/` | C runtime：物件標頭、參考計數、配置器、IO |
-| `lib/` | 標準函式庫（`.rue`） |
-| `compiler/` | 用 Rue 寫的編譯器（自舉後） |
+| `crates/` | 用 Rust 寫的 stage 0：前端、kernel、`rue-check`、VM |
+| `compiler/` | 用 Rue 寫的編譯器：`back/`（軟體與硬體後端）、`front/` |
+| `runtime/` | C runtime |
+| `lib/` | 標準函式庫：`core`、`std`、`bits`、`logic`、`hw`、`os` |
+| `models/` | RISC-V ISA 與平台周邊的形式規格（可執行） |
+| `examples/` | 作業系統、CPU |
 | `stage0/` | 自舉後提交的 C 原始碼 |
 | `tests/`、`bench/` | 測試與效能比較 |
+| `skills/`、`AGENTS.md` | 給 AI 讀的寫作指南 |
 | `doc/` | 設計文件 |
-
-## 預計的用法
-
-以下指令會在 M0 里程碑實作：
-
-```bash
-cargo build --release
-```
-
-```bash
-ruec run hello.rue
-```
-
-```bash
-ruec check proof.core
-```
 
 ## 文件
 
-- [路線圖](doc/roadmap.md)：目標、設計原則、自舉策略、里程碑 M0–M9
+- [路線圖](doc/roadmap.md)：目標、核心型別論、自舉策略、作業系統、HLS、端到端驗證、信任基礎、里程碑 M0–M14
 
 ## 參考
 
-Lean 4、Idris 2、ATS、F\*、Koka、Verus、Dex。詳見 [路線圖 §9](doc/roadmap.md#9-參考語言與文獻)。
+Rattle / AnTT、Lean 4、Idris 2、Koka、seL4、Clash、Kami、Kôika、CakeML。詳見 [路線圖 §15](doc/roadmap.md#15-參考)。
 
 ## 授權
 

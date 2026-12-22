@@ -1,19 +1,27 @@
 # Rue 路線圖
 
-> Rue 是一個依賴型別的函數式語言，目標是**能證明（類似 Lean）、執行速度和 Rust 一樣**，可以寫系統程式、應用程式與 AI 程式。
-> 第一版編譯器用 Rust 撰寫，最終以 Rue 自舉 (self-hosting)。
+> Rue 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度和 Rust 同級**，並且能用同一個語言寫**作業系統、應用程式、AI 程式，以及硬體電路（HLS）**。
+> 第一版用 Rust 撰寫，最終以 Rue 自舉。
+
+本版參考了 Anthropic 的 [Rattle](https://github.com/anthropics/rattle)（可驗證的系統語言）與其證明助理 AnTT 的經驗，見 [§12](#12-從-rattle--antt-學到的事)。
 
 ## 目錄
 
 - [1. 目標](#1-目標)
 - [2. 設計原則](#2-設計原則)
-- [3. 架構總覽](#3-架構總覽)
-- [4. 專案目錄規劃](#4-專案目錄規劃)
+- [3. 核心型別論](#3-核心型別論)
+- [4. 架構總覽](#4-架構總覽)
 - [5. 自舉策略](#5-自舉策略)
-- [6. 里程碑](#6-里程碑)
-- [7. 測試策略](#7-測試策略)
-- [8. 風險與對策](#8-風險與對策)
-- [9. 參考語言與文獻](#9-參考語言與文獻)
+- [6. 作業系統](#6-作業系統)
+- [7. 硬體設計（HLS）](#7-硬體設計hls)
+- [8. 端到端驗證](#8-端到端驗證)
+- [9. 信任基礎](#9-信任基礎)
+- [10. 專案目錄規劃](#10-專案目錄規劃)
+- [11. 里程碑](#11-里程碑)
+- [12. 從 Rattle / AnTT 學到的事](#12-從-rattle--antt-學到的事)
+- [13. 測試策略](#13-測試策略)
+- [14. 風險與對策](#14-風險與對策)
+- [15. 參考](#15-參考)
 
 ---
 
@@ -21,289 +29,636 @@
 
 | 面向 | 目標 |
 |---|---|
-| 證明 | 依賴型別、歸納型別、tactics、SMT 自動證明，小而可信的 kernel |
-| 效能 | 不用 GC；證明與型別在執行期**零成本**；資料不強制裝箱；與 Rust 相比在 $1.5\times$ 以內 |
-| 系統 | 線性型別（對應 ownership）、`unsafe`、裸指標、`repr(C)`、C FFI |
-| AI | 以型別檢查 tensor 形狀、編譯期自動微分、GPU 後端 |
-| 自舉 | Rust 只是跳板；自舉後只需 C 編譯器即可重建 |
+| 證明 | 依賴型別、歸納型別、tactics；小而可信的 kernel；不連結 elaborator 的獨立檢查器 |
+| 執行速度 | 不用 GC；證明與型別在執行期零成本；與 Rust 相比在 $1.5\times$ 以內 |
+| 編譯速度 | 以宣告為單位快取、平行檢查；增量建置的目標是從存檔到執行檔 1 秒以內 |
+| 系統與作業系統 | 不依賴 runtime（freestanding）、`unsafe`、MMIO、inline assembly、中斷；能寫可開機的 RISC-V 作業系統，**並在 Rue 中證明它的正確性**（隔離、trap 處理、系統呼叫符合抽象規格） |
+| 硬體 | 同一份 Rue 函數可以在 CPU 上執行，也可以合成成電路（Verilog）；**在 Rue 中證明電路符合規格**（例如 CPU 符合 ISA） |
+| 端到端驗證 | 作業系統的證明與 CPU 的證明在同一份 RISC-V ISA 規格上接合，組合成「這個作業系統在這顆 CPU 上的行為符合規格」（§8） |
+| AI | 在型別中檢查 tensor 形狀、編譯期自動微分、GPU 後端；也可以用 HLS 設計 AI 加速器 |
+| AI 作者 | 行為可預測的 elaborator、結構化的錯誤訊息、給 AI 讀的 skill 文件 |
+| 自舉 | Rust 只當跳板；自舉後只需要 C 編譯器就能重建 |
 
-暫定語法（之後仍可能調整）：
+**最終展示目標（capstone）**：
 
-```rue
-inductive Vec (α : Type) : Nat → Type where
-  | nil  : Vec α 0
-  | cons : α → Vec α n → Vec α (n + 1)
-
--- n 標成 0 次：只在編譯期存在，執行期被刪除
-def head {0 n : Nat} (v : Vec α (n + 1)) : α :=
-  match v with
-  | cons x _ => x
-
--- buf 是線性的（1 次），編譯器可以原地修改
-def push (1 buf : Buffer) (x : u8) : Buffer := ...
-
-partial def serve (s : Socket) : IO Unit := ...   -- 允許不終止，但不能當證明
-```
+> 用 Rue 寫 RISC-V 的 ISA 規格，用 Rue 設計一顆 RISC-V CPU 並證明它符合 ISA 規格，用 Rue 寫一個作業系統並證明它符合作業系統規格，最後在這顆 CPU（FPGA）上開機。這些證明組合成一條端到端的定理，全部由同一個 kernel 檢查。
 
 ## 2. 設計原則
 
-1. **Quantitative Type Theory (QTT) 是核心。** 每個綁定都帶有使用次數 $\sigma \in \{0, 1, \omega\}$：
-   - $0$：只在編譯期存在（證明、型別、索引），編譯後刪除；
-   - $1$：線性，恰好使用一次，對應 Rust 的 move 語意，允許原地更新；
-   - $\omega$：不限次數，一般的共享值。
+1. **一個語意，三種執行方式。** 一個 Rue 函數可以由 VM 直譯、編譯成機器碼，或者（如果屬於硬體子集）合成成電路。硬體模擬就是執行這個函數。
+2. **QTT（使用次數）是效能的核心。** 次數 $\sigma \in \{0, 1, \omega\}$：$0$ 在編譯後刪除，$1$ 是線性（對應 ownership，可以原地修改），$\omega$ 是一般共享值。
+3. **小而可信的 kernel。** Elaborator、tactics、最佳化器都不必被信任。kernel 只看到 eliminator，沒有 metavariable，也不做終止性檢查（這些由 elaborator 轉成 eliminator 時處理）。
+4. **Elaborator 行為可預測**（學 AnTT）：
+   - 只接受唯一解：unification 不猜、不給預設值；推不出來就要求使用者寫明；
+   - 等待而不重試：缺少型別的規則先等待，不做回溯；
+   - tactic 是放在證明位置的「項」，沒有可變的 goal state；
+   - 輸出相同：同樣的輸入在任何平行度下都產生逐位元相同的 `.core`。
+5. **定義預設不展開。** 要在證明中展開要寫 `unfolding f`；`abbrev` 一律展開。這讓快取和平行檢查能以單一宣告為單位。
+6. **語法像 Lean，但不承諾相容。** 沿用 `def`、`theorem`、`inductive`、`structure`、`match`、`fun`、`do`、`by`；與 Lean 的相容做在**證明項層級**（匯入 `lean4export` 的輸出），不做在語法層級。
+7. **終止性分級。** `def` 必須終止；`partial def` 可以不終止，但對 kernel 是不透明常數；硬體子集裡的函數必須是有界的（見 §7）。
+8. **把信任基礎寫清楚**，並且記錄每一個找到的 soundness 漏洞（見 §9）。
 
-   型別判斷寫作 $\Gamma \vdash t \overset{\sigma}{:} A$。**`.core` 格式從第一天起就在綁定上記錄次數**，即使早期 kernel 尚未檢查，日後也不必改動格式。
-2. **小而可信的 kernel**（De Bruijn 準則）。Elaborator、tactics、最佳化器都可以很複雜，只有 kernel 需要被信任。
-3. **不用 GC**：Perceus 精確參考計數、FBIP 記憶體重用、借用推論，熱點路徑再用線性型別完全省掉 RC。
-4. **資料表示由使用者掌控**：scalar 不裝箱、struct 攤平、單態化、niche 最佳化。
-5. **終止性分級**：`def` 必須證明會終止，可以出現在型別與證明中；`partial def` 可以不終止，但在 kernel 眼中是不透明常數。
-6. **在 Rue 內做 metaprogramming**：tactics、巨集都用 Rue 撰寫（Lean 4 的做法）。
+## 3. 核心型別論
 
-## 3. 架構總覽
+M1 就要決定，之後不輕易更動：
+
+| 項目 | 決定 |
+|---|---|
+| 宇宙 | `Sort u`，universe 多型，非 cumulative |
+| `Prop` | `Sort 0`，impredicative，**定義上的證明無關性**；`Prop` 的值一律為 $0$ 次 |
+| 函數 | Π、λ，綁定上帶有次數 $\sigma$ |
+| 資料 | 歸納家族（indexed、mutual），自動產生 recursor；record 有 η |
+| 商型別 | `Quot`（M8 加入，匯入 Lean 證明時需要） |
+| 公理 | 預設沒有；`Classical.choice` 等由專案以名稱明確開啟，並列在信任報告中 |
+| 內建值 | 大整數 `Nat`、`u8`…`u64`、`Bits n` 在 kernel 裡有原生實作，以宣告的定律約束 |
+
+型別判斷寫作 $\Gamma \vdash t \overset{\sigma}{:} A$。`.core` 格式從第一天起就記錄次數；早期 kernel 可以先不檢查次數，但格式不必再改。
+
+和 Lean 相同的 `Prop` 規則讓 erasure 很自然：證明全部刪除。也讓匯入 Lean／Mathlib 的證明項比 AnTT（cubical、沒有 `Prop`）容易。
+
+## 4. 架構總覽
 
 ```mermaid
-flowchart LR
-  SRC[".rue 原始碼"] --> PARSE[Parser]
-  PARSE --> ELAB["Elaborator<br/>隱式參數 / unification / match / tactics"]
-  ELAB --> CORE[(".core<br/>核心項")]
-  CORE --> KERNEL["Kernel<br/>型別檢查"]
+flowchart TB
+  SRC[".rue 原始碼"] --> FE["前端<br/>Parser / Elaborator / match 編譯"]
+  FE --> CORE[(".core<br/>核心項 + 內容雜湊")]
+  CORE --> K["Kernel"]
+  CORE --> CHECK["rue-check<br/>獨立檢查器，不連結 elaborator"]
   CORE --> ERASE["Erasure<br/>刪除 0 次的項"]
-  ERASE --> MONO["單態化 + Unboxing"]
-  MONO --> IR[(".ir<br/>λ_RC")]
-  IR --> RC["Perceus / Borrow / Reuse"]
-  RC --> CGEN["C 後端"]
-  CGEN --> CC["cc + runtime"] --> BIN[執行檔]
-  RC -.未來.-> LLVM["LLVM / Cranelift / MLIR"]
+  ERASE --> VM["VM<br/>bytecode 直譯"]
+  ERASE --> MONO["單態化 / Unboxing"]
+  MONO --> IR[(".ir<br/>λ_RC，有形式語意")]
+  IR --> PERCEUS["Perceus / Borrow / Reuse"]
+  PERCEUS --> CGEN["C 後端"] --> BIN["執行檔 / 核心映像"]
+  MONO --> HW["硬體子集檢查"]
+  HW --> RTL[(".rtl<br/>同步電路 IR")]
+  RTL --> SV["SystemVerilog"] --> FPGA["Verilator / Yosys / FPGA"]
+  PERCEUS -.未來.-> NATIVE["RISC-V / x86 / ARM 原生後端"]
+  MONO -.未來.-> MLIR["MLIR / GPU"]
 ```
 
-兩個**文字格式的交換點**是整個專案的骨幹：
+三個**文字格式的交換點**：
 
 | 格式 | 位置 | 用途 |
 |---|---|---|
-| `.core` | Elaboration 之後 | kernel 輸入、模組快取、Rust kernel 獨立驗證、自舉比對 |
-| `.ir` | Lowering 之後 | 後端輸入、除錯、自舉比對 |
+| `.core` | elaboration 之後 | kernel 與 `rue-check` 的輸入、快取、自舉比對、Lean 證明匯入 |
+| `.ir` | lowering 之後 | 軟體後端輸入；有形式語意，未來可證明後端正確 |
+| `.rtl` | 硬體 lowering 之後 | 硬體後端輸入；可以和軟體模擬逐週期比對 |
 
-兩者都要有**正規化的文字表示**（同樣的輸入必須產生逐位元相同的輸出），自舉時才能拿來 diff。
+三者都要有**正規化的文字表示**，相同輸入產生逐位元相同的輸出。
 
-關於 pattern matching：`match` 會產生兩種形式。給 kernel 的版本編譯成 recursor（eliminator），保證可信度；給後端的版本保留 case tree，保證效率。這是 Lean 的做法。
+## 5. 自舉策略
 
-## 4. 專案目錄規劃
+### 5.1 學 Rattle：讓 Rue 先能被直譯執行
+
+舊版計畫是「用 Rust 寫完整編譯器，再逐段改寫成 Rue」，後端會寫兩次。新的計畫參考 Rattle 由 AnTT 直譯執行第一個編譯器的做法：
+
+- **Rust 只寫**：parser、elaborator、kernel、erasure，以及一個 bytecode VM。
+- **後端從一開始就用 Rue 寫**：單態化、λ_RC、Perceus、C 後端、硬體後端，都只寫一次。
+
+```mermaid
+flowchart LR
+  subgraph A["階段 A：Rust"]
+    RFE["Rust 前端 + Kernel"] --> RVM["Rust VM"]
+  end
+  subgraph B["階段 B：Rue 後端"]
+    BACK["compiler/back（Rue 原始碼）"]
+  end
+  BACK -->|"Rust 前端轉成 .core"| RVM
+  RVM -->|"VM 執行後端，編譯後端自己"| NB["原生的 rue-back"]
+  subgraph C["階段 C：Rue 前端"]
+    FRONT["compiler/front（Rue 原始碼）"]
+  end
+  FRONT -->|"Rust 前端 + rue-back"| NF["原生的完整 ruec"]
+  NF -->|"編譯自己兩次"| FIX["不動點"]
+```
+
+### 5.2 各階段
+
+| 階段 | 由誰建置 | 結果 | 驗收 |
+|---|---|---|---|
+| S0 | Cargo | `ruec0`：Rust 前端、kernel、VM | 子集測試在 VM 上通過 |
+| S1 | `ruec0` 的 VM 執行 `compiler/back` | 原生的 `rue-back`（慢的組建，但只跑一次） | 後端測試通過 |
+| S2 | Rust 前端 + `rue-back` | 原生的完整 `ruec1`（前端也是 Rue） | 所有測試通過；與 Rust 前端輸出的 `.core` 相同 |
+| S3 | `ruec1` | `ruec2` | 所有測試通過 |
+| S4 | `ruec2` | `ruec3` | `ruec2` 與 `ruec3` 產生的 C **逐位元相同** |
+
+達到不動點後，把 `ruec2` 產生的 C 提交到 `stage0/`，之後只需要 C 編譯器就能重建。
+
+### 5.3 自舉之後，Rust 留下什麼
+
+| 元件 | 去留 |
+|---|---|
+| `rue-check`（Rust kernel） | **永久保留**，作為獨立驗證器，不連結任何 elaborator |
+| Rust 前端、VM | 退役（VM 可留作測試用的參考直譯器） |
+
+### 5.4 自舉子集
+
+`compiler/` 只能使用下列功能，Rust 前端與 VM 也只需要完整支援這些：
+
+- 歸納型別、pattern matching、遞迴、`partial def`
+- 參數多型、隱式參數（pattern unification）、簡單的 type class
+- `u8/u32/u64/i64/bool/char`、`Nat`、`String`、`Array`、`HashMap`
+- `Except` 錯誤處理、檔案與命令列 IO
+- 模組系統
+
+證明、tactics、作業系統、硬體、tensor 都在自舉之後實作。
+
+## 6. 作業系統
+
+### 6.1 語言需要提供的功能
+
+| 功能 | 說明 |
+|---|---|
+| Freestanding 模式 | 不連結 C runtime；使用者提供 allocator 或完全不配置記憶體 |
+| 不用 RC 的子集 | `#[no_alloc]`：只允許 unboxed 值、線性值與靜態資料；中斷處理器必須在這個子集內 |
+| `unsafe` | 裸指標、指標運算、型別轉換 |
+| MMIO | `volatileRead` / `volatileWrite`，不會被最佳化掉或重排 |
+| Inline assembly | 以 effect 標記，可以寫上合約描述它的效果 |
+| 資料布局 | `repr(C)`、`packed`、`align`；指定 section 與 linker script |
+| 中斷與 trap | 指定呼叫慣例的進入點（`naked`、`interrupt`） |
+| 合約 | `requires` / `ensures` 語法糖，編譯成 refinement（學 Rattle） |
+
+範例（暫定語法）：
+
+```rue
+def UART0 : Addr := 0x1000_0000
+
+-- 傳送一個位元組：等待 THR 為空，再寫入
+def uartPut (c : u8) : Kernel Unit := unsafe do
+  while (volatileRead (UART0 + LSR) &&& 0x20) == 0 do pure ()
+  volatileWrite (UART0 + THR) c
+
+-- 頁表映射：合約說明它只改動 va 這一頁的映射
+def map (1 pt : PageTable) (va : VAddr) (pa : PAddr) (f : Flags) : PageTable
+  requires aligned va ∧ aligned pa
+  ensures  ∀ v, lookup result v = if page v = page va then some (pa, f) else lookup pt v
+```
+
+### 6.2 目標平台
+
+先做 **RISC-V 64（QEMU `virt` 機器）**：ISA 簡潔、開放，最容易寫出形式規格；之後才考慮 x86-64 與 ARM64。
+
+### 6.3 驗證
+
+作業系統的證明方法見 [§8.3](#83-證明作業系統)，它如何與 CPU 的證明接合見 [§8.1](#81-證明鏈)。
+
+## 7. 硬體設計（HLS）
+
+### 7.1 硬體子集
+
+只要函數符合以下條件，就可以合成成電路：
+
+- 所有型別在單態化之後**大小固定**：`Bits n`、`Bool`、固定長度的 `Vec α n`、record、enum。寬度 `n` 是 $0$ 次的參數，編譯後消失，但決定了導線寬度。
+- 沒有堆積配置，沒有 RC。
+- 遞迴必須有界：結構遞迴的深度在編譯期已知（會展開），或者寫成狀態機。
+- 沒有 IO effect；與外界的互動只透過 `Signal` 介面。
+
+編譯器會檢查這些條件，違反時給出明確的錯誤。
+
+### 7.2 兩種寫法
+
+**(a) 同步電路（RTL 風格，參考 Clash）**：`Signal d α` 在證明中就是時間到值的串流 `Nat → α`，在硬體中是一條導線。時鐘域 `d` 是 $0$ 次的型別參數，所以跨時鐘域的錯誤會在型別檢查時被擋下來。
+
+```rue
+-- 8 位元計數器：軟體裡是串流函數，硬體裡是一個暫存器加一個加法器
+def counter {0 d : Domain} (en : Signal d Bool) : Signal d (Bits 8) :=
+  mealy (fun s e => (if e then s + 1 else s, s)) 0 en
+
+-- 證明：致能一直為真時，第 t 個週期的輸出是 t mod 256
+theorem counter_spec : ∀ t, (counter (pure true)).at t = Bits.ofNat t := by
+  ...
+```
+
+**(b) 高階綜合（HLS 風格，參考 Vitis HLS）**：寫普通的函數和迴圈，編譯器自動排程（scheduling）、配置運算單元（binding），產生狀態機加資料通路。用標註控制管線化與展開：
+
+```rue
+@[hls pipeline, ii := 1]
+def dot (a b : Vec (Bits 16) 64) : Bits 40 :=
+  (Vec.zipWith (· * ·) a b).foldl (· + ·) 0
+```
+
+### 7.3 硬體後端
+
+1. 硬體子集 → `.rtl`：同步電路 IR，元件包括暫存器、組合邏輯、記憶體、模組實例。
+2. `.rtl` → **SystemVerilog**。直接輸出文字，不依賴 C++ 工具鏈，方便自舉。之後可加上 FIRRTL / CIRCT 後端。
+3. 工具鏈：用 Verilator 模擬、Yosys 合成，再上 FPGA。
+
+### 7.4 正確性
+
+測試方面，同一份函數在 VM 上執行，結果與 Verilator 模擬逐週期比對。證明方法見 [§8.4](#84-證明電路)。
+
+## 8. 端到端驗證
+
+證明是 Rue 的核心用途，不是附加功能：作業系統和電路都要能在 Rue 裡證明正確，而且兩邊的證明要能**組合**起來。
+
+### 8.1 證明鏈
+
+所有證明在同一個接點會合：**用 Rue 寫的 RISC-V ISA 規格**（`models/riscv`）。它可以執行（當作指令集模擬器），也是證明中的規格。
+
+```mermaid
+flowchart TB
+  OSSPEC["作業系統抽象規格<br/>（狀態機）"]
+  OSSRC["作業系統原始碼（Rue）"]
+  ISA["RISC-V ISA 規格<br/>models/riscv"]
+  CPU["CPU 電路（Rue Signal）"]
+  RTL[".rtl / Verilog"]
+  OSSRC -->|"① 作業系統精化（refinement）"| OSSPEC
+  OSSRC -->|"② 後端：.ir → RISC-V 機器碼"| ISA
+  CPU -->|"③ CPU 符合 ISA"| ISA
+  RTL -->|"④ 硬體後端保持語意"| CPU
+  OSSPEC -.->|"⓪ 安全性質：隔離、不干擾"| PROP["性質 Φ"]
+```
+
+符號：$A \sqsubseteq B$ 表示「$A$ 的每一條可觀察行為（trace）都是 $B$ 允許的行為」。
+
+| 編號 | 定理 | 何時證明 |
+|---|---|---|
+| ⓪ | $\mathit{OSSpec} \models \Phi$：抽象規格滿足安全性質（行程隔離、不干擾） | M10 |
+| ① | $\llbracket \mathit{os} \rrbracket_{\mathit{ir}} \sqsubseteq \mathit{OSSpec}$：實作精化抽象規格 | M10 |
+| ② | $\llbracket \mathrm{compile}(p) \rrbracket_{\mathit{isa}} \sqsubseteq \llbracket p \rrbracket_{\mathit{ir}}$：後端保持語意 | M9 先信任，M14 證明 |
+| ③ | $\mathit{cpu} \sqsubseteq \mathit{isa}$：CPU 在每條指令退出（retire）時的狀態符合 ISA | M12 |
+| ④ | $\llbracket \mathrm{verilog}(c) \rrbracket \equiv \llbracket c \rrbracket_{\mathit{Signal}}$：硬體後端保持語意 | M11 先信任，M14 證明 |
+
+因為 $\sqsubseteq$ 有遞移性，把 ① ② ③ 接起來就得到端到端定理：
+
+$$
+\mathit{cpu}\big(\mathrm{compile}(\mathit{os})\big) \;\sqsubseteq\; \mathit{OSSpec} \quad\text{因此}\quad \mathit{cpu}\big(\mathrm{compile}(\mathit{os})\big) \models \Phi
+$$
+
+在 ② 與 ④ 證明之前，它們是**明列在信任基礎中的假設**（§9），不是默默信任。
+
+### 8.2 共用的證明基礎
+
+| 函式庫 | 內容 | 用在 |
+|---|---|---|
+| `lib/logic/refine` | trace、模擬關係（simulation）、精化的定義與組合定理 | 全部 |
+| `lib/logic/sep` | 分離邏輯（separation logic），描述指標與記憶體所有權 | 作業系統、`unsafe` |
+| `lib/hw/stream` | `Signal` 的語意（時間到值的串流）、對時間做歸納 | 電路 |
+| `lib/bits` | `Bits n` 的代數定理；bit-blasting tactic | 作業系統（位元運算、頁表）、電路 |
+| `models/riscv` | ISA 規格：RV64I/M/A、Zicsr、特權架構、Sv39 | 兩邊的接點 |
+| `models/platform` | 周邊裝置規格：UART、CLINT、PLIC、virtio | 作業系統的驅動程式 |
+
+決策程序（decision procedure）採用**「求解器不受信任、證書由 kernel 檢查」**的方式：
+
+- `bv_decide`：把 `Bits n` 的命題轉成 SAT，交給外部 SAT 求解器，求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。這是電路證明的主力工具。
+- `omega`：線性整數算術。
+- 選用的 SMT 若沒有證書，會被列為 oracle 公理，出現在信任報告裡。
+
+### 8.3 證明作業系統
+
+參考 seL4 的分層精化做法：
+
+1. **抽象規格**：把作業系統寫成一個狀態機（行程表、位址空間、系統呼叫的效果），在這一層證明安全性質 ⓪。
+2. **實作精化** ①：證明 Rue 寫的實作（含 `unsafe` 程式碼）精化抽象規格。指標與記憶體用分離邏輯描述；`requires` / `ensures` 合約編譯成證明義務。
+3. **機器介面**：trap 進入與返回、CSR 操作、MMIO 以 `models/riscv` 和 `models/platform` 的語意描述；inline assembly 必須附上合約，並以 ISA 規格證明合約成立。
+4. **第一批要證明的性質**：
+   - 頁表映射正確（`map` / `unmap` 的合約）；
+   - 使用者行程無法讀寫其他行程或核心的記憶體；
+   - trap 處理會保存並恢復使用者暫存器；
+   - 系統呼叫的效果符合抽象規格。
+5. **範圍控制**：先做單一 hart（單核心）；多核心與並行之後再處理。
+
+### 8.4 證明電路
+
+1. **組合邏輯**：電路就是一個函數，直接證明它等於規格函數；`Bits` 的命題交給 `bv_decide`。
+2. **時序電路**：`Signal` 的語意是串流 `Nat → α`，性質用「對時間做歸納」證明，或者證明一個每個週期都成立的不變量。
+3. **CPU 符合 ISA** ③：定義抽象函數（abstraction function），把 CPU 的微架構狀態（管線、暫存器檔、記憶體）對應到 ISA 狀態，在指令退出時比對。管線化 CPU 用 flushing 的方法（Burch–Dill）處理還在管線中的指令。
+4. **HLS 的結果**：證明 HLS 產生的狀態機計算出的值等於原本的函數。先以逐週期比對測試，之後再證明 HLS 排程保持語意。
+5. **一份程式碼，兩種用途**：規格函數本身也能在 VM 上執行，所以規格可以直接拿來產生測試的預期結果。
+
+### 8.5 驗收標準
+
+證明不是「能寫就好」，每個里程碑都要通過：
+
+- `rue-check` 從空快取重新檢查所有證明；
+- `rue-check --show` 列出頂層定理的陳述與所有公理，除了明列的假設之外沒有其他公理；
+- 沒有 hole、沒有 `sorry`。
+
+## 9. 信任基礎
+
+`doc/trust.md` 從 M0 開始維護，每一層都要寫清楚依賴什麼：
+
+| 宣稱 | 依賴 |
+|---|---|
+| 「這個項有這個型別」 | kernel、`.core` 讀取器、內建值的原生實作、rustc |
+| 「沒有證出 ⊥」（正式驗證） | `rue-check` 從空快取重新檢查，加上 `--show` 印出的公理清單 |
+| 「這段文字代表這個定理」 | elaborator；用 `rue-check --show NAME` 印出陳述，由人閱讀確認 |
+| 「執行檔符合證明」 | 後端（§8.1 定理 ②，M14 之前是假設）、C 編譯器或原生後端、硬體 |
+| 「電路符合證明」 | 硬體後端（§8.1 定理 ④，M14 之前是假設）、Yosys、FPGA 工具鏈 |
+| 「作業系統在 CPU 上符合規格」 | 以上兩項，加上 `models/riscv`、`models/platform` 確實描述了真實的晶片與周邊（以測試比對，無法證明） |
+
+具體規則：
+
+- 所有 Rust crate 在 release profile 一律設 `overflow-checks = true`；kernel 中的計數器用 `u64` 或 checked 運算。（AnTT 有兩個 ⊥ 漏洞來自 32 位元計數器溢位。）
+- 快取以內容雜湊為 key，並記錄所依賴的一切；寫入時先寫暫存檔再 rename；提供 `--no-cache`。正式驗證一律使用空的快取目錄。（AnTT 31 次錯誤接受中有 21 次來自快取。）
+- `ruec report --json` 列出這次執行信任了哪些東西：快取、公理、hole、原生擴充。
+- 找到的 soundness 漏洞記錄在 `doc/soundness.md`，每一條都要有編號、原因與修正方式。
+
+## 10. 專案目錄規劃
 
 ```text
 rue/
 ├── Cargo.toml            # Rust workspace（stage 0）
 ├── crates/
-│   ├── rue-syntax/       # lexer、parser、AST、錯誤訊息
-│   ├── rue-core/         # 核心項、.core 讀寫、kernel（長期保留）
-│   ├── rue-elab/         # name resolution、elaborator、unification、match 編譯
-│   ├── rue-lower/        # erasure、單態化、λ_RC、Perceus
-│   ├── rue-codegen-c/    # .ir → C
+│   ├── rue-syntax/       # lexer、parser、AST、診斷訊息
+│   ├── rue-core/         # 核心項、.core 讀寫、內容雜湊、kernel
+│   ├── rue-check/        # 獨立檢查器（只依賴 rue-core）
+│   ├── rue-elab/         # 名稱解析、elaborator、unification、match 編譯
+│   ├── rue-vm/           # erasure、bytecode、VM
 │   └── ruec/             # 命令列驅動程式
+├── compiler/             # 用 Rue 寫的編譯器
+│   ├── back/             # 單態化、λ_RC、Perceus、C 後端、硬體後端
+│   └── front/            # parser、elaborator（階段 C）
 ├── runtime/              # C runtime：物件標頭、RC、配置器、IO
-├── lib/                  # 標準函式庫（.rue）
-├── compiler/             # 用 Rue 寫的編譯器（stage 1 之後）
+├── lib/
+│   ├── core/             # 不需要配置記憶體的部分（OS 與硬體也能用）
+│   ├── std/              # String、Array、HashMap、IO
+│   ├── bits/             # Bits n 的定理與 bv_decide
+│   ├── logic/            # 精化（refine）、分離邏輯（sep）
+│   ├── hw/               # Signal、mealy、記憶體區塊、串流語意
+│   └── os/               # MMIO、中斷、頁表
+├── models/
+│   ├── riscv/            # RISC-V ISA 形式規格（可執行）
+│   └── platform/         # UART、CLINT、PLIC、virtio 的規格
+├── examples/
+│   ├── os/               # RISC-V 作業系統
+│   └── cpu/              # RISC-V CPU（HLS）
 ├── stage0/               # 自舉後提交的 C 原始碼
-├── tests/                # 依階段分類的測試（.rue + 預期輸出）
+├── tests/                # accept/reject、golden、往返測試
 ├── bench/                # 與 Rust / C 對照的效能測試
+├── skills/               # 給 AI 讀的 Rue 寫作指南
+├── AGENTS.md
 └── doc/
 ```
 
-Rust 程式碼要寫成**容易翻譯成 Rue** 的風格：以 `enum` + `match` + 純函數為主，用 arena + index 取代交錯的 `&'a mut`，避免繁複的 trait 體系；一個 Rust 模組對應一個未來的 Rue 模組。
+Rust 程式碼寫成**容易翻譯成 Rue** 的風格：以 `enum` + `match` + 純函數為主，用 arena + index，避免繁複的 trait 與 lifetime。
 
-## 5. 自舉策略
-
-### 5.1 自舉子集
-
-寫編譯器**不需要**證明、tactics、tensor。用 Rue 寫的編譯器只能使用下列「自舉子集」，Rust 版編譯器 `c0` 也只需要完整支援這個子集：
-
-- 歸納型別、pattern matching、遞迴、`partial def`
-- 參數多型、隱式參數（簡單的 unification）
-- `u8/u32/u64/i64/bool/char`、`String`、`Array`（FBIP 原地更新）、`HashMap`
-- `Result` 錯誤處理、檔案與命令列 IO
-- 模組系統
-
-依賴型別的進階功能（QTT 檢查、tactics、SMT……）在**自舉之後**由 Rue 版編譯器實作。
-
-唯一的例外是 **kernel**：它從一開始就支援完整的依賴型別論，因為它很小，而且會永久保留。
-
-### 5.2 逐段替換
+## 11. 里程碑
 
 ```mermaid
 flowchart LR
-  subgraph R["Rust（c0）"]
-    RP[Parser] --> RE[Elaborator] --> RK[Kernel]
-    RE --> RL[Lowering] --> RC[C 後端]
-  end
-  subgraph U["Rue（c1）"]
-    UP[Parser] --> UE[Elaborator] --> UL[Lowering] --> UC[C 後端]
-  end
-  UE -. ".core" .-> RK
-  UE -. ".core" .-> RL
-  UL -. ".ir" .-> RC
+  M0[M0 骨架] --> M1[M1 Kernel] --> M2[M2 前端] --> M3[M3 VM] --> M4[M4 標準庫]
+  M4 --> M5[M5 Rue 後端] --> M6[M6 完整自舉]
+  M6 --> M7[M7 QTT 與依賴型別]
+  M7 --> M8[M8 證明工具]
+  M7 --> M9[M9 系統程式]
+  M8 --> M10[M10 驗證作業系統]
+  M9 --> M10
+  M7 --> M11[M11 HLS]
+  M8 --> M12[M12 驗證 CPU]
+  M11 --> M12
+  M10 --> CAP[Capstone<br/>端到端定理]
+  M12 --> CAP
+  CAP --> M14[M14 驗證後端]
+  M7 --> M13[M13 AI]
 ```
 
-每次只替換一個階段，新舊兩版對同一組測試產生的 `.core` / `.ir` 必須相同。
-
-### 5.3 不動點
-
-| 階段 | 動作 | 驗收 |
+| 階段 | 里程碑 | 語言 |
 |---|---|---|
-| S0 | 用 Rust 建置 `c0` | 通過子集測試 |
-| S1 | `c0` 編譯 `compiler/`，得到 `c1` | 通過全部測試 |
-| S2 | `c1` 編譯 `compiler/`，得到 `c2` | 通過全部測試 |
-| S3 | `c2` 編譯 `compiler/`，得到 `c3` | `c2` 與 `c3` 產生的 C **逐位元相同** |
-
-達到不動點後，把 `c2` 產生的 C 提交到 `stage0/`。從此只要有 C 編譯器就能重建 Rue，不再依賴 Rust 或舊版 Rue。
-
-### 5.4 Rust kernel 永久保留
-
-自舉後主要的 kernel 改用 Rue 撰寫，但 `rue-core` 的 Rust kernel 會作為**獨立驗證器** (`ruec check foo.core`) 保留下來。兩個由不同語言、不同程式碼寫成的 kernel 都接受同一個證明，可以大幅提高可信度，也能防範編譯器自我欺騙的 trusting-trust 問題。
-
-## 6. 里程碑
-
-```mermaid
-flowchart LR
-  M0[M0 骨架] --> M1[M1 Kernel] --> M2[M2 前端] --> M3[M3 後端] --> M4[M4 標準庫]
-  M4 --> M5[M5 自舉]
-  M5 --> M6[M6 QTT 與依賴型別]
-  M6 --> M7[M7 證明]
-  M6 --> M8[M8 系統程式]
-  M6 --> M9[M9 AI]
-```
-
-M0–M4 用 Rust（stage 0），M5 之後用 Rue。
+| 一、基礎 | M0–M4 | Rust |
+| 二、自舉 | M5–M6 | Rue（由 VM 執行） |
+| 三、證明工具 | M7–M8 | Rue |
+| 四、作業系統 | M9–M10 | Rue |
+| 五、硬體 | M11–M12 | Rue |
+| 六、端到端 | Capstone、M14 | Rue |
+| 七、AI | M13 | Rue（可以和四、五平行） |
 
 ### M0：專案骨架
 
-- [ ] Cargo workspace 與各 crate 空殼
-- [ ] `ruec` CLI：`ruec build`、`ruec run`、`ruec check`、`ruec dump --core/--ir`
-- [ ] 測試框架：`tests/**/*.rue` 搭配 `// expect:` 註解，自動比對輸出
-- [ ] CI：`cargo test`、`cargo clippy`、`cargo fmt --check`
+- [ ] Cargo workspace 與各 crate 空殼；release profile 設 `overflow-checks = true`
+- [ ] `ruec` CLI：`check`、`run`、`build`、`dump --core/--ir`、`report --json`
+- [ ] 測試框架：`tests/**/*.rue` 搭配 `// expect:` 註解自動比對；`tests/accept/`、`tests/reject/`
+- [ ] `doc/trust.md`、`doc/soundness.md`、`AGENTS.md`、`skills/rue/SKILL.md` 空殼
+- [ ] CI：`cargo test`、`clippy`、`fmt --check`
 
-**驗收**：`cargo test` 可以跑過一個空白測試範例。
+**驗收**：`cargo test` 跑過一個空白測試範例。
 
-### M1：核心演算與 Kernel（`rue-core`）
+### M1：Kernel 與獨立檢查器
 
-- [ ] 核心項：變數（de Bruijn index）、`Sort u`、Π、λ、application、`let`、常數，綁定上帶有 $\sigma \in \{0,1,\omega\}$
-- [ ] Universe 層級（含 universe 多型）
-- [ ] 歸納型別的宣告、正性檢查 (positivity)，自動產生 recursor 與計算規則
-- [ ] NbE（normalization by evaluation）與定義等價 (definitional equality) 判定，包含 η
-- [ ] `.core` 文字格式：解析器與正規化印出器
-- [ ] 手寫的 `.core` 測試：`Nat`、`Vec`、`Eq`，以及加法結合律的證明
+- [ ] 核心項：de Bruijn index、`Sort u`、Π、λ、application、`let`、常數；綁定帶次數
+- [ ] Universe 多型；impredicative `Prop`；定義上的證明無關性
+- [ ] 歸納家族：正性檢查、產生 recursor 與計算規則；record η
+- [ ] NbE 與定義等價判定（含 η）
+- [ ] 內建 `Nat`（大整數）與定寬整數的原生運算
+- [ ] `.core` 文字格式：正規化印出、內容雜湊
+- [ ] `rue-check`：只依賴 `rue-core`；`--show NAME` 印出陳述與依賴的公理；`--allow-axioms`
+- [ ] 測試：accept/reject 範例（每條規則都要有反例）；隨機產生項，檢查「conversion 是等價關係、在代換下穩定、計算保持型別」
 
-**驗收**：kernel 接受正確的證明、拒絕錯誤的證明；`.core` 讀進再印出，結果與原檔相同。
+**驗收**：手寫 `.core` 的 `Nat`、`Vec`、`Eq` 與加法結合律可以通過；所有反例都被拒絕；`.core` 往返測試不變。
 
-### M2：前端（`rue-syntax`、`rue-elab`）
+### M2：前端
 
-- [ ] Lexer、parser（以縮排或 `:=` 為主的 Lean 風格語法），錯誤訊息要附位置
-- [ ] 名稱解析與模組
-- [ ] 雙向型別推導 (bidirectional elaboration)
-- [ ] Metavariable 與 pattern unification，處理隱式參數 `{x : A}`
-- [ ] `match`：編譯成 kernel 用的 recursor，另外保留 case tree
-- [ ] 結構遞迴的終止性檢查；`partial def`
-- [ ] `structure`（record）與欄位存取
+- [ ] Lexer、parser（Lean 風格語法），錯誤附位置
+- [ ] 名稱解析、模組、`pub`
+- [ ] 雙向 elaboration；pattern unification；只接受唯一解
+- [ ] `match` → eliminator（給 kernel）＋ case tree（給後端）；結構遞迴；`partial def`
+- [ ] 定義預設不展開；`unfolding`、`abbrev`
+- [ ] `structure`、簡單 type class
+- [ ] Hole（`?name`）顯示目標；診斷輸出 JSON，第一句話說明該怎麼修
 
-**驗收**：`Vec`、`List.map`、`Nat` 加法結合律都可以用 `.rue` 寫出，並通過 kernel 檢查。
+**驗收**：`Vec`、`List.map` 與加法結合律都能用 `.rue` 寫出並通過 kernel；同一輸入在 `-j1` 與 `-j8` 下的 `.core` 逐位元相同。
 
-### M3：後端（`rue-lower`、`rue-codegen-c`、`runtime/`）
+### M3：VM
 
-- [ ] Erasure：刪除 $\sigma = 0$ 的項與所有型別
-- [ ] 單態化，scalar 型別不裝箱
-- [ ] λ_RC IR 與 `.ir` 文字格式
-- [ ] Perceus：精確插入 `inc`/`dec`
-- [ ] 借用推論 (borrow inference)
-- [ ] Reuse 分析：refcount 為 1 時重用記憶體（FBIP）
-- [ ] C 程式碼產生
-- [ ] C runtime：物件標頭、RC、配置器、panic、基本 IO
+- [ ] Erasure：刪除 $0$ 次的項、型別與證明，得到無型別 IR
+- [ ] Bytecode 編譯器與 VM（含尾呼叫）
+- [ ] 基本 IO primitive：檔案、命令列參數、標準輸入輸出
+- [ ] `ruec run foo.rue`
 
-**驗收**：`bench/` 中 `map`、`fold`、binary tree、quicksort 等測試與對應的 Rust 版本相比，執行時間在 $1.5\times$ 以內，記憶體沒有洩漏（以 ASan / valgrind 檢查）。
+**驗收**：用 Rue 寫的小程式（例如 Lisp 直譯器）在 VM 上正確執行；VM 的速度足以讓 S1 在一小時內完成。
 
 ### M4：標準函式庫與自舉子集
 
-- [ ] `lib/`：`Option`、`Result`、`List`、`Array`、`String`、`Char`、`HashMap`、`IO`、`FS`、`Process`
-- [ ] 字串格式化、`Ord`/`Eq`/`Hash` 等 type class（或 instance 解析）
-- [ ] 用 Rue 寫一個小型範例：JSON parser，或一個 Lisp 直譯器
+- [ ] `lib/core`：`Option`、`Except`、`List`、`Nat`、定寬整數、`Char`
+- [ ] `lib/std`：`Array`（線性時原地更新）、`String`、`HashMap`、`IO`、`FS`
+- [ ] `Ord`、`Eq`、`Hash`、`ToString` 等 type class
 
-**驗收**：用 Rue 寫的 JSON parser 正確，而且速度接近 Rust 版（`serde_json` 的非 SIMD 路徑）。
+**驗收**：用 Rue 寫的 JSON parser 在 VM 上正確執行。
 
-### M5：自舉（`compiler/`）
+### M5：Rue 後端（`compiler/back`）
 
-- [ ] 依序以 Rue 改寫：parser → elaborator → lowering → C 後端
-- [ ] 每換掉一段，就用全部測試比對 `.core` / `.ir`
-- [ ] 達成 S3 不動點
-- [ ] 提交 `stage0/*.c`，建立更新流程（`make stage0`）
-- [ ] Rust 版除了 kernel 以外全部退役
+- [ ] 單態化、unboxing
+- [ ] λ_RC 與 `.ir` 文字格式
+- [ ] Perceus、借用推論、記憶體重用（FBIP）
+- [ ] C 後端與 `runtime/`
+- [ ] 用 VM 執行後端，編譯後端自己，得到原生 `rue-back`（S1）
 
-**驗收**：$c_2 \equiv c_3$；記錄 $T_{c_2} / T_{c_0}$（Rue 版編譯器與 Rust 版編譯同一份原始碼的時間比），目標 $\le 1.5$。
+**驗收**：`bench/` 中 map、fold、binary tree、quicksort、JSON 與 Rust 版相比在 $1.5\times$ 以內；ASan 下沒有洩漏或 use-after-free。
 
-### M6：QTT 與完整依賴型別
+### M6：完整自舉（`compiler/front`）
 
-- [ ] Kernel 檢查次數 $\sigma$（Rust kernel 與 Rue kernel 同步加入）
-- [ ] 線性型別的使用者語法與錯誤訊息
-- [ ] Well-founded 遞迴
-- [ ] 依賴型別的 pattern matching（含 inaccessible pattern）
-- [ ] 型別類別 (type class) 完整化
+- [ ] 用 Rue 改寫 parser 與 elaborator，所有測試的 `.core` 與 Rust 前端相同
+- [ ] 達成 S4 不動點；提交 `stage0/*.c` 並建立更新流程
+- [ ] Rust 前端與 VM 退役；`rue-check` 保留
 
-### M7：證明
+**驗收**：$c_2 \equiv c_3$；記錄 Rue 版與 Rust 版前端處理同一份原始碼的時間比。
 
-- [ ] 以 Rue 撰寫的 metaprogramming API 與 tactic 框架
-- [ ] 常用 tactics：`intro`、`apply`、`exact`、`rw`、`simp`、`induction`、`cases`
-- [ ] Refinement 語法 `{x : T // P x}` 與 SMT（Z3 / cvc5）後端，以證書或 oracle 形式接入
-- [ ] LSP：互動顯示證明目標
+### M7：QTT 與完整依賴型別
 
-### M8：系統程式
+- [ ] kernel 檢查次數（Rust 與 Rue 兩個 kernel 同步）
+- [ ] 線性型別語法與錯誤訊息；隱式參數的次數預設推論為 $0$
+- [ ] Well-founded 遞迴；依賴型別的 pattern matching
+- [ ] 完整的 type class 與 instance 解析
 
-- [ ] `unsafe` 區塊、裸指標、`repr(C)`、對齊
-- [ ] C FFI（雙向）
-- [ ] Algebraic effects，或以 effect row 追蹤 `IO`/`Alloc`/`Unsafe`
-- [ ] 不依賴 runtime 的 `no_std` 模式
-- [ ] LLVM 或 Cranelift 後端
+### M8：證明工具
 
-### M9：AI
+- [ ] Tactics 是項：`rw`、`simp`、`omega`、`decide`、`cc`、`induction`
+- [ ] `lib/bits` 與 `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證
+- [ ] `lib/logic/refine`：trace、模擬關係、精化及其組合定理
+- [ ] `lib/logic/sep`：分離邏輯；`requires` / `ensures` 產生的證明義務
+- [ ] `lib/hw/stream`：`Signal` 的串流語意與時間歸納
+- [ ] `Quot` 與 opt-in 的古典公理
+- [ ] 匯入 Lean 證明項（`lean4export` → `.core`），由 `rue-check` 檢查
+- [ ] LSP：顯示目標、型別、跳到定義
+- [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中
 
-- [ ] `Tensor α [d₀, …, dₙ]`，在編譯期檢查形狀
-- [ ] 以編譯器轉換實作的自動微分（前向與反向）
+**驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。
+
+### M9：系統程式
+
+- [ ] Freestanding 模式、`#[no_alloc]` 子集、自訂 allocator
+- [ ] `unsafe`、裸指標、`volatile`、inline assembly、`repr(C)`、section、linker script
+- [ ] C FFI（雙向）；effect 追蹤 `IO` / `Alloc` / `Unsafe`
+- [ ] `requires` / `ensures` 合約語法
+- [ ] `.ir` 的形式語意（寫成 Rue 程式與定義）
+- [ ] RISC-V 64 交叉編譯
+
+### M10：驗證作業系統（`examples/os`）
+
+- [ ] `models/riscv`：RV64I + M + A + Zicsr + 特權架構 + Sv39 的可執行規格；與 QEMU、Spike 比對測試
+- [ ] `models/platform`：UART、CLINT、PLIC、virtio 的規格
+- [ ] 在 QEMU `virt` 開機：UART、trap、計時器中斷
+- [ ] Sv39 分頁、行程、排程器、系統呼叫
+- [ ] 簡單檔案系統與 shell
+- [ ] 作業系統抽象規格（狀態機），證明安全性質 ⓪：行程隔離
+- [ ] 證明實作精化抽象規格 ①：頁表 `map` / `unmap`、trap 進出、系統呼叫
+- [ ] inline assembly 的合約以 ISA 規格證明
+
+**驗收**：在 QEMU 上開機進入 shell，執行用 Rue 寫的使用者程式；定理 ⓪、① 通過 §8.5 的標準。
+
+### M11：HLS（`lib/hw`、`compiler/back/hw`）
+
+- [ ] `Bits n`、`Signal d α`、`register`、`mealy`、記憶體區塊；時鐘域型別
+- [ ] 硬體子集檢查與錯誤訊息
+- [ ] `.rtl` 與 SystemVerilog 輸出
+- [ ] HLS：迴圈排程、管線化、展開
+- [ ] VM 與 Verilator 逐週期比對測試；Yosys 合成
+
+**驗收**：UART、FIFO、RV32I 單週期 CPU 合成成功，且通過與軟體模擬的比對；證明 UART 與 FIFO 符合規格。
+
+### M12：驗證 CPU（`examples/cpu`）
+
+- [ ] 先證明 M11 的 RV32I 單週期 CPU 符合 ISA 規格（練習抽象函數的寫法）
+- [ ] RV64IMA + Zicsr + S 模式 + Sv39 的管線化 CPU（作業系統需要這些功能）
+- [ ] 證明定理 ③：CPU 在指令退出時符合 `models/riscv`（Burch–Dill flushing）
+- [ ] 周邊電路（UART、CLINT、PLIC）證明符合 `models/platform`
+- [ ] 上 FPGA
+
+**驗收**：定理 ③ 通過 §8.5 的標準；CPU 在 FPGA 上通過 riscv-tests 與 riscv-arch-test。
+
+### Capstone：端到端定理
+
+- [ ] 用 `lib/logic/refine` 的組合定理，把 ① ② ③ 接成 $\mathit{cpu}(\mathrm{compile}(\mathit{os})) \models \Phi$
+- [ ] 在 M12 的 CPU（FPGA）上執行 M10 的作業系統
+
+**驗收**：`rue-check --show` 印出端到端定理，除了 ②、④ 與模型符合真實硬體這幾個明列的假設外，沒有其他公理。
+
+### M13：AI
+
+- [ ] `Tensor α [d₀, …, dₙ]` 在編譯期檢查形狀
+- [ ] 以編譯器轉換實作的自動微分
 - [ ] MLIR（linalg → GPU）後端
+- [ ] 用 HLS 設計 systolic array 加速器
 - [ ] 範例：MLP、小型 Transformer 訓練
 
-## 7. 測試策略
+### M14：驗證後端
+
+把端到端定理中的假設 ② 和 ④ 換成證明（學 Rattle 的 verified backend）：
+
+- [ ] 原生 RISC-V 後端：`.ir` → RISC-V 機器碼，證明定理 ②（可以先證一個簡單、不做最佳化的後端，像 Rattle 的 bootstrap backend）
+- [ ] 硬體後端：`.rtl` → Verilog 的子集語意，證明定理 ④（參考 Kôika）
+- [ ] HLS 排程保持語意
+
+## 12. 從 Rattle / AnTT 學到的事
+
+| 學到的事 | 在 Rue 的落實 |
+|---|---|
+| Rattle 由 AnTT 直譯一個小編譯器來自舉 | §5：Rust 只寫前端、kernel、VM；後端只用 Rue 寫一次 |
+| 主 kernel 之外有 proved kernel 與不連結 elaborator 的 `antt-core` | `rue-check` 只依賴 `rue-core`，永久保留 |
+| Elaborator 才決定「文字代表哪個定理」，沒有人能驗證這一步 | `rue-check --show NAME` 印出陳述與公理 |
+| 31 次錯誤接受中有 21 次來自快取 | §9 的快取規則 |
+| 32 位元計數器溢位可以證出 ⊥ | `overflow-checks = true`、`u64` 計數器 |
+| 為 AI 作者設計：只接受唯一解、tactic 是項、錯誤是資料、提供 skill | §2 原則 4；M2 的 JSON 診斷；`skills/` |
+| 定義預設不展開，以宣告為單位快取，平行檢查 | §2 原則 5 |
+| Kernel 只看 eliminator，不做終止性檢查 | §2 原則 3、M2 的 match 編譯 |
+| Mathlib 以翻譯證明項的方式匯入 | M8 的 Lean 匯入 |
+| 證明針對有形式語意的 MIR，後端證明保持語意 | M9 的 `.ir` 語意、§8 |
+| 有可執行的 x86 / Linux 形式模型 | `models/riscv` |
+| `requires` / `ensures` 讓系統程式容易上手 | §6.1 |
+| 以對抗方式測試：植入錯誤、隨機測試、AI 攻擊 | §13 |
+
+刻意**不學**的部分：cubical 型別論（Rue 的目標不在 univalence，`Prop` 加上證明無關性更適合 erasure）；把程式語言和證明語言分成兩個（Rue 是一個語言）。
+
+## 13. 測試策略
 
 | 類型 | 內容 |
 |---|---|
-| Kernel 測試 | 正例必須接受、反例必須拒絕（每一條型別規則都要有反例） |
-| Golden 測試 | `.rue` → `.core` / `.ir` / 執行輸出，與存檔結果比對 |
-| 往返測試 | `.core`、`.ir` 解析後再印出，結果不變 |
-| 交叉驗證 | Rust kernel 與 Rue kernel 對同一批 `.core` 判斷一致 |
-| 記憶體 | 所有執行測試都在 ASan 下再跑一次，確認沒有洩漏或 use-after-free |
-| 效能 | `bench/` 與 Rust 對照，結果記錄在 `doc/bench.md` |
+| Kernel accept/reject | 每條型別規則都要有正例與反例 |
+| 定律測試 | 隨機產生項，檢查 conversion 是等價關係、在代換下穩定、計算保持型別 |
+| Mutation testing | 故意在 kernel 植入錯誤，統計測試的偵測率 |
+| Golden | `.rue` → `.core` / `.ir` / `.rtl` / 執行輸出 |
+| 往返 | 三種文字格式解析後再印出，結果不變 |
+| 決定性 | 不同 `-j` 下輸出逐位元相同 |
+| 交叉驗證 | Rust kernel 與 Rue kernel 判斷一致；VM 與原生執行結果一致；軟體與 Verilator 逐週期一致 |
+| 記憶體 | 所有原生測試在 ASan 下再跑一次 |
+| 效能 | `bench/` 與 Rust 對照；記錄編譯時間 |
+| 對抗 | 定期讓 AI agent 嘗試讓 `rue-check` 接受 ⊥，結果記在 `doc/soundness.md` |
 
-## 8. 風險與對策
+## 14. 風險與對策
 
 | 風險 | 對策 |
 |---|---|
-| 範圍過大 | 嚴守自舉子集；M5 之前不做 tactics、SMT、tensor |
-| Elaborator 複雜度爆炸 | 先做 pattern unification，不追求完整的高階 unification |
-| 依賴型別檢查很慢 | NbE、hash-consing、`.core` 模組快取 |
-| RC 效能不如預期 | 盡早建立 benchmark（M3），用 reuse、borrow、線性型別逐步改善 |
-| 兩套編譯器不同步 | 透過 `.core` / `.ir` 比對來逐段替換，不平行開發兩套完整編譯器 |
-| 自舉鏈斷裂 | 提交 `stage0/*.c`，只依賴 C 編譯器 |
+| 範圍極大（語言、證明、OS、硬體、AI） | 嚴守自舉子集；M6 之前不做證明、OS、硬體、tensor；每個里程碑都要有可展示的成果 |
+| VM 太慢，S1 跑不完 | M3 就做效能測試；必要時改進 VM（例如 bytecode 的 superinstruction） |
+| Elaborator 過度複雜 | 只做 pattern unification，不猜測；寧可要求使用者多寫標註 |
+| Kernel 有 soundness 漏洞 | 兩個獨立實作、定律測試、mutation testing、對抗測試、漏洞紀錄 |
+| 快取造成錯誤接受 | §9 的快取規則；正式驗證用空快取 |
+| 硬體子集太受限 | 先求能寫出 UART、FIFO、CPU；HLS 排程之後再加強 |
+| 驗證的工作量遠大於寫程式 | 先證明小而關鍵的部分（頁表、trap、CPU 退出點）；決策程序（`bv_decide`、`omega`）負責繁瑣的部分；規格寫成可執行程式，先測試再證明；讓 AI 協助寫證明 |
+| 依賴外部工具（Verilator、Yosys、QEMU） | 只當作測試與合成工具；Rue 自己的輸出是文字格式，不綁定工具版本 |
 
-## 9. 參考語言與文獻
+## 15. 參考
 
 | 名稱 | 參考重點 |
 |---|---|
-| Lean 4 | Elaborator、tactics、λ_RC、stage0 自舉流程 |
+| [Rattle / AnTT](https://github.com/anthropics/rattle) | 自舉方式、雙 kernel、信任基礎、為 AI 設計的 elaborator、x86 形式模型 |
+| Lean 4 | 語法、λ_RC、stage0 |
 | Idris 2 | QTT、erasure |
-| ATS | 線性型別加依賴型別，速度可達 C 等級 |
-| F\* / Low\* | 經驗證的程式碼輸出為 C（HACL\*） |
 | Koka | Perceus、FBIP、algebraic effects |
-| Verus / Creusot | 驗證 Rust 風格的系統程式 |
+| ATS | 線性型別加依賴型別，速度可達 C 等級 |
+| F\* / Low\* | 經過驗證的程式碼輸出成 C |
+| seL4、CertiKOS | 經過驗證的作業系統核心 |
+| Clash | 以 Haskell 函數描述同步電路 |
+| Kami、Kôika | 在 Coq 中設計與驗證硬體 |
+| Bluespec、Chisel | 高階硬體描述語言 |
+| Vitis HLS | 迴圈排程、管線化的 HLS |
+| CIRCT | MLIR 上的硬體編譯基礎設施 |
+| Sail RISC-V | 形式化的 RISC-V ISA 規格 |
+| CompCert、CakeML | 經過驗證的編譯器後端 |
+| CakeML + Silver、Kami | 從 ISA 到電路的端到端驗證 |
+| Lean `bv_decide` | bit-blasting 加 LRAT 證書檢查 |
 | Dex | 有型別的陣列與自動微分 |
-| nanoda | 以 Rust 撰寫的 Lean 外部型別檢查器 |
 
 - R. Atkey, *Syntax and Semantics of Quantitative Type Theory*, LICS 2018.
 - E. Brady, *Idris 2: Quantitative Type Theory in Practice*, ECOOP 2021.
-- A. Reinking, N. Xie, L. de Moura, D. Leijen, *Perceus: Garbage Free Reference Counting with Reuse*, PLDI 2021.
-- S. Ullrich, L. de Moura, *Counting Immutable Beans: Reference Counting Optimized for Purely Functional Programming*, IFL 2019.
-- A. Abel, *Normalization by Evaluation: Dependent Types and Impredicativity*, 2013.
-- L. de Moura, S. Ullrich, *The Lean 4 Theorem Prover and Programming Language*, CADE 2021.
+- A. Reinking et al., *Perceus: Garbage Free Reference Counting with Reuse*, PLDI 2021.
+- S. Ullrich, L. de Moura, *Counting Immutable Beans*, IFL 2019.
+- D. Gratzer et al., *Controlling unfolding in type theory*, MSCS 2025.
+- T. Bourgeat et al., *The Essence of Bluespec: A Core Language for Rule-Based Hardware Design*, PLDI 2020.
+- C. Baaij, *Digital Circuits in CλaSH*, 2015.
+- G. Klein et al., *seL4: Formal Verification of an OS Kernel*, SOSP 2009.
+- J. Burch, D. Dill, *Automatic Verification of Pipelined Microprocessor Control*, CAV 1994.
+- X. Leroy, *Formal Verification of a Realistic Compiler*, CACM 2009.
+- A. Lööw et al., *Verified Compilation on a Verified Processor*, PLDI 2019.
+- J. Choi et al., *Kami: A Platform for High-Level Parametric Hardware Specification and Its Modular Verification*, ICFP 2017.
