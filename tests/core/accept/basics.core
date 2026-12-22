@@ -1,0 +1,72 @@
+-- Equality, vectors, and the associativity of addition.
+
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+inductive False : Prop
+
+inductive True : Prop
+  | intro : True
+
+inductive And (a b : Prop) : Prop
+  | intro : a → b → And a b
+
+inductive Or (a b : Prop) : Prop
+  | inl : a → Or a b
+  | inr : b → Or a b
+
+inductive List.{u} (α : Sort (u+1)) : Sort (u+1)
+  | nil : List.{u} α
+  | cons : α → List.{u} α → List.{u} α
+
+inductive Vec.{u} (α : Sort (u+1)) : Nat → Sort (u+1)
+  | nil : Vec.{u} α 0
+  | cons : (n : Nat) → α → Vec.{u} α n → Vec.{u} α (Nat.succ n)
+
+mutual
+inductive Even : Nat → Prop
+  | zero : Even 0
+  | succ : (n : Nat) → Odd n → Even (Nat.succ n)
+inductive Odd : Nat → Prop
+  | succ : (n : Nat) → Even n → Odd (Nat.succ n)
+end
+
+theorem Eq.symm.{u} : {α : Sort u} → (a b : α) → Eq.{u} α a b → Eq.{u} α b a :=
+  fun {α : Sort u} (a b : α) (h : Eq.{u} α a b) =>
+    Eq.rec.{0, u} α a (fun (x : α) (h2 : Eq.{u} α a x) => Eq.{u} α x a) (Eq.refl.{u} α a) b h
+
+theorem congrArg.{u, v} : {α : Sort u} → {β : Sort v} → (f : α → β) → (a b : α) → Eq.{u} α a b → Eq.{v} β (f a) (f b) :=
+  fun {α : Sort u} {β : Sort v} (f : α → β) (a b : α) (h : Eq.{u} α a b) =>
+    Eq.rec.{0, u} α a (fun (x : α) (h2 : Eq.{u} α a x) => Eq.{v} β (f a) (f x)) (Eq.refl.{v} β (f a)) b h
+
+theorem Nat.add_zero : (n : Nat) → Eq.{1} Nat (Nat.add n 0) n :=
+  fun (n : Nat) => Eq.refl.{1} Nat n
+
+theorem Nat.zero_add : (n : Nat) → Eq.{1} Nat (Nat.add 0 n) n :=
+  fun (n : Nat) =>
+    Nat.rec.{0} (fun (k : Nat) => Eq.{1} Nat (Nat.add 0 k) k)
+      (Eq.refl.{1} Nat 0)
+      (fun (k : Nat) (ih : Eq.{1} Nat (Nat.add 0 k) k) => congrArg.{1, 1} Nat Nat Nat.succ (Nat.add 0 k) k ih)
+      n
+
+theorem Nat.add_assoc : (a b c : Nat) → Eq.{1} Nat (Nat.add (Nat.add a b) c) (Nat.add a (Nat.add b c)) :=
+  fun (a b c : Nat) =>
+    Nat.rec.{0} (fun (k : Nat) => Eq.{1} Nat (Nat.add (Nat.add a b) k) (Nat.add a (Nat.add b k)))
+      (Eq.refl.{1} Nat (Nat.add a b))
+      (fun (k : Nat) (ih : Eq.{1} Nat (Nat.add (Nat.add a b) k) (Nat.add a (Nat.add b k))) =>
+        congrArg.{1, 1} Nat Nat Nat.succ (Nat.add (Nat.add a b) k) (Nat.add a (Nat.add b k)) ih)
+      c
+
+-- Even 4, by constructors
+theorem even4 : Even 4 :=
+  Even.succ 3 (Odd.succ 2 (Even.succ 1 (Odd.succ 0 Even.zero)))
+
+-- Vector head, total on non-empty vectors: index n+1 rules out nil.
+def Vec.length.{u} : (α : Sort (u+1)) → (n : Nat) → Vec.{u} α n → Nat :=
+  fun (α : Sort (u+1)) (n : Nat) (v : Vec.{u} α n) => n
+
+-- False eliminates into anything.
+def False.elim.{u} : (C : Sort u) → False → C :=
+  fun (C : Sort u) (h : False) => False.rec.{u} (fun (t : False) => C) h
+
+theorem two_plus_two : Eq.{1} Nat (Nat.add 2 2) 4 := Eq.refl.{1} Nat 4

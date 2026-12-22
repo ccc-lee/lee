@@ -1,0 +1,8 @@
+-- A proof of an existential cannot be eliminated into Type: that would let
+-- proof irrelevance identify different witnesses.
+-- error: universe arguments
+inductive Box : Prop
+  | mk : Nat → Box
+
+def unbox : Box → Nat :=
+  fun (b : Box) => Box.rec.{1} (fun (t : Box) => Nat) (fun (n : Nat) => n) b

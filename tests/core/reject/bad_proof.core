@@ -1,0 +1,4 @@
+-- error: declared type
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+theorem bad : Eq.{1} Nat 2 3 := Eq.refl.{1} Nat 2

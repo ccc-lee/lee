@@ -1,0 +1,10 @@
+-- Mutual inductive propositions eliminate only into Prop.
+-- error: universe arguments
+mutual
+inductive A : Prop
+  | mk : A
+inductive B : Prop
+  | mk : B
+end
+
+def f : A → Nat := fun (a : A) => A.rec.{1} (fun (t : A) => Nat) (fun (t : B) => Nat) 0 1 a

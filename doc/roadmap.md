@@ -434,18 +434,20 @@ flowchart LR
 
 **驗收**：`cargo test` 跑過一個空白測試範例。
 
-### M1：Kernel 與獨立檢查器
+### M1：Kernel 與獨立檢查器 ✅
 
-- [ ] 核心項：de Bruijn index、`Sort u`、Π、λ、application、`let`、常數；綁定帶次數
-- [ ] Universe 多型；impredicative `Prop`；定義上的證明無關性
-- [ ] 歸納家族：正性檢查、產生 recursor 與計算規則；record η
-- [ ] NbE 與定義等價判定（含 η）
-- [ ] 內建 `Nat`（大整數）與定寬整數的原生運算
-- [ ] `.core` 文字格式：正規化印出、內容雜湊
-- [ ] `rue-check`：只依賴 `rue-core`；`--show NAME` 印出陳述與依賴的公理；`--allow-axioms`
-- [ ] 測試：accept/reject 範例（每條規則都要有反例）；隨機產生項，檢查「conversion 是等價關係、在代換下穩定、計算保持型別」
+- [x] 核心項：de Bruijn index、`Sort u`、Π、λ、application、`let`、常數；綁定帶次數
+- [x] Universe 多型（含 `imax`，完整的 `≤` 判定程序）；impredicative `Prop`；定義上的證明無關性
+- [x] 歸納家族（含 mutual）：正性檢查、universe 檢查、產生 recursor 與計算規則、`Prop` 的大消去限制
+- [x] 型別推導、whnf（β、δ、ζ、ι）、定義等價（lazy delta、η、證明無關性）。採用 Lean kernel 的 locally nameless 做法，而不是 NbE：較簡單，也經過 Lean 與 nanoda 的實戰檢驗
+- [x] 定義預設不展開：`abbrev` 一律展開，`def` 只在列出 `unfolding` 的宣告中展開，`theorem` 永不展開
+- [x] 內建 `Nat`（自製大整數，無外部套件）：`add/sub/mul/div/mod/pow/beq/ble` 在字面量上原生計算
+- [x] `.core` 文字格式（`doc/core-format.md`）：正規化印出、往返測試、SHA-256 內容雜湊
+- [x] `rue-check`：只依賴 `rue-core`；`--show NAME` 印出陳述、依賴的定義與公理；`--allow-axioms`；`--hashes`
+- [x] 測試：原生運算與 prelude 定義在 0..9 的所有輸入上比對；accept 範例（`Eq`、`Vec`、mutual `Even`/`Odd`、`Nat.add_assoc`）；9 個 reject 範例
+- 延後：record 的 η 與投影（M2 或 M7，需要時加入）；定寬整數（M4，由函式庫在 `Nat` 上定義）；隨機定律測試與 mutation testing（M2 之後，有 elaborator 才容易大量產生測試項）；hash-consing 與快取（效能需要時）
 
-**驗收**：手寫 `.core` 的 `Nat`、`Vec`、`Eq` 與加法結合律可以通過；所有反例都被拒絕；`.core` 往返測試不變。
+**驗收**：手寫 `.core` 的 `Nat`、`Vec`、`Eq` 與加法結合律可以通過；所有反例都被拒絕；`.core` 往返測試不變。✅
 
 ### M2：前端
 

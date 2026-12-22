@@ -1,0 +1,6 @@
+-- error: is not a definition
+inductive True : Prop
+  | intro : True
+theorem t : True := True.intro
+theorem u : True
+  unfolding t := True.intro

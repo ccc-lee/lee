@@ -1,0 +1,3 @@
+-- error: applied to its parameters unchanged
+inductive P (n : Nat) : Type
+  | mk : P 3

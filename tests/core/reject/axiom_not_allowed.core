@@ -1,0 +1,2 @@
+-- error: axioms not allowed: Ex
+axiom Ex : Prop

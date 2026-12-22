@@ -1,0 +1,2 @@
+-- error: declared type
+def T : Type := Type

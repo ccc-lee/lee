@@ -1,0 +1,750 @@
+//! The type checker: inference, weak head normal form, definitional equality.
+
+use crate::bignum::BigNat;
+use crate::env::{DeclKind, Environment, Transparency};
+use crate::expr::{Binder, Expr, Kind, Mult};
+use crate::level::{Level, Name};
+use std::collections::HashMap;
+use std::fmt;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The input is ill-typed or malformed.
+    Refused,
+    /// A limit on steps was met.
+    Limit,
+}
+
+#[derive(Clone, Debug)]
+pub struct KernelError {
+    pub kind: ErrorKind,
+    pub msg: String,
+}
+
+impl fmt::Display for KernelError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", self.msg)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, KernelError>;
+
+pub fn refuse<T>(msg: impl Into<String>) -> Result<T> {
+    Err(KernelError {
+        kind: ErrorKind::Refused,
+        msg: msg.into(),
+    })
+}
+
+#[derive(Clone)]
+pub struct Local {
+    pub binder: Binder,
+    pub ty: Expr,
+    pub val: Option<Expr>,
+}
+
+/// Names of the prelude that the kernel knows.
+pub mod names {
+    pub const NAT: &str = "Nat";
+    pub const NAT_ZERO: &str = "Nat.zero";
+    pub const NAT_SUCC: &str = "Nat.succ";
+    pub const BOOL: &str = "Bool";
+    pub const BOOL_TRUE: &str = "Bool.true";
+    pub const BOOL_FALSE: &str = "Bool.false";
+    /// Binary operations on `Nat` that the kernel computes on literals.
+    pub const NAT_BINOPS: [&str; 8] = [
+        "Nat.add", "Nat.sub", "Nat.mul", "Nat.div", "Nat.mod", "Nat.pow", "Nat.beq", "Nat.ble",
+    ];
+}
+
+/// The largest literal `Nat.pow` computes natively, in bits.
+const POW_MAX_BITS: u64 = 1 << 24;
+
+pub struct TypeChecker<'a> {
+    pub env: &'a Environment,
+    lctx: HashMap<u64, Local>,
+    next_fvar: u64,
+    /// Level parameters in scope.
+    lparams: Vec<Name>,
+    /// Opaque definitions that may unfold here.
+    unfold: Vec<Name>,
+    /// Remaining steps before the check stops with a limit.
+    fuel: u64,
+    /// Compute `Nat` operations on literals natively.
+    pub native_nat: bool,
+    infer_cache: HashMap<Expr, Expr>,
+}
+
+impl<'a> TypeChecker<'a> {
+    pub fn new(env: &'a Environment, lparams: Vec<Name>, unfold: Vec<Name>) -> Self {
+        TypeChecker {
+            env,
+            lctx: HashMap::new(),
+            next_fvar: 0,
+            lparams,
+            unfold,
+            fuel: 50_000_000,
+            native_nat: true,
+            infer_cache: HashMap::new(),
+        }
+    }
+
+    pub fn set_fuel(&mut self, fuel: u64) {
+        self.fuel = fuel;
+    }
+
+    fn tick(&mut self) -> Result<()> {
+        if self.fuel == 0 {
+            return Err(KernelError {
+                kind: ErrorKind::Limit,
+                msg: "the step limit was met".into(),
+            });
+        }
+        self.fuel -= 1;
+        Ok(())
+    }
+
+    // ---- local context -------------------------------------------------
+
+    pub fn push_local(&mut self, binder: Binder, ty: Expr, val: Option<Expr>) -> Expr {
+        let id = self.next_fvar;
+        self.next_fvar += 1;
+        self.lctx.insert(id, Local { binder, ty, val });
+        Expr::fvar(id)
+    }
+
+    pub fn local(&self, fv: &Expr) -> &Local {
+        match fv.kind() {
+            Kind::FVar(id) => &self.lctx[id],
+            _ => panic!("not a free variable"),
+        }
+    }
+
+    fn fvar_id(e: &Expr) -> u64 {
+        match e.kind() {
+            Kind::FVar(id) => *id,
+            _ => panic!("not a free variable"),
+        }
+    }
+
+    /// `Π fvars, body`, abstracting the free variables.
+    pub fn mk_pi(&self, fvars: &[Expr], body: Expr) -> Expr {
+        self.mk_binding(fvars, body, true)
+    }
+
+    /// `λ fvars, body`.
+    pub fn mk_lam(&self, fvars: &[Expr], body: Expr) -> Expr {
+        self.mk_binding(fvars, body, false)
+    }
+
+    fn mk_binding(&self, fvars: &[Expr], body: Expr, pi: bool) -> Expr {
+        let ids: Vec<u64> = fvars.iter().map(Self::fvar_id).collect();
+        let mut r = body.abstract_fvars(&ids);
+        for i in (0..fvars.len()).rev() {
+            let l = &self.lctx[&ids[i]];
+            let ty = l.ty.abstract_fvars(&ids[..i]);
+            r = if pi {
+                Expr::pi(l.binder.clone(), ty, r)
+            } else {
+                Expr::lam(l.binder.clone(), ty, r)
+            };
+        }
+        r
+    }
+
+    // ---- inference ----------------------------------------------------
+
+    fn check_level(&self, l: &Level) -> Result<()> {
+        let mut ps = Vec::new();
+        l.params(&mut ps);
+        for p in ps {
+            if !self.lparams.contains(&p) {
+                return refuse(format!("unknown universe parameter `{p}`"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Infers the type of a well-formed term, checking it.
+    pub fn infer(&mut self, e: &Expr) -> Result<Expr> {
+        if let Some(t) = self.infer_cache.get(e) {
+            return Ok(t.clone());
+        }
+        self.tick()?;
+        let t = match e.kind() {
+            Kind::BVar(i) => return refuse(format!("loose bound variable #{i}")),
+            Kind::FVar(id) => match self.lctx.get(id) {
+                Some(l) => l.ty.clone(),
+                None => return refuse("unknown free variable"),
+            },
+            Kind::Sort(l) => {
+                self.check_level(l)?;
+                Expr::sort(Level::succ(l.clone()))
+            }
+            Kind::Const(n, ls) => {
+                let Some(d) = self.env.get(n) else {
+                    return refuse(format!("unknown constant `{n}`"));
+                };
+                if d.lparams.len() != ls.len() {
+                    return refuse(format!(
+                        "`{n}` takes {} universe arguments, given {}",
+                        d.lparams.len(),
+                        ls.len()
+                    ));
+                }
+                for l in ls.iter() {
+                    self.check_level(l)?;
+                }
+                d.ty.instantiate_levels(&d.lparams, ls)
+            }
+            Kind::App(..) => {
+                let (f, args) = e.unfold_apps();
+                let mut fty = self.infer(&f)?;
+                let mut done = 0usize;
+                for (i, a) in args.iter().enumerate() {
+                    if !matches!(fty.kind(), Kind::Pi(..)) {
+                        let inst = fty.instantiate(&args[done..i]);
+                        fty = self.ensure_pi(&inst)?;
+                        done = i;
+                    }
+                    let Kind::Pi(_, dom, _) = fty.kind() else {
+                        unreachable!()
+                    };
+                    let dom = dom.instantiate(&args[done..i]);
+                    let aty = self.infer(a)?;
+                    if !self.is_def_eq(&aty, &dom)? {
+                        return refuse(format!(
+                            "argument type mismatch in application of {}:\n  argument {} has type\n    {}\n  but is expected to have type\n    {}",
+                            self.show(&f),
+                            self.show(a),
+                            self.show(&aty),
+                            self.show(&dom)
+                        ));
+                    }
+                    let Kind::Pi(_, _, body) = fty.kind() else {
+                        unreachable!()
+                    };
+                    fty = body.clone();
+                }
+                fty.instantiate(&args[done..])
+            }
+            Kind::Lam(..) => {
+                let mut fvars = Vec::new();
+                let mut cur = e.clone();
+                while let Kind::Lam(b, t, body) = cur.kind() {
+                    let t = t.instantiate(&fvars);
+                    self.ensure_sort_of(&t)?;
+                    let fv = self.push_local(b.clone(), t, None);
+                    fvars.push(fv);
+                    cur = body.clone();
+                }
+                let body = cur.instantiate(&fvars);
+                let bt = self.infer(&body)?;
+                self.mk_pi(&fvars, bt)
+            }
+            Kind::Pi(..) => {
+                let mut fvars = Vec::new();
+                let mut levels = Vec::new();
+                let mut cur = e.clone();
+                while let Kind::Pi(b, t, body) = cur.kind() {
+                    let t = t.instantiate(&fvars);
+                    levels.push(self.ensure_sort_of(&t)?);
+                    let fv = self.push_local(b.clone(), t, None);
+                    fvars.push(fv);
+                    cur = body.clone();
+                }
+                let body = cur.instantiate(&fvars);
+                let mut l = self.ensure_sort_of(&body)?;
+                for dl in levels.into_iter().rev() {
+                    l = Level::imax(dl, l);
+                }
+                Expr::sort(l)
+            }
+            Kind::Let(x, t, v, body) => {
+                self.ensure_sort_of(t)?;
+                let vt = self.infer(v)?;
+                if !self.is_def_eq(&vt, t)? {
+                    return refuse(format!(
+                        "let `{x}`: value has type {} but is declared {}",
+                        self.show(&vt),
+                        self.show(t)
+                    ));
+                }
+                let fv = self.push_local(Binder::named(x.clone()), t.clone(), Some(v.clone()));
+                let bt = self.infer(&body.instantiate1(&fv))?;
+                bt.abstract_fvars(&[Self::fvar_id(&fv)]).instantiate1(v)
+            }
+            Kind::Nat(_) => {
+                if !self.env.get(names::NAT).is_some_and(|d| d.builtin) {
+                    return refuse("a Nat literal needs the built-in `Nat`");
+                }
+                Expr::cnst(names::NAT.into(), vec![])
+            }
+        };
+        self.infer_cache.insert(e.clone(), t.clone());
+        Ok(t)
+    }
+
+    /// Checks that `t` is a type, returning its universe level.
+    pub fn ensure_sort_of(&mut self, t: &Expr) -> Result<Level> {
+        let s = self.infer(t)?;
+        match self.whnf(&s)?.kind() {
+            Kind::Sort(l) => Ok(l.clone()),
+            _ => refuse(format!(
+                "{} is not a type: its type is {}",
+                self.show(t),
+                self.show(&s)
+            )),
+        }
+    }
+
+    pub fn ensure_pi(&mut self, t: &Expr) -> Result<Expr> {
+        let w = self.whnf(t)?;
+        if matches!(w.kind(), Kind::Pi(..)) {
+            Ok(w)
+        } else {
+            refuse(format!("expected a function type, got {}", self.show(t)))
+        }
+    }
+
+    pub fn is_prop(&mut self, ty: &Expr) -> Result<bool> {
+        let s = self.infer(ty)?;
+        Ok(matches!(self.whnf(&s)?.kind(), Kind::Sort(l) if l.is_zero()))
+    }
+
+    // ---- reduction ------------------------------------------------------
+
+    fn can_unfold(&self, n: &Name) -> Option<(Vec<Name>, Expr)> {
+        let d = self.env.get(n)?;
+        match &d.kind {
+            DeclKind::Def {
+                value,
+                transparency,
+                ..
+            } if *transparency == Transparency::Abbrev || self.unfold.contains(n) => {
+                Some((d.lparams.clone(), value.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    fn delta(&self, e: &Expr) -> Option<Expr> {
+        let (head, args) = e.unfold_apps();
+        let Kind::Const(n, ls) = head.kind() else {
+            return None;
+        };
+        let (ps, v) = self.can_unfold(n)?;
+        Some(Expr::apps(v.instantiate_levels(&ps, ls), args))
+    }
+
+    /// Weak head normal form without unfolding definitions.
+    pub fn whnf_core(&mut self, e: &Expr) -> Result<Expr> {
+        let mut cur = e.clone();
+        loop {
+            self.tick()?;
+            match cur.kind() {
+                Kind::FVar(id) => match &self.lctx.get(id).and_then(|l| l.val.clone()) {
+                    Some(v) => cur = v.clone(),
+                    None => return Ok(cur),
+                },
+                Kind::Let(_, _, v, body) => cur = body.instantiate1(v),
+                Kind::App(..) => {
+                    let (head, args) = cur.unfold_apps();
+                    let head_w = self.whnf_core(&head)?;
+                    if let Kind::Lam(..) = head_w.kind() {
+                        // Beta-reduce as many arguments as the lambdas take.
+                        let mut body = head_w.clone();
+                        let mut i = 0;
+                        while i < args.len() {
+                            if let Kind::Lam(_, _, b) = body.kind() {
+                                body = b.clone();
+                                i += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        let vals: Vec<Expr> = args[..i].to_vec();
+                        cur = Expr::apps(body.instantiate(&vals), args[i..].iter().cloned());
+                        continue;
+                    }
+                    let app = if head_w.ptr_eq(&head) {
+                        cur.clone()
+                    } else {
+                        Expr::apps(head_w, args)
+                    };
+                    match self.reduce_rec(&app)? {
+                        Some(r) => cur = r,
+                        None => return Ok(app),
+                    }
+                }
+                _ => return Ok(cur),
+            }
+        }
+    }
+
+    /// Weak head normal form.
+    pub fn whnf(&mut self, e: &Expr) -> Result<Expr> {
+        let mut cur = e.clone();
+        loop {
+            cur = self.whnf_core(&cur)?;
+            if let Some(r) = self.reduce_nat(&cur)? {
+                cur = r;
+                continue;
+            }
+            match self.delta(&cur) {
+                Some(r) => cur = r,
+                None => return Ok(cur),
+            }
+        }
+    }
+
+    /// `Nat.zero` as `0` and `Nat.succ n` as `n + 1` when `n` is a literal.
+    fn as_nat_lit(&mut self, e: &Expr) -> Result<Option<BigNat>> {
+        let w = self.whnf(e)?;
+        match w.kind() {
+            Kind::Nat(n) => Ok(Some((**n).clone())),
+            Kind::Const(n, _) if &**n == names::NAT_ZERO => Ok(Some(BigNat::zero())),
+            Kind::App(f, a) if f.const_name().is_some_and(|n| &**n == names::NAT_SUCC) => {
+                Ok(self.as_nat_lit(a)?.map(|n| n.add(&BigNat::from_u64(1))))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn reduce_nat(&mut self, e: &Expr) -> Result<Option<Expr>> {
+        if !self.native_nat {
+            return Ok(None);
+        }
+        let (head, args) = e.unfold_apps();
+        let Kind::Const(n, _) = head.kind() else {
+            return Ok(None);
+        };
+        if args.len() != 2 || !names::NAT_BINOPS.contains(&&**n) {
+            return Ok(None);
+        }
+        if !self.env.get(n).is_some_and(|d| d.builtin) {
+            return Ok(None);
+        }
+        let Some(a) = self.as_nat_lit(&args[0])? else {
+            return Ok(None);
+        };
+        let Some(b) = self.as_nat_lit(&args[1])? else {
+            return Ok(None);
+        };
+        let bool_ = |v: bool| {
+            Expr::cnst(
+                if v {
+                    names::BOOL_TRUE
+                } else {
+                    names::BOOL_FALSE
+                }
+                .into(),
+                vec![],
+            )
+        };
+        Ok(Some(match &**n {
+            "Nat.add" => Expr::nat(a.add(&b)),
+            "Nat.sub" => Expr::nat(a.sub(&b)),
+            "Nat.mul" => Expr::nat(a.mul(&b)),
+            "Nat.div" => Expr::nat(a.divmod(&b).0),
+            "Nat.mod" => Expr::nat(a.divmod(&b).1),
+            "Nat.pow" => match a.pow(&b, POW_MAX_BITS) {
+                Some(p) => Expr::nat(p),
+                None => return Ok(None),
+            },
+            "Nat.beq" => bool_(a == b),
+            "Nat.ble" => bool_(a <= b),
+            _ => unreachable!(),
+        }))
+    }
+
+    /// One step of a recursor applied to a constructor.
+    fn reduce_rec(&mut self, e: &Expr) -> Result<Option<Expr>> {
+        let (head, args) = e.unfold_apps();
+        let Kind::Const(rn, ls) = head.kind() else {
+            return Ok(None);
+        };
+        let Some(d) = self.env.get(rn) else {
+            return Ok(None);
+        };
+        let DeclKind::Rec {
+            nparams,
+            nindices,
+            nmotives,
+            nminors,
+            rules,
+            ..
+        } = &d.kind
+        else {
+            return Ok(None);
+        };
+        let major_idx = nparams + nmotives + nminors + nindices;
+        if args.len() <= major_idx {
+            return Ok(None);
+        }
+        let lparams = d.lparams.clone();
+        let rules = rules.clone();
+        let nprefix = nparams + nmotives + nminors;
+        let nparams = *nparams;
+        let mut major = self.whnf(&args[major_idx])?;
+        // A literal is a constructor in disguise.
+        if let Kind::Nat(n) = major.kind() {
+            major = if n.is_zero() {
+                Expr::cnst(names::NAT_ZERO.into(), vec![])
+            } else {
+                Expr::app(
+                    Expr::cnst(names::NAT_SUCC.into(), vec![]),
+                    Expr::nat(n.sub(&BigNat::from_u64(1))),
+                )
+            };
+        }
+        let (mhead, margs) = major.unfold_apps();
+        let Kind::Const(cn, _) = mhead.kind() else {
+            return Ok(None);
+        };
+        let Some(rule) = rules.iter().find(|r| &r.ctor == cn) else {
+            return Ok(None);
+        };
+        if margs.len() != nparams + rule.nfields {
+            return Ok(None);
+        }
+        let rhs = rule.rhs.instantiate_levels(&lparams, ls);
+        let r = Expr::apps(
+            Expr::apps(
+                Expr::apps(rhs, args[..nprefix].iter().cloned()),
+                margs[nparams..].iter().cloned(),
+            ),
+            args[major_idx + 1..].iter().cloned(),
+        );
+        Ok(Some(r))
+    }
+
+    // ---- definitional equality -------------------------------------------
+
+    pub fn is_def_eq(&mut self, a: &Expr, b: &Expr) -> Result<bool> {
+        self.tick()?;
+        if a == b {
+            return Ok(true);
+        }
+        // Proof irrelevance: two proofs of the same proposition are equal.
+        let ta = self.infer(a)?;
+        if self.is_prop(&ta)? {
+            let tb = self.infer(b)?;
+            return self.is_def_eq(&ta, &tb);
+        }
+        let a = self.whnf_core(a)?;
+        let b = self.whnf_core(b)?;
+        if a == b {
+            return Ok(true);
+        }
+        if let Some(r) = self.quick_def_eq(&a, &b)? {
+            return Ok(r);
+        }
+        // Lazy delta: compare applications of the same constant first, then
+        // unfold and try again.
+        let (a, b) = self.lazy_delta(a, b)?;
+        if let Some(r) = self.quick_def_eq(&a, &b)? {
+            return Ok(r);
+        }
+        self.def_eq_whnf(&a, &b)
+    }
+
+    fn lazy_delta(&mut self, mut a: Expr, mut b: Expr) -> Result<(Expr, Expr)> {
+        loop {
+            self.tick()?;
+            if let Some(r) = self.reduce_nat(&a)? {
+                a = self.whnf_core(&r)?;
+                continue;
+            }
+            if let Some(r) = self.reduce_nat(&b)? {
+                b = self.whnf_core(&r)?;
+                continue;
+            }
+            let (ha, hb) = (
+                a.head().const_name().cloned(),
+                b.head().const_name().cloned(),
+            );
+            let ua = ha.as_ref().is_some_and(|n| self.can_unfold(n).is_some());
+            let ub = hb.as_ref().is_some_and(|n| self.can_unfold(n).is_some());
+            if ua && ub && ha == hb && self.same_head_args(&a, &b)? {
+                return Ok((a.clone(), a));
+            }
+            match (ua, ub) {
+                (false, false) => return Ok((a, b)),
+                (true, false) => a = self.whnf_core(&self.delta(&a).unwrap())?,
+                (false, true) => b = self.whnf_core(&self.delta(&b).unwrap())?,
+                (true, true) => {
+                    a = self.whnf_core(&self.delta(&a).unwrap())?;
+                    b = self.whnf_core(&self.delta(&b).unwrap())?;
+                }
+            }
+            if a == b {
+                return Ok((a.clone(), a));
+            }
+        }
+    }
+
+    /// `f us as` and `f vs bs` with equal levels and equal arguments.
+    fn same_head_args(&mut self, a: &Expr, b: &Expr) -> Result<bool> {
+        let (fa, xs) = a.unfold_apps();
+        let (fb, ys) = b.unfold_apps();
+        let (Kind::Const(_, la), Kind::Const(_, lb)) = (fa.kind(), fb.kind()) else {
+            return Ok(false);
+        };
+        if xs.len() != ys.len()
+            || la.len() != lb.len()
+            || !la.iter().zip(lb.iter()).all(|(x, y)| x.equiv(y))
+        {
+            return Ok(false);
+        }
+        for (x, y) in xs.iter().zip(&ys) {
+            if !self.is_def_eq(x, y)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn quick_def_eq(&mut self, a: &Expr, b: &Expr) -> Result<Option<bool>> {
+        match (a.kind(), b.kind()) {
+            (Kind::Sort(l1), Kind::Sort(l2)) => Ok(Some(l1.equiv(l2))),
+            (Kind::Lam(..), Kind::Lam(..)) | (Kind::Pi(..), Kind::Pi(..)) => {
+                Ok(Some(self.def_eq_binding(a, b)?))
+            }
+            (Kind::Nat(x), Kind::Nat(y)) => Ok(Some(x == y)),
+            _ => Ok(None),
+        }
+    }
+
+    fn def_eq_binding(&mut self, a: &Expr, b: &Expr) -> Result<bool> {
+        let mut fvars: Vec<Expr> = Vec::new();
+        let (mut a, mut b) = (a.clone(), b.clone());
+        loop {
+            let rev: Vec<Expr> = fvars.to_vec();
+            match (a.kind(), b.kind()) {
+                (Kind::Lam(b1, t1, x), Kind::Lam(_, t2, y))
+                | (Kind::Pi(b1, t1, x), Kind::Pi(_, t2, y))
+                    if std::mem::discriminant(a.kind()) == std::mem::discriminant(b.kind()) =>
+                {
+                    if let (Kind::Pi(m1, ..), Kind::Pi(m2, ..)) = (a.kind(), b.kind()) {
+                        if m1.mult != m2.mult {
+                            return Ok(false);
+                        }
+                    }
+                    let t1 = t1.instantiate(&rev);
+                    let t2 = t2.instantiate(&rev);
+                    if !self.is_def_eq(&t1, &t2)? {
+                        return Ok(false);
+                    }
+                    let fv = self.push_local(b1.clone(), t1, None);
+                    fvars.push(fv);
+                    let (x, y) = (x.clone(), y.clone());
+                    a = x;
+                    b = y;
+                }
+                _ => {
+                    let rev: Vec<Expr> = fvars.to_vec();
+                    return self.is_def_eq(&a.instantiate(&rev), &b.instantiate(&rev));
+                }
+            }
+        }
+    }
+
+    fn nat_to_ctor(e: &Expr) -> Option<Expr> {
+        match e.kind() {
+            Kind::Nat(n) if n.is_zero() => Some(Expr::cnst(names::NAT_ZERO.into(), vec![])),
+            Kind::Nat(n) => Some(Expr::app(
+                Expr::cnst(names::NAT_SUCC.into(), vec![]),
+                Expr::nat(n.sub(&BigNat::from_u64(1))),
+            )),
+            _ => None,
+        }
+    }
+
+    fn def_eq_whnf(&mut self, a: &Expr, b: &Expr) -> Result<bool> {
+        // Literals against constructor forms.
+        if let (Kind::Nat(_), false) = (a.kind(), matches!(b.kind(), Kind::Nat(_))) {
+            if let Some(a2) = Self::nat_to_ctor(a) {
+                return self.is_def_eq(&a2, b);
+            }
+        }
+        if let (false, Kind::Nat(_)) = (matches!(a.kind(), Kind::Nat(_)), b.kind()) {
+            if let Some(b2) = Self::nat_to_ctor(b) {
+                return self.is_def_eq(a, &b2);
+            }
+        }
+        match (a.kind(), b.kind()) {
+            (Kind::FVar(x), Kind::FVar(y)) if x == y => return Ok(true),
+            (Kind::Const(m, us), Kind::Const(n, vs)) => {
+                if m == n
+                    && us.len() == vs.len()
+                    && us.iter().zip(vs.iter()).all(|(u, v)| u.equiv(v))
+                {
+                    return Ok(true);
+                }
+            }
+            (Kind::App(..), Kind::App(..)) => {
+                let (fa, xs) = a.unfold_apps();
+                let (fb, ys) = b.unfold_apps();
+                if xs.len() == ys.len() && self.is_def_eq(&fa, &fb)? {
+                    let mut all = true;
+                    for (x, y) in xs.iter().zip(&ys) {
+                        if !self.is_def_eq(x, y)? {
+                            all = false;
+                            break;
+                        }
+                    }
+                    if all {
+                        return Ok(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+        // Eta: (λ x, f x) = f
+        if let (Kind::Lam(..), false) = (a.kind(), matches!(b.kind(), Kind::Lam(..))) {
+            return self.def_eq_eta(a, b);
+        }
+        if let (false, Kind::Lam(..)) = (matches!(a.kind(), Kind::Lam(..)), b.kind()) {
+            return self.def_eq_eta(b, a);
+        }
+        Ok(false)
+    }
+
+    /// `lam` against `other`, by expanding `other` to `λ x, other x`.
+    fn def_eq_eta(&mut self, lam: &Expr, other: &Expr) -> Result<bool> {
+        let ot = self.infer(other)?;
+        let ot = self.whnf(&ot)?;
+        let Kind::Pi(b, t, _) = ot.kind() else {
+            return Ok(false);
+        };
+        let expanded = Expr::lam(
+            b.clone(),
+            t.clone(),
+            Expr::app(other.clone(), Expr::bvar(0)),
+        );
+        // `other` is closed in bound variables here (we only compare opened terms).
+        if !other.is_closed() {
+            return Ok(false);
+        }
+        self.is_def_eq(lam, &expanded)
+    }
+
+    // ---- printing ---------------------------------------------------------
+
+    pub fn show(&self, e: &Expr) -> String {
+        let names: HashMap<u64, Name> = self
+            .lctx
+            .iter()
+            .map(|(k, v)| (*k, v.binder.name.clone()))
+            .collect();
+        crate::print::expr_to_string_with(e, &[], &names)
+    }
+
+    pub fn lparams(&self) -> &[Name] {
+        &self.lparams
+    }
+
+    /// Multiplicity is ignored by the kernel until M7.
+    pub fn _mult_unused(_: Mult) {}
+}
