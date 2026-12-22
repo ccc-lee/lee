@@ -1,0 +1,25 @@
+-- Length-indexed vectors.
+
+inductive Vec (α : Type u) : Nat → Type u where
+  | nil : Vec α 0
+  | cons (a : α) (v : Vec α n) : Vec α (n + 1)
+
+namespace Vec
+
+def map (f : α → β) : Vec α n → Vec β n
+  | nil => nil
+  | cons a v => cons (f a) (map f v)
+
+def toList : Vec α n → List α
+  | nil => []
+  | cons a v => a :: toList v
+
+def length (_ : Vec α n) : Nat := n
+
+theorem length_eq (v : Vec α n) : v.length = n unfolding Vec.length := rfl
+
+end Vec
+
+def v3 : Vec Nat 3 := .cons 1 (.cons 2 (.cons 3 .nil))
+
+theorem v3_list : v3.toList = [1, 2, 3] unfolding v3 Vec.toList := rfl

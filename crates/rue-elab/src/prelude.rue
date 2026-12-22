@@ -1,0 +1,274 @@
+-- The Rue prelude: the elaborator-level library on top of the kernel's
+-- prelude (Bool, Nat and the Nat operations). Everything here is checked by
+-- the kernel like user code.
+
+universe u v w
+
+inductive PUnit : Sort u where
+  | unit : PUnit
+
+structure PProd (α : Sort u) (β : Sort v) where
+  fst : α
+  snd : β
+
+-- casesOn, below and brecOn for the kernel's own types
+#aux Bool
+#aux Nat
+
+abbrev Unit : Type := PUnit
+abbrev Unit.unit : Unit := PUnit.unit
+
+abbrev true : Bool := Bool.true
+abbrev false : Bool := Bool.false
+
+abbrev id {α : Sort u} (a : α) : α := a
+
+abbrev Function.comp {α : Sort u} {β : Sort v} {δ : Sort w} (f : β → δ) (g : α → β) : α → δ :=
+  fun x => f (g x)
+
+-- Logic
+
+inductive True : Prop where
+  | intro : True
+
+inductive False : Prop
+
+abbrev False.elim {C : Sort u} (h : False) : C := @False.rec (fun _ => C) h
+
+abbrev Not (a : Prop) : Prop := a → False
+
+abbrev absurd {a : Prop} {b : Sort v} (h₁ : a) (h₂ : ¬a) : b := False.elim (h₂ h₁)
+
+inductive Eq {α : Sort u} (a : α) : α → Prop where
+  | refl : Eq a a
+
+abbrev rfl {α : Sort u} {a : α} : a = a := @Eq.refl α a
+
+theorem Eq.symm {α : Sort u} {a b : α} (h : a = b) : b = a :=
+  match h with
+  | .refl => rfl
+
+theorem Eq.trans {α : Sort u} {a b c : α} (h₁ : a = b) (h₂ : b = c) : a = c :=
+  match h₂ with
+  | .refl => h₁
+
+theorem Eq.subst {α : Sort u} {motive : α → Prop} {a b : α} (h : a = b) (m : motive a) : motive b :=
+  match h with
+  | .refl => m
+
+theorem congrArg {α : Sort u} {β : Sort v} {a₁ a₂ : α} (f : α → β) (h : a₁ = a₂) : f a₁ = f a₂ :=
+  match h with
+  | .refl => rfl
+
+theorem congrFun {α : Sort u} {β : α → Sort v} {f g : (x : α) → β x} (h : f = g) (a : α) : f a = g a :=
+  match h with
+  | .refl => rfl
+
+theorem congr {α : Sort u} {β : Sort v} {f₁ f₂ : α → β} {a₁ a₂ : α} (h₁ : f₁ = f₂) (h₂ : a₁ = a₂) : f₁ a₁ = f₂ a₂ :=
+  match h₁ with
+  | .refl => congrArg f₁ h₂
+
+abbrev Ne {α : Sort u} (a b : α) : Prop := ¬(a = b)
+
+structure And (a b : Prop) : Prop where
+  intro ::
+  left : a
+  right : b
+
+inductive Or (a b : Prop) : Prop where
+  | inl (h : a) : Or a b
+  | inr (h : b) : Or a b
+
+structure Iff (a b : Prop) : Prop where
+  intro ::
+  mp : a → b
+  mpr : b → a
+
+inductive Exists {α : Sort u} (p : α → Prop) : Prop where
+  | intro (w : α) (h : p w) : Exists p
+
+-- Data
+
+structure Prod (α : Type u) (β : Type v) where
+  fst : α
+  snd : β
+
+inductive Sum (α : Type u) (β : Type v) where
+  | inl (val : α) : Sum α β
+  | inr (val : β) : Sum α β
+
+inductive Option (α : Type u) where
+  | none : Option α
+  | some (val : α) : Option α
+
+inductive List (α : Type u) where
+  | nil : List α
+  | cons (head : α) (tail : List α) : List α
+
+structure Subtype {α : Sort u} (p : α → Prop) where
+  val : α
+  property : p val
+
+-- Classes
+
+class Inhabited (α : Sort u) where
+  default : α
+
+class Add (α : Type u) where
+  add : α → α → α
+
+class Sub (α : Type u) where
+  sub : α → α → α
+
+class Mul (α : Type u) where
+  mul : α → α → α
+
+class Div (α : Type u) where
+  div : α → α → α
+
+class Mod (α : Type u) where
+  mod : α → α → α
+
+class Pow (α : Type u) where
+  pow : α → α → α
+
+class Neg (α : Type u) where
+  neg : α → α
+
+class Append (α : Type u) where
+  append : α → α → α
+
+class BEq (α : Type u) where
+  beq : α → α → Bool
+
+class LT (α : Type u) where
+  lt : α → α → Prop
+
+class LE (α : Type u) where
+  le : α → α → Prop
+
+class OfNat (α : Type u) (n : Nat) where
+  ofNat : α
+
+@[class] inductive Decidable (p : Prop) where
+  | isFalse (h : ¬p) : Decidable p
+  | isTrue (h : p) : Decidable p
+
+abbrev DecidableEq (α : Sort u) : Sort (max 1 u) := (a b : α) → Decidable (a = b)
+
+-- Bool
+
+abbrev cond {α : Sort u} (b : Bool) (t e : α) : α :=
+  match b with
+  | true => t
+  | false => e
+
+abbrev not (b : Bool) : Bool :=
+  match b with
+  | true => false
+  | false => true
+
+abbrev and (a b : Bool) : Bool :=
+  match a with
+  | true => b
+  | false => false
+
+abbrev or (a b : Bool) : Bool :=
+  match a with
+  | true => true
+  | false => b
+
+abbrev ite {α : Sort u} (c : Prop) [h : Decidable c] (t e : α) : α :=
+  match h with
+  | .isTrue _ => t
+  | .isFalse _ => e
+
+abbrev dite {α : Sort u} (c : Prop) [h : Decidable c] (t : c → α) (e : ¬c → α) : α :=
+  match h with
+  | .isTrue p => t p
+  | .isFalse p => e p
+
+abbrev Bool.toProp (b : Bool) : Prop :=
+  match b with
+  | true => True
+  | false => False
+
+theorem Bool.false_ne_true (h : false = true) : False :=
+  @Eq.subst Bool Bool.toProp true false (Eq.symm h) True.intro
+
+theorem Bool.true_ne_false (h : true = false) : False :=
+  Bool.false_ne_true (Eq.symm h)
+
+instance Bool.decEq (a b : Bool) : Decidable (a = b) :=
+  match a, b with
+  | false, false => .isTrue rfl
+  | false, true => .isFalse Bool.false_ne_true
+  | true, false => .isFalse Bool.true_ne_false
+  | true, true => .isTrue rfl
+
+instance : Inhabited Bool := ⟨false⟩
+
+instance : BEq Bool := ⟨fun a b => cond a b (not b)⟩
+
+-- Nat
+
+instance : Add Nat := ⟨Nat.add⟩
+instance : Sub Nat := ⟨Nat.sub⟩
+instance : Mul Nat := ⟨Nat.mul⟩
+instance : Div Nat := ⟨Nat.div⟩
+instance : Mod Nat := ⟨Nat.mod⟩
+instance : Pow Nat := ⟨Nat.pow⟩
+instance : BEq Nat := ⟨Nat.beq⟩
+instance : Inhabited Nat := ⟨0⟩
+instance instOfNatNat (n : Nat) : OfNat Nat n := ⟨n⟩
+
+abbrev Nat.le (n m : Nat) : Prop := Nat.ble n m = true
+abbrev Nat.lt (n m : Nat) : Prop := Nat.le (n + 1) m
+
+instance : LE Nat := ⟨Nat.le⟩
+instance : LT Nat := ⟨Nat.lt⟩
+
+instance Nat.decLe (n m : Nat) : Decidable (n ≤ m) := Bool.decEq (Nat.ble n m) true
+instance Nat.decLt (n m : Nat) : Decidable (n < m) := Bool.decEq (Nat.ble (n + 1) m) true
+
+abbrev Nat.isZero (n : Nat) : Prop :=
+  match n with
+  | 0 => True
+  | _ + 1 => False
+
+theorem Nat.zero_ne_succ {n : Nat} (h : 0 = n + 1) : False :=
+  @Eq.subst Nat Nat.isZero 0 (n + 1) h True.intro
+
+theorem Nat.succ_ne_zero {n : Nat} (h : n + 1 = 0) : False :=
+  Nat.zero_ne_succ (Eq.symm h)
+
+theorem Nat.succ.inj {n m : Nat} (h : n + 1 = m + 1) : n = m :=
+  congrArg Nat.pred h
+
+instance Nat.decEq (n m : Nat) : Decidable (n = m) :=
+  match n, m with
+  | 0, 0 => .isTrue rfl
+  | 0, _ + 1 => .isFalse Nat.zero_ne_succ
+  | _ + 1, 0 => .isFalse Nat.succ_ne_zero
+  | n + 1, m + 1 =>
+    match Nat.decEq n m with
+    | .isTrue h => .isTrue (congrArg Nat.succ h)
+    | .isFalse h => .isFalse (fun h' => h (Nat.succ.inj h'))
+
+-- Lists
+
+def List.length {α : Type u} : List α → Nat
+  | [] => 0
+  | _ :: as => as.length + 1
+
+def List.append {α : Type u} : List α → List α → List α
+  | [], bs => bs
+  | a :: as, bs => a :: List.append as bs
+
+def List.map {α : Type u} {β : Type v} (f : α → β) : List α → List β
+  | [] => []
+  | a :: as => f a :: map f as
+
+instance : Append (List α) := ⟨List.append⟩
+instance : Inhabited (List α) := ⟨[]⟩
+instance : Inhabited (Option α) := ⟨.none⟩

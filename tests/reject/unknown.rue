@@ -1,0 +1,2 @@
+-- error: unknown identifier `frob`
+def x : Nat := frob 3

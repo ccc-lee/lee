@@ -28,9 +28,6 @@ version = "0.0.1"
 [[package]]
 name = "rue-vm"
 version = "0.0.1"
-dependencies = [
- "rue-core",
-]
 
 [[package]]
 name = "ruec"
@@ -39,5 +36,4 @@ dependencies = [
  "rue-core",
  "rue-elab",
  "rue-syntax",
- "rue-vm",
 ]

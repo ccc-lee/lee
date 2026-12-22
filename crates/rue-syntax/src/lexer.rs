@@ -1,0 +1,422 @@
+//! The lexer. Tokens carry their line and column: the parser uses columns
+//! for layout (declarations start at column 1; match arms and `do` blocks
+//! line up).
+
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Pos {
+    pub line: u32,
+    pub col: u32,
+}
+
+impl fmt::Display for Pos {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}:{}", self.line, self.col)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tok {
+    Ident(String),
+    Num(String),
+    Str(String),
+    Char(char),
+    Sym(&'static str),
+    /// `.{` right after an identifier: explicit universes.
+    DotBrace,
+    Eof,
+}
+
+#[derive(Clone, Debug)]
+pub struct Token {
+    pub tok: Tok,
+    pub pos: Pos,
+    /// The token is directly preceded by whitespace (or starts the file).
+    pub space_before: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LexError {
+    pub pos: Pos,
+    pub msg: String,
+}
+
+/// Longest first.
+const SYMS: &[&str] = &[
+    "...", ":=", "=>", "->", "<-", "<|", "|>", ">>=", "==", "!=", "<=", ">=", "&&", "||", "++",
+    "::", "..", "⟨", "⟩", "(", ")", "{", "}", "[", "]", ",", ":", ";", "|", ".", "@", "_", "+",
+    "-", "*", "/", "%", "^", "<", ">", "=", "!", "→", "←", "↔", "∧", "∨", "¬", "≠", "≤", "≥", "×",
+    "∘", "∀", "∃", "λ", "▸", "$", "#", "·", "?", "&",
+];
+
+pub const KEYWORDS: &[&str] = &[
+    "def",
+    "theorem",
+    "abbrev",
+    "partial",
+    "axiom",
+    "inductive",
+    "structure",
+    "class",
+    "instance",
+    "where",
+    "with",
+    "match",
+    "fun",
+    "let",
+    "in",
+    "if",
+    "then",
+    "else",
+    "do",
+    "return",
+    "namespace",
+    "section",
+    "end",
+    "open",
+    "import",
+    "universe",
+    "mutual",
+    "unfolding",
+    "Type",
+    "Prop",
+    "Sort",
+    "by",
+    "have",
+    "show",
+    "from",
+    "extends",
+    "deriving",
+    "private",
+    "protected",
+    "export",
+    "for",
+    "unless",
+    "mut",
+    "variable",
+    "opaque",
+    "example",
+];
+
+fn is_ident_start(c: char) -> bool {
+    c.is_alphabetic() && !"λΠΣ".contains(c) || c == '_' || ('α'..='ω').contains(&c) && c != 'λ'
+}
+fn is_ident_rest(c: char) -> bool {
+    is_ident_start(c)
+        || c.is_ascii_digit()
+        || c == '\''
+        || c == '!'
+        || c == '?'
+        || ('₀'..='₉').contains(&c)
+}
+
+pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
+    let cs: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
+    let mut space = true;
+    macro_rules! bump {
+        () => {{
+            if cs[i] == '\n' {
+                line += 1;
+                col = 1;
+            } else {
+                col += 1;
+            }
+            i += 1;
+        }};
+    }
+    while i < cs.len() {
+        let c = cs[i];
+        let pos = Pos { line, col };
+        if c.is_whitespace() {
+            bump!();
+            space = true;
+            continue;
+        }
+        if c == '-' && cs.get(i + 1) == Some(&'-') {
+            while i < cs.len() && cs[i] != '\n' {
+                bump!();
+            }
+            space = true;
+            continue;
+        }
+        if c == '/' && cs.get(i + 1) == Some(&'-') {
+            let mut depth = 0;
+            loop {
+                if i >= cs.len() {
+                    return Err(LexError {
+                        pos,
+                        msg: "unterminated comment".into(),
+                    });
+                }
+                if cs[i] == '/' && cs.get(i + 1) == Some(&'-') {
+                    depth += 1;
+                    bump!();
+                    bump!();
+                } else if cs[i] == '-' && cs.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    bump!();
+                    bump!();
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    bump!();
+                }
+            }
+            space = true;
+            continue;
+        }
+        let tok = if c.is_ascii_digit() {
+            let mut s = String::new();
+            if c == '0' && matches!(cs.get(i + 1), Some('x') | Some('b')) {
+                let radix = if cs[i + 1] == 'x' { 16 } else { 2 };
+                bump!();
+                bump!();
+                let mut digits = String::new();
+                while i < cs.len() && (cs[i].is_digit(radix) || cs[i] == '_') {
+                    if cs[i] != '_' {
+                        digits.push(cs[i]);
+                    }
+                    bump!();
+                }
+                if digits.is_empty() {
+                    return Err(LexError {
+                        pos,
+                        msg: "expected digits".into(),
+                    });
+                }
+                s = to_decimal(&digits, radix);
+            } else {
+                while i < cs.len() && (cs[i].is_ascii_digit() || cs[i] == '_') {
+                    if cs[i] != '_' {
+                        s.push(cs[i]);
+                    }
+                    bump!();
+                }
+            }
+            Tok::Num(s)
+        } else if c == '"' {
+            bump!();
+            let mut s = String::new();
+            loop {
+                if i >= cs.len() {
+                    return Err(LexError {
+                        pos,
+                        msg: "unterminated string".into(),
+                    });
+                }
+                let d = cs[i];
+                if d == '"' {
+                    bump!();
+                    break;
+                }
+                if d == '\\' {
+                    bump!();
+                    let e = *cs.get(i).ok_or(LexError {
+                        pos,
+                        msg: "unterminated string".into(),
+                    })?;
+                    s.push(unescape(e).ok_or(LexError {
+                        pos: Pos { line, col },
+                        msg: format!("unknown escape `\\{e}`"),
+                    })?);
+                    bump!();
+                } else {
+                    s.push(d);
+                    bump!();
+                }
+            }
+            Tok::Str(s)
+        } else if c == '\'' && i + 2 < cs.len() && (cs[i + 2] == '\'' || cs[i + 1] == '\\') {
+            bump!();
+            let ch = if cs[i] == '\\' {
+                bump!();
+                let e = cs[i];
+                unescape(e).ok_or(LexError {
+                    pos,
+                    msg: format!("unknown escape `\\{e}`"),
+                })?
+            } else {
+                cs[i]
+            };
+            bump!();
+            if cs.get(i) != Some(&'\'') {
+                return Err(LexError {
+                    pos,
+                    msg: "unterminated character".into(),
+                });
+            }
+            bump!();
+            Tok::Char(ch)
+        } else if c == '«' {
+            bump!();
+            let mut s = String::new();
+            while i < cs.len() && cs[i] != '»' {
+                s.push(cs[i]);
+                bump!();
+            }
+            bump!();
+            Tok::Ident(s)
+        } else if is_ident_start(c) {
+            let mut s = String::new();
+            loop {
+                while i < cs.len() && is_ident_rest(cs[i]) {
+                    s.push(cs[i]);
+                    bump!();
+                }
+                if i + 1 < cs.len() && cs[i] == '.' && is_ident_start(cs[i + 1]) {
+                    s.push('.');
+                    bump!();
+                    continue;
+                }
+                break;
+            }
+            let t = Tok::Ident(s);
+            out.push(Token {
+                tok: t,
+                pos,
+                space_before: space,
+            });
+            space = false;
+            if i + 1 < cs.len() && cs[i] == '.' && cs[i + 1] == '{' {
+                let p2 = Pos { line, col };
+                bump!();
+                bump!();
+                out.push(Token {
+                    tok: Tok::DotBrace,
+                    pos: p2,
+                    space_before: false,
+                });
+            }
+            continue;
+        } else {
+            let rest: String = cs[i..cs.len().min(i + 3)].iter().collect();
+            match SYMS.iter().find(|s| rest.starts_with(**s)) {
+                Some(s) => {
+                    for _ in 0..s.chars().count() {
+                        bump!();
+                    }
+                    Tok::Sym(s)
+                }
+                None => {
+                    return Err(LexError {
+                        pos,
+                        msg: format!("unexpected character `{c}`"),
+                    })
+                }
+            }
+        };
+        out.push(Token {
+            tok,
+            pos,
+            space_before: space,
+        });
+        space = false;
+    }
+    out.push(Token {
+        tok: Tok::Eof,
+        pos: Pos { line, col },
+        space_before: true,
+    });
+    Ok(out)
+}
+
+fn unescape(e: char) -> Option<char> {
+    Some(match e {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '0' => '\0',
+        '\\' => '\\',
+        '"' => '"',
+        '\'' => '\'',
+        _ => return None,
+    })
+}
+
+fn to_decimal(digits: &str, radix: u32) -> String {
+    // Repeated multiply-add on a decimal digit vector, to avoid a bignum here.
+    let mut dec: Vec<u32> = vec![0]; // little endian base 10
+    for d in digits.chars() {
+        let v = d.to_digit(radix).unwrap();
+        let mut carry = v;
+        for x in dec.iter_mut() {
+            let t = *x * radix + carry;
+            *x = t % 10;
+            carry = t / 10;
+        }
+        while carry > 0 {
+            dec.push(carry % 10);
+            carry /= 10;
+        }
+    }
+    while dec.len() > 1 && *dec.last().unwrap() == 0 {
+        dec.pop();
+    }
+    dec.iter()
+        .rev()
+        .map(|d| char::from_digit(*d, 10).unwrap())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toks(s: &str) -> Vec<Tok> {
+        lex(s).unwrap().into_iter().map(|t| t.tok).collect()
+    }
+
+    #[test]
+    fn basics() {
+        assert_eq!(
+            toks("def f (x : Nat) : Nat := x + 0x1F -- c\n"),
+            vec![
+                Tok::Ident("def".into()),
+                Tok::Ident("f".into()),
+                Tok::Sym("("),
+                Tok::Ident("x".into()),
+                Tok::Sym(":"),
+                Tok::Ident("Nat".into()),
+                Tok::Sym(")"),
+                Tok::Sym(":"),
+                Tok::Ident("Nat".into()),
+                Tok::Sym(":="),
+                Tok::Ident("x".into()),
+                Tok::Sym("+"),
+                Tok::Num("31".into()),
+                Tok::Eof
+            ]
+        );
+        assert_eq!(
+            toks("\"a\\nb\" 'c' '\\n'"),
+            vec![
+                Tok::Str("a\nb".into()),
+                Tok::Char('c'),
+                Tok::Char('\n'),
+                Tok::Eof
+            ]
+        );
+        assert_eq!(
+            toks("List.{u} x.1 α'"),
+            vec![
+                Tok::Ident("List".into()),
+                Tok::DotBrace,
+                Tok::Ident("u".into()),
+                Tok::Sym("}"),
+                Tok::Ident("x".into()),
+                Tok::Sym("."),
+                Tok::Num("1".into()),
+                Tok::Ident("α'".into()),
+                Tok::Eof
+            ]
+        );
+        assert_eq!(
+            toks("/- a /- b -/ -/ x"),
+            vec![Tok::Ident("x".into()), Tok::Eof]
+        );
+    }
+}

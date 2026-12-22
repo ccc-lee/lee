@@ -1,0 +1,1648 @@
+//! Declarations.
+
+use crate::elab::{binder_info, err, merr, EResult, Elab, ElabError, RecCtx, StructRec};
+use crate::meta::{MOrigin, Meta};
+use crate::{Diagnostic, RuntimeDef, State, StructInfo};
+use rue_core::env::{DeclKind, Transparency};
+use rue_core::expr::{BinderInfo, Expr, Kind};
+use rue_core::inductive::{IndBlock, IndType};
+use rue_core::level::{Level, Name};
+use rue_core::syntax::Command;
+use rue_syntax::ast::{self, DefBody, DefKind, Pos};
+use std::collections::HashMap;
+
+pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
+    let decls = rue_syntax::parse_file(src).map_err(|e| Diagnostic {
+        file: st.file.clone(),
+        pos: e.pos,
+        msg: e.msg,
+    })?;
+    for d in &decls {
+        elab_decl(st, d).map_err(|e| Diagnostic {
+            file: st.file.clone(),
+            pos: e.pos,
+            msg: e.msg,
+        })?;
+    }
+    if let Some((_, n, _, _)) = st.blocks.last() {
+        let n = n.clone();
+        return Err(Diagnostic {
+            file: st.file.clone(),
+            pos: Pos { line: 1, col: 1 },
+            msg: format!("missing `end {n}`"),
+        });
+    }
+    Ok(())
+}
+
+fn add(st: &mut State, cmd: &Command, pos: Pos) -> EResult<()> {
+    rue_core::add_command(&mut st.env, cmd)
+        .map(|_| ())
+        .map_err(|e| ElabError {
+            pos,
+            msg: format!("the kernel rejected `{}`: {}", cmd.name(), e.msg),
+            auto: None,
+        })
+}
+
+fn check_fresh(st: &State, n: &str, pos: Pos) -> EResult<()> {
+    if st.env.get(n).is_some() {
+        return err(pos, format!("`{n}` is already declared"));
+    }
+    Ok(())
+}
+
+pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
+    match d {
+        ast::Decl::Namespace(n, _) => {
+            st.blocks
+                .push((true, n.clone(), st.opens.len(), st.universes.len()));
+            st.ns = st.full_name(n);
+            Ok(())
+        }
+        ast::Decl::Section(n, _) => {
+            st.blocks.push((
+                false,
+                n.clone().unwrap_or_default(),
+                st.opens.len(),
+                st.universes.len(),
+            ));
+            Ok(())
+        }
+        ast::Decl::End(n, pos) => {
+            let Some((is_ns, bn, nopen, nuniv)) = st.blocks.pop() else {
+                return err(*pos, "`end` without `namespace` or `section`");
+            };
+            let given = n.clone().unwrap_or_default();
+            if given != bn {
+                return err(*pos, format!("`end {given}` closes `{bn}`"));
+            }
+            st.opens.truncate(nopen);
+            st.universes.truncate(nuniv);
+            if is_ns {
+                let k = st.ns.len() - bn.len();
+                st.ns.truncate(k.saturating_sub(1));
+            }
+            Ok(())
+        }
+        ast::Decl::Open(ns, _) => {
+            for n in ns {
+                st.opens.push(n.clone());
+                if !st.ns.is_empty() {
+                    st.opens.push(format!("{}.{n}", st.ns));
+                }
+            }
+            Ok(())
+        }
+        ast::Decl::Universe(us, _) => {
+            st.universes.extend(us.iter().cloned());
+            Ok(())
+        }
+        ast::Decl::Variable(_, pos) => err(*pos, "`variable` arrives in M4"),
+        ast::Decl::Import(_, pos) => err(*pos, "`import` arrives with the module system (M4)"),
+        ast::Decl::Command(c, e, pos) => command(st, c, e, *pos),
+        ast::Decl::Axiom {
+            name,
+            lparams,
+            binders,
+            ty,
+            pos,
+            ..
+        } => {
+            let full = st.full_name(name);
+            check_fresh(st, &full, *pos)?;
+            let spec = DefSpec {
+                full: full.clone(),
+                short: name.clone(),
+                kind: DefKind::Def,
+                lparams,
+                binders,
+                ty: Some(ty),
+                body: None,
+                unfold: &[],
+                pos: *pos,
+            };
+            let (lps, ty, _) = elab_defn(st, &spec, Mode::Header)?;
+            add(
+                st,
+                &Command::Axiom {
+                    name: full.into(),
+                    lparams: lps,
+                    ty,
+                },
+                *pos,
+            )
+        }
+        ast::Decl::Def {
+            kind,
+            name,
+            lparams,
+            binders,
+            ty,
+            unfold,
+            body,
+            wheres,
+            mods,
+            pos,
+        } => elab_def(
+            st,
+            *kind,
+            name,
+            lparams,
+            binders,
+            ty.as_ref(),
+            unfold,
+            body,
+            wheres,
+            mods,
+            *pos,
+        ),
+        ast::Decl::Inductive { .. } => elab_inductives(st, std::slice::from_ref(d)),
+        ast::Decl::Structure { .. } => elab_structure(st, d),
+        ast::Decl::Mutual(ds, pos) => {
+            if ds.iter().all(|d| matches!(d, ast::Decl::Inductive { .. })) {
+                elab_inductives(st, ds)
+            } else {
+                err(
+                    *pos,
+                    "`mutual` blocks of definitions arrive in M4; only inductive types for now",
+                )
+            }
+        }
+    }
+}
+
+fn command(st: &mut State, c: &str, e: &ast::Expr, pos: Pos) -> EResult<()> {
+    match c {
+        "aux" => {
+            let ast::ExprKind::Ident(n, _) = &e.kind else {
+                return err(pos, "`#aux T`");
+            };
+            let Some(n) = st.resolve_global(n) else {
+                return err(pos, format!("unknown `{n}`"));
+            };
+            gen_aux(st, &n, pos)
+        }
+        "check" => {
+            let msg = {
+                let mut el = Elab::new(st, vec![], pos);
+                el.auto_univ = false;
+                let (t, ty) = el.elab(e, None)?;
+                el.synthesize(true)?;
+                format!("{} : {}", el.show(&t), el.show(&ty))
+            };
+            st.messages.push(msg);
+            Ok(())
+        }
+        _ => err(pos, format!("unknown command `#{c}`")),
+    }
+}
+
+fn gen_aux(st: &mut State, n: &Name, pos: Pos) -> EResult<()> {
+    let cmds = crate::auxgen::cases_on(&st.env, n).map_err(|m| ElabError {
+        pos,
+        msg: m,
+        auto: None,
+    })?;
+    for c in &cmds {
+        add(st, c, pos)?;
+    }
+    let cmds = crate::auxgen::brec_on(&st.env, n).map_err(|m| ElabError {
+        pos,
+        msg: m,
+        auto: None,
+    })?;
+    for c in &cmds {
+        add(st, c, pos)?;
+    }
+    Ok(())
+}
+
+// ---- definitions ----------------------------------------------------------------
+
+pub struct DefSpec<'s> {
+    pub full: String,
+    pub short: String,
+    pub kind: DefKind,
+    pub lparams: &'s [String],
+    pub binders: &'s [ast::Binder],
+    pub ty: Option<&'s ast::Expr>,
+    pub body: Option<&'s DefBody>,
+    pub unfold: &'s [String],
+    pub pos: Pos,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    /// The type only.
+    Header,
+    Plain,
+    Runtime,
+    Struct(usize),
+    Partial,
+}
+
+fn mentions(body: &DefBody, names: &[&str]) -> bool {
+    let s = format!("{body:?}");
+    names.iter().any(|n| {
+        s.contains(&format!("Ident(\"{n}\", "))
+            || s.contains(&format!("Explicit(\"{n}\", "))
+            || s.contains(&format!(".{n}\""))
+            || s.contains(&format!(", \"{n}\")"))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn elab_def(
+    st: &mut State,
+    kind: DefKind,
+    name: &str,
+    lparams: &[String],
+    binders: &[ast::Binder],
+    ty: Option<&ast::Expr>,
+    unfold: &[String],
+    body: &DefBody,
+    wheres: &[ast::Decl],
+    mods: &ast::Modifiers,
+    pos: Pos,
+) -> EResult<()> {
+    let name = if kind == DefKind::Instance && name.is_empty() {
+        instance_name(st, binders, ty, pos)?
+    } else if kind == DefKind::Example {
+        "_example".to_string()
+    } else {
+        name.to_string()
+    };
+    let full = st.full_name(&name);
+    if kind != DefKind::Example {
+        check_fresh(st, &full, pos)?;
+    }
+    // `where` clauses are `f.g`, visible inside `f`'s namespace.
+    let saved_ns = st.ns.clone();
+    if !wheres.is_empty() {
+        st.ns = full.clone();
+        for w in wheres {
+            let r = elab_decl(st, w);
+            if r.is_err() {
+                st.ns = saved_ns.clone();
+            }
+            r?;
+        }
+        st.ns = full.clone();
+    }
+    if wheres.is_empty() {
+        if let Some(i) = full.rfind('.') {
+            st.ns = full[..i].to_string();
+        }
+    }
+    let r = elab_def_main(
+        st, kind, &full, &name, lparams, binders, ty, unfold, body, mods, pos,
+    );
+    st.ns = saved_ns;
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn elab_def_main(
+    st: &mut State,
+    kind: DefKind,
+    full: &str,
+    name: &str,
+    lparams: &[String],
+    binders: &[ast::Binder],
+    ty: Option<&ast::Expr>,
+    unfold: &[String],
+    body: &DefBody,
+    mods: &ast::Modifiers,
+    pos: Pos,
+) -> EResult<()> {
+    let spec = DefSpec {
+        full: full.to_string(),
+        short: name.to_string(),
+        kind,
+        lparams,
+        binders,
+        ty,
+        body: Some(body),
+        unfold,
+        pos,
+    };
+    let short_last = name.rsplit('.').next().unwrap_or(name).to_string();
+    let recursive = mentions(body, &[name, full, &short_last]);
+    let (lps, kty, kval, runtime) = if kind == DefKind::Partial || kind == DefKind::Opaque {
+        let (lps, t, v) = elab_defn(st, &spec, Mode::Partial)?;
+        let rt = if kind == DefKind::Partial {
+            Some(elab_defn(st, &spec, Mode::Runtime)?.2)
+        } else {
+            None
+        };
+        (lps, t, v, rt)
+    } else if !recursive {
+        let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
+        (lps, t, v, None)
+    } else {
+        // Structural recursion: try each argument, left to right.
+        let n = 64;
+        let mut first_err = None;
+        let mut first_inapplicable = true;
+        let mut found = None;
+        for p in 0..n {
+            let r = elab_defn(st, &spec, Mode::Struct(p));
+            if std::env::var("RUE_DEBUG").is_ok() {
+                eprintln!("struct attempt {p}: {:?}", r.as_ref().err().map(|e| &e.msg));
+            }
+            match r {
+                Err(e) if e.msg == NO_MORE_ARGS => break,
+                Ok(r) => {
+                    found = Some(r);
+                    break;
+                }
+                Err(e) => {
+                    // Prefer the error of an argument recursion could use.
+                    let inapplicable = e.msg.contains("is not of an inductive type")
+                        || e.msg.contains("is not an earlier argument")
+                        || e.msg.contains("is not available");
+                    if first_err.is_none() || (!inapplicable && first_inapplicable) {
+                        first_inapplicable = inapplicable;
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if found.is_none() {
+            if let Ok(r) = elab_defn(st, &spec, Mode::Plain) {
+                found = Some(r);
+            }
+        }
+        match found {
+            Some((lps, t, v)) => {
+                let rt = elab_defn(st, &spec, Mode::Runtime)?.2;
+                (lps, t, v, Some(rt))
+            }
+            None => {
+                let e = first_err.unwrap_or(ElabError {
+                    pos,
+                    msg: "no argument to recurse on".into(),
+                    auto: None,
+                });
+                return Err(ElabError {
+                    pos: e.pos,
+                    msg: format!("{}\n(`{full}` is recursive: Rue tried structural recursion on each argument; use `partial def` for general recursion)", e.msg),
+                    auto: None,
+                });
+            }
+        }
+    };
+    let fname: Name = full.into();
+    let unfold_n: Vec<Name> = unfold
+        .iter()
+        .map(|u| st.resolve_global(u).unwrap_or_else(|| u.as_str().into()))
+        .collect();
+    let reducible = mods.attrs.iter().any(|a| a == "reducible" || a == "simp");
+    let cmd = match kind {
+        DefKind::Theorem => Command::Theorem {
+            name: fname.clone(),
+            lparams: lps.clone(),
+            ty: kty,
+            value: kval.clone(),
+            unfold: unfold_n,
+        },
+        _ => Command::Def {
+            name: fname.clone(),
+            lparams: lps.clone(),
+            ty: kty,
+            value: kval.clone(),
+            transparency: if matches!(kind, DefKind::Abbrev | DefKind::Instance) || reducible {
+                Transparency::Abbrev
+            } else {
+                Transparency::Opaque
+            },
+            unfold: if matches!(kind, DefKind::Abbrev | DefKind::Instance) || reducible {
+                vec![]
+            } else {
+                unfold_n
+            },
+        },
+    };
+    if kind == DefKind::Example {
+        return rue_core::check::check_command(&st.env, &cmd)
+            .map(|_| ())
+            .map_err(|e| ElabError {
+                pos,
+                msg: format!("the kernel rejected the example: {}", e.msg),
+                auto: None,
+            });
+    }
+    add(st, &cmd, pos)?;
+    if let Some(rt) = runtime {
+        st.runtime.insert(
+            fname.clone(),
+            RuntimeDef {
+                lparams: lps,
+                value: rt,
+                recursive: true,
+            },
+        );
+    } else if kind != DefKind::Theorem {
+        st.runtime.insert(
+            fname.clone(),
+            RuntimeDef {
+                lparams: lps,
+                value: kval,
+                recursive: false,
+            },
+        );
+    }
+    if kind == DefKind::Instance || mods.attrs.iter().any(|a| a == "instance") {
+        register_instance(st, &fname, pos)?;
+    }
+    if mods.attrs.iter().any(|a| a == "class") {
+        st.classes.insert(fname);
+    }
+    Ok(())
+}
+
+fn register_instance(st: &mut State, n: &Name, pos: Pos) -> EResult<()> {
+    let d = st.env.get(n).unwrap();
+    let mut t = d.ty.clone();
+    while let Kind::Pi(_, _, b) = t.kind() {
+        t = b.clone();
+    }
+    let Some(c) = t.head().const_name().cloned() else {
+        return err(pos, "an instance's type must be a class");
+    };
+    if !st.classes.contains(&c) {
+        return err(pos, format!("`{c}` is not a class"));
+    }
+    st.instances.entry(c).or_default().push(n.clone());
+    Ok(())
+}
+
+fn instance_name(
+    st: &State,
+    _binders: &[ast::Binder],
+    ty: Option<&ast::Expr>,
+    pos: Pos,
+) -> EResult<String> {
+    let Some(ty) = ty else {
+        return err(pos, "an anonymous instance needs a type");
+    };
+    // instAddNat for `Add Nat`
+    fn heads(e: &ast::Expr, out: &mut String) {
+        match &e.kind {
+            ast::ExprKind::Ident(n, _) => out.push_str(n.rsplit('.').next().unwrap_or(n)),
+            ast::ExprKind::App(f, args) => {
+                heads(f, out);
+                for a in args {
+                    if let ast::Arg::Pos(x) = a {
+                        heads(x, out)
+                    }
+                }
+            }
+            ast::ExprKind::Arrow(_, b) | ast::ExprKind::Pi(_, b) => heads(b, out),
+            ast::ExprKind::BinOp(op, a, b) => {
+                out.push_str(match *op {
+                    "=" => "Eq",
+                    "<" => "Lt",
+                    "≤" => "Le",
+                    _ => "Op",
+                });
+                heads(a, out);
+                heads(b, out)
+            }
+            _ => {}
+        }
+    }
+    let mut s = String::from("inst");
+    heads(ty, &mut s);
+    let mut name = s.clone();
+    let mut i = 1;
+    while st.env.get(&st.full_name(&name)).is_some() {
+        i += 1;
+        name = format!("{s}_{i}");
+    }
+    Ok(name)
+}
+
+/// Elaborates a definition body given its argument locals and goal.
+type BodyFn<'a> = dyn Fn(&mut Elab, Vec<Expr>, &Expr) -> EResult<Expr> + 'a;
+
+const NO_MORE_ARGS: &str = "structural recursion: no more arguments";
+
+/// Elaborates a header with automatic implicit arguments: restarts when an
+/// unbound short name is met, adding it as `{name}` in front.
+fn header<'a>(
+    st: &'a State,
+    spec: &DefSpec,
+    unfold: Vec<Name>,
+) -> EResult<(Elab<'a>, Vec<Expr>, Option<Expr>)> {
+    let mut autos: Vec<String> = Vec::new();
+    loop {
+        let mut e = Elab::new(st, unfold.clone(), spec.pos);
+        e.lparams = spec.lparams.iter().map(|s| s.as_str().into()).collect();
+        for u in &st.universes {
+            if !e.lparams.iter().any(|p| **p == **u) {
+                e.lparams.push(u.as_str().into());
+            }
+        }
+        e.auto_bound = true;
+        e.auto_univ = true;
+        let mut xs = Vec::new();
+        for a in &autos {
+            let t = e.m.new_type_mvar();
+            xs.push(e.push_scope_local(a, t, None, BinderInfo::Implicit));
+        }
+        let r = (|| -> EResult<Option<Expr>> {
+            for b in spec.binders {
+                let t = match &b.ty {
+                    Some(t) => e.elab_type(t)?,
+                    None => e.m.new_type_mvar(),
+                };
+                xs.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+            }
+            match spec.ty {
+                Some(t) => Ok(Some(e.elab_type(t)?)),
+                None => Ok(None),
+            }
+        })();
+        match r {
+            Ok(t) => {
+                e.auto_bound = false;
+                // An automatic argument with an unknown type lives in a sort.
+                for x in xs.iter().take(autos.len()) {
+                    let ty = e.m.instantiate(&e.m.decl(x).ty.clone());
+                    if crate::meta::is_flex(&ty) {
+                        let l = e.m.new_level_mvar();
+                        e.defeq(&ty, &Expr::sort(l), spec.pos)?;
+                    }
+                }
+                return Ok((e, xs, t));
+            }
+            Err(ElabError { auto: Some(n), .. }) if !autos.contains(&n) => {
+                autos.push(n);
+            }
+            Err(er) => return Err(ElabError { auto: None, ..er }),
+        }
+    }
+}
+
+/// Turns the level holes left in `es` into new universe parameters.
+fn generalize_levels(e: &mut Elab, es: &[Expr]) {
+    let mut ids = Vec::new();
+    for x in es {
+        let x = e.m.instantiate(x);
+        e.m.level_mvars(&x, &mut ids);
+    }
+    let mut k = 1;
+    for id in ids {
+        let mut n = format!("u_{k}");
+        while e.lparams.iter().any(|p| **p == *n) {
+            k += 1;
+            n = format!("u_{k}");
+        }
+        k += 1;
+        e.lparams.push(n.as_str().into());
+        e.m.set_level(id, Level::param(&n));
+    }
+}
+
+fn zero_levels(e: &mut Elab, x: &Expr) {
+    let mut ids = Vec::new();
+    e.m.level_mvars(&e.m.instantiate(x), &mut ids);
+    for id in ids {
+        e.m.set_level(id, Level::Zero);
+    }
+}
+
+/// Reports the first unsolved hole in `v`.
+fn check_solved(e: &mut Elab, v: &Expr, pos: Pos) -> EResult<()> {
+    let Some(id) = e.m.first_unassigned(v) else {
+        return Ok(());
+    };
+    let d = e.m.mvars[id as usize].clone();
+    // The hole's type in its own context.
+    let mut t = d.ty.clone();
+    for x in &d.ctx {
+        if let Kind::Pi(_, _, b) = t.kind() {
+            t = b.instantiate1(&Expr::fvar(*x));
+        }
+    }
+    let p = Pos {
+        line: d.pos.0,
+        col: d.pos.1,
+    };
+    let p = if p.line == 0 { pos } else { p };
+    let goal = e.show(&t);
+    let mut ctx = String::new();
+    for x in &d.ctx {
+        let ld = e.m.locals[x].clone();
+        if ld.name.ends_with('✝') || ld.name.starts_with('_') {
+            continue;
+        }
+        ctx.push_str(&format!("\n  {} : {}", ld.name, e.show(&ld.ty)));
+    }
+    let msg = match &d.origin {
+        MOrigin::Named(n) => format!("unsolved goal ?{n}:{ctx}\n  ⊢ {goal}"),
+        MOrigin::Hole => format!("don't know how to fill this hole `_`:{ctx}\n  ⊢ {goal}"),
+        MOrigin::Instance => format!("failed to synthesize instance `{goal}`"),
+        MOrigin::Natural => {
+            format!("could not infer an implicit argument of type `{goal}` (add annotations)")
+        }
+    };
+    err(p, msg)
+}
+
+/// Universe parameters the declaration uses, in order.
+fn used_lparams(e: &Elab, spec: &DefSpec, es: &[&Expr]) -> Vec<Name> {
+    let mut used = Vec::new();
+    for x in es {
+        x.level_params(&mut used);
+    }
+    e.lparams
+        .iter()
+        .filter(|p| spec.lparams.iter().any(|q| **q == ***p) || used.contains(p))
+        .cloned()
+        .collect()
+}
+
+fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr, Expr)> {
+    let unfold: Vec<Name> = spec
+        .unfold
+        .iter()
+        .map(|u| st.resolve_global(u).unwrap_or_else(|| u.as_str().into()))
+        .collect();
+    let (mut e, xs, ty) = header(st, spec, unfold)?;
+    let pos = spec.pos;
+    if mode == Mode::Header {
+        let ty = ty.unwrap();
+        e.synthesize(true)?;
+        let t = e.m.mk_pi(&xs, ty);
+        let t = e.m.instantiate(&t);
+        generalize_levels(&mut e, std::slice::from_ref(&t));
+        let t = e.m.instantiate(&t);
+        check_solved(&mut e, &t, pos)?;
+        let lps = used_lparams(&e, spec, &[&t]);
+        return Ok((lps, t.clone(), t));
+    }
+    let body = spec.body.unwrap();
+    let mut r_ty = match &ty {
+        Some(t) => t.clone(),
+        None => e.m.new_type_mvar(),
+    };
+    // Arms: introduce the matched arguments.
+    let mut intro = Vec::new();
+    if let DefBody::Arms(arms) = body {
+        if ty.is_none() {
+            return err(pos, "a definition by pattern matching needs a type");
+        }
+        let k = arms[0].pats.len();
+        for i in 0..k {
+            let w = e.whnf(&r_ty, pos)?;
+            let Kind::Pi(b, d, bd) = w.kind() else {
+                return err(
+                    pos,
+                    format!("{k} patterns, but the type takes {i} more arguments"),
+                );
+            };
+            let x =
+                e.m.push_local(&format!("{}✝", b.name), d.clone(), None, b.info);
+            r_ty = bd.instantiate1(&x);
+            intro.push(x);
+        }
+    }
+    let mut all = xs.clone();
+    all.extend(intro.iter().cloned());
+    if ty.is_some() {
+        e.synthesize(true)?;
+        let hdr = e.m.mk_pi(&all, r_ty.clone());
+        generalize_levels(&mut e, &[hdr]);
+    }
+    let elab_body = |e: &mut Elab, discrs: Vec<Expr>, goal: &Expr| -> EResult<Expr> {
+        match body {
+            DefBody::Expr(b) => e.check(b, goal),
+            DefBody::Arms(arms) => e.elab_match_on(discrs, arms, goal, pos),
+        }
+    };
+    let full_ty = e.m.mk_pi(&all, r_ty.clone());
+    let lps_now: Vec<Name> = e.lparams.clone();
+    let value = match mode {
+        Mode::Header => unreachable!(),
+        Mode::Plain => {
+            let b = elab_body(&mut e, intro.clone(), &r_ty)?;
+            e.m.mk_lam(&all, b)
+        }
+        Mode::Runtime => {
+            let frec =
+                e.m.push_local(&spec.short, full_ty.clone(), None, BinderInfo::Default);
+            let fid = Meta::fvar_id(&frec);
+            e.m.live.retain(|x| *x != fid);
+            e.runtime = true;
+            e.rec = Some(RecCtx {
+                frec: fid,
+                full: spec.full.as_str().into(),
+                short: spec.short.clone(),
+                lparams: lps_now,
+                kernel: None,
+            });
+            let b = elab_body(&mut e, intro.clone(), &r_ty)?;
+            e.m.mk_lam(&all, b)
+        }
+        Mode::Partial => {
+            let inh = Expr::app(
+                Expr::cnst(
+                    "Inhabited".into(),
+                    vec![sort_succ_pred(&mut e, &r_ty, pos)?],
+                ),
+                r_ty.clone(),
+            );
+            let Some(inst) = e.synth(&inh, &e.m.live.clone(), 0, pos)? else {
+                return err(
+                    pos,
+                    format!(
+                        "`partial def` needs `Inhabited ({})` to stay sound",
+                        e.show(&r_ty)
+                    ),
+                );
+            };
+            let l = sort_succ_pred(&mut e, &r_ty, pos)?;
+            let d = Expr::apps(
+                Expr::cnst("Inhabited.default".into(), vec![l]),
+                [r_ty.clone(), inst],
+            );
+            e.m.mk_lam(&all, d)
+        }
+        Mode::Struct(p) => struct_rec(
+            &mut e, spec, &all, &xs, &intro, &r_ty, p, &full_ty, lps_now, &elab_body,
+        )?,
+    };
+    e.synthesize(true)?;
+    let value = e.m.instantiate(&value);
+    let full_ty = e.m.instantiate(&full_ty);
+    if ty.is_none() {
+        generalize_levels(&mut e, std::slice::from_ref(&full_ty));
+    }
+    zero_levels(&mut e, &value);
+    let value = e.m.instantiate(&value);
+    let full_ty = e.m.instantiate(&full_ty);
+    check_solved(&mut e, &full_ty, pos)?;
+    check_solved(&mut e, &value, pos)?;
+    let full_ty = crate::meta::clean(&full_ty);
+    let value = crate::meta::clean(&value);
+    let lps = used_lparams(&e, spec, &[&full_ty, &value]);
+    Ok((lps, full_ty, value))
+}
+
+/// For `T : Sort (u+1)`, returns `u`.
+fn sort_succ_pred(e: &mut Elab, t: &Expr, pos: Pos) -> EResult<Level> {
+    let l = merr(pos, e.m.sort_level(t))?;
+    match l {
+        Level::Succ(a) => Ok((*a).clone()),
+        other => {
+            let u = e.m.new_level_mvar();
+            if e.m.level_eq(&other, &Level::succ(u.clone())) {
+                Ok(u)
+            } else {
+                err(
+                    pos,
+                    format!("`{}` is a proposition or of unknown universe", e.show(t)),
+                )
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn struct_rec(
+    e: &mut Elab,
+    spec: &DefSpec,
+    all: &[Expr],
+    _named: &[Expr],
+    intro: &[Expr],
+    r_ty: &Expr,
+    p: usize,
+    full_ty: &Expr,
+    lps_now: Vec<Name>,
+    elab_body: &BodyFn<'_>,
+) -> EResult<Expr> {
+    let pos = spec.pos;
+    if p >= all.len() {
+        return err(pos, NO_MORE_ARGS);
+    }
+    let x = all[p].clone();
+    if std::env::var("RUE_DEBUG").is_ok() {
+        let names: Vec<String> = all.iter().map(|a| e.m.decl(a).name.to_string()).collect();
+        eprintln!(
+            "struct_rec p={p} all={names:?} xty={}",
+            e.show(&e.m.decl(&x).ty.clone())
+        );
+    }
+    let xid = Meta::fvar_id(&x);
+    let xty = e.m.instantiate(&e.m.decl(&x).ty.clone());
+    let w = e.whnf(&xty, pos)?;
+    let (h, args) = w.unfold_apps();
+    let Kind::Const(ind, ind_ls) = h.kind() else {
+        return err(
+            pos,
+            format!(
+                "structural recursion: argument #{} is not of an inductive type",
+                p + 1
+            ),
+        );
+    };
+    let (ind, ind_ls) = (ind.clone(), ind_ls.to_vec());
+    let Some(DeclKind::Inductive { nparams, .. }) = e.st.env.get(&ind).map(|d| d.kind.clone())
+    else {
+        return err(
+            pos,
+            format!(
+                "structural recursion: argument #{} is not of an inductive type",
+                p + 1
+            ),
+        );
+    };
+    let brec: Name = format!("{ind}.brecOn").into();
+    if e.st.env.get(&brec).is_none() {
+        return err(
+            pos,
+            format!("structural recursion on `{ind}` is not available (no `{brec}`)"),
+        );
+    }
+    let ps: Vec<Expr> = args[..nparams].to_vec();
+    let is: Vec<Expr> = args[nparams..].to_vec();
+    let mut idx_pos = Vec::new();
+    for i in &is {
+        match all[..p].iter().position(|a| a == i) {
+            Some(k) if !idx_pos.contains(&k) => idx_pos.push(k),
+            _ => {
+                return err(
+                    pos,
+                    format!(
+                        "structural recursion: the index `{}` is not an earlier argument",
+                        e.show(i)
+                    ),
+                )
+            }
+        }
+    }
+    let is_ids: Vec<u64> = idx_pos.iter().map(|k| Meta::fvar_id(&all[*k])).collect();
+    let mut fixed = Vec::new();
+    for (k, a) in all[..p].iter().enumerate() {
+        if idx_pos.contains(&k) {
+            continue;
+        }
+        let t = e.m.instantiate(&e.m.decl(a).ty.clone());
+        if is_ids.iter().any(|i| t.mentions_fvar(*i)) {
+            return err(
+                pos,
+                "structural recursion: a fixed argument depends on an index",
+            );
+        }
+        fixed.push((k, a.clone()));
+    }
+    for q in &ps {
+        if is_ids.iter().any(|i| q.mentions_fvar(*i)) {
+            return err(pos, "structural recursion: a parameter depends on an index");
+        }
+    }
+    let after: Vec<Expr> = all[p + 1..].to_vec();
+    let after_ids: Vec<u64> = after.iter().map(Meta::fvar_id).collect();
+    let mot_body = e.m.mk_pi(&after, r_ty.clone());
+    let level = merr(pos, e.m.sort_level(&mot_body))?;
+    let mut mxs: Vec<Expr> = is_ids.iter().map(|i| Expr::fvar(*i)).collect();
+    mxs.push(x.clone());
+    let motive_val = e.m.mk_lam(&mxs, mot_body);
+    let motive_ty = e.infer(&motive_val, pos)?;
+    // The frec local is not live.
+    let frec =
+        e.m.push_local(&spec.short, full_ty.clone(), None, BinderInfo::Default);
+    let fid = Meta::fvar_id(&frec);
+    e.m.live.retain(|y| *y != fid);
+    // New context for F.
+    let saved_live = e.m.live.clone();
+    let saved_scope = e.scope.clone();
+    let mut gone: Vec<u64> = is_ids.clone();
+    gone.push(xid);
+    gone.extend(after_ids.iter().copied());
+    e.m.live.retain(|y| !gone.contains(y));
+    let motive = e.m.push_local(
+        "motive",
+        motive_ty,
+        Some(motive_val.clone()),
+        BinderInfo::Default,
+    );
+    let mid = Meta::fvar_id(&motive);
+    let mut ids: Vec<u64> = Vec::new();
+    let mut vals: Vec<Expr> = Vec::new();
+    let sub = |t: &Expr, ids: &[u64], vals: &[Expr]| t.abstract_fvars(ids).instantiate(vals);
+    let mut new_is = Vec::new();
+    for i in &is_ids {
+        let d = e.m.locals[i].clone();
+        let t = sub(&e.m.instantiate(&d.ty), &ids, &vals);
+        let ni = e.m.push_local(&d.name, t, None, BinderInfo::Default);
+        ids.push(*i);
+        vals.push(ni.clone());
+        new_is.push(ni);
+    }
+    let nx_ty = sub(&xty, &ids, &vals);
+    let xname = e.m.locals[&xid].name.clone();
+    let nx = e.m.push_local(&xname, nx_ty, None, BinderInfo::Default);
+    ids.push(xid);
+    vals.push(nx.clone());
+    let mut below_lv = vec![level.clone()];
+    below_lv.extend(ind_ls.iter().cloned());
+    let below_ty = {
+        let mut t = Expr::apps(
+            Expr::cnst(format!("{ind}.below").into(), below_lv.clone()),
+            ps.iter().cloned(),
+        );
+        t = Expr::app(t, motive.clone());
+        t = Expr::apps(t, new_is.iter().cloned());
+        Expr::app(t, nx.clone())
+    };
+    let below =
+        e.m.push_local("_below", below_ty, None, BinderInfo::Default);
+    let mut new_after = Vec::new();
+    for a in &after_ids {
+        let d = e.m.locals[a].clone();
+        let t = sub(&e.m.instantiate(&d.ty), &ids, &vals);
+        let na = e.m.push_local(&d.name, t, None, d.info);
+        ids.push(*a);
+        vals.push(na.clone());
+        new_after.push(na);
+    }
+    for (_, v) in e.scope.iter_mut() {
+        *v = v.abstract_fvars(&ids).instantiate(&vals);
+    }
+    let goal = sub(&e.m.instantiate(r_ty), &ids, &vals);
+    let discrs: Vec<Expr> = intro.iter().map(|d| sub(d, &ids, &vals)).collect();
+    e.rec = Some(RecCtx {
+        frec: fid,
+        full: spec.full.as_str().into(),
+        short: spec.short.clone(),
+        lparams: lps_now,
+        kernel: Some(StructRec {
+            motive: mid,
+            fixed,
+            idx_pos: idx_pos.clone(),
+            rec_pos: p,
+        }),
+    });
+    let r = elab_body(e, discrs, &goal);
+    let r = r.and_then(|b| {
+        e.synthesize(false)?;
+        Ok(b)
+    });
+    let r = r.map(|b| {
+        let mut fxs = new_is.clone();
+        fxs.push(nx.clone());
+        fxs.push(below.clone());
+        fxs.extend(new_after.iter().cloned());
+        e.m.mk_lam(&fxs, b)
+    });
+    e.m.live = saved_live;
+    e.scope = saved_scope;
+    e.rec = None;
+    let f = r?;
+    let f = e.m.instantiate(&f);
+    if f.mentions_fvar(fid) {
+        return err(
+            pos,
+            "structural recursion: a recursive call was not translated",
+        );
+    }
+    let f = f.abstract_fvars(&[mid]).instantiate1(&motive_val);
+    let mut app = Expr::apps(Expr::cnst(brec, below_lv), ps);
+    app = Expr::app(app, motive_val);
+    app = Expr::apps(app, is_ids.iter().map(|i| Expr::fvar(*i)));
+    app = Expr::app(app, x);
+    app = Expr::app(app, f);
+    app = Expr::apps(app, after);
+    Ok(e.m.mk_lam(all, app))
+}
+
+// ---- inductive types ----------------------------------------------------------------
+
+fn elab_inductives(st: &mut State, ds: &[ast::Decl]) -> EResult<()> {
+    let pos = ds[0].pos();
+    let (block, names, ctor_names) = {
+        let st_ref: &State = st;
+        build_inductives(st_ref, ds, pos)?
+    };
+    for n in &names {
+        check_fresh(st, n, pos)?;
+    }
+    for c in &ctor_names {
+        check_fresh(st, c, pos)?;
+    }
+    add(st, &Command::Inductive(block), pos)?;
+    gen_aux(st, &names[0].as_str().into(), pos)?;
+    for d in ds {
+        if let ast::Decl::Inductive { deriving, mods, .. } = d {
+            if !deriving.is_empty() {
+                return err(pos, "`deriving` arrives in M4");
+            }
+            if mods.attrs.iter().any(|a| a == "class") {
+                if let ast::Decl::Inductive { name, .. } = d {
+                    let full: Name = st.full_name(name).into();
+                    st.classes.insert(full);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+type IndResult = (IndBlock, Vec<String>, Vec<String>);
+
+fn build_inductives(st: &State, ds: &[ast::Decl], pos: Pos) -> EResult<IndResult> {
+    let mut autos: Vec<String> = Vec::new();
+    loop {
+        match build_inductives_try(st, ds, pos, &autos) {
+            Err(ElabError { auto: Some(n), .. }) if !autos.contains(&n) => autos.push(n),
+            Err(e) => return Err(ElabError { auto: None, ..e }),
+            Ok(r) => return Ok(r),
+        }
+    }
+}
+
+fn build_inductives_try(
+    st: &State,
+    ds: &[ast::Decl],
+    pos: Pos,
+    autos: &[String],
+) -> EResult<IndResult> {
+    let mut e = Elab::new(st, vec![], pos);
+    let first_lparams = match &ds[0] {
+        ast::Decl::Inductive { lparams, .. } => lparams.clone(),
+        _ => vec![],
+    };
+    e.lparams = first_lparams.iter().map(|s| s.as_str().into()).collect();
+    for u in &st.universes {
+        if !e.lparams.iter().any(|p| **p == **u) {
+            e.lparams.push(u.as_str().into());
+        }
+    }
+    e.auto_univ = true;
+    e.auto_bound = true;
+    let mut types = Vec::new();
+    let mut params_ast: Option<&[ast::Binder]> = None;
+    for d in ds {
+        let ast::Decl::Inductive {
+            name,
+            binders,
+            ty,
+            ctors,
+            ..
+        } = d
+        else {
+            unreachable!()
+        };
+        match params_ast {
+            None => params_ast = Some(binders),
+            Some(p) => {
+                if p.len() != binders.len() {
+                    return err(
+                        d.pos(),
+                        "the types of a mutual block must have the same parameters",
+                    );
+                }
+            }
+        }
+        types.push((name.clone(), ty.as_ref(), ctors.as_slice()));
+    }
+    let mut ps = Vec::new();
+    for a in autos {
+        let t = e.m.new_type_mvar();
+        ps.push(e.push_scope_local(a, t, None, BinderInfo::Implicit));
+    }
+    for b in params_ast.unwrap() {
+        let t = match &b.ty {
+            Some(t) => e.elab_type(t)?,
+            None => e.m.new_type_mvar(),
+        };
+        ps.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+    }
+    let mut tys = Vec::new();
+    for (name, ty, ctors) in &types {
+        let (t, sm) = match ty {
+            Some(t) => (e.elab_type(t)?, None),
+            None => {
+                let l = e.m.new_level_mvar();
+                let Level::MVar(id) = l else { unreachable!() };
+                (Expr::sort(l), Some(id))
+            }
+        };
+        tys.push((name.clone(), e.m.mk_pi(&ps, t), *ctors, sm));
+    }
+    // The type locals: put them before the parameters in `live`.
+    let saved_live = e.m.live.clone();
+    e.m.live.clear();
+    let mut tinfo: Vec<(String, Expr, Expr, Option<u64>)> = Vec::new();
+    let mut ctor_lists: Vec<&[ast::Ctor]> = Vec::new();
+    for (name, ty, ctors, sm) in tys {
+        let full = st.full_name(&name);
+        let fv = e.m.push_local(&name, ty.clone(), None, BinderInfo::Default);
+        e.scope.push((name.clone(), fv.clone()));
+        e.scope.push((full.clone(), fv.clone()));
+        tinfo.push((full, ty, fv, sm));
+        ctor_lists.push(ctors);
+    }
+    e.m.live.extend(saved_live.iter().copied());
+    let type_ids: Vec<u64> = tinfo
+        .iter()
+        .map(|(_, _, fv, _)| Meta::fvar_id(fv))
+        .collect();
+    let nparams = ps.len();
+    let mut out_types = Vec::new();
+    let mut ctor_names = Vec::new();
+    let mut field_levels: Vec<Vec<Level>> = vec![vec![]; tinfo.len()];
+    let mut raw_ctors: Vec<Vec<(String, Expr)>> = vec![];
+    for (k, (full, _, fv, _)) in tinfo.iter().enumerate() {
+        let mut cs = Vec::new();
+        for c in ctor_lists[k].iter() {
+            let cfull = format!("{full}.{}", c.name);
+            // Constructor-level automatic implicits.
+            let mut cautos: Vec<String> = Vec::new();
+            let cty = loop {
+                let live0 = e.m.live.len();
+                let scope0 = e.scope.len();
+                let mut fs = Vec::new();
+                for a in &cautos {
+                    let t = e.m.new_type_mvar();
+                    fs.push(e.push_scope_local(a, t, None, BinderInfo::Implicit));
+                }
+                let r = (|| -> EResult<Expr> {
+                    for b in &c.binders {
+                        let t = match &b.ty {
+                            Some(t) => e.elab_type(t)?,
+                            None => e.m.new_type_mvar(),
+                        };
+                        fs.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+                    }
+                    let res = match &c.ty {
+                        Some(t) => e.elab_type(t)?,
+                        None => Expr::apps(fv.clone(), ps.iter().cloned()),
+                    };
+                    e.synthesize(false)?;
+                    Ok(res)
+                })();
+                match r {
+                    Ok(res) => {
+                        // Universe levels of the fields that are not recursive.
+                        for f in &fs {
+                            let ft = e.m.instantiate(&e.m.decl(f).ty.clone());
+                            if type_ids.iter().any(|i| ft.mentions_fvar(*i)) {
+                                continue;
+                            }
+                            if let Ok(l) = e.m.sort_level(&ft) {
+                                field_levels[k].push(l);
+                            }
+                        }
+                        let t = e.m.mk_pi(&fs, res);
+                        e.m.live.truncate(live0);
+                        e.scope.truncate(scope0);
+                        break t;
+                    }
+                    Err(ElabError { auto: Some(n), .. })
+                        if !cautos.contains(&n) && !e.scope.iter().any(|(s, _)| *s == n) =>
+                    {
+                        e.m.live.truncate(live0);
+                        e.scope.truncate(scope0);
+                        cautos.push(n);
+                    }
+                    Err(er) => return Err(er),
+                }
+            };
+            cs.push((cfull.clone(), cty));
+            ctor_names.push(cfull);
+        }
+        raw_ctors.push(cs);
+    }
+    // Inferred sorts: max 1 (field levels).
+    for (k, (_, _, _, sm)) in tinfo.iter().enumerate() {
+        if let Some(id) = sm {
+            if e.m.lmvars[*id as usize].is_none() {
+                let mut l = Level::of_nat(1);
+                for fl in &field_levels[k] {
+                    let fl = e.m.inst_level(fl);
+                    if fl.leq(&l) && !fl.has_mvar() {
+                        continue;
+                    }
+                    l = Level::max(l, fl);
+                }
+                e.m.set_level(*id, crate::meta::simp_level(&l));
+            }
+        }
+    }
+    e.synthesize(true)?;
+    // Universe holes become parameters.
+    let mut to_gen: Vec<Expr> = tinfo.iter().map(|(_, ty, _, _)| ty.clone()).collect();
+    for cs in &raw_ctors {
+        for (_, t) in cs {
+            to_gen.push(e.m.mk_pi(&ps, t.clone()));
+        }
+    }
+    generalize_levels(&mut e, &to_gen);
+    let mut used = Vec::new();
+    for t in &to_gen {
+        e.m.instantiate(t).level_params(&mut used);
+    }
+    let lparams: Vec<Name> = e
+        .lparams
+        .iter()
+        .filter(|p| first_lparams.iter().any(|q| **q == ***p) || used.contains(p))
+        .cloned()
+        .collect();
+    let lv: Vec<Level> = lparams.iter().map(|p| Level::param(p)).collect();
+    let consts: Vec<Expr> = tinfo
+        .iter()
+        .map(|(full, _, _, _)| Expr::cnst(full.as_str().into(), lv.clone()))
+        .collect();
+    let fix = |e: &Elab, t: &Expr| -> Expr {
+        e.m.instantiate(t)
+            .abstract_fvars(&type_ids)
+            .instantiate(&consts)
+    };
+    // Constructors take the parameters implicitly.
+    let param_infos: Vec<BinderInfo> = ps.iter().map(|x| e.m.decl(x).info).collect();
+    for (k, (full, ty, _, _)) in tinfo.iter().enumerate() {
+        let mut ctors = Vec::new();
+        for (cn, ct) in &raw_ctors[k] {
+            for x in &ps {
+                let id = Meta::fvar_id(x);
+                e.m.locals.get_mut(&id).unwrap().info = BinderInfo::Implicit;
+            }
+            let full_ct = e.m.mk_pi(&ps, ct.clone());
+            for (x, i) in ps.iter().zip(&param_infos) {
+                let id = Meta::fvar_id(x);
+                e.m.locals.get_mut(&id).unwrap().info = *i;
+            }
+            let full_ct = fix(&e, &full_ct);
+            if full_ct.has_mvar() {
+                let mut tmp = full_ct.clone();
+                tmp = e.m.instantiate(&tmp);
+                check_solved(&mut e, &tmp, pos)?;
+            }
+            ctors.push((cn.as_str().into(), full_ct));
+        }
+        let ty = fix(&e, ty);
+        check_solved(&mut e, &ty, pos)?;
+        out_types.push(IndType {
+            name: full.as_str().into(),
+            ty,
+            ctors,
+        });
+    }
+    let names = tinfo.iter().map(|(f, _, _, _)| f.clone()).collect();
+    Ok((
+        IndBlock {
+            lparams,
+            nparams,
+            types: out_types,
+        },
+        names,
+        ctor_names,
+    ))
+}
+
+// ---- structures and classes -----------------------------------------------------------
+
+fn elab_structure(st: &mut State, d: &ast::Decl) -> EResult<()> {
+    let ast::Decl::Structure {
+        is_class,
+        name,
+        lparams,
+        binders,
+        extends,
+        ty,
+        ctor,
+        fields,
+        deriving,
+        pos,
+        ..
+    } = d
+    else {
+        unreachable!()
+    };
+    let pos = *pos;
+    if !extends.is_empty() {
+        return err(pos, "`extends` arrives in M4");
+    }
+    if !deriving.is_empty() {
+        return err(pos, "`deriving` arrives in M4");
+    }
+    let full = st.full_name(name);
+    check_fresh(st, &full, pos)?;
+    let ctor_short = ctor.clone().unwrap_or_else(|| "mk".into());
+    // Build the inductive by hand: one constructor with the fields.
+    let (block, field_names, defaults) = {
+        let mut autos: Vec<String> = Vec::new();
+        loop {
+            match build_structure(
+                st,
+                &full,
+                &ctor_short,
+                lparams,
+                binders,
+                ty.as_ref(),
+                fields,
+                pos,
+                &autos,
+            ) {
+                Err(ElabError { auto: Some(n), .. }) if !autos.contains(&n) => autos.push(n),
+                Err(e) => return Err(ElabError { auto: None, ..e }),
+                Ok(r) => break r,
+            }
+        }
+    };
+    let nparams = block.nparams;
+    let lps = block.lparams.clone();
+    add(st, &Command::Inductive(block), pos)?;
+    let fname: Name = full.as_str().into();
+    gen_aux(st, &fname, pos)?;
+    if *is_class {
+        st.classes.insert(fname.clone());
+    }
+    // Projections.
+    for (i, f) in field_names.iter().enumerate() {
+        let cmd = {
+            let st_ref: &State = st;
+            projection(st_ref, &fname, &lps, nparams, i, f, *is_class, pos)?
+        };
+        add(st, &cmd, pos)?;
+    }
+    st.structs.insert(
+        fname,
+        StructInfo {
+            ctor: format!("{full}.{ctor_short}").into(),
+            fields: field_names.iter().map(|f| f.as_str().into()).collect(),
+            nparams,
+            defaults,
+        },
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_structure(
+    st: &State,
+    full: &str,
+    ctor_short: &str,
+    lparams: &[String],
+    binders: &[ast::Binder],
+    ty: Option<&ast::Expr>,
+    fields: &[ast::Field],
+    pos: Pos,
+    autos: &[String],
+) -> EResult<(IndBlock, Vec<String>, HashMap<String, ast::Expr>)> {
+    let mut e = Elab::new(st, vec![], pos);
+    e.lparams = lparams.iter().map(|s| s.as_str().into()).collect();
+    for u in &st.universes {
+        if !e.lparams.iter().any(|p| **p == **u) {
+            e.lparams.push(u.as_str().into());
+        }
+    }
+    e.auto_univ = true;
+    e.auto_bound = true;
+    let mut ps = Vec::new();
+    for a in autos {
+        let t = e.m.new_type_mvar();
+        ps.push(e.push_scope_local(a, t, None, BinderInfo::Implicit));
+    }
+    for b in binders {
+        let t = match &b.ty {
+            Some(t) => e.elab_type(t)?,
+            None => e.m.new_type_mvar(),
+        };
+        ps.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+    }
+    let sort = match ty {
+        Some(t) => Some(e.elab_type(t)?),
+        None => None,
+    };
+    let mut fs = Vec::new();
+    let mut names = Vec::new();
+    let mut defaults = HashMap::new();
+    let mut levels = Vec::new();
+    for f in fields {
+        let n0 = e.m.live.len();
+        let mut bs = Vec::new();
+        for b in &f.binders {
+            let t = match &b.ty {
+                Some(t) => e.elab_type(t)?,
+                None => e.m.new_type_mvar(),
+            };
+            bs.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+        }
+        let t = e.elab_type(&f.ty)?;
+        let t = e.m.mk_pi(&bs, t);
+        e.pop_scope_local(e.m.live.len() - n0);
+        levels.push(merr(f.pos, e.m.sort_level(&t))?);
+        fs.push(e.push_scope_local(&f.name, t, None, BinderInfo::Default));
+        names.push(f.name.clone());
+        if let Some(dv) = &f.default {
+            defaults.insert(f.name.clone(), dv.clone());
+        }
+    }
+    e.synthesize(true)?;
+    let sort = match sort {
+        Some(s) => s,
+        None => {
+            let mut l = Level::of_nat(1);
+            for fl in &levels {
+                let fl = e.m.inst_level(fl);
+                if !fl.has_mvar() && fl.leq(&l) {
+                    continue;
+                }
+                l = Level::max(l, fl);
+            }
+            Expr::sort(crate::meta::simp_level(&l))
+        }
+    };
+    let ind_ty = e.m.mk_pi(&ps, sort);
+    // The constructor's result mentions the structure itself: a placeholder
+    // local, replaced by the constant below.
+    let self_fv =
+        e.m.push_local(full, ind_ty.clone(), None, BinderInfo::Default);
+    let res = Expr::apps(self_fv.clone(), ps.iter().cloned());
+    let ct = e.m.mk_pi(&fs, res);
+    let infos: Vec<BinderInfo> = ps.iter().map(|x| e.m.decl(x).info).collect();
+    for x in &ps {
+        e.m.locals.get_mut(&Meta::fvar_id(x)).unwrap().info = BinderInfo::Implicit;
+    }
+    let ct = e.m.mk_pi(&ps, ct);
+    for (x, i) in ps.iter().zip(&infos) {
+        e.m.locals.get_mut(&Meta::fvar_id(x)).unwrap().info = *i;
+    }
+    generalize_levels(&mut e, &[ind_ty.clone(), ct.clone()]);
+    let ind_ty = e.m.instantiate(&ind_ty);
+    let ct = e.m.instantiate(&ct);
+    let mut used = Vec::new();
+    ind_ty.level_params(&mut used);
+    ct.level_params(&mut used);
+    let lps: Vec<Name> = e
+        .lparams
+        .iter()
+        .filter(|p| lparams.iter().any(|q| **q == ***p) || used.contains(p))
+        .cloned()
+        .collect();
+    let lv: Vec<Level> = lps.iter().map(|p| Level::param(p)).collect();
+    let ct = ct
+        .abstract_fvars(&[Meta::fvar_id(&self_fv)])
+        .instantiate1(&Expr::cnst(full.into(), lv));
+    check_solved(&mut e, &ind_ty, pos)?;
+    check_solved(&mut e, &ct, pos)?;
+    let block = IndBlock {
+        lparams: lps,
+        nparams: ps.len(),
+        types: vec![IndType {
+            name: full.into(),
+            ty: ind_ty,
+            ctors: vec![(format!("{full}.{ctor_short}").into(), ct)],
+        }],
+    };
+    Ok((block, names, defaults))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn projection(
+    st: &State,
+    s: &Name,
+    lps: &[Name],
+    nparams: usize,
+    i: usize,
+    f: &str,
+    is_class: bool,
+    pos: Pos,
+) -> EResult<Command> {
+    let mut m = Meta::new(&st.env, vec![]);
+    let lv: Vec<Level> = lps.iter().map(|p| Level::param(p)).collect();
+    let sd = st.env.get(s).unwrap();
+    let mut t = sd.ty.instantiate_levels(&sd.lparams, &lv);
+    let mut ps = Vec::new();
+    for _ in 0..nparams {
+        let Kind::Pi(b, d, body) = t.kind() else {
+            unreachable!()
+        };
+        let x = m.push_local(&b.name, d.clone(), None, BinderInfo::Implicit);
+        t = body.instantiate1(&x);
+        ps.push(x);
+    }
+    let s_app = Expr::apps(Expr::cnst(s.clone(), lv.clone()), ps.iter().cloned());
+    let selfv = m.push_local(
+        "self",
+        s_app.clone(),
+        None,
+        if is_class {
+            BinderInfo::Instance
+        } else {
+            BinderInfo::Default
+        },
+    );
+    // The field's type, with earlier fields as projections of `self`.
+    let ctor: Name = match &sd.kind {
+        DeclKind::Inductive { ctors, .. } => ctors[0].clone(),
+        _ => unreachable!(),
+    };
+    let cd = st.env.get(&ctor).unwrap();
+    let mut ct = cd.ty.instantiate_levels(&cd.lparams, &lv);
+    for p in &ps {
+        let Kind::Pi(_, _, b) = ct.kind() else {
+            unreachable!()
+        };
+        ct = b.instantiate1(p);
+    }
+    let mut fty = None;
+    let fields_n = match cd.kind {
+        DeclKind::Ctor { nfields, .. } => nfields,
+        _ => unreachable!(),
+    };
+    let names: Vec<String> = {
+        let mut v = Vec::new();
+        let mut c = ct.clone();
+        for _ in 0..fields_n {
+            let Kind::Pi(b, _, body) = c.kind() else {
+                unreachable!()
+            };
+            v.push(b.name.to_string());
+            c = body.clone();
+        }
+        v
+    };
+    let mut c = ct.clone();
+    for (j, n) in names.iter().enumerate() {
+        let Kind::Pi(_, d, body) = c.kind() else {
+            unreachable!()
+        };
+        if j == i {
+            fty = Some(d.clone());
+            break;
+        }
+        let pj = Expr::app(
+            Expr::apps(
+                Expr::cnst(format!("{s}.{n}").into(), lv.clone()),
+                ps.iter().cloned(),
+            ),
+            selfv.clone(),
+        );
+        c = body.instantiate1(&pj);
+    }
+    let fty = fty.unwrap();
+    // value: λ ps self, S.casesOn ps (λ s, fty[self := s]) self (λ fields, field_i)
+    let level = m.sort_level(&fty).map_err(|e| ElabError {
+        pos,
+        msg: e,
+        auto: None,
+    })?;
+    let cases: Name = format!("{s}.casesOn").into();
+    let cd2 = st.env.get(&cases).unwrap();
+    let large = cd2.lparams.len() > lps.len();
+    let mut cl = Vec::new();
+    if large {
+        cl.push(level);
+    } else if !level.is_zero() {
+        return err(
+            pos,
+            format!("cannot project field `{f}` of a proposition `{s}` out of `Prop`"),
+        );
+    }
+    cl.extend(lv.iter().cloned());
+    let sid = Meta::fvar_id(&selfv);
+    let y = m.push_local("s", s_app.clone(), None, BinderInfo::Default);
+    let motive = m.mk_lam(
+        std::slice::from_ref(&y),
+        fty.abstract_fvars(&[sid]).instantiate1(&y),
+    );
+    m.pop_locals(1);
+    let mut xs = Vec::new();
+    let mut c = ct.clone();
+    for _ in 0..fields_n {
+        let Kind::Pi(b, d, body) = c.kind() else {
+            unreachable!()
+        };
+        let x = m.push_local(&b.name, d.clone(), None, BinderInfo::Default);
+        c = body.instantiate1(&x);
+        xs.push(x);
+    }
+    let minor = m.mk_lam(&xs, xs[i].clone());
+    m.pop_locals(fields_n);
+    let mut v = Expr::apps(Expr::cnst(cases, cl), ps.iter().cloned());
+    v = Expr::app(v, motive);
+    v = Expr::app(v, selfv.clone());
+    v = Expr::app(v, minor);
+    let mut binders = ps.clone();
+    binders.push(selfv);
+    let ty = m.mk_pi(&binders, fty);
+    let val = m.mk_lam(&binders, v);
+    Ok(Command::Def {
+        name: format!("{s}.{f}").into(),
+        lparams: lps.to_vec(),
+        ty,
+        value: val,
+        transparency: Transparency::Abbrev,
+        unfold: vec![],
+    })
+}
+
+#[allow(dead_code)]
+fn _mo(_: MOrigin) {}

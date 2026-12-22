@@ -1,1 +1,224 @@
-//! Elaboration: surface syntax to core terms.
+//! The elaborator: surface syntax to kernel terms.
+//!
+//! It is untrusted. Every declaration it makes is checked by the kernel
+//! before it enters the environment. The design rules:
+//!
+//! - Deterministic: unification solves only patterns (forced solutions);
+//!   instance search tries instances in a fixed order; recursion is tried on
+//!   arguments from left to right.
+//! - Pattern matching compiles to `T.casesOn` (an abbrev over `T.rec`).
+//! - Structural recursion compiles to `T.brecOn` (course-of-values).
+//! - `partial def` is opaque to the kernel: its value is `default`.
+
+pub mod auxgen;
+pub mod decls;
+pub mod elab;
+pub mod matcher;
+pub mod meta;
+
+use rue_core::env::Environment;
+use rue_core::level::Name;
+use rue_core::syntax::Command;
+use rue_syntax::ast;
+use rue_syntax::lexer::Pos;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+pub const PRELUDE: &str = include_str!("prelude.rue");
+
+#[derive(Debug, Clone)]
+pub struct Diagnostic {
+    pub file: String,
+    pub pos: Pos,
+    pub msg: String,
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}: error: {}",
+            self.file, self.pos.line, self.pos.col, self.msg
+        )
+    }
+}
+
+impl Diagnostic {
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"file\":{},\"line\":{},\"col\":{},\"severity\":\"error\",\"message\":{}}}",
+            json_str(&self.file),
+            self.pos.line,
+            self.pos.col,
+            json_str(&self.msg)
+        )
+    }
+}
+
+pub fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+#[derive(Clone, Debug)]
+pub struct StructInfo {
+    pub ctor: Name,
+    pub fields: Vec<Name>,
+    pub nparams: usize,
+    pub defaults: HashMap<String, ast::Expr>,
+}
+
+/// What a declaration left for the back end: the definition with its
+/// recursive calls and matches as written (case trees over `casesOn`).
+#[derive(Clone, Debug)]
+pub struct RuntimeDef {
+    pub lparams: Vec<Name>,
+    pub value: rue_core::Expr,
+    /// `partial def` or recursive: the kernel value is not the runtime one.
+    pub recursive: bool,
+}
+
+/// The elaborator's state across declarations.
+pub struct State {
+    pub env: Environment,
+    /// The current namespace, `""` at the root.
+    pub ns: String,
+    /// Open `namespace` and `section` blocks: (is_namespace, name, opens len, universes len).
+    pub blocks: Vec<(bool, String, usize, usize)>,
+    pub opens: Vec<String>,
+    pub universes: Vec<String>,
+    pub instances: HashMap<Name, Vec<Name>>,
+    pub classes: HashSet<Name>,
+    pub structs: HashMap<Name, StructInfo>,
+    /// Groups of the environment before user code (the kernel prelude).
+    pub kernel_groups: usize,
+    /// Groups after the Rue prelude.
+    pub prelude_groups: usize,
+    pub runtime: HashMap<Name, RuntimeDef>,
+    /// `#check` and similar output.
+    pub messages: Vec<String>,
+    pub file: String,
+}
+
+impl State {
+    pub fn resolve_global(&self, n: &str) -> Option<Name> {
+        let mut cands = Vec::new();
+        let mut ns = self.ns.clone();
+        loop {
+            if ns.is_empty() {
+                break;
+            }
+            cands.push(format!("{ns}.{n}"));
+            match ns.rfind('.') {
+                Some(i) => ns.truncate(i),
+                None => ns.clear(),
+            }
+        }
+        cands.push(n.to_string());
+        for o in self.opens.iter().rev() {
+            cands.push(format!("{o}.{n}"));
+        }
+        for c in cands {
+            if let Some(d) = self.env.get(&c) {
+                return Some(d.name.clone());
+            }
+        }
+        None
+    }
+
+    pub fn full_name(&self, short: &str) -> String {
+        if self.ns.is_empty() {
+            short.to_string()
+        } else {
+            format!("{}.{}", self.ns, short)
+        }
+    }
+}
+
+pub struct Elaborator {
+    pub st: State,
+}
+
+impl Default for Elaborator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Elaborator {
+    /// The kernel prelude plus the Rue prelude.
+    pub fn new() -> Self {
+        let env = rue_core::prelude::environment();
+        let kernel_groups = env.groups().len();
+        let mut st = State {
+            env,
+            ns: String::new(),
+            blocks: vec![],
+            opens: vec![],
+            universes: vec![],
+            instances: HashMap::new(),
+            classes: HashSet::new(),
+            structs: HashMap::new(),
+            kernel_groups,
+            prelude_groups: kernel_groups,
+            runtime: HashMap::new(),
+            messages: vec![],
+            file: "<prelude>".into(),
+        };
+        if let Err(e) = decls::elab_source(&mut st, PRELUDE) {
+            panic!("the Rue prelude failed to elaborate: {e}");
+        }
+        st.prelude_groups = st.env.groups().len();
+        st.ns.clear();
+        st.opens.clear();
+        st.universes.clear();
+        Elaborator { st }
+    }
+
+    /// Elaborates a whole file. Stops at the first error.
+    pub fn elab_file(&mut self, file: &str, src: &str) -> Result<(), Diagnostic> {
+        self.st.file = file.to_string();
+        decls::elab_source(&mut self.st, src)
+    }
+
+    /// The user's declarations as `.core` text (the Rue prelude included,
+    /// so that `rue-check` can check the output by itself).
+    pub fn core_text(&self, with_prelude: bool) -> String {
+        let from = if with_prelude {
+            self.st.kernel_groups
+        } else {
+            self.st.prelude_groups
+        };
+        let mut out = String::new();
+        for g in &self.st.env.groups()[from..] {
+            out.push_str(&rue_core::print::group_to_string(&self.st.env, g));
+            out.push('\n');
+        }
+        out
+    }
+
+    pub fn user_commands(&self) -> usize {
+        self.st.env.groups().len() - self.st.prelude_groups
+    }
+
+    pub fn env(&self) -> &Environment {
+        &self.st.env
+    }
+}
+
+#[allow(dead_code)]
+fn _cmd(_: Command) {}
+
+#[cfg(test)]
+mod tests;

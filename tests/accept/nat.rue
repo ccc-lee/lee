@@ -1,0 +1,48 @@
+-- Addition laws on Nat.
+
+theorem Nat.add_zero (n : Nat) : n + 0 = n := rfl
+
+theorem Nat.zero_add (n : Nat) : 0 + n = n :=
+  match n with
+  | 0 => rfl
+  | n + 1 => congrArg Nat.succ (zero_add n)
+
+theorem Nat.add_assoc (a b c : Nat) : a + b + c = a + (b + c) :=
+  match c with
+  | 0 => rfl
+  | c + 1 => congrArg Nat.succ (add_assoc a b c)
+
+theorem Nat.succ_add (n m : Nat) : (n + 1) + m = (n + m) + 1 :=
+  match m with
+  | 0 => rfl
+  | m + 1 => congrArg Nat.succ (succ_add n m)
+
+theorem Nat.add_comm (n m : Nat) : n + m = m + n :=
+  match m with
+  | 0 => Eq.symm (zero_add n)
+  | m + 1 => Eq.trans (congrArg Nat.succ (add_comm n m)) (Eq.symm (succ_add m n))
+
+theorem two_plus_two : 2 + 2 = 4 := rfl
+
+example : 10 * 10 = 100 := rfl
+
+def double (n : Nat) : Nat := n + n
+
+theorem double_two : double 2 = 4 unfolding double := rfl
+
+def fact : Nat → Nat
+  | 0 => 1
+  | n + 1 => (n + 1) * fact n
+
+theorem fact5 : fact 5 = 120 unfolding fact := rfl
+
+def isEven : Nat → Bool
+  | 0 => true
+  | 1 => false
+  | n + 2 => isEven n
+
+theorem even10 : isEven 10 = true unfolding isEven := rfl
+
+def max' (a b : Nat) : Nat := if a < b then b else a
+
+theorem max_3_5 : max' 3 5 = 5 unfolding max' := rfl

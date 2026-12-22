@@ -19,6 +19,8 @@ pub enum Level {
     Max(Rc<Level>, Rc<Level>),
     IMax(Rc<Level>, Rc<Level>),
     Param(Name),
+    /// A level metavariable: only the elaborator makes these.
+    MVar(u64),
 }
 
 impl Level {
@@ -42,10 +44,19 @@ impl Level {
         l
     }
 
+    pub fn has_mvar(&self) -> bool {
+        match self {
+            Level::Zero | Level::Param(_) => false,
+            Level::MVar(_) => true,
+            Level::Succ(a) => a.has_mvar(),
+            Level::Max(a, b) | Level::IMax(a, b) => a.has_mvar() || b.has_mvar(),
+        }
+    }
+
     /// Parameters that occur in the level.
     pub fn params(&self, out: &mut Vec<Name>) {
         match self {
-            Level::Zero => {}
+            Level::Zero | Level::MVar(_) => {}
             Level::Succ(a) => a.params(out),
             Level::Max(a, b) | Level::IMax(a, b) => {
                 a.params(out);
@@ -61,7 +72,7 @@ impl Level {
 
     pub fn instantiate(&self, ps: &[Name], ls: &[Level]) -> Level {
         match self {
-            Level::Zero => Level::Zero,
+            Level::Zero | Level::MVar(_) => self.clone(),
             Level::Succ(a) => Level::succ(a.instantiate(ps, ls)),
             Level::Max(a, b) => Level::max(a.instantiate(ps, ls), b.instantiate(ps, ls)),
             Level::IMax(a, b) => Level::imax(a.instantiate(ps, ls), b.instantiate(ps, ls)),
@@ -96,7 +107,7 @@ impl Level {
 /// simplified away.
 fn imax_param(l: &Level) -> Option<Name> {
     match l {
-        Level::Zero | Level::Param(_) => None,
+        Level::Zero | Level::Param(_) | Level::MVar(_) => None,
         Level::Succ(a) => imax_param(a),
         Level::Max(a, b) => imax_param(a).or_else(|| imax_param(b)),
         Level::IMax(a, b) => {
@@ -145,7 +156,7 @@ fn leq_split(a: &Level, b: &Level, depth: u32) -> bool {
 /// without parameters in doubt, and distributes `imax` over `max`.
 fn simp_imax(l: &Level) -> Level {
     match l {
-        Level::Zero | Level::Param(_) => l.clone(),
+        Level::Zero | Level::Param(_) | Level::MVar(_) => l.clone(),
         Level::Succ(a) => Level::succ(simp_imax(a)),
         Level::Max(a, b) => Level::max(simp_imax(a), simp_imax(b)),
         Level::IMax(a, b) => {
@@ -163,7 +174,7 @@ fn simp_imax(l: &Level) -> Level {
                     simp_imax(&Level::imax(a, (**y).clone())),
                     simp_imax(&Level::imax((**x).clone(), (**y).clone())),
                 ),
-                Level::Param(_) => Level::imax(a, b),
+                Level::Param(_) | Level::MVar(_) => Level::imax(a, b),
             }
         }
     }
@@ -171,7 +182,7 @@ fn simp_imax(l: &Level) -> Level {
 
 fn has_imax(l: &Level) -> bool {
     match l {
-        Level::Zero | Level::Param(_) => false,
+        Level::Zero | Level::Param(_) | Level::MVar(_) => false,
         Level::Succ(a) => has_imax(a),
         Level::Max(a, b) => has_imax(a) || has_imax(b),
         Level::IMax(..) => true,
@@ -188,6 +199,7 @@ fn normalize(l: &Level) -> MaxPlus {
         match l {
             Level::Zero => out.push((None, k)),
             Level::Param(p) => out.push((Some(p.clone()), k)),
+            Level::MVar(m) => out.push((Some(format!("?{m}").into()), k)),
             Level::Succ(a) => go(a, k + 1, out),
             Level::Max(a, b) => {
                 go(a, k, out);
@@ -210,6 +222,16 @@ fn leq_maxplus(a: &MaxPlus, b: &MaxPlus) -> bool {
     })
 }
 
+/// A level as an argument of `max`: parenthesized when compound.
+fn atom(l: &Level) -> String {
+    let s = l.to_string();
+    if s.contains('+') && !s.starts_with('(') || s.contains('+') && !s.ends_with(')') {
+        format!("({s})")
+    } else {
+        s
+    }
+}
+
 impl fmt::Display for Level {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         // Collapse succ chains: u+2, 3.
@@ -223,8 +245,10 @@ impl fmt::Display for Level {
             (Level::Zero, k) => write!(f, "{k}"),
             (Level::Param(p), 0) => write!(f, "{p}"),
             (Level::Param(p), k) => write!(f, "{p}+{k}"),
-            (Level::Max(a, b), 0) => write!(f, "(max {a} {b})"),
-            (Level::IMax(a, b), 0) => write!(f, "(imax {a} {b})"),
+            (Level::MVar(m), 0) => write!(f, "?u{m}"),
+            (Level::MVar(m), k) => write!(f, "?u{m}+{k}"),
+            (Level::Max(a, b), 0) => write!(f, "(max {} {})", atom(a), atom(b)),
+            (Level::IMax(a, b), 0) => write!(f, "(imax {} {})", atom(a), atom(b)),
             (inner, k) => write!(f, "({inner})+{k}"),
         }
     }

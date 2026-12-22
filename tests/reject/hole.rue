@@ -1,0 +1,2 @@
+-- error: unsolved goal ?todo
+theorem t (n : Nat) : n + 0 = n := ?todo

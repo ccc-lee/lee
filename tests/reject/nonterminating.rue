@@ -1,0 +1,2 @@
+-- error: structural recursion
+def loop (n : Nat) : Nat := loop n

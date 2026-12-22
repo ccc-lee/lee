@@ -1,0 +1,4 @@
+-- Definitions are opaque unless listed under `unfolding`.
+def two : Nat := 2
+-- error: type mismatch
+theorem two_eq : two = 2 := rfl

@@ -1,0 +1,36 @@
+-- Structures, classes and instances.
+
+structure Point where
+  x : Nat
+  y : Nat := 0
+
+def Point.add (p q : Point) : Point := { x := p.x + q.x, y := p.y + q.y }
+
+instance : Add Point := ⟨Point.add⟩
+
+def origin : Point := { x := 0 }
+
+theorem add_origin (p : Point) : (p + origin).x = p.x unfolding Point.add origin := rfl
+
+class Size (α : Type) where
+  size : α → Nat
+
+instance : Size Nat := ⟨fun n => n⟩
+instance [Size α] : Size (List α) := ⟨fun xs => (xs.map Size.size).length⟩
+
+def total [Size α] (x : α) : Nat := Size.size x
+
+theorem total_list : total [1, 2, 3] = 3 unfolding total List.map List.length := rfl
+
+theorem and_swap (p q : Prop) (h : p ∧ q) : q ∧ p := ⟨h.right, h.left⟩
+
+theorem or_swap (p q : Prop) (h : p ∨ q) : q ∨ p :=
+  match h with
+  | .inl hp => .inr hp
+  | .inr hq => .inl hq
+
+theorem exists_two : ∃ n : Nat, n + n = 4 := ⟨2, rfl⟩
+
+def safeHead : List Nat → Option Nat
+  | [] => .none
+  | x :: _ => .some x

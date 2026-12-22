@@ -1,0 +1,28 @@
+-- List.map and its laws, by structural recursion and induction.
+
+theorem List.map_id (xs : List α) : xs.map id = xs unfolding List.map :=
+  match xs with
+  | [] => rfl
+  | x :: xs => congrArg (List.cons x) (map_id xs)
+
+theorem List.map_map (f : β → γ) (g : α → β) (xs : List α) : (xs.map g).map f = xs.map (f ∘ g)
+    unfolding List.map :=
+  match xs with
+  | [] => rfl
+  | x :: xs => congrArg (List.cons (f (g x))) (map_map f g xs)
+
+theorem Nat.zero_add (n : Nat) : 0 + n = n :=
+  match n with
+  | 0 => rfl
+  | n + 1 => congrArg Nat.succ (zero_add n)
+
+theorem Nat.succ_add (n m : Nat) : (n + 1) + m = (n + m) + 1 :=
+  match m with
+  | 0 => rfl
+  | m + 1 => congrArg Nat.succ (succ_add n m)
+
+theorem List.length_append (xs ys : List α) : (xs ++ ys).length = xs.length + ys.length
+    unfolding List.append List.length :=
+  match xs with
+  | [] => Eq.symm (Nat.zero_add ys.length)
+  | _ :: xs => Eq.trans (congrArg Nat.succ (length_append xs ys)) (Eq.symm (Nat.succ_add xs.length ys.length))

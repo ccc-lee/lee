@@ -178,6 +178,7 @@ impl Printer<'_> {
                 }
             }
             Kind::Nat(n) => self.out.push_str(&n.to_string()),
+            Kind::MVar(m) => self.out.push_str(&format!("?m{m}")),
             Kind::App(f, a) => {
                 self.term(f, 1);
                 self.out.push(' ');

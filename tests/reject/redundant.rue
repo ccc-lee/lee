@@ -1,0 +1,4 @@
+-- error: redundant alternative
+def f : Nat → Nat
+  | _ => 0
+  | 0 => 1

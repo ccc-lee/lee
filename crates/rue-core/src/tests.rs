@@ -208,3 +208,15 @@ fn proof_irrelevance() {
         theorem t : Eq.{0} P p q := Eq.refl.{0} P p";
     load(src).unwrap();
 }
+
+#[test]
+fn level_printing_roundtrips() {
+    let src = "inductive P.{u, v} (α : Sort (u+1)) (β : Sort (v+1)) : Sort (max (u+1) (v+1))\n  | mk : α → β → P.{u, v} α β\n";
+    let mut env = crate::prelude::environment();
+    for c in crate::syntax::parse_file(src).unwrap() {
+        crate::add_command(&mut env, &c).unwrap();
+    }
+    let text = crate::print::group_to_string(&env, &env.groups().last().unwrap().clone());
+    assert!(text.contains("(max (u+1) (v+1))"), "{text}");
+    crate::syntax::parse_file(&text).unwrap();
+}

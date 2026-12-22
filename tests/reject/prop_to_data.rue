@@ -1,0 +1,5 @@
+-- error: only eliminates into `Prop`
+def choose (h : True ∨ True) : Nat :=
+  match h with
+  | .inl _ => 0
+  | .inr _ => 1

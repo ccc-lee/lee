@@ -451,15 +451,16 @@ flowchart LR
 
 ### M2：前端
 
-- [ ] Lexer、parser（Lean 風格語法），錯誤附位置
-- [ ] 名稱解析、模組、`pub`
-- [ ] 雙向 elaboration；pattern unification；只接受唯一解
-- [ ] `match` → eliminator（給 kernel）＋ case tree（給後端）；結構遞迴；`partial def`
-- [ ] 定義預設不展開；`unfolding`、`abbrev`
-- [ ] `structure`、簡單 type class
-- [ ] Hole（`?name`）顯示目標；診斷輸出 JSON，第一句話說明該怎麼修
+- [x] Lexer、parser（Lean 風格語法，以縮排決定區塊），錯誤附位置
+- [x] 名稱解析：`namespace`、`section`、`open`、點記法（`xs.map f`、`.cons`）
+- [x] 雙向 elaboration；pattern unification（閉合的 spine 表示法）；非 pattern 的問題延後，最後仍無唯一解就報錯
+- [x] `match` → `casesOn` 決策樹；結構遞迴 → `brecOn`／`below`（逐一嘗試每個參數）；`partial def`、`opaque`（kernel 只看到 `Inhabited.default`）；另存一份遞迴呼叫未翻譯的 runtime 版本給 M3
+- [x] 定義預設不展開；`unfolding`、`abbrev`、`@[reducible]`
+- [x] `structure`（預設值、投影、匿名建構子 `⟨…⟩`、`{ x := … }`）、`class`／`instance`（確定性的實例搜尋）、數字字面量走 `OfNat`（預設 `Nat`）
+- [x] Hole（`?name`）顯示目標；`ruec check --json` 輸出 JSON 診斷；`ruec dump --core [--all]` 輸出可交給 `rue-check` 的 `.core`
+- 延後：模組、`import`、`pub`、字串、`do`、`extends`、`deriving`、`variable`、互遞迴定義（M4）；index 的 unification 與 tactic（M8）；平行 elaboration（目前是循序的，同一輸入兩次 `.core` 逐位元相同由測試檢查）
 
-**驗收**：`Vec`、`List.map` 與加法結合律都能用 `.rue` 寫出並通過 kernel；同一輸入在 `-j1` 與 `-j8` 下的 `.core` 逐位元相同。
+**驗收**：`Vec`、`List.map` 的定律與 `Nat.add_assoc` 都能用 `.rue` 寫出並通過 kernel（`tests/accept/`），且 `ruec dump --core --all` 的輸出通過 `rue-check`；錯誤範例在 `tests/reject/`。✅
 
 ### M3：VM
 

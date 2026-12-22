@@ -1,0 +1,2079 @@
+//! The parser: a Pratt parser for terms, with column-based layout.
+//!
+//! Layout: the parser keeps a stack of frames. A token is visible when its
+//! column is at least the frame's `min_col`, or when it is one of a few
+//! continuation tokens (`|`, `then`, `else`) at the frame's `exc_col`. An
+//! invisible token ends whatever is being parsed. Declarations start at
+//! column 1; their bodies see columns from 2. Inside brackets layout is off.
+
+use crate::ast::*;
+use crate::lexer::{lex, Tok, Token, KEYWORDS};
+use std::fmt;
+
+#[derive(Debug, Clone)]
+pub struct ParseError {
+    pub pos: Pos,
+    pub msg: String,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}: {}", self.pos, self.msg)
+    }
+}
+
+type PResult<T> = Result<T, ParseError>;
+
+#[derive(Clone, Copy)]
+struct Frame {
+    min_col: u32,
+    exc_col: Option<u32>,
+    /// This token is visible whatever its column (the first of a statement).
+    start: Option<usize>,
+}
+
+pub struct Parser {
+    toks: Vec<Token>,
+    i: usize,
+    frames: Vec<Frame>,
+}
+
+const CONT: &[&str] = &["then", "else"];
+
+fn binop_info(t: &Tok) -> Option<(&'static str, u32, bool)> {
+    // (op, precedence, right-assoc)
+    let s = match t {
+        Tok::Sym(s) => *s,
+        _ => return None,
+    };
+    Some(match s {
+        "<|" | "$" => ("<|", 10, true),
+        "|>" => ("|>", 10, false),
+        "↔" => ("↔", 20, false),
+        "∨" => ("∨", 30, true),
+        "||" => ("||", 30, true),
+        "∧" => ("∧", 35, true),
+        "&&" => ("&&", 35, true),
+        "×" => ("×", 35, true),
+        "=" => ("=", 50, false),
+        "==" => ("==", 50, false),
+        "!=" => ("!=", 50, false),
+        "≠" => ("≠", 50, false),
+        "<" => ("<", 50, false),
+        ">" => (">", 50, false),
+        "<=" | "≤" => ("≤", 50, false),
+        ">=" | "≥" => ("≥", 50, false),
+        ">>=" => (">>=", 55, false),
+        "++" => ("++", 65, false),
+        "::" => ("::", 67, true),
+        "+" => ("+", 65, false),
+        "-" => ("-", 65, false),
+        "*" => ("*", 70, false),
+        "/" => ("/", 70, false),
+        "%" => ("%", 70, false),
+        "^" => ("^", 75, true),
+        "▸" => ("▸", 75, true),
+        "∘" => ("∘", 90, true),
+        _ => return None,
+    })
+}
+
+impl Parser {
+    pub fn new(src: &str) -> PResult<Parser> {
+        let toks = lex(src).map_err(|e| ParseError {
+            pos: e.pos,
+            msg: e.msg,
+        })?;
+        Ok(Parser {
+            toks,
+            i: 0,
+            frames: vec![Frame {
+                min_col: 0,
+                exc_col: None,
+                start: None,
+            }],
+        })
+    }
+
+    // ---- token access -------------------------------------------------
+
+    fn frame(&self) -> Frame {
+        *self.frames.last().unwrap()
+    }
+
+    fn visible_at(&self, k: usize) -> bool {
+        let t = &self.toks[(self.i + k).min(self.toks.len() - 1)];
+        if t.tok == Tok::Eof {
+            return false;
+        }
+        let f = self.frame();
+        if t.pos.col >= f.min_col || f.start == Some(self.i + k) {
+            return true;
+        }
+        if f.exc_col == Some(t.pos.col) {
+            return matches!(&t.tok, Tok::Sym("|"))
+                || matches!(&t.tok, Tok::Ident(s) if CONT.contains(&s.as_str()));
+        }
+        false
+    }
+
+    fn peek(&self) -> &Tok {
+        if self.visible_at(0) {
+            &self.toks[self.i].tok
+        } else {
+            &Tok::Eof
+        }
+    }
+    fn peek_at(&self, k: usize) -> &Tok {
+        // Lookahead ignores layout (used only within one construct).
+        &self.toks[(self.i + k).min(self.toks.len() - 1)].tok
+    }
+    fn raw(&self) -> &Token {
+        &self.toks[self.i]
+    }
+    fn pos(&self) -> Pos {
+        self.toks[self.i].pos
+    }
+    fn next(&mut self) -> Tok {
+        let t = self.toks[self.i].tok.clone();
+        if self.i + 1 < self.toks.len() {
+            self.i += 1;
+        }
+        t
+    }
+    fn err<T>(&self, msg: impl Into<String>) -> PResult<T> {
+        Err(ParseError {
+            pos: self.pos(),
+            msg: msg.into(),
+        })
+    }
+    fn is_sym(&self, s: &str) -> bool {
+        matches!(self.peek(), Tok::Sym(x) if *x == s)
+    }
+    fn is_kw(&self, s: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(x) if x == s)
+    }
+    fn eat_sym(&mut self, s: &str) -> bool {
+        if self.is_sym(s) {
+            self.next();
+            true
+        } else {
+            false
+        }
+    }
+    fn eat_kw(&mut self, s: &str) -> bool {
+        if self.is_kw(s) {
+            self.next();
+            true
+        } else {
+            false
+        }
+    }
+    fn expect_sym(&mut self, s: &str) -> PResult<()> {
+        if self.eat_sym(s) {
+            Ok(())
+        } else {
+            self.err(format!("expected `{s}`, found {}", self.describe()))
+        }
+    }
+    fn expect_kw(&mut self, s: &str) -> PResult<()> {
+        if self.eat_kw(s) {
+            Ok(())
+        } else {
+            self.err(format!("expected `{s}`, found {}", self.describe()))
+        }
+    }
+    fn describe(&self) -> String {
+        match self.peek() {
+            Tok::Eof if self.raw().tok != Tok::Eof => {
+                format!(
+                    "the end of the expression (the next token, at {}, is not indented enough)",
+                    self.pos()
+                )
+            }
+            t => describe(t),
+        }
+    }
+    fn is_arrow(&self) -> bool {
+        self.is_sym("→") || self.is_sym("->")
+    }
+    fn is_larrow(&self) -> bool {
+        self.is_sym("←") || self.is_sym("<-")
+    }
+    fn is_fatarrow(&self) -> bool {
+        self.is_sym("=>")
+    }
+
+    fn ident(&mut self) -> PResult<String> {
+        match self.peek().clone() {
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+                self.next();
+                Ok(s)
+            }
+            _ => self.err(format!("expected a name, found {}", self.describe())),
+        }
+    }
+
+    fn with_frame<T>(
+        &mut self,
+        f: Frame,
+        body: impl FnOnce(&mut Self) -> PResult<T>,
+    ) -> PResult<T> {
+        self.frames.push(f);
+        let r = body(self);
+        self.frames.pop();
+        r
+    }
+
+    fn no_layout<T>(&mut self, body: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        self.with_frame(
+            Frame {
+                min_col: 0,
+                exc_col: None,
+                start: None,
+            },
+            body,
+        )
+    }
+
+    fn indented<T>(&mut self, col: u32, body: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        let min = col.max(self.frame().min_col);
+        self.with_frame(
+            Frame {
+                min_col: min,
+                exc_col: None,
+                start: None,
+            },
+            body,
+        )
+    }
+
+    // ---- levels ---------------------------------------------------------
+
+    fn level(&mut self) -> PResult<Level> {
+        if self.eat_kw_raw("max") {
+            let a = self.level_atom()?;
+            let b = self.level_atom()?;
+            return Ok(Level::Max(Box::new(a), Box::new(b)));
+        }
+        if self.eat_kw_raw("imax") {
+            let a = self.level_atom()?;
+            let b = self.level_atom()?;
+            return Ok(Level::IMax(Box::new(a), Box::new(b)));
+        }
+        let mut l = self.level_atom()?;
+        while self.is_sym("+") {
+            self.next();
+            let Tok::Num(n) = self.next() else {
+                return self.err("expected a number");
+            };
+            l = Level::Succ(Box::new(l), n.parse().unwrap_or(0));
+        }
+        Ok(l)
+    }
+
+    fn eat_kw_raw(&mut self, s: &str) -> bool {
+        if matches!(self.peek(), Tok::Ident(x) if x == s) {
+            self.next();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn level_atom(&mut self) -> PResult<Level> {
+        match self.peek().clone() {
+            Tok::Num(n) => {
+                self.next();
+                Ok(Level::Num(n.parse().unwrap_or(0)))
+            }
+            Tok::Sym("(") => {
+                self.next();
+                let l = self.no_layout(|p| p.level())?;
+                self.expect_sym(")")?;
+                Ok(l)
+            }
+            Tok::Ident(s) if s == "_" => {
+                self.next();
+                Ok(Level::Hole)
+            }
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+                self.next();
+                Ok(Level::Name(s))
+            }
+            _ => self.err(format!(
+                "expected a universe level, found {}",
+                self.describe()
+            )),
+        }
+    }
+
+    fn explicit_levels(&mut self) -> PResult<Option<Vec<Level>>> {
+        if *self.peek() == Tok::DotBrace {
+            self.next();
+            let ls = self.no_layout(|p| {
+                let mut ls = Vec::new();
+                while !p.is_sym("}") {
+                    ls.push(p.level()?);
+                    if !p.eat_sym(",") {
+                        break;
+                    }
+                }
+                Ok(ls)
+            })?;
+            self.expect_sym("}")?;
+            Ok(Some(ls))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn level_params(&mut self) -> PResult<Vec<String>> {
+        Ok(match self.explicit_levels()? {
+            None => vec![],
+            Some(ls) => ls
+                .into_iter()
+                .map(|l| match l {
+                    Level::Name(n) => Ok(n),
+                    _ => self.err("expected universe parameter names"),
+                })
+                .collect::<PResult<_>>()?,
+        })
+    }
+
+    // ---- binders -----------------------------------------------------------
+
+    /// Does a binder group start here: `(x y : T)`, `{x : T}`, `[C α]`, `(0 x : T)`?
+    fn at_binder_group(&self) -> bool {
+        let open = match self.peek() {
+            Tok::Sym("(") | Tok::Sym("{") | Tok::Sym("⟨") => true,
+            Tok::Sym("[") => return true,
+            _ => false,
+        };
+        if !open {
+            return false;
+        }
+        let mut k = 1;
+        if matches!(self.peek_at(k), Tok::Num(n) if n == "0" || n == "1") {
+            k += 1;
+        }
+        let mut any = false;
+        while let Tok::Ident(s) = self.peek_at(k) {
+            if KEYWORDS.contains(&s.as_str()) {
+                return false;
+            }
+            any = true;
+            k += 1;
+        }
+        any && matches!(self.peek_at(k), Tok::Sym(":"))
+            || (matches!(self.peek(), Tok::Sym("{"))
+                && any
+                && matches!(self.peek_at(k), Tok::Sym("}")))
+    }
+
+    /// Binder groups for declarations and Π: `(x y : A) {z : B} [C α]`.
+    fn binder_groups(&mut self, allow_bare: bool) -> PResult<Vec<Binder>> {
+        let mut out = Vec::new();
+        loop {
+            if self.at_binder_group() {
+                out.extend(self.binder_group()?);
+            } else if allow_bare {
+                match self.peek().clone() {
+                    Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+                        let pos = self.pos();
+                        self.next();
+                        out.push(Binder {
+                            name: s,
+                            ty: None,
+                            kind: BinderKind::Explicit,
+                            mult: Mult::Many,
+                            pos,
+                        });
+                    }
+                    _ => break,
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn binder_group(&mut self) -> PResult<Vec<Binder>> {
+        let pos = self.pos();
+        let (close, kind) = match self.next() {
+            Tok::Sym("(") => (")", BinderKind::Explicit),
+            Tok::Sym("{") => ("}", BinderKind::Implicit),
+            Tok::Sym("[") => ("]", BinderKind::Instance),
+            _ => return self.err("expected a binder"),
+        };
+        self.no_layout(|p| {
+            let mut mult = Mult::Many;
+            if kind == BinderKind::Instance {
+            } else if let Tok::Num(n) = p.peek().clone() {
+                if n == "0" || n == "1" {
+                    p.next();
+                    mult = if n == "0" { Mult::Zero } else { Mult::One };
+                }
+            }
+            // `[C α]` without a name
+            if kind == BinderKind::Instance
+                && !(matches!(p.peek(), Tok::Ident(_)) && matches!(p.peek_at(1), Tok::Sym(":")))
+            {
+                let ty = p.term()?;
+                p.expect_sym(close)?;
+                return Ok(vec![Binder {
+                    name: "_inst".into(),
+                    ty: Some(ty),
+                    kind,
+                    mult,
+                    pos,
+                }]);
+            }
+            let mut names = Vec::new();
+            while let Tok::Ident(s) = p.peek().clone() {
+                if KEYWORDS.contains(&s.as_str()) {
+                    break;
+                }
+                names.push((s, p.pos()));
+                p.next();
+            }
+            let ty = if p.eat_sym(":") {
+                Some(p.term()?)
+            } else {
+                None
+            };
+            p.expect_sym(close)?;
+            Ok(names
+                .into_iter()
+                .map(|(name, pos)| Binder {
+                    name,
+                    ty: ty.clone(),
+                    kind,
+                    mult,
+                    pos,
+                })
+                .collect())
+        })
+    }
+
+    // ---- terms --------------------------------------------------------------
+
+    pub fn term(&mut self) -> PResult<Expr> {
+        self.expr(0)
+    }
+
+    fn expr(&mut self, min_prec: u32) -> PResult<Expr> {
+        let pos = self.pos();
+        // Leading binders and keyword forms extend as far right as possible.
+        if let Some(e) = self.leading()? {
+            return Ok(e);
+        }
+        let mut lhs = self.prefix()?;
+        loop {
+            if self.is_arrow() && min_prec <= 25 {
+                self.next();
+                let rhs = self.expr(25)?;
+                lhs = Expr {
+                    pos,
+                    kind: ExprKind::Arrow(Box::new(lhs), Box::new(rhs)),
+                };
+                continue;
+            }
+            let Some((op, prec, right)) = binop_info(self.peek()) else {
+                break;
+            };
+            if prec < min_prec {
+                break;
+            }
+            self.next();
+            let rhs = if let Some(e) = self.leading()? {
+                e
+            } else {
+                self.expr(if right { prec } else { prec + 1 })?
+            };
+            lhs = Expr {
+                pos,
+                kind: match op {
+                    "▸" => ExprKind::Subst(Box::new(lhs), Box::new(rhs)),
+                    _ => ExprKind::BinOp(op, Box::new(lhs), Box::new(rhs)),
+                },
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn prefix(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        if self.eat_sym("¬") {
+            let e = self.expr(40)?;
+            return Ok(Expr {
+                pos,
+                kind: ExprKind::UnOp("¬", Box::new(e)),
+            });
+        }
+        if self.is_sym("-") {
+            self.next();
+            let e = self.expr(75)?;
+            return Ok(Expr {
+                pos,
+                kind: ExprKind::UnOp("-", Box::new(e)),
+            });
+        }
+        if self.is_sym("!") {
+            self.next();
+            let e = self.expr(1024)?;
+            return Ok(Expr {
+                pos,
+                kind: ExprKind::UnOp("!", Box::new(e)),
+            });
+        }
+        self.app()
+    }
+
+    /// Forms that start with a keyword or binder and extend to the right.
+    fn leading(&mut self) -> PResult<Option<Expr>> {
+        let pos = self.pos();
+        if self.is_kw("fun") || self.is_sym("λ") {
+            self.next();
+            return Ok(Some(self.lambda(pos)?));
+        }
+        if self.is_kw("let") {
+            return Ok(Some(self.let_expr()?));
+        }
+        if self.is_kw("have") {
+            let col = self.pos().col;
+            self.next();
+            let name = if matches!(self.peek(), Tok::Ident(_))
+                && matches!(self.peek_at(1), Tok::Sym(":"))
+            {
+                Some(self.ident()?)
+            } else {
+                None
+            };
+            self.expect_sym(":")?;
+            let ty = self.indented(col + 1, |p| p.term())?;
+            self.expect_sym(":=")?;
+            let val = self.indented(col + 1, |p| p.term())?;
+            self.eat_sym(";");
+            let body = self.indented(col, |p| p.term())?;
+            return Ok(Some(Expr {
+                pos,
+                kind: ExprKind::Have(name, Box::new(ty), Box::new(val), Box::new(body)),
+            }));
+        }
+        if self.is_kw("show") {
+            self.next();
+            let ty = self.term()?;
+            let val = if self.eat_kw("from") || self.is_kw("by") {
+                self.term()?
+            } else {
+                return self.err("expected `from` or `by` after `show T`");
+            };
+            return Ok(Some(Expr {
+                pos,
+                kind: ExprKind::Show(Box::new(ty), Box::new(val)),
+            }));
+        }
+        if self.is_kw("if") {
+            return Ok(Some(self.if_expr()?));
+        }
+        if self.is_kw("match") {
+            return Ok(Some(self.match_expr()?));
+        }
+        if self.is_kw("do") {
+            self.next();
+            let stmts = self.do_block()?;
+            return Ok(Some(Expr {
+                pos,
+                kind: ExprKind::Do(stmts),
+            }));
+        }
+        if self.is_kw("by") {
+            self.next();
+            let t = self.term()?;
+            return Ok(Some(Expr {
+                pos,
+                kind: ExprKind::By(Box::new(t)),
+            }));
+        }
+        if self.is_sym("∀") || self.is_sym("∃") {
+            let exists = self.is_sym("∃");
+            self.next();
+            let mut bs = self.binder_groups(true)?;
+            if bs.is_empty() {
+                return self.err("expected binders");
+            }
+            if self.eat_sym(":") {
+                // `∀ x y : T, p`: the type applies to the bare names.
+                let ty = self.term()?;
+                for b in bs.iter_mut() {
+                    if b.ty.is_none() {
+                        b.ty = Some(ty.clone());
+                    }
+                }
+            }
+            self.expect_sym(",")?;
+            let body = self.term()?;
+            return Ok(Some(Expr {
+                pos,
+                kind: if exists {
+                    ExprKind::Exists(bs, Box::new(body))
+                } else {
+                    ExprKind::Pi(bs, Box::new(body))
+                },
+            }));
+        }
+        if self.at_binder_group() {
+            // `(x : A) → B`: binder groups followed by an arrow.
+            let save = self.i;
+            if let Ok(bs) = self.binder_groups(false) {
+                if self.is_arrow() {
+                    self.next();
+                    let body = self.expr(25)?;
+                    return Ok(Some(Expr {
+                        pos,
+                        kind: ExprKind::Pi(bs, Box::new(body)),
+                    }));
+                }
+            }
+            self.i = save;
+        }
+        Ok(None)
+    }
+
+    fn lambda(&mut self, pos: Pos) -> PResult<Expr> {
+        if self.is_sym("|") {
+            let arms = self.arms()?;
+            return Ok(Expr {
+                pos,
+                kind: ExprKind::LamMatch(arms),
+            });
+        }
+        // `fun ⟨a, b⟩ c => e`: patterns, as a match.
+        let mut binders = Vec::new();
+        let mut pats: Vec<Pattern> = Vec::new();
+        let mut has_pat = false;
+        loop {
+            if self.at_binder_group() {
+                for b in self.binder_group()? {
+                    pats.push(Pattern::Var(b.name.clone(), b.pos));
+                    binders.push(b);
+                }
+            } else if self.is_sym("⟨") || (self.is_sym("(") && !self.at_binder_group()) {
+                has_pat = true;
+                let p = self.pattern_atom()?;
+                pats.push(p);
+                binders.push(Binder {
+                    name: format!("_x{}", pats.len()),
+                    ty: None,
+                    kind: BinderKind::Explicit,
+                    mult: Mult::Many,
+                    pos: self.pos(),
+                });
+            } else if let Tok::Ident(s) = self.peek().clone() {
+                if KEYWORDS.contains(&s.as_str()) {
+                    break;
+                }
+                let bp = self.pos();
+                self.next();
+                pats.push(Pattern::Var(s.clone(), bp));
+                binders.push(Binder {
+                    name: s,
+                    ty: None,
+                    kind: BinderKind::Explicit,
+                    mult: Mult::Many,
+                    pos: bp,
+                });
+            } else {
+                break;
+            }
+        }
+        if binders.is_empty() {
+            return self.err("expected binders after `fun`");
+        }
+        if !self.is_fatarrow() {
+            return self.err(format!("expected `=>`, found {}", self.describe()));
+        }
+        self.next();
+        let body = self.term()?;
+        if has_pat {
+            let arm = Arm {
+                pats,
+                rhs: body,
+                pos,
+            };
+            let discrs: Vec<Expr> = binders
+                .iter()
+                .map(|b| Expr {
+                    pos: b.pos,
+                    kind: ExprKind::Ident(b.name.clone(), None),
+                })
+                .collect();
+            let m = Expr {
+                pos,
+                kind: ExprKind::Match(discrs, None, vec![arm]),
+            };
+            return Ok(Expr {
+                pos,
+                kind: ExprKind::Lam(binders, Box::new(m)),
+            });
+        }
+        Ok(Expr {
+            pos,
+            kind: ExprKind::Lam(binders, Box::new(body)),
+        })
+    }
+
+    fn let_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        let col = pos.col;
+        self.expect_kw("let")?;
+        if self.is_sym("⟨") || self.is_sym("(") {
+            let pat = self.pattern_atom()?;
+            self.expect_sym(":=")?;
+            let val = self.indented(col + 1, |p| p.term())?;
+            self.eat_sym(";");
+            let body = self.indented(col, |p| p.term())?;
+            return Ok(Expr {
+                pos,
+                kind: ExprKind::LetPat(pat, Box::new(val), Box::new(body)),
+            });
+        }
+        let name = self.ident()?;
+        let binders = self.binder_groups(true)?;
+        let ty = if self.eat_sym(":") {
+            Some(Box::new(self.indented(col + 1, |p| p.term())?))
+        } else {
+            None
+        };
+        self.expect_sym(":=")?;
+        let val = self.indented(col + 1, |p| p.term())?;
+        self.eat_sym(";");
+        let body = self.indented(col, |p| p.term())?;
+        Ok(Expr {
+            pos,
+            kind: ExprKind::Let(name, binders, ty, Box::new(val), Box::new(body)),
+        })
+    }
+
+    fn if_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        self.expect_kw("if")?;
+        let col = pos.col;
+        let with_exc = Frame {
+            min_col: self.frame().min_col.max(col + 1),
+            exc_col: Some(col),
+            start: None,
+        };
+        if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Sym(":")) {
+            let h = self.ident()?;
+            self.next();
+            let c = self.with_frame(with_exc, |p| p.term())?;
+            self.with_frame(with_exc, |p| p.expect_kw("then"))?;
+            let t = self.with_frame(with_exc, |p| p.term())?;
+            self.with_frame(with_exc, |p| p.expect_kw("else"))?;
+            let e = self.term()?;
+            return Ok(Expr {
+                pos,
+                kind: ExprKind::IfH(h, Box::new(c), Box::new(t), Box::new(e)),
+            });
+        }
+        let c = self.with_frame(with_exc, |p| p.term())?;
+        self.with_frame(with_exc, |p| p.expect_kw("then"))?;
+        let t = self.with_frame(with_exc, |p| p.term())?;
+        self.with_frame(with_exc, |p| p.expect_kw("else"))?;
+        let e = self.term()?;
+        Ok(Expr {
+            pos,
+            kind: ExprKind::If(Box::new(c), Box::new(t), Box::new(e)),
+        })
+    }
+
+    fn match_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        self.expect_kw("match")?;
+        let mut discrs = Vec::new();
+        loop {
+            discrs.push(self.term()?);
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        self.expect_kw("with")?;
+        let arms = self.arms()?;
+        Ok(Expr {
+            pos,
+            kind: ExprKind::Match(discrs, None, arms),
+        })
+    }
+
+    /// `| p, q => e` arms.
+    fn arms(&mut self) -> PResult<Vec<Arm>> {
+        let mut arms = Vec::new();
+        while self.is_sym("|") {
+            let pos = self.pos();
+            self.next();
+            let pats = self.no_layout_until_arrow()?;
+            if !self.is_fatarrow() {
+                return self.err(format!("expected `=>`, found {}", self.describe()));
+            }
+            self.next();
+            let rhs = self.indented(pos.col + 1, |p| p.term())?;
+            arms.push(Arm { pats, rhs, pos });
+        }
+        if arms.is_empty() {
+            return self.err("expected `|`");
+        }
+        Ok(arms)
+    }
+
+    fn no_layout_until_arrow(&mut self) -> PResult<Vec<Pattern>> {
+        let mut pats = Vec::new();
+        loop {
+            pats.push(self.pattern()?);
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        Ok(pats)
+    }
+
+    // ---- patterns -------------------------------------------------------------
+
+    pub fn pattern(&mut self) -> PResult<Pattern> {
+        let pos = self.pos();
+        let p = match self.peek().clone() {
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) && s != "_" => {
+                self.next();
+                if self.is_sym("@") && !self.toks[self.i].space_before {
+                    self.next();
+                    let inner = self.pattern_atom()?;
+                    return Ok(Pattern::As(s, Box::new(inner), pos));
+                }
+                let mut args = Vec::new();
+                while self.starts_pattern_atom() {
+                    args.push(self.pattern_atom()?);
+                }
+                if args.is_empty() {
+                    Pattern::Var(s, pos)
+                } else {
+                    Pattern::Ctor(s, args, pos)
+                }
+            }
+            Tok::Sym(".") => {
+                // `.ctor args`
+                self.next();
+                let s = self.ident()?;
+                let mut args = Vec::new();
+                while self.starts_pattern_atom() {
+                    args.push(self.pattern_atom()?);
+                }
+                Pattern::Ctor(format!(".{s}"), args, pos)
+            }
+            _ => self.pattern_atom()?,
+        };
+        if self.is_sym("+") {
+            self.next();
+            let Tok::Num(n) = self.next() else {
+                return self.err("expected a number after `+` in a pattern");
+            };
+            return Ok(Pattern::Add(Box::new(p), n, pos));
+        }
+        if self.is_sym("::") {
+            self.next();
+            let rest = self.pattern()?;
+            return Ok(Pattern::Ctor("List.cons".into(), vec![p, rest], pos));
+        }
+        Ok(p)
+    }
+
+    fn starts_pattern_atom(&self) -> bool {
+        match self.peek() {
+            Tok::Ident(s) => !KEYWORDS.contains(&s.as_str()),
+            Tok::Num(_) | Tok::Str(_) | Tok::Char(_) => true,
+            Tok::Sym("(") | Tok::Sym("⟨") | Tok::Sym("[") => true,
+            Tok::Sym(".") => {
+                matches!(self.peek_at(1), Tok::Sym("(")) || matches!(self.peek_at(1), Tok::Ident(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn pattern_atom(&mut self) -> PResult<Pattern> {
+        let pos = self.pos();
+        match self.next() {
+            Tok::Ident(s) if s == "_" => Ok(Pattern::Wild(pos)),
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => Ok(Pattern::Var(s, pos)),
+            Tok::Num(n) => Ok(Pattern::Num(n, pos)),
+            Tok::Str(s) => Ok(Pattern::Str(s, pos)),
+            Tok::Char(c) => Ok(Pattern::Char(c, pos)),
+            Tok::Sym(".") => {
+                if self.eat_sym("(") {
+                    let e = self.no_layout(|p| p.term())?;
+                    self.expect_sym(")")?;
+                    Ok(Pattern::Inaccessible(Box::new(e)))
+                } else {
+                    let s = self.ident()?;
+                    Ok(Pattern::Ctor(format!(".{s}"), vec![], pos))
+                }
+            }
+            Tok::Sym("(") => {
+                let ps = self.no_layout(|p| {
+                    let mut ps = Vec::new();
+                    if p.is_sym(")") {
+                        return Ok(ps);
+                    }
+                    loop {
+                        ps.push(p.pattern()?);
+                        if !p.eat_sym(",") {
+                            break;
+                        }
+                    }
+                    Ok(ps)
+                })?;
+                self.expect_sym(")")?;
+                Ok(match ps.len() {
+                    0 => Pattern::Ctor("Unit.unit".into(), vec![], pos),
+                    1 => ps.into_iter().next().unwrap(),
+                    _ => tuple_pattern(ps, pos),
+                })
+            }
+            Tok::Sym("⟨") => {
+                let ps = self.no_layout(|p| {
+                    let mut ps = Vec::new();
+                    if p.is_sym("⟩") {
+                        return Ok(ps);
+                    }
+                    loop {
+                        ps.push(p.pattern()?);
+                        if !p.eat_sym(",") {
+                            break;
+                        }
+                    }
+                    Ok(ps)
+                })?;
+                self.expect_sym("⟩")?;
+                Ok(Pattern::Anon(ps, pos))
+            }
+            Tok::Sym("[") => {
+                let ps = self.no_layout(|p| {
+                    let mut ps = Vec::new();
+                    if p.is_sym("]") {
+                        return Ok(ps);
+                    }
+                    loop {
+                        ps.push(p.pattern()?);
+                        if !p.eat_sym(",") {
+                            break;
+                        }
+                    }
+                    Ok(ps)
+                })?;
+                self.expect_sym("]")?;
+                let mut r = Pattern::Ctor("List.nil".into(), vec![], pos);
+                for p in ps.into_iter().rev() {
+                    r = Pattern::Ctor("List.cons".into(), vec![p, r], pos);
+                }
+                Ok(r)
+            }
+            t => Err(ParseError {
+                pos,
+                msg: format!("expected a pattern, found {}", describe(&t)),
+            }),
+        }
+    }
+
+    // ---- applications and atoms ---------------------------------------------
+
+    fn starts_arg(&self) -> bool {
+        match self.peek() {
+            Tok::Ident(s) => {
+                !KEYWORDS.contains(&s.as_str())
+                    || matches!(s.as_str(), "Type" | "Prop" | "Sort" | "fun")
+            }
+            Tok::Num(_) | Tok::Str(_) | Tok::Char(_) => true,
+            Tok::Sym("(")
+            | Tok::Sym("⟨")
+            | Tok::Sym("[")
+            | Tok::Sym("@")
+            | Tok::Sym("·")
+            | Tok::Sym("λ") => true,
+            Tok::Sym("{") => !self.at_binder_group(),
+            Tok::Sym(".") => self.raw().space_before && matches!(self.peek_at(1), Tok::Ident(_)),
+            Tok::Sym("?") => true,
+            _ => false,
+        }
+    }
+
+    fn app(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        let f = self.postfix()?;
+        let mut args = Vec::new();
+        while self.starts_arg() {
+            // Named argument `(x := e)`
+            if self.is_sym("(")
+                && matches!(self.peek_at(1), Tok::Ident(_))
+                && matches!(self.peek_at(2), Tok::Sym(":="))
+            {
+                self.next();
+                let Tok::Ident(n) = self.next() else {
+                    unreachable!()
+                };
+                self.next();
+                let e = self.no_layout(|p| p.term())?;
+                self.expect_sym(")")?;
+                args.push(Arg::Named(n, e));
+                continue;
+            }
+            if self.is_kw("fun") || self.is_sym("λ") {
+                // A trailing lambda or do block is the last argument.
+                let e = self.leading()?.unwrap();
+                args.push(Arg::Pos(e));
+                break;
+            }
+            args.push(Arg::Pos(self.postfix()?));
+        }
+        if args.is_empty() {
+            Ok(f)
+        } else {
+            Ok(Expr {
+                pos,
+                kind: ExprKind::App(Box::new(f), args),
+            })
+        }
+    }
+
+    fn postfix(&mut self) -> PResult<Expr> {
+        let mut e = self.atom()?;
+        loop {
+            // `e.f` and `e.1` with no space before the dot.
+            if self.is_sym(".") && !self.raw().space_before {
+                let pos = self.pos();
+                self.next();
+                let field = match self.next() {
+                    Tok::Ident(s) => s,
+                    Tok::Num(n) => n,
+                    t => {
+                        return Err(ParseError {
+                            pos,
+                            msg: format!("expected a field name, found {}", describe(&t)),
+                        })
+                    }
+                };
+                // A dotted name `a.b` after the dot is several projections.
+                for part in field.split('.') {
+                    e = Expr {
+                        pos,
+                        kind: ExprKind::Proj(Box::new(e), part.to_string()),
+                    };
+                }
+                continue;
+            }
+            break;
+        }
+        Ok(e)
+    }
+
+    fn atom(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        let t = self.peek().clone();
+        let kind = match t {
+            Tok::Num(n) => {
+                self.next();
+                ExprKind::Num(n)
+            }
+            Tok::Str(s) => {
+                self.next();
+                ExprKind::Str(s)
+            }
+            Tok::Char(c) => {
+                self.next();
+                ExprKind::Char(c)
+            }
+            Tok::Ident(s) if s == "_" => {
+                self.next();
+                ExprKind::Hole
+            }
+            Tok::Ident(s) if s == "Type" => {
+                self.next();
+                let l = if self.starts_level_arg() {
+                    Some(self.level_atom()?)
+                } else {
+                    None
+                };
+                ExprKind::Type(l)
+            }
+            Tok::Ident(s) if s == "Prop" => {
+                self.next();
+                ExprKind::Prop
+            }
+            Tok::Ident(s) if s == "Sort" => {
+                self.next();
+                ExprKind::Sort(self.level_atom()?)
+            }
+            Tok::Ident(s) if s == "fun" || s == "do" || s == "match" || s == "if" || s == "let" => {
+                return Ok(self.leading()?.unwrap());
+            }
+            Tok::Ident(s) if s == "s!" => {
+                self.next();
+                let Tok::Str(lit) = self.next() else {
+                    return self.err("expected a string after `s!`");
+                };
+                return self.interp(&lit, pos);
+            }
+            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+                self.next();
+                let ls = self.explicit_levels()?;
+                ExprKind::Ident(s, ls)
+            }
+            Tok::Sym("@") => {
+                self.next();
+                let n = self.ident()?;
+                let ls = self.explicit_levels()?;
+                ExprKind::Explicit(n, ls)
+            }
+            Tok::Sym("?") => {
+                self.next();
+                ExprKind::NamedHole(self.ident()?)
+            }
+            Tok::Sym("·") => {
+                self.next();
+                ExprKind::Cdot
+            }
+            Tok::Sym(".") => {
+                self.next();
+                ExprKind::DotIdent(self.ident()?)
+            }
+            Tok::Sym("λ") => return Ok(self.leading()?.unwrap()),
+            Tok::Sym("(") => {
+                self.next();
+                let e = self.no_layout(|p| {
+                    if p.is_sym(")") {
+                        return Ok(Expr {
+                            pos,
+                            kind: ExprKind::Ident("Unit.unit".into(), None),
+                        });
+                    }
+                    let first = p.term()?;
+                    if p.eat_sym(":") {
+                        let ty = p.term()?;
+                        return Ok(Expr {
+                            pos,
+                            kind: ExprKind::Ascribe(Box::new(first), Box::new(ty)),
+                        });
+                    }
+                    if p.is_sym(",") {
+                        let mut items = vec![first];
+                        while p.eat_sym(",") {
+                            items.push(p.term()?);
+                        }
+                        return Ok(Expr {
+                            pos,
+                            kind: ExprKind::Tuple(items),
+                        });
+                    }
+                    Ok(first)
+                })?;
+                self.expect_sym(")")?;
+                return Ok(cdot_to_lambda(e));
+            }
+            Tok::Sym("⟨") => {
+                self.next();
+                let items = self.no_layout(|p| p.comma_list("⟩"))?;
+                self.expect_sym("⟩")?;
+                ExprKind::Anon(items)
+            }
+            Tok::Sym("[") => {
+                self.next();
+                let items = self.no_layout(|p| p.comma_list("]"))?;
+                self.expect_sym("]")?;
+                ExprKind::List(items)
+            }
+            Tok::Sym("{") => {
+                self.next();
+                let r = self.no_layout(|p| p.struct_inst(pos))?;
+                self.expect_sym("}")?;
+                return Ok(r);
+            }
+            _ => return self.err(format!("expected a term, found {}", self.describe())),
+        };
+        Ok(Expr { pos, kind })
+    }
+
+    fn starts_level_arg(&self) -> bool {
+        match self.peek() {
+            Tok::Num(_) => true,
+            Tok::Ident(s) => {
+                s.len() <= 2
+                    && s.chars().all(|c| c.is_lowercase() || c.is_ascii_digit())
+                    && !KEYWORDS.contains(&s.as_str())
+            }
+            _ => false,
+        }
+    }
+
+    fn comma_list(&mut self, close: &str) -> PResult<Vec<Expr>> {
+        let mut items = Vec::new();
+        if self.is_sym(close) {
+            return Ok(items);
+        }
+        loop {
+            items.push(self.term()?);
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    /// `{ x := a, y := b }`, `{ s with x := a }`, `{ x := a : T }`
+    fn struct_inst(&mut self, pos: Pos) -> PResult<Expr> {
+        let mut base = None;
+        if !(matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Sym(":=")))
+            && !self.is_sym("}")
+        {
+            let b = self.term()?;
+            self.expect_kw("with")?;
+            base = Some(Box::new(b));
+        }
+        let mut fields = Vec::new();
+        while let Tok::Ident(n) = self.peek().clone() {
+            self.next();
+            self.expect_sym(":=")?;
+            let v = self.term()?;
+            fields.push((n, v));
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        let ty = if self.eat_sym(":") {
+            Some(Box::new(self.term()?))
+        } else {
+            None
+        };
+        Ok(Expr {
+            pos,
+            kind: ExprKind::StructInst(base, fields, ty),
+        })
+    }
+
+    fn interp(&mut self, lit: &str, pos: Pos) -> PResult<Expr> {
+        let mut parts = Vec::new();
+        let mut cur = String::new();
+        let mut chars = lit.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '{' {
+                let mut inner = String::new();
+                let mut depth = 1;
+                for d in chars.by_ref() {
+                    if d == '{' {
+                        depth += 1;
+                    }
+                    if d == '}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    inner.push(d);
+                }
+                if !cur.is_empty() {
+                    parts.push(InterpPart::Str(std::mem::take(&mut cur)));
+                }
+                let mut p = Parser::new(&inner).map_err(|e| ParseError { pos, msg: e.msg })?;
+                let e = p.term().map_err(|e| ParseError {
+                    pos,
+                    msg: format!("in interpolation: {}", e.msg),
+                })?;
+                parts.push(InterpPart::Expr(e));
+            } else {
+                cur.push(c);
+            }
+        }
+        if !cur.is_empty() {
+            parts.push(InterpPart::Str(cur));
+        }
+        Ok(Expr {
+            pos,
+            kind: ExprKind::Interp(parts),
+        })
+    }
+
+    // ---- do blocks ------------------------------------------------------------
+
+    /// Statements at one column, or a single line of `;`-separated statements.
+    fn do_block(&mut self) -> PResult<Vec<DoStmt>> {
+        let first = self.raw().pos;
+        if !self.visible_at(0) {
+            return self.err("expected a statement after `do`");
+        }
+        let col = first.col;
+        let mut stmts = Vec::new();
+        loop {
+            let f = Frame {
+                min_col: col + 1,
+                exc_col: Some(col),
+                start: Some(self.i),
+            };
+            let start_line = self.raw().pos.line;
+            let s = self.with_frame(f, |p| p.do_stmt())?;
+            stmts.push(s);
+            // Next statement: `;`, or a token at exactly `col` on a new line.
+            if self.with_frame(f, |p| Ok(p.eat_sym(";")))? {
+                continue;
+            }
+            let t = self.raw();
+            if t.tok != Tok::Eof
+                && t.pos.col == col
+                && t.pos.line > start_line
+                && t.pos.col >= self.frame().min_col
+            {
+                continue;
+            }
+            break;
+        }
+        Ok(stmts)
+    }
+
+    fn do_stmt(&mut self) -> PResult<DoStmt> {
+        let pos = self.pos();
+        if self.is_kw("let") {
+            self.next();
+            let mutable = self.eat_kw("mut");
+            if self.is_sym("⟨") || self.is_sym("(") {
+                let pat = self.pattern_atom()?;
+                if self.is_larrow() {
+                    self.next();
+                    let val = self.term()?;
+                    return Ok(DoStmt::Bind {
+                        pat,
+                        ty: None,
+                        val,
+                        pos,
+                    });
+                }
+                self.expect_sym(":=")?;
+                let val = self.term()?;
+                // `let ⟨a, b⟩ := e` as a pure bind
+                return Ok(DoStmt::Bind {
+                    pat,
+                    ty: None,
+                    val: Expr {
+                        pos,
+                        kind: ExprKind::App(
+                            Box::new(Expr {
+                                pos,
+                                kind: ExprKind::Ident("pure".into(), None),
+                            }),
+                            vec![Arg::Pos(val)],
+                        ),
+                    },
+                    pos,
+                });
+            }
+            let name = self.ident()?;
+            let ty = if self.eat_sym(":") {
+                Some(self.term()?)
+            } else {
+                None
+            };
+            if self.is_larrow() {
+                self.next();
+                let val = self.term()?;
+                if mutable {
+                    // `let mut x ← e`: bind, then a mutable let
+                    return Ok(DoStmt::Bind {
+                        pat: Pattern::Var(name, pos),
+                        ty,
+                        val,
+                        pos,
+                    });
+                }
+                return Ok(DoStmt::Bind {
+                    pat: Pattern::Var(name, pos),
+                    ty,
+                    val,
+                    pos,
+                });
+            }
+            self.expect_sym(":=")?;
+            let val = self.term()?;
+            return Ok(DoStmt::Let {
+                name,
+                ty,
+                val,
+                mutable,
+                pos,
+            });
+        }
+        if let Tok::Ident(n) = self.peek().clone() {
+            if !KEYWORDS.contains(&n.as_str()) {
+                if matches!(self.peek_at(1), Tok::Sym("←") | Tok::Sym("<-")) {
+                    self.next();
+                    self.next();
+                    let val = self.term()?;
+                    return Ok(DoStmt::Bind {
+                        pat: Pattern::Var(n, pos),
+                        ty: None,
+                        val,
+                        pos,
+                    });
+                }
+                if matches!(self.peek_at(1), Tok::Sym(":=")) {
+                    self.next();
+                    self.next();
+                    let val = self.term()?;
+                    return Ok(DoStmt::Assign { name: n, val, pos });
+                }
+            }
+        }
+        if self.is_kw("return") {
+            self.next();
+            let e = if self.starts_arg()
+                || self.at_binder_group()
+                || self.is_sym("-")
+                || self.is_sym("!")
+                || self.is_sym("¬")
+            {
+                Some(self.term()?)
+            } else {
+                None
+            };
+            return Ok(DoStmt::Return(e, pos));
+        }
+        if self.is_kw("if") {
+            let col = pos.col;
+            self.next();
+            let ex = Frame {
+                min_col: self.frame().min_col.max(col + 1),
+                exc_col: Some(col),
+                start: None,
+            };
+            let cond = self.with_frame(ex, |p| p.term())?;
+            self.with_frame(ex, |p| p.expect_kw("then"))?;
+            let then = self.with_frame(ex, |p| p.do_branch())?;
+            let els = if self.with_frame(ex, |p| Ok(p.is_kw("else")))? {
+                self.with_frame(ex, |p| {
+                    p.next();
+                    Ok(())
+                })?;
+                if self.is_kw("if") {
+                    Some(vec![self.do_stmt()?])
+                } else {
+                    Some(self.do_branch()?)
+                }
+            } else {
+                None
+            };
+            return Ok(DoStmt::If {
+                cond,
+                then,
+                els,
+                pos,
+            });
+        }
+        if self.is_kw("unless") {
+            self.next();
+            let cond = self.term()?;
+            self.expect_kw("do")?;
+            let body = self.do_block()?;
+            let neg = Expr {
+                pos,
+                kind: ExprKind::UnOp("!", Box::new(cond)),
+            };
+            return Ok(DoStmt::If {
+                cond: neg,
+                then: body,
+                els: None,
+                pos,
+            });
+        }
+        if self.is_kw("for") {
+            self.next();
+            let pat = self.pattern()?;
+            self.expect_kw("in")?;
+            let coll = self.term()?;
+            self.expect_kw("do")?;
+            let body = self.do_block()?;
+            return Ok(DoStmt::For {
+                pat,
+                coll,
+                body,
+                pos,
+            });
+        }
+        if self.is_kw("match") {
+            self.next();
+            let mut discrs = Vec::new();
+            loop {
+                discrs.push(self.term()?);
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
+            self.expect_kw("with")?;
+            let mut arms = Vec::new();
+            while self.is_sym("|") {
+                let apos = self.pos();
+                self.next();
+                let pats = self.no_layout_until_arrow()?;
+                if !self.is_fatarrow() {
+                    return self.err(format!("expected `=>`, found {}", self.describe()));
+                }
+                self.next();
+                let body = self.indented(apos.col + 1, |p| p.do_branch())?;
+                arms.push((pats, body, apos));
+            }
+            return Ok(DoStmt::Match { discrs, arms, pos });
+        }
+        Ok(DoStmt::Expr(self.term()?))
+    }
+
+    /// The branch of an `if` or arm in a `do` block: `do …`, statements on
+    /// new lines, or one statement on the same line.
+    fn do_branch(&mut self) -> PResult<Vec<DoStmt>> {
+        if self.eat_kw("do") {
+            return self.do_block();
+        }
+        let prev_line = self.toks[self.i.saturating_sub(1)].pos.line;
+        if self.raw().pos.line > prev_line {
+            let col = self.raw().pos.col;
+            return self.indented(col, |p| p.do_block());
+        }
+        Ok(vec![self.do_stmt()?])
+    }
+
+    // ---- declarations -----------------------------------------------------------
+
+    pub fn at_eof(&self) -> bool {
+        self.raw().tok == Tok::Eof
+    }
+
+    pub fn decl(&mut self) -> PResult<Decl> {
+        // Declarations start at column 1, and their bodies are indented.
+        let pos = self.pos();
+        let mut mods = Modifiers {
+            private: false,
+            protected: false,
+            attrs: vec![],
+        };
+        self.with_frame(
+            Frame {
+                min_col: 0,
+                exc_col: None,
+                start: None,
+            },
+            |p| {
+                loop {
+                    if p.is_sym("@") && matches!(p.peek_at(1), Tok::Sym("[")) {
+                        p.next();
+                        p.next();
+                        while let Tok::Ident(a) = p.peek().clone() {
+                            p.next();
+                            let mut a = a;
+                            // attribute arguments, e.g. `@[hls pipeline]`
+                            while let Tok::Ident(x) = p.peek().clone() {
+                                a.push(' ');
+                                a.push_str(&x);
+                                p.next();
+                            }
+                            mods.attrs.push(a);
+                            if !p.eat_sym(",") {
+                                break;
+                            }
+                        }
+                        p.expect_sym("]")?;
+                    } else if p.eat_kw("private") {
+                        mods.private = true;
+                    } else if p.eat_kw("protected") {
+                        mods.protected = true;
+                    } else {
+                        break;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        self.with_frame(
+            Frame {
+                min_col: 2,
+                exc_col: None,
+                start: None,
+            },
+            |p| p.decl_body(pos, mods),
+        )
+    }
+
+    fn decl_body(&mut self, pos: Pos, mods: Modifiers) -> PResult<Decl> {
+        let kw = match self.raw().tok.clone() {
+            Tok::Ident(s) => s,
+            Tok::Sym("#") => {
+                self.next();
+                let cmd = self.ident_any()?;
+                let e = self.term()?;
+                return Ok(Decl::Command(cmd, e, pos));
+            }
+            t => return self.err(format!("expected a declaration, found {}", describe(&t))),
+        };
+        self.next();
+        match kw.as_str() {
+            "def" | "theorem" | "abbrev" | "example" | "opaque" => {
+                let kind = match kw.as_str() {
+                    "def" => DefKind::Def,
+                    "theorem" => DefKind::Theorem,
+                    "abbrev" => DefKind::Abbrev,
+                    "opaque" => DefKind::Opaque,
+                    _ => DefKind::Example,
+                };
+                self.def_rest(kind, pos, mods)
+            }
+            "partial" => {
+                self.expect_kw("def")?;
+                self.def_rest(DefKind::Partial, pos, mods)
+            }
+            "instance" => self.def_rest(DefKind::Instance, pos, mods),
+            "axiom" => {
+                let name = self.ident()?;
+                let lparams = self.level_params()?;
+                let binders = self.binder_groups(false)?;
+                self.expect_sym(":")?;
+                let ty = self.term()?;
+                Ok(Decl::Axiom {
+                    name,
+                    lparams,
+                    binders,
+                    ty,
+                    mods,
+                    pos,
+                })
+            }
+            "inductive" => {
+                let name = self.ident()?;
+                let lparams = self.level_params()?;
+                let binders = self.binder_groups(false)?;
+                let ty = if self.eat_sym(":") {
+                    Some(self.term()?)
+                } else {
+                    None
+                };
+                self.eat_kw("where");
+                let mut ctors = Vec::new();
+                while self.is_sym("|") {
+                    let cpos = self.pos();
+                    self.next();
+                    let cname = self.ident()?;
+                    let cbinders = self.binder_groups(false)?;
+                    let cty = if self.eat_sym(":") {
+                        Some(self.term()?)
+                    } else {
+                        None
+                    };
+                    ctors.push(Ctor {
+                        name: cname,
+                        binders: cbinders,
+                        ty: cty,
+                        pos: cpos,
+                    });
+                }
+                let deriving = self.deriving()?;
+                Ok(Decl::Inductive {
+                    name,
+                    lparams,
+                    binders,
+                    ty,
+                    ctors,
+                    deriving,
+                    mods,
+                    pos,
+                })
+            }
+            "structure" | "class" => {
+                let is_class = kw == "class";
+                let name = self.ident()?;
+                let lparams = self.level_params()?;
+                let binders = self.binder_groups(false)?;
+                let mut extends = Vec::new();
+                if self.eat_kw("extends") {
+                    loop {
+                        extends.push(self.expr(51)?);
+                        if !self.eat_sym(",") {
+                            break;
+                        }
+                    }
+                }
+                let ty = if self.eat_sym(":") {
+                    Some(self.term()?)
+                } else {
+                    None
+                };
+                let mut ctor = None;
+                let mut fields = Vec::new();
+                if self.eat_kw("where") {
+                    if matches!(self.peek(), Tok::Ident(_))
+                        && matches!(self.peek_at(1), Tok::Sym("::"))
+                    {
+                        ctor = Some(self.ident()?);
+                        self.next();
+                    }
+                    while let Tok::Ident(fname) = self.peek().clone() {
+                        if fname == "deriving" {
+                            break;
+                        }
+                        let fpos = self.pos();
+                        let fcol = fpos.col;
+                        self.next();
+                        let mut names = vec![fname];
+                        while let Tok::Ident(n) = self.peek().clone() {
+                            if KEYWORDS.contains(&n.as_str()) {
+                                break;
+                            }
+                            names.push(n);
+                            self.next();
+                        }
+                        let fbinders = self.binder_groups(false)?;
+                        self.expect_sym(":")?;
+                        let fty = self.indented(fcol + 1, |p| p.term())?;
+                        let default = if self.eat_sym(":=") {
+                            Some(self.indented(fcol + 1, |p| p.term())?)
+                        } else {
+                            None
+                        };
+                        for n in names {
+                            fields.push(Field {
+                                name: n,
+                                binders: fbinders.clone(),
+                                ty: fty.clone(),
+                                default: default.clone(),
+                                pos: fpos,
+                            });
+                        }
+                    }
+                }
+                let deriving = self.deriving()?;
+                Ok(Decl::Structure {
+                    is_class,
+                    name,
+                    lparams,
+                    binders,
+                    extends,
+                    ty,
+                    ctor,
+                    fields,
+                    deriving,
+                    mods,
+                    pos,
+                })
+            }
+            "mutual" => {
+                let mut ds = Vec::new();
+                self.with_frame(
+                    Frame {
+                        min_col: 0,
+                        exc_col: None,
+                        start: None,
+                    },
+                    |p| {
+                        while !p.is_kw("end") {
+                            if p.at_eof() {
+                                return p.err("expected `end` to close `mutual`");
+                            }
+                            ds.push(p.decl()?);
+                        }
+                        p.next();
+                        Ok(())
+                    },
+                )?;
+                Ok(Decl::Mutual(ds, pos))
+            }
+            "namespace" => Ok(Decl::Namespace(self.ident()?, pos)),
+            "section" => {
+                let n = if let Tok::Ident(_) = self.peek() {
+                    Some(self.ident()?)
+                } else {
+                    None
+                };
+                Ok(Decl::Section(n, pos))
+            }
+            "end" => {
+                let n = if let Tok::Ident(_) = self.peek() {
+                    Some(self.ident()?)
+                } else {
+                    None
+                };
+                Ok(Decl::End(n, pos))
+            }
+            "open" => {
+                let mut ns = Vec::new();
+                while let Tok::Ident(_) = self.peek() {
+                    ns.push(self.ident()?);
+                }
+                Ok(Decl::Open(ns, pos))
+            }
+            "universe" => {
+                let mut ns = Vec::new();
+                while let Tok::Ident(_) = self.peek() {
+                    ns.push(self.ident()?);
+                }
+                Ok(Decl::Universe(ns, pos))
+            }
+            "variable" => Ok(Decl::Variable(self.binder_groups(false)?, pos)),
+            "import" => Ok(Decl::Import(self.ident()?, pos)),
+            other => Err(ParseError {
+                pos,
+                msg: format!("expected a declaration, found `{other}`"),
+            }),
+        }
+    }
+
+    fn ident_any(&mut self) -> PResult<String> {
+        match self.next() {
+            Tok::Ident(s) => Ok(s),
+            t => self.err(format!("expected a name, found {}", describe(&t))),
+        }
+    }
+
+    fn deriving(&mut self) -> PResult<Vec<String>> {
+        let mut out = Vec::new();
+        if self.eat_kw("deriving") {
+            loop {
+                out.push(self.ident()?);
+                if !self.eat_sym(",") {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn def_rest(&mut self, kind: DefKind, pos: Pos, mods: Modifiers) -> PResult<Decl> {
+        // `instance : C α` has no name; `example` neither.
+        let name = if kind == DefKind::Example
+            || (kind == DefKind::Instance
+                && !matches!(self.peek(), Tok::Ident(s) if !KEYWORDS.contains(&s.as_str())))
+        {
+            String::new()
+        } else {
+            self.ident()?
+        };
+        let lparams = self.level_params()?;
+        let binders = self.binder_groups(false)?;
+        let ty = if self.eat_sym(":") {
+            Some(self.term()?)
+        } else {
+            None
+        };
+        let mut unfold = Vec::new();
+        if self.eat_kw("unfolding") {
+            while let Tok::Ident(n) = self.peek().clone() {
+                if KEYWORDS.contains(&n.as_str()) {
+                    break;
+                }
+                self.next();
+                unfold.push(n);
+            }
+        }
+        let body = if self.eat_sym(":=") {
+            DefBody::Expr(self.term()?)
+        } else if self.is_sym("|") {
+            DefBody::Arms(self.arms()?)
+        } else if kind == DefKind::Instance && self.is_kw("where") {
+            // `instance : C α where f := …`: a structure instance.
+            let wpos = self.pos();
+            self.next();
+            let mut fields = Vec::new();
+            while let Tok::Ident(n) = self.peek().clone() {
+                let fcol = self.pos().col;
+                self.next();
+                let fbinders = self.binder_groups(true)?;
+                let v = if self.is_sym("|") {
+                    let arms = self.arms()?;
+                    Expr {
+                        pos: wpos,
+                        kind: ExprKind::LamMatch(arms),
+                    }
+                } else {
+                    self.expect_sym(":=")?;
+                    self.indented(fcol + 1, |p| p.term())?
+                };
+                let v = if fbinders.is_empty() {
+                    v
+                } else {
+                    Expr {
+                        pos: wpos,
+                        kind: ExprKind::Lam(fbinders, Box::new(v)),
+                    }
+                };
+                fields.push((n, v));
+            }
+            DefBody::Expr(Expr {
+                pos: wpos,
+                kind: ExprKind::StructInst(None, fields, None),
+            })
+        } else if kind == DefKind::Opaque {
+            DefBody::Expr(Expr {
+                pos,
+                kind: ExprKind::Hole,
+            })
+        } else {
+            return self.err(format!("expected `:=` or `|`, found {}", self.describe()));
+        };
+        let mut wheres = Vec::new();
+        if self.eat_kw("where") {
+            while let Tok::Ident(_) = self.peek() {
+                let wpos = self.pos();
+                let n = self.ident()?;
+                let wcol = wpos.col;
+                let d = self.indented(wcol, |p| {
+                    let lparams = p.level_params()?;
+                    let binders = p.binder_groups(false)?;
+                    let ty = if p.eat_sym(":") {
+                        Some(p.term()?)
+                    } else {
+                        None
+                    };
+                    let body = if p.eat_sym(":=") {
+                        DefBody::Expr(p.indented(wcol + 1, |q| q.term())?)
+                    } else {
+                        DefBody::Arms(p.arms()?)
+                    };
+                    Ok(Decl::Def {
+                        kind: DefKind::Def,
+                        name: n,
+                        lparams,
+                        binders,
+                        ty,
+                        unfold: vec![],
+                        body,
+                        wheres: vec![],
+                        mods: Modifiers {
+                            private: false,
+                            protected: false,
+                            attrs: vec![],
+                        },
+                        pos: wpos,
+                    })
+                })?;
+                wheres.push(d);
+            }
+        }
+        Ok(Decl::Def {
+            kind,
+            name,
+            lparams,
+            binders,
+            ty,
+            unfold,
+            body,
+            wheres,
+            mods,
+            pos,
+        })
+    }
+}
+
+fn tuple_pattern(ps: Vec<Pattern>, pos: Pos) -> Pattern {
+    let mut it = ps.into_iter().rev();
+    let mut r = it.next().unwrap();
+    for p in it {
+        r = Pattern::Ctor("Prod.mk".into(), vec![p, r], pos);
+    }
+    r
+}
+
+fn describe(t: &Tok) -> String {
+    match t {
+        Tok::Ident(s) => format!("`{s}`"),
+        Tok::Num(n) => format!("`{n}`"),
+        Tok::Str(_) => "a string".into(),
+        Tok::Char(_) => "a character".into(),
+        Tok::Sym(s) => format!("`{s}`"),
+        Tok::DotBrace => "`.{`".into(),
+        Tok::Eof => "the end of the input".into(),
+    }
+}
+
+/// `(· + 1)` is `fun x => x + 1`.
+fn cdot_to_lambda(e: Expr) -> Expr {
+    fn has_cdot(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Cdot => true,
+            ExprKind::App(f, args) => {
+                has_cdot(f)
+                    || args
+                        .iter()
+                        .any(|a| matches!(a, Arg::Pos(x) | Arg::Named(_, x) if has_cdot(x)))
+            }
+            ExprKind::BinOp(_, a, b) => has_cdot(a) || has_cdot(b),
+            ExprKind::UnOp(_, a) | ExprKind::Proj(a, _) => has_cdot(a),
+            _ => false,
+        }
+    }
+    fn replace(e: Expr, n: &mut usize) -> Expr {
+        let pos = e.pos;
+        let kind = match e.kind {
+            ExprKind::Cdot => {
+                *n += 1;
+                ExprKind::Ident(format!("_c{n}"), None)
+            }
+            ExprKind::App(f, args) => {
+                let f = replace(*f, n);
+                let args = args
+                    .into_iter()
+                    .map(|a| match a {
+                        Arg::Pos(x) => Arg::Pos(replace(x, n)),
+                        Arg::Named(s, x) => Arg::Named(s, replace(x, n)),
+                    })
+                    .collect();
+                ExprKind::App(Box::new(f), args)
+            }
+            ExprKind::BinOp(op, a, b) => {
+                let a = replace(*a, n);
+                let b = replace(*b, n);
+                ExprKind::BinOp(op, Box::new(a), Box::new(b))
+            }
+            ExprKind::UnOp(op, a) => ExprKind::UnOp(op, Box::new(replace(*a, n))),
+            ExprKind::Proj(a, f) => ExprKind::Proj(Box::new(replace(*a, n)), f),
+            k => k,
+        };
+        Expr { pos, kind }
+    }
+    if !has_cdot(&e) {
+        return e;
+    }
+    let pos = e.pos;
+    let mut n = 0;
+    let body = replace(e, &mut n);
+    let binders = (1..=n)
+        .map(|i| Binder {
+            name: format!("_c{i}"),
+            ty: None,
+            kind: BinderKind::Explicit,
+            mult: Mult::Many,
+            pos,
+        })
+        .collect();
+    Expr {
+        pos,
+        kind: ExprKind::Lam(binders, Box::new(body)),
+    }
+}
+
+/// Parses a whole file.
+pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
+    let mut p = Parser::new(src)?;
+    let mut out = Vec::new();
+    while !p.at_eof() {
+        if p.raw().pos.col != 1 {
+            return p.err("a declaration must start at the beginning of a line");
+        }
+        out.push(p.decl()?);
+        if !p.at_eof() && p.raw().pos.col != 1 {
+            return p.err(format!(
+                "unexpected {} (a declaration's continuation lines must be indented; this line starts a new one?)",
+                describe(&p.raw().tok)
+            ));
+        }
+    }
+    Ok(out)
+}

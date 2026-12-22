@@ -155,6 +155,9 @@ impl<'a> TypeChecker<'a> {
     // ---- inference ----------------------------------------------------
 
     fn check_level(&self, l: &Level) -> Result<()> {
+        if l.has_mvar() {
+            return refuse("a universe metavariable reached the kernel");
+        }
         let mut ps = Vec::new();
         l.params(&mut ps);
         for p in ps {
@@ -173,6 +176,7 @@ impl<'a> TypeChecker<'a> {
         self.tick()?;
         let t = match e.kind() {
             Kind::BVar(i) => return refuse(format!("loose bound variable #{i}")),
+            Kind::MVar(_) => return refuse("a metavariable reached the kernel"),
             Kind::FVar(id) => match self.lctx.get(id) {
                 Some(l) => l.ty.clone(),
                 None => return refuse("unknown free variable"),

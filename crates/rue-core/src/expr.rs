@@ -64,6 +64,8 @@ pub enum Kind {
     Pi(Binder, Expr, Expr),
     Let(Name, Expr, Expr, Expr),
     Nat(Rc<BigNat>),
+    /// A metavariable: only the elaborator makes these, and the kernel refuses them.
+    MVar(u64),
 }
 
 struct Node {
@@ -72,6 +74,8 @@ struct Node {
     bvar_range: u32,
     has_fvar: bool,
     has_level_param: bool,
+    /// Contains a term or level metavariable.
+    has_mvar: bool,
 }
 
 #[derive(Clone)]
@@ -96,29 +100,39 @@ fn level_has_param(l: &Level) -> bool {
         Level::Param(_) => true,
         Level::Succ(a) => level_has_param(a),
         Level::Max(a, b) | Level::IMax(a, b) => level_has_param(a) || level_has_param(b),
+        Level::MVar(_) => false,
     }
 }
 
 impl Expr {
     fn mk(kind: Kind) -> Expr {
-        let (bvar_range, has_fvar, has_level_param) = match &kind {
+        let (bvar_range, has_fvar, has_level_param, has_mvar) = match &kind {
             Kind::BVar(i) => (
                 i.checked_add(1).expect("de Bruijn index overflow"),
                 false,
                 false,
+                false,
             ),
-            Kind::FVar(_) => (0, true, false),
-            Kind::Sort(l) => (0, false, level_has_param(l)),
-            Kind::Const(_, ls) => (0, false, ls.iter().any(level_has_param)),
+            Kind::FVar(_) => (0, true, false, false),
+            Kind::MVar(_) => (0, false, false, true),
+            Kind::Sort(l) => (0, false, level_has_param(l), l.has_mvar()),
+            Kind::Const(_, ls) => (
+                0,
+                false,
+                ls.iter().any(level_has_param),
+                ls.iter().any(Level::has_mvar),
+            ),
             Kind::App(f, a) => (
                 f.bvar_range().max(a.bvar_range()),
                 f.has_fvar() || a.has_fvar(),
                 f.0.has_level_param || a.0.has_level_param,
+                f.0.has_mvar || a.0.has_mvar,
             ),
             Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => (
                 t.bvar_range().max(b.bvar_range().saturating_sub(1)),
                 t.has_fvar() || b.has_fvar(),
                 t.0.has_level_param || b.0.has_level_param,
+                t.0.has_mvar || b.0.has_mvar,
             ),
             Kind::Let(_, t, v, b) => (
                 t.bvar_range()
@@ -126,15 +140,24 @@ impl Expr {
                     .max(b.bvar_range().saturating_sub(1)),
                 t.has_fvar() || v.has_fvar() || b.has_fvar(),
                 t.0.has_level_param || v.0.has_level_param || b.0.has_level_param,
+                t.0.has_mvar || v.0.has_mvar || b.0.has_mvar,
             ),
-            Kind::Nat(_) => (0, false, false),
+            Kind::Nat(_) => (0, false, false, false),
         };
         Expr(Rc::new(Node {
             kind,
             bvar_range,
             has_fvar,
             has_level_param,
+            has_mvar,
         }))
+    }
+
+    pub fn has_mvar(&self) -> bool {
+        self.0.has_mvar
+    }
+    pub fn mvar(id: u64) -> Expr {
+        Expr::mk(Kind::MVar(id))
     }
 
     pub fn kind(&self) -> &Kind {
@@ -258,7 +281,9 @@ impl Expr {
                 v.inst_at(k, vals),
                 body.inst_at(k + 1, vals),
             ),
-            Kind::FVar(_) | Kind::Sort(_) | Kind::Const(..) | Kind::Nat(_) => self.clone(),
+            Kind::FVar(_) | Kind::MVar(_) | Kind::Sort(_) | Kind::Const(..) | Kind::Nat(_) => {
+                self.clone()
+            }
         }
     }
 

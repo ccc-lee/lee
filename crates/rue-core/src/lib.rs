@@ -2,7 +2,12 @@
 //!
 //! This crate is the trusted base. Keep it small and free of dependencies.
 
-#![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::while_let_loop, clippy::manual_checked_ops)]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::type_complexity,
+    clippy::while_let_loop,
+    clippy::manual_checked_ops
+)]
 
 pub mod bignum;
 pub mod check;
