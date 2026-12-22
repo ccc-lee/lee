@@ -1,0 +1,120 @@
+//! Golden tests over `tests/`.
+//!
+//! - `tests/accept/**/*.rue`: `ruec check` must succeed.
+//! - `tests/reject/**/*.rue`: `ruec check` must exit 1, and stderr must contain
+//!   the text of every `-- error: TEXT` line.
+//! - `tests/run/**/*.rue`: `ruec run` must succeed, and stdout must equal the
+//!   `-- expect: TEXT` lines, one per output line.
+//!
+//! Set `RUE_TEST_FILTER=substr` to run a subset.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests")
+}
+
+fn collect(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_dir() {
+            collect(&p, ext, out);
+        } else if p.extension().is_some_and(|e| e == ext) {
+            out.push(p);
+        }
+    }
+}
+
+fn directives(src: &str, key: &str) -> Vec<String> {
+    let tag = format!("-- {key}:");
+    src.lines()
+        .filter_map(|l| l.trim_start().strip_prefix(&tag))
+        .map(|s| s.strip_prefix(' ').unwrap_or(s).to_string())
+        .collect()
+}
+
+fn files(kind: &str) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    collect(&root().join(kind), "rue", &mut v);
+    if let Ok(f) = std::env::var("RUE_TEST_FILTER") {
+        v.retain(|p| p.to_string_lossy().contains(&f));
+    }
+    v
+}
+
+fn ruec(args: &[&str], file: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ruec"))
+        .args(args)
+        .arg(file)
+        .current_dir(root().join(".."))
+        .output()
+        .expect("spawn ruec")
+}
+
+#[test]
+fn golden() {
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for f in files("accept") {
+        count += 1;
+        let o = ruec(&["check"], &f);
+        if !o.status.success() {
+            failures.push(format!(
+                "{}: expected accept, got {:?}\n{}",
+                f.display(),
+                o.status.code(),
+                String::from_utf8_lossy(&o.stderr)
+            ));
+        }
+    }
+    for f in files("reject") {
+        count += 1;
+        let src = std::fs::read_to_string(&f).unwrap();
+        let o = ruec(&["check"], &f);
+        let err = String::from_utf8_lossy(&o.stderr);
+        if o.status.code() != Some(1) {
+            failures.push(format!(
+                "{}: expected exit 1, got {:?}\n{err}",
+                f.display(),
+                o.status.code()
+            ));
+            continue;
+        }
+        for want in directives(&src, "error") {
+            if !err.contains(&want) {
+                failures.push(format!("{}: stderr lacks `{want}`:\n{err}", f.display()));
+            }
+        }
+    }
+    for f in files("run") {
+        count += 1;
+        let src = std::fs::read_to_string(&f).unwrap();
+        let o = ruec(&["run"], &f);
+        let out = String::from_utf8_lossy(&o.stdout);
+        let want: String = directives(&src, "expect")
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect();
+        if !o.status.success() || out != want {
+            failures.push(format!(
+                "{}: status {:?}\n--- want\n{want}--- got\n{out}--- stderr\n{}",
+                f.display(),
+                o.status.code(),
+                String::from_utf8_lossy(&o.stderr)
+            ));
+        }
+    }
+    if !failures.is_empty() {
+        panic!(
+            "{} of {count} golden tests failed:\n\n{}",
+            failures.len(),
+            failures.join("\n\n")
+        );
+    }
+    eprintln!("{count} golden tests passed");
+}

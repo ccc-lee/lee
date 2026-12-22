@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+# Soundness: wrapping arithmetic in the kernel could prove ⊥ (AnTT hit this).
+# Overflow checks stay on in every profile.
+[profile.dev]
+overflow-checks = true
+
+[profile.release]
+overflow-checks = true
+debug-assertions = false

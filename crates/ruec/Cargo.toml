@@ -1,0 +1,11 @@
+[package]
+name = "ruec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rue-syntax = { path = "../rue-syntax" }
+rue-core = { path = "../rue-core" }
+rue-elab = { path = "../rue-elab" }
+rue-vm = { path = "../rue-vm" }

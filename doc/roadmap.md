@@ -426,11 +426,11 @@ flowchart LR
 
 ### M0：專案骨架
 
-- [ ] Cargo workspace 與各 crate 空殼；release profile 設 `overflow-checks = true`
-- [ ] `ruec` CLI：`check`、`run`、`build`、`dump --core/--ir`、`report --json`
-- [ ] 測試框架：`tests/**/*.rue` 搭配 `// expect:` 註解自動比對；`tests/accept/`、`tests/reject/`
-- [ ] `doc/trust.md`、`doc/soundness.md`、`AGENTS.md`、`skills/rue/SKILL.md` 空殼
-- [ ] CI：`cargo test`、`clippy`、`fmt --check`
+- [x] Cargo workspace 與各 crate 空殼；所有 profile 設 `overflow-checks = true`
+- [x] `ruec` CLI：`check`、`run`、`build`、`dump --core/--ir`、`report --json`（M0 只有介面）
+- [x] 測試框架：`tests/accept/`、`tests/reject/`（`-- error:`）、`tests/run/`（`-- expect:`）、`tests/core/{accept,reject}/`
+- [x] `doc/trust.md`、`doc/soundness.md`、`AGENTS.md`、`skills/rue/SKILL.md`
+- [x] CI：`cargo test`、`clippy`、`fmt --check`
 
 **驗收**：`cargo test` 跑過一個空白測試範例。
 
