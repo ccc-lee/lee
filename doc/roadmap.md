@@ -457,7 +457,7 @@ flowchart LR
 | v0.22 ✅ | `Models.RiscV` 的記憶體與暫存器改成以位址位元分支的 trie（讀寫 O(32)，證明讀寫引理），取指不再走過所有寫入；RISC-V 後端測試加回 `fib 10`（6 分鐘 → 17 秒） | M10 `models/riscv` |
 | v0.23 ✅ | 平台的 trap 與計時器中斷：`mstatus`／`mie`／`mtvec`／`mscratch`／`mepc`／`mcause` 與 `mtimecmp`，`csrrw`／`csrrs`／`csrrc`（含立即數）與 `mret`；小核心改成以計時器中斷搶占式切換 | M10 |
 | v0.24 ✅ | `Std.Cpu` 加上 shift（五級桶式移位器）與 `lw`／`sw`（16 字的資料 RAM），與 `Models.RiscV` 比對暫存器、pc 與資料 | M11 |
-| v0.25 | 把 `compiler/back/Ir.rue` 解析的真正 `.ir` 轉成 `Models.Ir`，`tests/run` 中只用自然數與建構子的函數走 RISC-V 後端並與 VM 比對 | M14 |
+| v0.25 ✅ | 把 `compiler/back/Ir.rue` 解析的真正 `.ir` 轉成 `Models.Ir`（`compiler/back/RvRun.rue`），`tests/run` 中標了 `-- rv:` 的程式，其 `result` 走 RISC-V 後端並與 VM 比對 | M14 |
 | v0.26 | `Std.Sep`：配置與釋放、串列片段述詞 `lseg`，證明原地串列反轉 | M8 `lib/logic/sep` |
 | v0.27 | 模組快取（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取） | M2 效能 |
 
@@ -696,7 +696,7 @@ flowchart LR
 把端到端定理中的假設 ② 和 ④ 換成證明（學 Rattle 的 verified backend）：
 
 - [x] RISC-V 後端的第一版（v0.19，`lib/Compiler/Rv.rue`）：把 `Models.Ir` 的核心（變數、全域定義、`lam`、`app`、`let`、建構子、`case`、`add`/`sub`/`mul`/`beq`）編成 RV32I。自然數 `n` 存成 `2n+1`（`case` 用最低位分辨數字與指標，零是 `1`、`succ` 的欄位是 `w-2`），建構子是堆積上的 `[2 tag+1, arity, 欄位…]`，閉包是 `[程式位址, 捕捉的值…]`（閉包轉換時計算自由變數），變數都在 frame pointer 下方的堆疊槽；`mul` 是迴圈。帶標籤的組合語言 `Asm` 由兩趟組譯解析，分支一律寫成反向分支加 `jal`，所以沒有距離限制。`tests/run/rv.rue`：遞迴、串列、閉包、柯里化、`fib`、`map` 七個程式在 `Models.RiscV` 上的結果與 `evalN` 相同。`Models.RiscV` 的記憶體是閉包鏈，每次取指都走過所有寫入，所以測試程式要小（`fib 10` 要 6 分鐘；v0.22 改成 trie 之後 17 秒）
-- [ ] 把 `compiler/back/Ir.rue` 解析出的真正 `.ir` 轉成 `Models.Ir`，讓 `tests/run` 的程式走 RISC-V 後端
+- [x] 真正的 `.ir` 走 RISC-V 後端（v0.25，`compiler/back/RvRun.rue`）：讀 `ruec dump --ir` 的輸出，把定義翻成 `Models.Ir` 的核心（多參數函數柯里化、`erased` 當 0、`Nat.add`／`sub`／`mul`／`beq`／`decEq` 包成小函數；用到字串或其他 primitive 的定義成為會停住的項），以 `Compiler.Rv` 編譯，在 `Models.RiscV` 上執行 `result` 並印出。golden 測試 `rv_backend`：`tests/run` 中有 `-- rv:` 的程式，RISC-V 上的結果與 VM 印的相同（`tests/run/rv_ir.rue`：串列、`map`、`foldl`、structure、`Option`、閉包、`==` 與 type class，經過核心函式庫）。`Rv.rue` 對 `Models.Ir` 的名稱一律寫全名，避免與 `compiler/back/Ir.rue` 的 `Ir` 衝突
 - [ ] 證明定理 ②：`Compiler.Rv` 保持 `Models.Ir` 的語意（可以先證一個簡單、不做最佳化的後端，像 Rattle 的 bootstrap backend）
 - [ ] 硬體後端：`.rtl` → Verilog 的子集語意，證明定理 ④（參考 Kôika）
 - [ ] HLS 排程保持語意

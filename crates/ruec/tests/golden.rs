@@ -9,7 +9,8 @@
 //!   and the executable from `ruec build` must print what `ruec run --no-eval`
 //!   prints (skipped when there is no `cc`). `Sem.rue` must print the same
 //!   too, unless a `-- sem: REASON` line says why not (it is a slow
-//!   interpreter).
+//!   interpreter). With a `-- rv: …` line, the program's `result` compiled
+//!   to RISC-V (`compiler/back/RvRun.rue`) must print the same too.
 //!
 //! - `tests/hw/**/*.rue`: `ruec run` prints SystemVerilog (a module and a
 //!   testbench), a line `// ---`, then Rue's simulation, one line per cycle;
@@ -293,6 +294,57 @@ fn ir_semantics() {
         failures.join("\n\n")
     );
     eprintln!("{count} programs agree");
+}
+
+/// The RISC-V backend: for every `tests/run` program with a `-- rv:` line,
+/// `compiler/back/RvRun.rue` (built natively) runs the program's `result`
+/// compiled to RV32I on `Models.RiscV` and prints what the VM prints.
+#[test]
+fn rv_backend() {
+    if !has_cc() {
+        eprintln!("no cc: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("rue-rv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("rvrun");
+    let b = Command::new(env!("CARGO_BIN_EXE_ruec"))
+        .args(["build", "-o"])
+        .arg(&exe)
+        .arg(root().join("../compiler/back/RvRun.rue"))
+        .output()
+        .expect("spawn ruec");
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let run: Vec<PathBuf> = files("run")
+        .into_iter()
+        .filter(|f| !directives(&std::fs::read_to_string(f).unwrap(), "rv").is_empty())
+        .collect();
+    let count = run.len();
+    let failures = par(&run, |f| {
+        let ir = ruec(&["dump", "--ir"], f);
+        let stem = f.file_stem().unwrap().to_string_lossy().to_string();
+        let path = dir.join(format!("{stem}.ir"));
+        std::fs::write(&path, &ir.stdout).unwrap();
+        let vm = ruec(&["run", "--no-eval"], f);
+        let rv = Command::new(&exe).arg(&path).output().expect("spawn rvrun");
+        if rv.stdout == vm.stdout {
+            return vec![];
+        }
+        vec![format!(
+            "{}:\n--- VM\n{}--- RISC-V\n{}",
+            f.display(),
+            String::from_utf8_lossy(&vm.stdout),
+            String::from_utf8_lossy(&rv.stdout)
+        )]
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        failures.is_empty(),
+        "{} of {count} programs differ:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+    eprintln!("{count} programs agree on RISC-V");
 }
 
 /// S1: the backend built by the VM-hosted backend compiles its own program

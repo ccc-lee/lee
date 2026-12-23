@@ -1,0 +1,86 @@
+-- Runs an erased program's `result` on the RISC-V model:
+--
+--   ruec build -o rvrun compiler/back/RvRun.rue && ./rvrun IN.ir
+--
+-- reads the .ir (doc/ir.md), translates its definitions to the core of
+-- Models.Ir (functions curried, `erased` as 0, the primitives Nat.add,
+-- Nat.sub, Nat.mul, Nat.beq and Nat.decEq as small functions), compiles
+-- them with Compiler.Rv, runs the definition `result` on Models.RiscV and
+-- prints its value as a number. A program whose `main` prints
+-- `toString result` (a `Nat`) must print the same on the VM.
+import Ir
+import Compiler.Rv
+
+def indexOf (names : List String) (n : String) : Option Nat :=
+  ((List.range names.length).zip names).find? (fun p => p.2 == n) |>.map (fun p => p.1)
+
+def obind {α β : Type} (o : Option α) (f : α → Option β) : Option β :=
+  match o with
+  | some a => f a
+  | none => none
+
+def allSome {α : Type} : List (Option α) → Option (List α)
+  | [] => some []
+  | o :: os => obind o (fun a => obind (allSome os) (fun as => some (a :: as)))
+
+/-- A stuck term: the compiled code stops, the model gives `none`. -/
+def stuckIr : IrSem.Ir := .prim .add []
+
+partial def tr (names : List String) : Ir → Option IrSem.Ir
+  | .var x => some (.var x)
+  | .glob n => (indexOf names n).map IrSem.Ir.glob
+  | .nat k => some (.nat k)
+  | .str _ => none
+  | .erased => some (.nat 0)
+  | .lam ps b => (tr names b).map (fun b' => ps.foldr (fun p acc => IrSem.Ir.lam p acc) b')
+  | .app f args =>
+    obind (tr names f) (fun f' => (allSome (args.map (tr names))).map (fun as =>
+      as.foldl (fun acc a => IrSem.Ir.app acc a) f'))
+  | .elet x v b => obind (tr names v) (fun v' => (tr names b).map (fun b' => .elet x v' b'))
+  | .ctor t fs => (allSome (fs.map (tr names))).map (fun fs' => .ctor t fs')
+  | .cas s arms =>
+    obind (tr names s) (fun s' =>
+      (allSome (arms.map (fun arm => (tr names arm.2).map (fun b => (arm.1, b))))).map
+        (fun arms' => .cas s' arms'))
+  | .panic _ => some stuckIr
+
+def primOp : String → Option IrSem.Op
+  | "Nat.add" => some .add
+  | "Nat.sub" => some .sub
+  | "Nat.mul" => some .mul
+  | "Nat.beq" => some .beq
+  | "Nat.decEq" => some .beq
+  | _ => none
+
+def itemName : Item → String
+  | .defn n _ => n
+  | .prim n _ _ => n
+
+/-- Each item as a definition; one that uses what the core lacks is stuck. -/
+def trItem (names : List String) : Item → IrSem.Ir
+  | .defn _ b => (tr names b).getD stuckIr
+  | .prim _ p 2 =>
+    match primOp p with
+    | some op => .lam 0 (.lam 1 (.prim op [.var 0, .var 1]))
+    | none => stuckIr
+  | .prim _ _ _ => stuckIr
+
+def runResult (text : String) (fuel : Nat) : String :=
+  let items := parseProgram text
+  let names := items.map itemName
+  let g := items.map (trItem names)
+  match indexOf names "result" with
+  | none => "error: no definition `result`"
+  | some i =>
+    match Rv.exec g i fuel with
+    | some (.nat n) => toString n
+    | some v => "error: not a number: " ++ Rv.showVal v
+    | none => "error: the program stopped or ran out of fuel"
+
+def main : IO Unit := do
+  let args ← IO.getArgs
+  match args with
+  | path :: _ =>
+    let text ← IO.readFile path
+    IO.println (runResult text 2000000)
+  | _ => IO.println "usage: rvrun IN.ir"

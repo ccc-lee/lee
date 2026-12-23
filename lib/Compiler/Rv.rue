@@ -127,7 +127,7 @@ def dedup : List Nat → List Nat
 
 def remove (xs : List Nat) (ys : List Nat) : List Nat := ys.filter (fun y => !xs.contains y)
 
-partial def freeVars : Ir → List Nat
+partial def freeVars : IrSem.Ir → List Nat
   | .var x => [x]
   | .glob _ => []
   | .nat _ => []
@@ -153,7 +153,7 @@ def loadVar (env : List (Nat × Nat)) (x : Nat) (r : Nat) : List Asm :=
   | none => stuck
 
 /-- `op t0 a0` for two tagged numbers, the result in `a0`. -/
-def binop (s : St) : Op → List Asm × St
+def binop (s : St) : IrSem.Op → List Asm × St
   | .add => ([.ins (.op .add a0 t0 a0), subi a0 a0 1], s)
   | .sub =>
     let p := s.fresh
@@ -171,7 +171,7 @@ def binop (s : St) : Op → List Asm × St
 
 /-- Code leaving the value of `e` in `a0`, with `d` slots in use; the stack
 is as before afterwards. -/
-partial def comp (env : List (Nat × Nat)) (d : Nat) (e : Ir) (s : St) : List Asm × St :=
+partial def comp (env : List (Nat × Nat)) (d : Nat) (e : IrSem.Ir) (s : St) : List Asm × St :=
   match e with
   | .var x => (loadVar env x a0, s)
   | .glob i => ([.jl ra i], s)
@@ -229,7 +229,7 @@ partial def comp (env : List (Nat × Nat)) (d : Nat) (e : Ir) (s : St) : List As
     | _ => (stuck, s)
 where
   /-- Each argument pushed, in order. -/
-  compArgs (env : List (Nat × Nat)) (d : Nat) (xs : List Ir) (s : St) : List Asm × St :=
+  compArgs (env : List (Nat × Nat)) (d : Nat) (xs : List IrSem.Ir) (s : St) : List Asm × St :=
     match xs with
     | [] => ([], s)
     | x :: rest =>
@@ -238,7 +238,7 @@ where
       (c.1 ++ push a0 ++ r.1, r.2)
   /-- The arm bodies: their entry labels, then the code. Fields are pushed
   before the jump to an entry. -/
-  compArms (env : List (Nat × Nat)) (d : Nat) (arms : List (Nat × (List Nat × Ir))) (done : Nat)
+  compArms (env : List (Nat × Nat)) (d : Nat) (arms : List (Nat × (List Nat × IrSem.Ir))) (done : Nat)
       (s : St) : List Nat × (List Asm × St) :=
     match arms with
     | [] => ([], ([], s))
@@ -249,7 +249,7 @@ where
       let r := compArms env d rest done c.2
       (p.1 :: r.1, ([.lab p.1] ++ c.1 ++ drop n ++ [.jl 0 done] ++ r.2.1, r.2.2))
   /-- Header in `t0`, pointer in `a0`: the arm with that tag. -/
-  compDispatch (arms : List (Nat × (List Nat × Ir))) (entry : Nat → Nat) (s : St) : List Asm × St :=
+  compDispatch (arms : List (Nat × (List Nat × IrSem.Ir))) (entry : Nat → Nat) (s : St) : List Asm × St :=
     match arms with
     | [] => ([], s)
     | (i, arm) :: rest =>
@@ -262,7 +262,7 @@ where
 def stackTop : Nat := 262144
 def heapStart : Nat := 131072
 
-partial def compGlobals (g : List Ir) : List (Nat × Ir) → St → List Asm × St
+partial def compGlobals (g : List IrSem.Ir) : List (Nat × IrSem.Ir) → St → List Asm × St
   | [], s => ([], s)
   | (i, e) :: rest, s =>
     let c := comp [] 0 e s
@@ -270,7 +270,7 @@ partial def compGlobals (g : List Ir) : List (Nat × Ir) → St → List Asm × 
     ([.lab i] ++ prologue ++ c.1 ++ epilogue ++ r.1, r.2)
 
 /-- The program: set up, call definition `main`, stop. -/
-def compile (g : List Ir) (main : Nat) : List Nat :=
+def compile (g : List IrSem.Ir) (main : Nat) : List Nat :=
   let start := li sp stackTop ++ li hp heapStart ++ [addi fp sp 0, .jl ra main, .ins .ecall]
   let c := compGlobals g (indexed 0 g) { next := g.length, funs := [] }
   assemble (start ++ c.1 ++ c.2.funs)
@@ -279,7 +279,7 @@ def compile (g : List Ir) (main : Nat) : List Nat :=
 
 def word (s : State) (a : Nat) : Nat := s.read a 4
 
-partial def readVal (s : State) (w : Nat) : Option Val :=
+partial def readVal (s : State) (w : Nat) : Option IrSem.Val :=
   if w % 2 == 1 then some (.nat (w / 2))
   else
     let h := word s w
@@ -290,24 +290,24 @@ partial def readVal (s : State) (w : Nat) : Option Val :=
     else none
 
 /-- Runs definition `main` of `g` for at most `fuel` steps. -/
-def exec (g : List Ir) (main fuel : Nat) : Option Val :=
+def exec (g : List IrSem.Ir) (main fuel : Nat) : Option IrSem.Val :=
   let r := run fuel (boot (compile g main))
   if r.2 then readVal r.1 (r.1.reg a0) else none
 
 /-! ## Comparing with the model -/
 
-partial def sameVal : Val → Val → Bool
+partial def sameVal : IrSem.Val → IrSem.Val → Bool
   | .nat a, .nat b => a == b
   | .ctor t fs, .ctor u gs => t == u && fs.length == gs.length &&
       (List.zip fs gs).all (fun p => sameVal p.1 p.2)
   | _, _ => false
 
-partial def showVal : Val → String
+partial def showVal : IrSem.Val → String
   | .nat n => toString n
   | .ctor t fs => "(c" ++ toString t ++ String.join (fs.map (fun v => " " ++ showVal v)) ++ ")"
   | .clo _ _ _ => "<closure>"
 
-def showOpt : Option Val → String
+def showOpt : Option IrSem.Val → String
   | some v => showVal v
   | none => "none"
 
