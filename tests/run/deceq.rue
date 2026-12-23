@@ -1,0 +1,46 @@
+-- `deriving DecidableEq`: equality that `if` and `decide` can use.
+
+inductive Color where
+  | red | green | blue
+  deriving DecidableEq
+
+structure Point where
+  x : Nat
+  y : Nat
+  deriving DecidableEq
+
+inductive Shape where
+  | circle (r : Nat)
+  | rect (w h : Nat)
+  | dot
+  deriving DecidableEq
+
+inductive Tree where
+  | leaf
+  | node (l : Tree) (v : Nat) (r : Tree)
+  deriving DecidableEq
+
+inductive Box (α : Type) where
+  | mk (a : α) (n : Nat)
+  deriving DecidableEq
+
+theorem red_ne_blue : Color.red ≠ Color.blue := by decide
+
+theorem pt : (Point.mk 1 2 = Point.mk 1 2) := by decide
+
+def same (a b : Shape) : String := if a = b then "same" else "different"
+
+def main : IO Unit := do
+  IO.println (same (.rect 2 3) (.rect 2 3))
+  IO.println (same (.rect 2 3) (.rect 2 4))
+  IO.println (same .dot (.circle 1))
+  IO.println (if Tree.node .leaf 1 .leaf = Tree.node .leaf 1 .leaf then "eq" else "ne")
+  IO.println (if Tree.node .leaf 1 .leaf = Tree.node .leaf 2 .leaf then "eq" else "ne")
+  IO.println (if Box.mk true 1 = Box.mk true 1 then "eq" else "ne")
+
+-- expect: same
+-- expect: different
+-- expect: different
+-- expect: eq
+-- expect: ne
+-- expect: eq

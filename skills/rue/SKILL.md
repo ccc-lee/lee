@@ -35,7 +35,7 @@ Exit status: 0 accepted, 1 refused, 2 wrong call or unreadable file, 3 a limit w
 - **Bit vectors**: `import Std.Bits` gives `Bits n` (LSB first; `.nil`, `.cons b bs`), `toNat`, `ofNat n x`, `and`/`or`/`xor`/`not`, `add` (ripple carry) with `add_spec`, `adc_spec`, `toNat_lt`. Operators always mean root names, so a namespace may define its own `and` or `not`.
 - **Hardware**: `import Std.Hw` gives `Signal d α` (`.at t`), `register`, `mealy`, `Signal.pure (d := sys)`, `sample n`. `import Std.Rtl` gives netlists (`Rtl.Gate`, `Rtl.Circuit`), `Circuit.verilog`, `Circuit.testbench`, `Circuit.simulate`; a `tests/hw/X.rue` prints Verilog, `// ---`, then the simulation.
 - **Quotients and axioms.** `Quot r`, `Quot.mk r a`, `Quot.lift f h q`, `Quot.ind`, `Quot.sound` and `funext` are in the prelude. `propext`, `Classical.choice`, `Classical.em`, `Classical.byContradiction` need `import Std.Classical`; `rue-check` then needs `--allow-axioms propext,Classical.choice`.
-- `extends` works for structures and classes (fields `toP`, inherited accessors). Not yet: `variable`, `deriving Ord`/`DecidableEq`, modules and `import` beyond the prelude.
+- `extends` works for structures and classes (fields `toP`, inherited accessors). `variable` binders are added to each `def`/`theorem`/`axiom` that mentions them (and instance binders about those), until the enclosing `section`/`namespace` ends. `deriving BEq, Repr, Hashable, Inhabited, DecidableEq` (recursive and parametric types too). Not yet: `deriving Ord`.
 
 ## Writing tests
 

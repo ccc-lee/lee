@@ -167,6 +167,9 @@ pub struct State {
     pub ns: String,
     /// Open `namespace` and `section` blocks: (is_namespace, name, opens len, universes len).
     pub blocks: Vec<(bool, String, usize, usize)>,
+    /// `variable` binders in scope, and how many each open block started with.
+    pub variables: Vec<rue_syntax::ast::Binder>,
+    pub var_marks: Vec<usize>,
     pub opens: Vec<String>,
     pub universes: Vec<String>,
     pub instances: HashMap<Name, Vec<Name>>,
@@ -284,6 +287,8 @@ impl Elaborator {
             env,
             ns: String::new(),
             blocks: vec![],
+            variables: vec![],
+            var_marks: vec![],
             opens: vec![],
             universes: vec![],
             instances: HashMap::new(),

@@ -52,15 +52,92 @@ fn check_fresh(st: &State, n: &str, pos: Pos) -> EResult<()> {
     Ok(())
 }
 
+/// The `variable`s a declaration mentions, as leading binders: those named
+/// in it, those their types name, and instance binders about them.
+fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
+    if st.variables.is_empty() {
+        return None;
+    }
+    let (binders, text) = match d {
+        ast::Decl::Def {
+            binders, ty, body, ..
+        } => (binders, format!("{binders:?}{ty:?}{body:?}")),
+        ast::Decl::Axiom { binders, ty, .. } => (binders, format!("{binders:?}{ty:?}")),
+        _ => return None,
+    };
+    let mentions = |text: &str, n: &str| {
+        !n.is_empty()
+            && (text.contains(&format!("Ident(\"{n}\"")) || text.contains(&format!("Ident(\"{n}.")))
+    };
+    let own: Vec<&str> = binders.iter().map(|b| b.name.as_str()).collect();
+    let vars = &st.variables;
+    let mut used = vec![false; vars.len()];
+    for (i, v) in vars.iter().enumerate() {
+        used[i] = !own.contains(&v.name.as_str()) && mentions(&text, &v.name);
+    }
+    // Close: a used variable's type names others; an instance binder about
+    // used variables comes along.
+    loop {
+        let mut changed = false;
+        for i in 0..vars.len() {
+            if used[i] {
+                let ty = format!("{:?}", vars[i].ty);
+                for j in 0..vars.len() {
+                    if !used[j] && mentions(&ty, &vars[j].name) {
+                        used[j] = true;
+                        changed = true;
+                    }
+                }
+            } else if vars[i].kind == ast::BinderKind::Instance {
+                let ty = format!("{:?}", vars[i].ty);
+                if (0..vars.len()).any(|j| used[j] && mentions(&ty, &vars[j].name)) {
+                    used[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let extra: Vec<ast::Binder> = vars
+        .iter()
+        .zip(&used)
+        .filter(|(_, u)| **u)
+        .map(|(v, _)| v.clone())
+        .collect();
+    if extra.is_empty() {
+        return None;
+    }
+    let mut d = d.clone();
+    match &mut d {
+        ast::Decl::Def { binders, .. } | ast::Decl::Axiom { binders, .. } => {
+            let mut all = extra;
+            all.append(binders);
+            *binders = all;
+        }
+        _ => unreachable!(),
+    }
+    Some(d)
+}
+
 pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
+    if let Some(d2) = with_variables(st, d) {
+        let saved = std::mem::take(&mut st.variables);
+        let r = elab_decl(st, &d2);
+        st.variables = saved;
+        return r;
+    }
     match d {
         ast::Decl::Namespace(n, _) => {
+            st.var_marks.push(st.variables.len());
             st.blocks
                 .push((true, n.clone(), st.opens.len(), st.universes.len()));
             st.ns = st.full_name(n);
             Ok(())
         }
         ast::Decl::Section(n, _) => {
+            st.var_marks.push(st.variables.len());
             st.blocks.push((
                 false,
                 n.clone().unwrap_or_default(),
@@ -79,6 +156,9 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             }
             st.opens.truncate(nopen);
             st.universes.truncate(nuniv);
+            if let Some(k) = st.var_marks.pop() {
+                st.variables.truncate(k);
+            }
             if is_ns {
                 let k = st.ns.len() - bn.len();
                 st.ns.truncate(k.saturating_sub(1));
@@ -111,7 +191,10 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             st.universes.extend(us.iter().cloned());
             Ok(())
         }
-        ast::Decl::Variable(_, pos) => err(*pos, "`variable` arrives in M4"),
+        ast::Decl::Variable(bs, _) => {
+            st.variables.extend(bs.iter().cloned());
+            Ok(())
+        }
         ast::Decl::Import(m, pos) => import(st, m, *pos),
         ast::Decl::Command(c, e, pos) => command(st, c, e, *pos),
         ast::Decl::Axiom {

@@ -1,0 +1,6 @@
+-- error: unknown identifier `x`
+section S
+variable (x : Nat)
+end S
+
+def f : Nat := x

@@ -1,0 +1,31 @@
+-- `variable`: binders added to the declarations that mention them.
+
+section Lists
+variable {α : Type} (xs : List α)
+
+def twice : List α := xs ++ xs
+
+theorem twice_nil : twice ([] : List Nat) = [] unfolding twice List.append := rfl
+
+-- `n` is not mentioned, so `count` does not take it.
+variable (n : Nat)
+
+def count : Nat := xs.length
+
+end Lists
+
+section Classes
+variable {β : Type} [ToString β]
+
+def show2 (b : β) : String := toString b ++ toString b
+
+end Classes
+
+def main : IO Unit := do
+  IO.println (toString (twice [1, 2]))
+  IO.println (toString (count [7, 8, 9]))
+  IO.println (show2 5)
+
+-- expect: [1, 2, 1, 2]
+-- expect: 3
+-- expect: 55

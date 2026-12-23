@@ -328,6 +328,123 @@ fn derive_beq(st: &mut State, ti: &TypeInfo) -> EResult<()> {
     )
 }
 
+/// `instance T.decEqDerived (x y : T) : Decidable (x = y)`: a match on both,
+/// fields compared in order; the proofs are `subst`/`rfl` and `cases`.
+fn derive_deceq(st: &mut State, ti: &TypeInfo) -> EResult<()> {
+    use rue_syntax::ast::{Tactic, TacticKind};
+    let pos = ti.pos;
+    let tac = |kind| Tactic { kind, pos };
+    let by = |ts: Vec<Tactic>| mk(pos, ExprKind::By(ts));
+    let lam = |n: &str, body: AExpr| {
+        mk(
+            pos,
+            ExprKind::Lam(
+                vec![binder(n, None, BinderKind::Explicit, pos)],
+                Box::new(body),
+            ),
+        )
+    };
+    let is_true = |p: AExpr| app(pos, ident(pos, "Decidable.isTrue"), vec![p]);
+    let is_false = |p: AExpr| app(pos, ident(pos, "Decidable.isFalse"), vec![p]);
+    let fname = format!("{}.decEqDerived", ti.full);
+    let mut arms = Vec::new();
+    for (i, c) in ti.ctors.iter().enumerate() {
+        for (j, d) in ti.ctors.iter().enumerate() {
+            let xs = vars("a", c.fields.len());
+            let ys = vars("b", d.fields.len());
+            let rhs = if i != j {
+                // Different constructors: the equation is impossible.
+                is_false(lam(
+                    "h✝",
+                    by(vec![tac(TacticKind::Cases(ident(pos, "h✝"), vec![]))]),
+                ))
+            } else {
+                let n = xs.len();
+                let hs = vars("h", n);
+                // Innermost: all fields equal.
+                let mut substs: Vec<Tactic> = hs
+                    .iter()
+                    .map(|h| tac(TacticKind::Subst(h.clone())))
+                    .collect();
+                substs.push(tac(TacticKind::Rfl));
+                let mut e = is_true(by(substs));
+                for k in (0..n).rev() {
+                    let eq = binop(pos, "=", ident(pos, &xs[k]), ident(pos, &ys[k]));
+                    // A field that differs: from `h`, `cases` recovers it.
+                    let neq = is_false(lam(
+                        "h✝",
+                        app(
+                            pos,
+                            ident(pos, &hs[k]),
+                            vec![by(vec![
+                                tac(TacticKind::Cases(ident(pos, "h✝"), vec![])),
+                                tac(TacticKind::Rfl),
+                            ])],
+                        ),
+                    ));
+                    e = if c.fields[k] {
+                        // A recursive field: the function being defined.
+                        let inst = app(
+                            pos,
+                            ident(pos, &fname),
+                            vec![ident(pos, &xs[k]), ident(pos, &ys[k])],
+                        );
+                        app(
+                            pos,
+                            mk(pos, ExprKind::Explicit("dite".into(), None)),
+                            vec![
+                                mk(pos, ExprKind::Hole),
+                                eq,
+                                inst,
+                                lam(&hs[k], e),
+                                lam(&hs[k], neq),
+                            ],
+                        )
+                    } else {
+                        app(
+                            pos,
+                            ident(pos, "dite"),
+                            vec![eq, lam(&hs[k], e), lam(&hs[k], neq)],
+                        )
+                    };
+                }
+                e
+            };
+            arms.push(Arm {
+                pats: vec![ctor_pat(c, &xs, pos), ctor_pat(d, &ys, pos)],
+                rhs,
+                pos,
+            });
+        }
+    }
+    let body = mk(
+        pos,
+        ExprKind::Match(vec![ident(pos, "x✝"), ident(pos, "y✝")], None, arms),
+    );
+    let mut bs = ti.binders("DecidableEq");
+    for a in ["x✝", "y✝"] {
+        bs.push(binder(a, Some(ti.applied()), BinderKind::Explicit, pos));
+    }
+    let ret = app(
+        pos,
+        ident(pos, "Decidable"),
+        vec![binop(pos, "=", ident(pos, "x✝"), ident(pos, "y✝"))],
+    );
+    let d = Decl::Def {
+        kind: DefKind::Instance,
+        name: format!("{}.decEqDerived", ti.full.rsplit('.').next().unwrap()),
+        lparams: vec![],
+        binders: bs,
+        ty: Some(ret),
+        unfold: vec![],
+        body: DefBody::Expr(body),
+        wheres: vec![],
+        mods: no_mods(),
+        pos,
+    };
+    elab_decl(st, &d)
+}
+
 fn derive_repr(st: &mut State, ti: &TypeInfo) -> EResult<()> {
     let pos = ti.pos;
     let mut arms = Vec::new();
@@ -452,10 +569,11 @@ pub fn derive(
             "Repr" => derive_repr(st, &ti)?,
             "Hashable" => derive_hashable(st, &ti)?,
             "Inhabited" => derive_inhabited(st, &ti)?,
+            "DecidableEq" => derive_deceq(st, &ti)?,
             _ => {
                 return err(
                     pos,
-                    format!("cannot derive `{c}` (Rue derives BEq, Repr, Hashable and Inhabited)"),
+                    format!("cannot derive `{c}` (Rue derives BEq, Repr, Hashable, Inhabited and DecidableEq)"),
                 )
             }
         }

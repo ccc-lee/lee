@@ -483,7 +483,7 @@ flowchart LR
 - [x] Type class：`Ord`、`Hashable`、`Repr`、`ToString`、`BEq`、`ShiftLeft` 等；`deriving BEq, Repr, Hashable, Inhabited`
 - [x] 前端：互遞迴的 `partial def`、`let mut`、`for`（`break`、`continue`、迴圈內的 `return`，經由 `ForInStep`）、`f do …`、`export`、互遞迴 `inductive`；字元與字串的 pattern；可判定的命題在需要 `Bool` 處變成 `decide p`；期望型別先傳給參數（必要時用一階近似）
 - [x] 結構遞迴：在遞迴呼叫中改變的前置參數（例如 `foldl` 的累加器）放進 motive
-- 延後：nested inductive 移到 M5（已完成，`tests/run/json.rue` 直接用 `List Json`）；`extends`（M7 完成）、`variable`、`deriving Ord`/`DecidableEq` 移到 M6；`UIntN` 的上界目前由運算維持，`val < 2^n` 放進型別要等 M8 的證明函式庫；`Nat` 字面量 pattern 仍展開成 `succ`，大數字的 pattern 很慢；字串仍是 `List Char`，M5 改成原生字串
+- 延後：nested inductive 移到 M5（已完成，`tests/run/json.rue` 直接用 `List Json`）；`extends`（M7 完成）、`variable` 與 `deriving DecidableEq`（M8 完成）、`deriving Ord` 仍延後；`UIntN` 的上界目前由運算維持，`val < 2^n` 放進型別要等 M8 的證明函式庫；`Nat` 字面量 pattern 仍展開成 `succ`，大數字的 pattern 很慢；字串仍是 `List Char`，M5 改成原生字串
 
 **驗收**：`tests/run/json.rue`，用 Rue 寫的 JSON parser 與 printer（含錯誤位置、跳脫字元、`HashMap` 統計），在 VM 上正確執行。✅
 
@@ -529,6 +529,7 @@ flowchart LR
 
 - [x] Tactics 是項：`by` 區塊跑以目標為單位的引擎，每個 tactic 產生一般的證明項，由 kernel 照常檢查（tactic 不在信任基底內）。已有：`intro`/`intros`、`exact`、`apply`、`refine`（`?_` 成為新目標）、`rfl`、`assumption`、`constructor`/`left`/`right`/`exists`、`exfalso`、`contradiction`、`trivial`、`decide`、`cases`/`rcases`/`obtain`（走 matcher，含依賴型別的 index）、`induction`（`T.rec`，自動 revert 依賴的假設）、`rw [h, ← h']`（`Eq.mpr` + `congrArg`，`at h`）、`unfold`（把定義加到該宣告的 `unfolding`）、`simp [rules]`（`@[simp]` 定理與給定的規則重寫到不動點）、`have`、`show`、`subst`、`specialize`、`revert`、`clear`、`calc`、`split`（第一個 `if`／`dite`，以 `if_pos`/`if_neg` 改寫兩邊）、`by_cases h : p`，以及 `·`、`<;>`、`first`、`try`、`repeat`、`all_goals`、`next`。目標以表層語法顯示（`0 + (k + 1) = k + 1`）
 - [x] `omega`（`import Std.Arith`）：收集脈絡中 `Nat` 的 `≤`、`<`、`=`、`¬≤`、`¬<`，用 Fourier–Motzkin 找非負整數係數的組合（Farkas 證書，搜尋不受信任），再以 reflection 證明：`Omega.Term` 正規化成係數串列，`Omega.contra` 由 `ple … = true`（`rfl`，kernel 計算）與加總後的不等式推出 `False`。`lib/Std/Arith.rue` 同時提供 `Nat` 的交換、結合、分配律與序的引理。限制：實數鬆弛（`2x ≤ 1 ∧ 1 ≤ 2x` 證不出）、`-`、`/`、`%` 與 `≠` 當作原子
+- [x] `variable`（宣告用到哪些就加入哪些，含相關的 instance binder；在 `section`／`namespace` 結束時移除）；`deriving DecidableEq`（含遞迴與參數化型別，證明以 `subst`、`cases` 產生）；prelude 加入 `¬`、`∧`、`∨` 的 `Decidable` instance；instance 搜尋會套用函數型別的區域 instance（`[DecidableEq α]`）（`tests/run/variable.rue`、`tests/run/deceq.rue`）
 - [x] 條件重寫：有前提的規則（`h : b ≤ a → a - b + b = a`），`simp` 用 `assumption`、`rfl`、`decide`、`omega` 證明前提，證不出就不用這條規則；`rw` 把前提留成新的目標
 - [x] `omega` 處理除以常數與取餘數：`x / k`、`x % k`（`k` 是 ≥ 1 的字面值）自動加入 `k·(x/k) ≤ x < k·(x/k) + k` 與 `x % k = x - k·(x/k)`（`Std.Arith` 的 `Nat.div_mul_le`、`Nat.lt_div_mul_add`，由 kernel 的 `Nat.div` 定義證出）；假設中的 `∧` 會拆開
 - [ ] 完整的 Presburger：單一事實的整數收緊（`2x ≤ 1 ∧ 1 ≤ 2x`、`3x = 3y + 1` 仍證不出，需要在 reflection 證書中加入收緊步驟）、`cc`；`simp` 的 congruence

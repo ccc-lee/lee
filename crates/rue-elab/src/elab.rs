@@ -2090,6 +2090,34 @@ impl<'a> Elab<'a> {
             }
             let ty = self.m.instantiate(&d.ty);
             if ty.head().const_name() != Some(&class) {
+                // `[DecidableEq α]` is `∀ a b, Decidable (a = b)`: apply it.
+                if d.info != BinderInfo::Instance {
+                    continue;
+                }
+                let mut w = self.whnf(&ty, pos)?;
+                if !matches!(w.kind(), Kind::Pi(..)) {
+                    continue;
+                }
+                let mk = self.m.mark();
+                let mut t = Expr::fvar(*id);
+                while let Kind::Pi(_, dom, body) = w.kind() {
+                    let h = self.m.new_mvar(dom.clone(), MOrigin::Natural);
+                    t = Expr::app(t, h.clone());
+                    w = body.instantiate1(&h);
+                    if !matches!(w.kind(), Kind::Pi(..)) {
+                        w = self.whnf(&w, pos)?;
+                    }
+                }
+                if w.head().const_name() == Some(&class)
+                    && self.defeq(&w, &goal, pos)?
+                    && self.same_goal(&goal)
+                {
+                    let t = self.m.instantiate(&t);
+                    if self.m.first_unassigned(&t).is_none() {
+                        return Ok(Some(t));
+                    }
+                }
+                self.m.rollback(mk);
                 continue;
             }
             let mk = self.m.mark();

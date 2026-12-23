@@ -284,6 +284,25 @@ instance Bool.decEq (a b : Bool) : Decidable (a = b) :=
   | true, false => .isFalse Bool.true_ne_false
   | true, true => .isTrue rfl
 
+instance instDecidableNot {p : Prop} [h : Decidable p] : Decidable (¬p) :=
+  match h with
+  | .isTrue hp => .isFalse (fun hn => hn hp)
+  | .isFalse hn => .isTrue hn
+
+instance instDecidableAnd {p q : Prop} [hp : Decidable p] [hq : Decidable q] : Decidable (p ∧ q) :=
+  match hp, hq with
+  | .isTrue a, .isTrue b => .isTrue ⟨a, b⟩
+  | .isFalse na, _ => .isFalse (fun h => na h.1)
+  | _, .isFalse nb => .isFalse (fun h => nb h.2)
+
+instance instDecidableOr {p q : Prop} [hp : Decidable p] [hq : Decidable q] : Decidable (p ∨ q) :=
+  match hp, hq with
+  | .isTrue a, _ => .isTrue (Or.inl a)
+  | _, .isTrue b => .isTrue (Or.inr b)
+  | .isFalse na, .isFalse nb => .isFalse (fun h => match h with
+    | .inl a => na a
+    | .inr b => nb b)
+
 instance : Inhabited Bool := ⟨false⟩
 
 instance : BEq Bool := ⟨fun a b => cond a b (not b)⟩
