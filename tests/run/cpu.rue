@@ -1,0 +1,50 @@
+-- The multi-cycle processor of Std.Cpu, simulated on Bool, against the
+-- specification Models.RiscV: same registers and pc when both halt.
+-- sem: about 200 cycles of the gate-level step take Sem.rue ten minutes
+-- expect: cpu halted: true, spec halted: true
+-- expect: a0 = 110, a1 = 4294967186, pc = 32
+-- expect: registers and pc agree: true
+import Std.Cpu
+import Models.RiscV
+
+open RiscV
+
+/-- a0 := 1 + 2 + ... + 10 by a loop, then a call: a0 := a0 * 2 by
+addition, returning with jalr; slt/sltu/lui/auipc/xori/andi/ori on the way. -/
+def prog : List Instr :=
+  [ .opimm .add 10 0 0,          -- 0: a0 := 0
+    .opimm .add 5 0 10,          -- 4: t0 := 10
+    .op .add 10 10 5,            -- 8: loop: a0 += t0
+    .opimm .add 5 5 (minus 1),   -- 12: t0 -= 1
+    .branch .bne 5 0 (minus 8),  -- 16: bne t0, x0, loop
+    .jal 1 16,                   -- 20: call double (at 36)
+    .lui 6 4096,                 -- 24: t1 := 0x1000
+    .auipc 7 0,                  -- 28: t2 := 28
+    .ecall,                      -- 32
+    .op .add 10 10 10,           -- 36: double: a0 += a0
+    .op .sub 11 0 10,            -- 40: a1 := -a0
+    .op .slt 12 11 0,            -- 44: a2 := a1 < 0 (signed) = 1
+    .op .sltu 13 11 0,           -- 48: a3 := a1 <u 0 = 0
+    .opimm .xor 14 10 255,       -- 52
+    .opimm .and 15 14 (minus 16),-- 56
+    .opimm .or 15 15 3,          -- 60
+    .branch .blt 11 0 8,         -- 64: taken
+    .opimm .add 10 0 0,          -- 68: skipped
+    .branch .bgeu 0 11 8,        -- 72: not taken
+    .opimm .add 4 0 7,           -- 76: tp := 7
+    .jalr 0 1 0 ]                -- 80: return
+
+def words : List Nat := prog.map encode
+
+def cpuFinal : List Bool := Cpu.runCycles words 400 Cpu.initState
+
+def specFinal : State × Bool := run 200 (load prog)
+
+def agree : Bool :=
+  (List.range 16).all (fun r => Cpu.State.reg cpuFinal r == specFinal.1.reg r)
+    && Cpu.State.pc cpuFinal == specFinal.1.pc
+
+def main : IO Unit := do
+  IO.println s!"cpu halted: {Cpu.State.halted cpuFinal}, spec halted: {specFinal.2}"
+  IO.println s!"a0 = {Cpu.State.reg cpuFinal 10}, a1 = {Cpu.State.reg cpuFinal 11}, pc = {Cpu.State.pc cpuFinal}"
+  IO.println s!"registers and pc agree: {agree}"

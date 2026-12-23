@@ -7,7 +7,9 @@
 //!   `-- expect: TEXT` lines, one per output line. When the file has a
 //!   `main`, `ruec dump --ir` must succeed and print balanced s-expressions,
 //!   and the executable from `ruec build` must print what `ruec run --no-eval`
-//!   prints (skipped when there is no `cc`).
+//!   prints (skipped when there is no `cc`). `Sem.rue` must print the same
+//!   too, unless a `-- sem: REASON` line says why not (it is a slow
+//!   interpreter).
 //!
 //! - `tests/hw/**/*.rue`: `ruec run` prints SystemVerilog (a module and a
 //!   testbench), a line `// ---`, then Rue's simulation, one line per cycle;
@@ -237,7 +239,7 @@ fn ir_semantics() {
     let mut count = 0;
     for f in files("run") {
         let src = std::fs::read_to_string(&f).unwrap();
-        if !src.contains("def main") {
+        if !src.contains("def main") || !directives(&src, "sem").is_empty() {
             continue;
         }
         count += 1;

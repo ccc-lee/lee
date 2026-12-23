@@ -1,0 +1,18 @@
+-- The multi-cycle processor of Std.Cpu as Verilog: the simulator's run of
+-- the netlist must match the Bool run cycle by cycle (pc, x10, halted).
+import Std.Cpu
+import Models.RiscV
+
+open RiscV
+
+/-- a0 := 3 + 2 + 1 by a loop, then halt. -/
+def prog : List Instr :=
+  [ .opimm .add 5 0 3,
+    .op .add 10 10 5,
+    .opimm .add 5 5 (minus 1),
+    .branch .bne 5 0 (minus 8),
+    .opimm .xor 10 10 (minus 1),
+    .ecall ]
+
+def main : IO Unit :=
+  (Cpu.design (prog.map encode)).check "cpu" (List.replicate 60 [])

@@ -450,7 +450,7 @@ flowchart LR
 | v0.15 ✅ | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
 | v0.16 ✅ | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
 | v0.17 ✅ | `.ir` 核心的模型語意：以燃料遞迴的全函式 `evalN`，證明多給燃料不改變結果，因此大步關係 `Eval` 是決定性的；在 Rue 中證明小程式的求值 | M9 `.ir` 語意 |
-| v0.18 | RV32I 單週期 CPU：用 `Std.Hdl` 寫，與 `Models.RiscV` 逐指令比對（模擬），輸出 Verilog 並以 Icarus 驗證 | M12 |
+| v0.18 ✅ | RV32 多週期 CPU：用 `Std.Hdl` 寫（無 shift 與 load/store），與 `Models.RiscV` 比對停機時的暫存器與 pc，輸出 Verilog 並以 Icarus 驗證、Yosys 合成 | M11 |
 | v0.19 | RISC-V 後端：`.ir` 的子集（自然數用 32 位元、建構子放在堆積）→ RV32I 組合語言，在 `Models.RiscV` 上執行，與 VM 比對輸出 | M14 原生後端 |
 | v0.20 | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心 | M10 |
 
@@ -642,6 +642,7 @@ flowchart LR
 - [x] UART 接收端（`rxStep`，在每個位元的第三個週期取樣，取樣停止位元時就結束 frame，所以背靠背的 frame 也接得到）。`Uart.loopback`：對**任意**位元組 `d`，傳送端控制器的線接到接收端，第 39 週期接收端得到 `d` 的 8 個資料位元並標示 valid。證明分成起始位元、8 個位元格、停止位元，以 `link_add` 串接（一次展開 39 個週期會因重複計算而爆炸）。位元層級的 `rxCircuit` 與 `loopCircuit`（TX 接 RX）由 `tests/run/uart_rx.rue` 與控制器比對（5 個 frame），`tests/hw/uart_loop.rue` 與 Icarus Verilog 比對並由 Yosys 合成
 - [x] Kernel：`Expr` 節點快取結構雜湊。原本每次查快取都把共享很多的項當樹走一遍（指數時間）；`loopback` 的檢查從 425 秒降到 55 秒
 - [x] `Std.HdlSpec`：`Std.Hdl` 的運算子在 `Bool` 上的意義以 `Nat` 證明（`val`：位元串列的值，最低位在前）。`mux_spec`、`muxN_spec`（等於 `if s then a else b`）、`addc_spec`（和的位元加上進位輸出等於 `val xs + val ys + c`）、`add_spec`、`incr_spec`、`eqN_spec`（`eqN xs ys = true ↔ xs = ys`），長度相同為前提（`tests/accept/hdl_spec.rue`）。同一份定義在 `Rtl.Gate` 上產生 netlist，`tests/hw` 以模擬比對兩者；netlist 等於 `Bool` 執行的證明見下一項
+- [x] RV32 多週期 CPU（v0.18，`lib/Std/Cpu.rue`）：每條指令四個週期（取指、讀暫存器、執行、寫回），階段之間的暫存器讓閘樹保持小（閘是樹、不共用子式，單週期的寫法會讓 netlist 爆量）。支援 lui、auipc、jal、jalr、六種分支、addi/slti/sltiu/xori/ori/andi、add/sub/slt/sltu/xor/or/and、ecall（停機）；暫存器 x0–x15；程式是電路內的 ROM。`tests/run/cpu.rue`：迴圈、呼叫與返回、有號與無號比較的程式，`Bool` 模擬停機時 16 個暫存器與 pc 都等於 `Models.RiscV.run`。`tests/hw/cpu.rue`：6 MB 的 Verilog，Icarus 逐週期與 `Bool` 執行相同，Yosys 合成約 26 秒。尚未做：shift、load/store（需要記憶體區塊）、證明符合 ISA（M12）
 - [ ] 記憶體區塊；編譯器把一般的 Rue 函數（`Bits`、`Signal`）lowering 到 `Rtl.Circuit`（目前用 `Std.Hdl` 的嵌入式寫法）；證明泛型設計在 `Gate` 上的求值等於在 `Bool` 上的執行
 - [ ] 硬體子集檢查與錯誤訊息
 - [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）
