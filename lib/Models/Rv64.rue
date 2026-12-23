@@ -429,13 +429,33 @@ structure Machine where
   user : Bool
   /-- The physical address reserved by `lr`, if any. -/
   resv : Option Nat
+  /-- `sstatus`: interrupts enabled (SIE), enabled before the trap (SPIE),
+  trapped from supervisor mode (SPP). -/
+  sie : Bool
+  spie : Bool
+  spp : Bool
+  /-- The cycle count (`time`, 0xC01) and the timer compare (`stimecmp`,
+  0x14D): the timer interrupt is pending once `stimecmp ≤ time`. -/
+  time : Nat
+  stimecmp : Nat
+
+/-- A machine at reset: supervisor mode, bare translation, interrupts off,
+no timer. -/
+def Machine.boot (s : State) : Machine :=
+  ⟨s, 0, 0, 0, 0, 0, false, none, false, false, false, 0, wordMod - 1⟩
 
 /-- A trap to the supervisor: cause and value saved, `pc` at `stvec`. -/
 def Machine.trap (m : Machine) (cause tval : Nat) : Machine :=
   { m with cpu := { m.cpu with pc := m.stvec }, sepc := m.cpu.pc, scause := cause,
-           stval := tval, user := false }
+           stval := tval, user := false, spie := m.sie, sie := false, spp := !m.user }
+
+def Machine.sstatus (m : Machine) : Nat :=
+  (if m.sie then 2 else 0) + (if m.spie then 32 else 0) + (if m.spp then 256 else 0)
 
 def Machine.csr (m : Machine) : Nat → Option Nat
+  | 256 => some m.sstatus
+  | 333 => some m.stimecmp
+  | 3073 => some m.time
   | 261 => some m.stvec
   | 321 => some m.sepc
   | 322 => some m.scause
@@ -444,6 +464,8 @@ def Machine.csr (m : Machine) : Nat → Option Nat
   | _ => none
 
 def Machine.setCsr (m : Machine) : Nat → Nat → Machine
+  | 256, v => { m with sie := pteBit v 1, spie := pteBit v 5, spp := pteBit v 8 }
+  | 333, v => { m with stimecmp := v }
   | 261, v => { m with stvec := v }
   | 321, v => { m with sepc := v }
   | 322, v => { m with scause := v }
@@ -483,7 +505,8 @@ def Machine.exec (m : Machine) (i : Instr) : Option Machine :=
   | .ebreak => none
   | .sret =>
     if m.user then some (m.trap 2 0)
-    else some { m with cpu := { m.cpu with pc := m.sepc }, user := true }
+    else some { m with cpu := { m.cpu with pc := m.sepc }, user := !m.spp, sie := m.spie,
+                       spie := true, spp := false }
   | .lr d rd rs1 =>
     match translate m.cpu m.satp (m.cpu.reg rs1) .load m.user with
     | none => some (m.trap 13 (m.cpu.reg rs1))
@@ -525,7 +548,15 @@ def Machine.exec (m : Machine) (i : Instr) : Option Machine :=
       | some pa => some { m with cpu := memExec m.cpu pa i }
 
 /-- One step: fetch through `satp`, decode, execute. -/
-def Machine.step (m : Machine) : Option Machine :=
+/-- The timer interrupt is taken: due, and enabled (always in user mode;
+in supervisor mode when SIE is set). -/
+def Machine.interrupt (m : Machine) : Bool := m.stimecmp ≤ m.time && (m.user || m.sie)
+
+/-- One step: the timer advances; a pending interrupt traps with cause
+2^63 + 5; otherwise fetch through `satp`, decode, execute. -/
+def Machine.step (m0 : Machine) : Option Machine :=
+  let m := { m0 with time := m0.time + 1 }
+  if m.interrupt then some (m.trap (half + 5) 0) else
   match translate m.cpu m.satp m.cpu.pc .fetch m.user with
   | none => some (m.trap 12 m.cpu.pc)
   | some ppc =>

@@ -1,0 +1,31 @@
+-- The supervisor timer on the RV64 machine: the kernel sets `stimecmp` 20
+-- cycles ahead and enters a user loop with `sret`; the interrupt (cause
+-- 2^63 + 5) brings it back to the handler, with SPP clear (it came from
+-- user mode) and SPIE holding the user's enable bit.
+-- expect: 9223372036854775813 false 0 true
+-- expect: 2 true
+import Models.Rv64
+
+open Rv64
+
+def kernel : List Nat :=
+  [ csrrs 1 3073 0, addi 1 1 20, csrrw 0 333 1   -- stimecmp = time + 20
+  , addi 2 0 256, csrrw 0 261 2                  -- stvec = 0x100
+  , addi 3 0 512, csrrw 0 321 3                  -- sepc = 0x200
+  , sret ]
+
+def handler : List Nat := [csrrs 10 322 0, csrrs 11 256 0, ebreak]
+
+/-- The user loop at 0x200: count in x5 forever. -/
+def user : List Nat := [addi 5 5 1, RiscV.encJ 4294967292 0]
+
+def main : IO Unit := do
+  let s := loadAt kernel 0 ⟨0, fun _ => 0, fun _ => 0⟩
+  let s := loadAt handler 256 s
+  let s := loadAt user 512 s
+  let m := Machine.run 1000 (Machine.boot s)
+  IO.println s!"{m.cpu.reg 10} {m.user} {m.cpu.reg 11} {decide (0 < m.cpu.reg 5)}"
+  -- In supervisor mode with SIE clear, the due timer waits.
+  let k := Machine.run 1000 { Machine.boot (loadAt [addi 5 5 1, RiscV.encJ 4294967292 0, ebreak] 0
+    ⟨0, fun _ => 0, fun _ => 0⟩) with stimecmp := 0 }
+  IO.println s!"{k.scause + 2} {decide (400 < k.cpu.reg 5)}"
