@@ -73,3 +73,14 @@ example (m : Machine) (ppc pa : Nat) (d : Bool) (rd rs1 rs2 : Nat)
      | none => False) unfolding State.setReg := by
   rw [step_sc_fail m ppc pa d rd rs1 rs2 hi hf hd ht hr]
   rfl
+
+-- A supervisor `csrrw` (switching `satp`, say) changes no memory.
+example (m : Machine) (ppc rd csr rs1 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.csrrw rd csr rs1)) (hu : m.user = false) :
+    (match m.step with
+     | some m' => m'.cpu.mem = m.cpu.mem
+     | none => False) := by
+  rw [step_csrrw m ppc rd csr rs1 hi hf hd hu]
+  exact csrOp_mem _ rd csr _

@@ -1127,4 +1127,64 @@ theorem step_sc_isolated (m : Machine) (ppc pa : Nat) (d : Bool) (rd rs1 rs2 : N
   rw [translate_congr m.cpu _ satp va acc user P ag hin]
   exact hq
 
+/-- Writing a CSR leaves the hart's state alone. -/
+theorem cond_cpu (b : Bool) (x y : Machine) (z : State) (hx : x.cpu = z) (hy : y.cpu = z) :
+    (cond b x y).cpu = z := by
+  cases b
+  · exact hy
+  · exact hx
+
+theorem setCsr_cpu (m : Machine) (c v : Nat) : (m.setCsr c v).cpu = m.cpu := by
+  unfold Machine.setCsr
+  repeat (first | rfl | apply cond_cpu)
+
+theorem csrOp_mem_of (m : Machine) (rd csr : Nat) (v : Nat → Nat) : (o : Option Nat) →
+    State.mem (Machine.cpu (match o with
+     | none => m.trap 2 0
+     | some old =>
+       { m.setCsr csr (v old) with
+         cpu := { (m.setCsr csr (v old)).cpu.setReg rd old with pc := add m.cpu.pc 4 } })) =
+      m.cpu.mem
+    unfolding State.setReg
+  | none => trap_mem m 2 0
+  | some old => by
+    show (m.setCsr csr (v old)).cpu.mem = m.cpu.mem
+    rw [setCsr_cpu]
+
+/-- A CSR instruction changes no memory. -/
+theorem csrOp_mem (m : Machine) (rd csr : Nat) (v : Nat → Nat) : (m.csrOp rd csr v).cpu.mem = m.cpu.mem
+    unfolding Machine.csrOp :=
+  csrOp_mem_of m rd csr v (m.csr csr)
+
+/-- A `csrrw` step in supervisor mode is a CSR operation. -/
+theorem step_csrrw (m : Machine) (ppc : Nat) (rd csr rs1 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.csrrw rd csr rs1)) (hu : m.user = false) :
+    m.step = some (Machine.csrOp { m with time := m.time + 1 } rd csr (fun _ => m.cpu.reg rs1))
+    unfolding Machine.step Machine.exec := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  show (if m.user then some (Machine.trap { m with time := m.time + 1 } 2 0)
+    else some (Machine.csrOp { m with time := m.time + 1 } rd csr (fun _ => m.cpu.reg rs1))) = _
+  rw [hu]
+
 end Rv64
