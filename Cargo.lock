@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "rue-check"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "rue-core",
 ]
 
 [[package]]
 name = "rue-core"
-version = "0.37.0"
+version = "0.38.0"
 
 [[package]]
 name = "rue-elab"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "rue-core",
  "rue-lean",
@@ -24,25 +24,25 @@ dependencies = [
 
 [[package]]
 name = "rue-lean"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "rue-core",
 ]
 
 [[package]]
 name = "rue-syntax"
-version = "0.37.0"
+version = "0.38.0"
 
 [[package]]
 name = "rue-vm"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "rue-core",
 ]
 
 [[package]]
 name = "ruec"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "rue-core",
  "rue-elab",

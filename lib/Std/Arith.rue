@@ -393,4 +393,37 @@ theorem mod_add_div_mul (x y : Nat) (hy : 1 ≤ y) : x % y + y * (x / y) = x := 
   rw [mod_eq_sub]
   omega
 
+theorem beq_refl : (n : Nat) → (n == n) = true
+  | 0 => rfl
+  | n + 1 => beq_refl n
+
+theorem eq_of_beq_eq_true : (a b : Nat) → (a == b) = true → a = b
+  | 0, 0, _ => rfl
+  | 0, _ + 1, h => False.elim (Bool.false_ne_true h)
+  | _ + 1, 0, h => False.elim (Bool.false_ne_true h)
+  | a + 1, b + 1, h => by
+    rw [eq_of_beq_eq_true a b h]
+
+theorem ne_of_beq_eq_false {a b : Nat} (h : (a == b) = false) : a ≠ b := by
+  intro e
+  rw [e, beq_refl] at h
+  exact Bool.true_ne_false h
+
+theorem lt_irrefl (n : Nat) : ¬(n < n) := by omega
+
+theorem sub_self (n : Nat) : n - n = 0 := by omega
+
+theorem add_sub_cancel (n m : Nat) : n + m - m = n := by omega
+
+/-- `y * (x / y) + x % y = x`, for every `y` (both sides are `x` when
+`y = 0`). -/
+theorem div_add_mod (x y : Nat) : y * (x / y) + x % y = x := by
+  by_cases h : 1 ≤ y
+  · have e := mod_add_div_mul x y h
+    omega
+  · have z : y = 0 := by omega
+    rw [z, mod_eq_sub]
+    show 0 * (x / 0) + (x - 0 * (x / 0)) = x
+    omega
+
 end Nat

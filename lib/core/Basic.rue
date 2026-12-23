@@ -143,3 +143,24 @@ instance {α : Type u} {β : Type v} [ToString α] [ToString β] : ToString (α 
 
 instance {α : Type u} {β : Type v} [Inhabited α] [Inhabited β] : Inhabited (α × β) :=
   ⟨(Inhabited.default, Inhabited.default)⟩
+
+-- Logic
+
+theorem Or.elim {a b c : Prop} (h : a ∨ b) (left : a → c) (right : b → c) : c :=
+  match h with
+  | .inl ha => left ha
+  | .inr hb => right hb
+
+theorem Or.symm {a b : Prop} (h : a ∨ b) : b ∨ a :=
+  match h with
+  | .inl ha => .inr ha
+  | .inr hb => .inl hb
+
+theorem Or.imp {a b c d : Prop} (f : a → c) (g : b → d) (h : a ∨ b) : c ∨ d :=
+  match h with
+  | .inl ha => .inl (f ha)
+  | .inr hb => .inr (g hb)
+
+theorem And.symm {a b : Prop} (h : a ∧ b) : b ∧ a := ⟨h.2, h.1⟩
+
+theorem Ne.symm {α : Sort u} {a b : α} (h : a ≠ b) : b ≠ a := fun e => h (Eq.symm e)
