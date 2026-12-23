@@ -1,0 +1,27 @@
+-- Isolation's base on the Sv32 platform: a user store with paging on
+-- changes no byte outside the physical bytes its address translates to.
+import Models.Platform
+
+open Platform
+
+/-- A word store at physical `pa` leaves the bytes below it alone. -/
+theorem store_below (s : RiscV.State) (pa b rs1 rs2 off : Nat) (hpa : pa + 4 ≤ 4294967296)
+    (hb : b < pa) : (memExec s pa (.store .w rs1 rs2 off)).byte b = s.byte b
+    unfolding RiscV.bytesOf :=
+  store_byte_other s pa .w rs1 rs2 off b (fun k hk => by
+    have hk4 : k < 4 := hk
+    rw [RiscV.wrap_of_lt (pa + k) (by omega), RiscV.wrap_of_lt b (by omega)]
+    omega)
+
+/-- With paging on, a step that stores through a translated address keeps
+every byte the translation does not reach. -/
+example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (rs1 rs2 off b : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (h : (k : Nat) → k < RiscV.bytesOf wd → ¬(RiscV.wrap (pa + k) = RiscV.wrap b)) :
+    (match step m with
+     | some m' => m'.cpu.byte b = m.cpu.byte b
+     | none => False) :=
+  step_store_other m ppc pa wd rs1 rs2 off b hp hv hf hd ht hdev h

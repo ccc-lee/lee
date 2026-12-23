@@ -424,6 +424,16 @@ theorem add_sub_cancel (n m : Nat) : n + m - m = n := by omega
 
 /-- `y * (x / y) + x % y = x`, for every `y` (both sides are `x` when
 `y = 0`). -/
+theorem quot_zero_of_lt (x y : Nat) : (q : Nat) → y * q ≤ x → x < y → q = 0
+  | 0, _, _ => rfl
+  | q + 1, h, hx => by
+    rw [mul_succ] at h
+    exact absurd hx (by omega)
+
+/-- A number below the modulus is its own remainder. -/
+theorem mod_eq_of_lt (x y : Nat) (h : x < y) : x % y = x := by
+  rw [mod_eq_sub, quot_zero_of_lt x y (x / y) (div_mul_le x y (by omega)) h]
+
 theorem div_add_mod (x y : Nat) : y * (x / y) + x % y = x := by
   by_cases h : 1 ≤ y
   · have e := mod_add_div_mul x y h

@@ -486,6 +486,7 @@ flowchart LR
 | v0.51 ✅ | 行程與位址空間：兩個行程在同一虛擬位址執行同一程式，各有頁表與資料頁；計時器搶占時核心保存暫存器、切換 `satp`；系統呼叫印字元 | M10 作業系統 |
 | v0.52 ✅ | 作業系統的抽象規格與隔離 ⓪：`Os.Spec` 的狀態機，`run_other`（時間片內其他行程不變）與 `run_agree`（非干擾） | M10 作業系統 |
 | v0.53 ✅ | 大字面量的位移比較：`x + k` 減去字面量比較，不逐一展開 `succ`；`omega` 對 `2^32` 等大常數不再堆疊溢位 | kernel、M8 證明工具 |
+| v0.54 ✅ | 分頁下的寫入只改轉換到的實體位元組：`step_paged_mem`、`store_byte_other`、`step_store_other`（隔離的基礎） | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -691,6 +692,7 @@ flowchart LR
 - [ ] 用 Rue 寫的核心（目前核心是組合語言），行程的建立與結束、等待等系統呼叫；RV64 與 Sv39
 - [ ] 簡單檔案系統與 shell
 - [x] 抽象規格與隔離 ⓪（v0.52，`lib/Os/Spec.rue`）：每個行程有自己的記憶體與暫存器（`Nat → Nat`），執行中的行程做 `li`／`add`／`load`／`store`，`switch` 換行程。`step_other`、`run_other`：一個時間片（不含 `switch` 的指令串）不改變其他行程；`step_agree`、`run_agree`（非干擾）：兩個系統在行程 `p` 上相同，`p` 執行後仍相同，與其他行程的內容無關。`tests/accept/os_spec.rue`
+- [x] 分頁寫入的局部性（v0.54）：`RiscV.write_byte_other`（寫 `n` 個位元組不改其他位元組）、`wrap_lt`、`wrap_of_lt`；`Platform.step_paged_mem`（分頁開啟時，取指與資料位址都轉換成功、且不是裝置的記憶體指令，在實體位址執行）、`store_byte_other`、`step_store_other`（使用者的 store 不改轉換到的實體位元組以外的任何位元組）。`Nat.mod_eq_of_lt` 加入 `Std.Arith`。`tests/accept/paging_store.rue`
 - [ ] 規格加上系統呼叫、行程的建立與結束；把 Sv32 的頁表不相交性連到規格（精化 ①）
 - [ ] 證明實作精化抽象規格 ①：頁表 `map` / `unmap`、trap 進出、系統呼叫
 - [ ] inline assembly 的合約以 ISA 規格證明

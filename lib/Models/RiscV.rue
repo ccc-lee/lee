@@ -415,6 +415,38 @@ def State.write (s : State) (a v : Nat) : Nat → State
     let s' := { s with mem := Mem.set s.mem 32 (wrap a) (v % 256) }
     s'.write (a + 1) (v / 256) n
 
+theorem pow32 : 2 ^ 32 = 4294967296 := rfl
+
+theorem wrap_lt (x : Nat) : wrap x < 2 ^ 32 unfolding wrap wordMod := by
+  rw [pow32]
+  show x % 4294967296 < 4294967296
+  omega
+
+theorem wrap_of_lt (x : Nat) (h : x < 4294967296) : wrap x = x unfolding wrap wordMod :=
+  Nat.mod_eq_of_lt x 4294967296 h
+
+/-- Writing `n` bytes from `a` leaves every other byte as it was. -/
+theorem write_byte_other : (n : Nat) → (s : State) → (a v b : Nat) →
+    ((k : Nat) → k < n → ¬(wrap (a + k) = wrap b)) → (s.write a v n).byte b = s.byte b
+    unfolding State.write State.byte
+  | 0, _, _, _, _, _ => rfl
+  | n + 1, s, a, v, b, h => by
+    have h' : (k : Nat) → k < n → ¬(wrap (a + 1 + k) = wrap b) := by
+      intro k hk
+      have e : a + 1 + k = a + (k + 1) := by omega
+      rw [e]
+      exact h (k + 1) (by omega)
+    have ih := write_byte_other n ({ s with mem := Mem.set s.mem 32 (wrap a) (v % 256) } : State) (a + 1) (v / 256) b h'
+    have h0 : ¬(wrap a = wrap b) := by
+      have h00 := h 0 (by omega)
+      rw [Nat.add_zero] at h00
+      exact h00
+    have hs : State.byte ({ s with mem := Mem.set s.mem 32 (wrap a) (v % 256) } : State) b = s.byte b := by
+      show Mem.get (Mem.set s.mem 32 (wrap a) (v % 256)) 32 (wrap b) % 256 = Mem.get s.mem 32 (wrap b) % 256
+      rw [Mem.get_set_other 32 s.mem (wrap a) (wrap b) (v % 256) (wrap_lt a) (wrap_lt b) h0]
+    show State.byte (State.write ({ s with mem := Mem.set s.mem 32 (wrap a) (v % 256) } : State) (a + 1) (v / 256) n) b = s.byte b
+    rw [ih, hs]
+
 def loadValue (w : Width) (unsigned : Bool) (v : Nat) : Nat :=
   match w, unsigned with
   | .b, false => sext 8 v
