@@ -440,7 +440,7 @@ flowchart LR
 | v0.5 ✅ | `Std.Refine`：轉移系統、trace、模擬關係；證明模擬蘊含 trace 包含、精化的遞移與組合 | M8 `lib/logic/refine` |
 | v0.6 ✅ | `Std.Hw` 的時間歸納：`Signal` 的不變量原理（`mealy` 的狀態滿足歸納不變量則每個週期都滿足）、`register` 與 `map` 的引理；證明 `counter8` 在每個週期等於 `t mod 256` | M8 `lib/hw/stream` |
 | v0.7 ✅ | `requires` / `ensures` 合約：`def f … requires P ensures Q := 本體`，產生 `f` 與定理 `f.spec`（證明寫在 `ensures_by …`，預設展開 `f` 後試 `rfl`／`decide`／`omega`／`simp`） | M9 合約語法 |
-| v0.8 | `models/riscv`：RV32I 的可執行規格（解碼、執行一條指令、跑到停止），在 VM 上執行小程式並比對結果；證明幾條指令的語意引理 | M10 `models/riscv` |
+| v0.8 ✅ | `models/riscv`：RV32I 的可執行規格（解碼、執行一條指令、跑到停止），在 VM 上執行小程式並比對結果；證明幾條指令的語意引理 | M10 `models/riscv` |
 | v0.9 | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
 | v0.10 | FFI 的字串與不透明指標，以及有副作用的 C 函數（結果型別為 `IO α`） | M9 FFI |
 | v0.11 | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
@@ -600,6 +600,7 @@ flowchart LR
 
 ### M10：驗證作業系統（`examples/os`）
 
+- [x] `models/riscv` 第一步（v0.8，`lib/Models/RiscV.rue`，`import Models.RiscV`）：RV32I 的可執行規格（不含 fence 與 CSR）。`decode`（32 位元字 → `Instr`）、`execute`、`step`（`ecall`／`ebreak` 停止，無法解碼的字回報 `illegal`）、`run fuel`；值是 $< 2^{32}$ 的 `Nat`，記憶體是位元組位址到位元組的函數（little-endian）；`x0` 恆為 0（`setReg_zero`）。另有組譯器 `encode` 與 `load`，供測試用。引理：`setReg_same`、`setReg_other`、`execute_addi`、`execute_branch_taken`／`not_taken`。`tests/run/riscv.rue` 在 VM 與原生執行檔上跑三個程式（迴圈、記憶體與符號延伸、`jal`／`jalr` 函數呼叫），並檢查 `decode (encode i) = some i`
 - [ ] `models/riscv`：RV64I + M + A + Zicsr + 特權架構 + Sv39 的可執行規格；與 QEMU、Spike 比對測試
 - [ ] `models/platform`：UART、CLINT、PLIC、virtio 的規格
 - [ ] 在 QEMU `virt` 開機：UART、trap、計時器中斷

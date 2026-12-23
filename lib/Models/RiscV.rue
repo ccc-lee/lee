@@ -1,0 +1,350 @@
+-- An executable specification of RV32I (the base integer instruction set,
+-- without fences, CSRs and the privileged architecture): decoding, the
+-- effect of each instruction, and running a program until `ecall`.
+--
+-- Values are `Nat`s below 2^32; arithmetic wraps. Memory is a function
+-- from byte addresses to bytes, little-endian. The operating system and
+-- CPU proofs (doc/roadmap.md §8) meet at this specification.
+import Std.Arith
+
+namespace RiscV
+
+/-! ## Words -/
+
+def xlen : Nat := 32
+
+/-- 2^32. -/
+def wordMod : Nat := 4294967296
+
+/-- A value as a 32-bit word. -/
+def wrap (x : Nat) : Nat := x % wordMod
+
+/-- Bits `lo` up to `lo + n` of `x`. -/
+def bits (x lo n : Nat) : Nat := (x / 2 ^ lo) % 2 ^ n
+
+/-- The `n`-bit two's complement value `x`, sign-extended to 32 bits. -/
+def sext (n x : Nat) : Nat :=
+  if x / 2 ^ (n - 1) % 2 == 1 then wrap (x + wordMod - 2 ^ n) else x
+
+/-- Is the word negative as a signed number? -/
+def neg (x : Nat) : Bool := x / 2147483648 % 2 == 1
+
+def add (a b : Nat) : Nat := wrap (a + b)
+def sub (a b : Nat) : Nat := wrap (a + wordMod - b % wordMod)
+
+/-- Signed less-than: flip the sign bits and compare unsigned. -/
+def slt (a b : Nat) : Bool := wrap (a + 2147483648) < wrap (b + 2147483648)
+
+def shl (a s : Nat) : Nat := wrap (a * 2 ^ (s % 32))
+def shrl (a s : Nat) : Nat := a / 2 ^ (s % 32)
+/-- Arithmetic shift right: the sign bit is copied in. -/
+def shra (a s : Nat) : Nat :=
+  let k := s % 32
+  if neg a then wrap (a / 2 ^ k + wordMod - 2 ^ (32 - k)) else a / 2 ^ k
+
+/-! ## Instructions -/
+
+inductive BranchOp where
+  | beq | bne | blt | bge | bltu | bgeu
+  deriving Repr, BEq
+
+inductive AluOp where
+  | add | sub | sll | slt | sltu | xor | srl | sra | or | and
+  deriving Repr, BEq
+
+/-- Access width: byte, half word, word. -/
+inductive Width where
+  | b | h | w
+  deriving Repr, BEq
+
+/-- Register numbers are 0 to 31; immediates are already sign-extended. -/
+inductive Instr where
+  | lui (rd imm : Nat)
+  | auipc (rd imm : Nat)
+  | jal (rd off : Nat)
+  | jalr (rd rs1 off : Nat)
+  | branch (op : BranchOp) (rs1 rs2 off : Nat)
+  | load (w : Width) (unsigned : Bool) (rd rs1 off : Nat)
+  | store (w : Width) (rs1 rs2 off : Nat)
+  | opimm (op : AluOp) (rd rs1 imm : Nat)
+  | op (op : AluOp) (rd rs1 rs2 : Nat)
+  | ecall
+  | ebreak
+  deriving Repr, BEq
+
+def alu : AluOp → Nat → Nat → Nat
+  | .add, a, b => add a b
+  | .sub, a, b => sub a b
+  | .sll, a, b => shl a b
+  | .slt, a, b => if slt a b then 1 else 0
+  | .sltu, a, b => if a < b then 1 else 0
+  | .xor, a, b => Nat.xor a b
+  | .srl, a, b => shrl a b
+  | .sra, a, b => shra a b
+  | .or, a, b => Nat.lor a b
+  | .and, a, b => Nat.land a b
+
+def taken : BranchOp → Nat → Nat → Bool
+  | .beq, a, b => a == b
+  | .bne, a, b => a != b
+  | .blt, a, b => slt a b
+  | .bge, a, b => !slt a b
+  | .bltu, a, b => a < b
+  | .bgeu, a, b => !(a < b)
+
+/-! ## Decoding -/
+
+def decodeBranch : Nat → Option BranchOp
+  | 0 => some .beq
+  | 1 => some .bne
+  | 4 => some .blt
+  | 5 => some .bge
+  | 6 => some .bltu
+  | 7 => some .bgeu
+  | _ => none
+
+def decodeLoad : Nat → Option (Width × Bool)
+  | 0 => some (.b, false)
+  | 1 => some (.h, false)
+  | 2 => some (.w, false)
+  | 4 => some (.b, true)
+  | 5 => some (.h, true)
+  | _ => none
+
+def decodeStore : Nat → Option Width
+  | 0 => some .b
+  | 1 => some .h
+  | 2 => some .w
+  | _ => none
+
+/-- The ALU operation of an R-type instruction (`funct3`, bit 30). -/
+def decodeAlu : Nat → Bool → Option AluOp
+  | 0, false => some .add
+  | 0, true => some .sub
+  | 1, false => some .sll
+  | 2, false => some .slt
+  | 3, false => some .sltu
+  | 4, false => some .xor
+  | 5, false => some .srl
+  | 5, true => some .sra
+  | 6, false => some .or
+  | 7, false => some .and
+  | _, _ => none
+
+/-- The ALU operation of an I-type instruction: only shifts use bit 30. -/
+def decodeAluImm (f3 : Nat) (b30 : Bool) : Option AluOp :=
+  if f3 == 1 || f3 == 5 then decodeAlu f3 b30 else decodeAlu f3 false
+
+def immI (x : Nat) : Nat := sext 12 (bits x 20 12)
+def immS (x : Nat) : Nat := sext 12 (bits x 7 5 + bits x 25 7 * 32)
+def immB (x : Nat) : Nat :=
+  sext 13 (bits x 8 4 * 2 + bits x 25 6 * 32 + bits x 7 1 * 2048 + bits x 31 1 * 4096)
+def immU (x : Nat) : Nat := bits x 12 20 * 4096
+def immJ (x : Nat) : Nat :=
+  sext 21 (bits x 21 10 * 2 + bits x 20 1 * 2048 + bits x 12 8 * 4096 + bits x 31 1 * 1048576)
+
+def decode (x : Nat) : Option Instr :=
+  let opc := bits x 0 7
+  let rd := bits x 7 5
+  let f3 := bits x 12 3
+  let rs1 := bits x 15 5
+  let rs2 := bits x 20 5
+  let b30 := bits x 30 1 == 1
+  if opc == 55 then some (.lui rd (immU x))
+  else if opc == 23 then some (.auipc rd (immU x))
+  else if opc == 111 then some (.jal rd (immJ x))
+  else if opc == 103 then (if f3 == 0 then some (.jalr rd rs1 (immI x)) else none)
+  else if opc == 99 then (decodeBranch f3).map (fun o => .branch o rs1 rs2 (immB x))
+  else if opc == 3 then (decodeLoad f3).map (fun p => .load p.1 p.2 rd rs1 (immI x))
+  else if opc == 35 then (decodeStore f3).map (fun w => .store w rs1 rs2 (immS x))
+  else if opc == 19 then
+    (decodeAluImm f3 b30).map (fun o =>
+      .opimm o rd rs1 (if f3 == 1 || f3 == 5 then bits x 20 5 else immI x))
+  else if opc == 51 then
+    (if bits x 25 7 == 0 || bits x 25 7 == 32 then (decodeAlu f3 b30).map (fun o => .op o rd rs1 rs2)
+     else none)
+  else if x == 115 then some .ecall
+  else if x == 1048691 then some .ebreak
+  else none
+
+/-! ## Machine state -/
+
+structure State where
+  pc : Nat
+  regs : Nat → Nat
+  mem : Nat → Nat
+
+/-- Register `r`; `x0` is always zero. -/
+def State.reg (s : State) (r : Nat) : Nat := if r = 0 then 0 else s.regs r
+
+/-- Writing `x0` does nothing. -/
+def State.setReg (s : State) (r v : Nat) : State :=
+  { s with regs := fun q => if q = r then v else s.regs q }
+
+def State.byte (s : State) (a : Nat) : Nat := s.mem (wrap a) % 256
+
+def bytesOf : Width → Nat
+  | .b => 1
+  | .h => 2
+  | .w => 4
+
+/-- `n` bytes from `a`, little-endian. -/
+def State.read (s : State) (a : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => s.byte a + 256 * s.read (a + 1) n
+
+/-- `v` as `n` bytes from `a`, little-endian. -/
+def State.write (s : State) (a v : Nat) : Nat → State
+  | 0 => s
+  | n + 1 =>
+    let s' := { s with mem := fun q => if q == wrap a then v % 256 else s.mem q }
+    s'.write (a + 1) (v / 256) n
+
+def loadValue (w : Width) (unsigned : Bool) (v : Nat) : Nat :=
+  match w, unsigned with
+  | .b, false => sext 8 v
+  | .h, false => sext 16 v
+  | _, _ => v
+
+/-! ## Execution -/
+
+/-- The state after `i`, which is at `s.pc`. -/
+def execute (s : State) (i : Instr) : State :=
+  let next := add s.pc 4
+  match i with
+  | .lui rd imm => { s.setReg rd imm with pc := next }
+  | .auipc rd imm => { s.setReg rd (add s.pc imm) with pc := next }
+  | .jal rd off => { s.setReg rd next with pc := add s.pc off }
+  | .jalr rd rs1 off =>
+    let t := Nat.land (add (s.reg rs1) off) 4294967294
+    { s.setReg rd next with pc := t }
+  | .branch op rs1 rs2 off =>
+    { s with pc := if taken op (s.reg rs1) (s.reg rs2) then add s.pc off else next }
+  | .load wd u rd rs1 off =>
+    let v := s.read (add (s.reg rs1) off) (bytesOf wd)
+    { s.setReg rd (loadValue wd u v) with pc := next }
+  | .store wd rs1 rs2 off =>
+    { s.write (add (s.reg rs1) off) (s.reg rs2) (bytesOf wd) with pc := next }
+  | .opimm op rd rs1 imm => { s.setReg rd (alu op (s.reg rs1) imm) with pc := next }
+  | .op op rd rs1 rs2 => { s.setReg rd (alu op (s.reg rs1) (s.reg rs2)) with pc := next }
+  | .ecall => s
+  | .ebreak => s
+
+/-- What one step does: the next state, or a stop. -/
+inductive Step where
+  | next (s : State)
+  | halt
+  | illegal (word : Nat)
+
+def step (s : State) : Step :=
+  let w := s.read s.pc 4
+  match decode w with
+  | some i =>
+    match i with
+    | .ecall => .halt
+    | .ebreak => .halt
+    | _ => .next (execute s i)
+  | none => .illegal w
+
+/-- Runs at most `fuel` steps; the final state and whether it halted. -/
+def run : Nat → State → State × Bool
+  | 0, s => (s, false)
+  | n + 1, s =>
+    match step s with
+    | .next s' => run n s'
+    | .halt => (s, true)
+    | .illegal _ => (s, false)
+
+/-! ## Assembling, for tests -/
+
+def encR (f7 rs2 rs1 f3 rd opc : Nat) : Nat :=
+  opc + rd * 128 + f3 * 4096 + rs1 * 32768 + rs2 * 1048576 + f7 * 33554432
+
+def encI (imm rs1 f3 rd opc : Nat) : Nat :=
+  opc + rd * 128 + f3 * 4096 + rs1 * 32768 + (imm % 4096) * 1048576
+
+def encS (imm rs2 rs1 f3 opc : Nat) : Nat :=
+  let i := imm % 4096
+  opc + (i % 32) * 128 + f3 * 4096 + rs1 * 32768 + rs2 * 1048576 + (i / 32) * 33554432
+
+def encB (imm rs2 rs1 f3 : Nat) : Nat :=
+  let i := imm % 8192
+  99 + (bits i 11 1) * 128 + (bits i 1 4) * 256 + f3 * 4096 + rs1 * 32768 + rs2 * 1048576
+    + (bits i 5 6) * 33554432 + (bits i 12 1) * 2147483648
+
+def encJ (imm rd : Nat) : Nat :=
+  let i := imm % 2097152
+  111 + rd * 128 + (bits i 12 8) * 4096 + (bits i 11 1) * 1048576 + (bits i 1 10) * 2097152
+    + (bits i 20 1) * 2147483648
+
+/-- `-n` as a 32-bit word (for negative immediates). -/
+def minus (n : Nat) : Nat := wrap (wordMod - n)
+
+def aluF3 : AluOp → Nat
+  | .add => 0 | .sub => 0 | .sll => 1 | .slt => 2 | .sltu => 3
+  | .xor => 4 | .srl => 5 | .sra => 5 | .or => 6 | .and => 7
+
+def branchF3 : BranchOp → Nat
+  | .beq => 0 | .bne => 1 | .blt => 4 | .bge => 5 | .bltu => 6 | .bgeu => 7
+
+def widthF3 : Width → Nat
+  | .b => 0 | .h => 1 | .w => 2
+
+def encode : Instr → Nat
+  | .lui rd i => 55 + rd * 128 + (i / 4096 % 1048576) * 4096
+  | .auipc rd i => 23 + rd * 128 + (i / 4096 % 1048576) * 4096
+  | .jal rd off => encJ off rd
+  | .jalr rd rs1 off => encI off rs1 0 rd 103
+  | .branch o rs1 rs2 off => encB off rs2 rs1 (branchF3 o)
+  | .load wd u rd rs1 off => encI off rs1 (widthF3 wd + (if u then 4 else 0)) rd 3
+  | .store wd rs1 rs2 off => encS off rs2 rs1 (widthF3 wd) 35
+  | .opimm o rd rs1 i =>
+    if o == .sra then encI (i % 32 + 1024) rs1 5 rd 19 else encI i rs1 (aluF3 o) rd 19
+  | .op o rd rs1 rs2 => encR (if o == .sub || o == .sra then 32 else 0) rs2 rs1 (aluF3 o) rd 51
+  | .ecall => 115
+  | .ebreak => 1048691
+
+/-- A machine with `prog` at address 0, registers and data zero. -/
+def load (prog : List Instr) : State :=
+  let words := prog.map encode
+  let mem : Nat → Nat := fun a =>
+    match words.get? (a / 4) with
+    | some x => bits x (8 * (a % 4)) 8
+    | none => 0
+  ⟨0, fun _ => 0, mem⟩
+
+/-! ## Facts about the specification -/
+
+theorem reg_zero (s : State) : s.reg 0 = 0 unfolding State.reg := rfl
+
+/-- `x0` stays zero whatever is written to it. -/
+theorem setReg_zero (s : State) (r v : Nat) : (s.setReg r v).reg 0 = 0
+    unfolding State.reg := rfl
+
+theorem setReg_same (s : State) (r v : Nat) (h : ¬r = 0) : (s.setReg r v).reg r = v
+    unfolding State.reg State.setReg := by
+  show (if r = 0 then 0 else if r = r then v else s.regs r) = v
+  rw [if_neg h, if_pos rfl]
+
+theorem setReg_other (s : State) (r q v : Nat) (h : ¬q = r) : (s.setReg r v).reg q = s.reg q
+    unfolding State.reg State.setReg := by
+  show (if q = 0 then 0 else if q = r then v else s.regs q) = (if q = 0 then 0 else s.regs q)
+  rw [if_neg h]
+
+theorem execute_addi (s : State) (rd rs1 i : Nat) :
+    execute s (.opimm .add rd rs1 i) = { s.setReg rd (add (s.reg rs1) i) with pc := add s.pc 4 }
+    unfolding execute alu := rfl
+
+theorem execute_branch_taken (s : State) (o : BranchOp) (a b off : Nat)
+    (h : taken o (s.reg a) (s.reg b) = true) :
+    (execute s (.branch o a b off)).pc = add s.pc off unfolding execute := by
+  show (if taken o (s.reg a) (s.reg b) then add s.pc off else add s.pc 4) = add s.pc off
+  rw [h]
+
+theorem execute_branch_not_taken (s : State) (o : BranchOp) (a b off : Nat)
+    (h : taken o (s.reg a) (s.reg b) = false) :
+    (execute s (.branch o a b off)).pc = add s.pc 4 unfolding execute := by
+  show (if taken o (s.reg a) (s.reg b) then add s.pc off else add s.pc 4) = add s.pc 4
+  rw [h]
+
+end RiscV
