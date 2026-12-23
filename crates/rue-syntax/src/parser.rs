@@ -759,8 +759,14 @@ impl Parser {
 
     fn if_expr(&mut self) -> PResult<Expr> {
         let pos = self.pos();
+        // `else if` chains: the inner `if` lines up with the outer one.
+        let after_else =
+            self.i > 0 && matches!(&self.toks[self.i - 1].tok, Tok::Ident(s) if s == "else");
         self.expect_kw("if")?;
-        let col = pos.col;
+        let col = match self.frame().exc_col {
+            Some(c) if after_else => c,
+            _ => pos.col,
+        };
         let with_exc = Frame {
             min_col: self.frame().min_col.max(col + 1),
             exc_col: Some(col),
@@ -783,7 +789,11 @@ impl Parser {
         self.with_frame(with_exc, |p| p.expect_kw("then"))?;
         let t = self.with_frame(with_exc, |p| p.term())?;
         self.with_frame(with_exc, |p| p.expect_kw("else"))?;
-        let e = self.term()?;
+        let else_frame = Frame {
+            exc_col: Some(col),
+            ..self.frame()
+        };
+        let e = self.with_frame(else_frame, |p| p.term())?;
         Ok(Expr {
             pos,
             kind: ExprKind::If(Box::new(c), Box::new(t), Box::new(e)),
@@ -1573,7 +1583,7 @@ impl Parser {
                             p.next();
                             let mut a = a;
                             // attribute arguments, e.g. `@[hls pipeline]`
-                            while let Tok::Ident(x) = p.peek().clone() {
+                            while let Tok::Ident(x) | Tok::Str(x) = p.peek().clone() {
                                 a.push(' ');
                                 a.push_str(&x);
                                 p.next();
@@ -1919,7 +1929,15 @@ impl Parser {
             return self.err(format!("expected `:=` or `|`, found {}", self.describe()));
         };
         let mut wheres = Vec::new();
-        if self.eat_kw("where") {
+        // `where` may sit at column 1, under the declaration.
+        let raw_where = matches!(&self.toks[self.i].tok, Tok::Ident(w) if w == "where");
+        if raw_where && !self.is_kw("where") {
+            self.i += 1;
+        }
+        if raw_where || self.eat_kw("where") {
+            if self.is_kw("where") {
+                self.next();
+            }
             while let Tok::Ident(_) = self.peek() {
                 let wpos = self.pos();
                 let n = self.ident()?;
@@ -1938,7 +1956,12 @@ impl Parser {
                         DefBody::Arms(p.arms()?)
                     };
                     Ok(Decl::Def {
-                        kind: DefKind::Def,
+                        // Helpers of a `partial def` are partial too.
+                        kind: if kind == DefKind::Partial {
+                            DefKind::Partial
+                        } else {
+                            DefKind::Def
+                        },
                         name: n,
                         lparams,
                         binders,

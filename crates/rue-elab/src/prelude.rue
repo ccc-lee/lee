@@ -158,6 +158,7 @@ abbrev DecidableEq (α : Sort u) : Sort (max 1 u) := (a b : α) → Decidable (a
 
 -- Bool
 
+@[macro_inline]
 abbrev cond {α : Sort u} (b : Bool) (t e : α) : α :=
   match b with
   | true => t
@@ -168,21 +169,25 @@ abbrev not (b : Bool) : Bool :=
   | true => false
   | false => true
 
+@[macro_inline]
 abbrev and (a b : Bool) : Bool :=
   match a with
   | true => b
   | false => false
 
+@[macro_inline]
 abbrev or (a b : Bool) : Bool :=
   match a with
   | true => true
   | false => b
 
+@[macro_inline]
 abbrev ite {α : Sort u} (c : Prop) [h : Decidable c] (t e : α) : α :=
   match h with
   | .isTrue _ => t
   | .isFalse _ => e
 
+@[macro_inline]
 abbrev dite {α : Sort u} (c : Prop) [h : Decidable c] (t : c → α) (e : ¬c → α) : α :=
   match h with
   | .isTrue p => t p
@@ -245,6 +250,7 @@ theorem Nat.succ_ne_zero {n : Nat} (h : n + 1 = 0) : False :=
 theorem Nat.succ.inj {n m : Nat} (h : n + 1 = m + 1) : n = m :=
   congrArg Nat.pred h
 
+@[extern "Nat.decEq"]
 instance Nat.decEq (n m : Nat) : Decidable (n = m) :=
   match n, m with
   | 0, 0 => .isTrue rfl
@@ -272,3 +278,65 @@ def List.map {α : Type u} {β : Type v} (f : α → β) : List α → List β
 instance : Append (List α) := ⟨List.append⟩
 instance : Inhabited (List α) := ⟨[]⟩
 instance : Inhabited (Option α) := ⟨.none⟩
+
+-- Characters and strings. A string literal "ab" is `String.mk [Char.mk 97, Char.mk 98]`.
+
+structure Char where
+  val : Nat
+
+structure String where
+  data : List Char
+
+instance : Inhabited Char := ⟨⟨0⟩⟩
+instance : Inhabited String := ⟨⟨[]⟩⟩
+instance : Inhabited Unit := ⟨Unit.unit⟩
+
+def String.append (a b : String) : String := ⟨a.data ++ b.data⟩
+instance : Append String := ⟨String.append⟩
+
+def String.length (s : String) : Nat := s.data.length
+
+class ToString (α : Type u) where
+  toString : α → String
+
+abbrev toString {α : Type u} [ToString α] (a : α) : String := ToString.toString a
+
+@[extern "Nat.repr"]
+opaque Nat.repr (n : Nat) : String
+
+instance : ToString Nat := ⟨Nat.repr⟩
+instance : ToString String := ⟨fun s => s⟩
+instance : ToString Bool := ⟨fun b => cond b "true" "false"⟩
+instance : ToString Char := ⟨fun c => ⟨[c]⟩⟩
+
+-- Monads and IO. `IO α` is opaque: the VM runs an action by applying it to
+-- the unit "world"; proofs cannot look inside.
+
+class Monad (m : Type u → Type v) where
+  pure : {α : Type u} → α → m α
+  bind : {α β : Type u} → m α → (α → m β) → m β
+
+abbrev pure {m : Type u → Type v} [Monad m] {α : Type u} (a : α) : m α := Monad.pure a
+
+def IO (α : Type) : Type := Unit → α
+
+def IO.pure {α : Type} (a : α) : IO α unfolding IO := fun _ => a
+def IO.bind {α β : Type} (x : IO α) (f : α → IO β) : IO β unfolding IO := fun w => f (x w) w
+
+instance : Monad IO := ⟨IO.pure, IO.bind⟩
+instance {α : Type} [Inhabited α] : Inhabited (IO α) := ⟨IO.pure Inhabited.default⟩
+
+@[extern "IO.print"]
+opaque IO.print (s : String) : IO Unit
+@[extern "IO.println"]
+opaque IO.println (s : String) : IO Unit
+@[extern "IO.getLine"]
+opaque IO.getLine : IO String
+@[extern "IO.getArgs"]
+opaque IO.getArgs : IO (List String)
+@[extern "IO.readFile"]
+opaque IO.readFile (path : String) : IO String
+@[extern "IO.writeFile"]
+opaque IO.writeFile (path contents : String) : IO Unit
+@[extern "panic"]
+opaque panic {α : Type} [Inhabited α] (msg : String) : α

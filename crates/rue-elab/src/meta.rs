@@ -61,6 +61,9 @@ pub struct Mark {
 }
 
 pub struct Meta<'e> {
+    /// First-order approximation `?m a =?= f b` ⇒ `?m =?= f`, `a =?= b`:
+    /// only when elaboration is otherwise stuck.
+    pub approx: bool,
     pub env: &'e Environment,
     pub locals: HashMap<u64, LocalDecl>,
     /// The live local context, outermost first.
@@ -91,6 +94,7 @@ impl<'e> Meta<'e> {
             .map(|(i, n)| (n.clone(), i))
             .collect();
         Meta {
+            approx: false,
             env,
             locals: HashMap::new(),
             live: Vec::new(),
@@ -258,6 +262,39 @@ impl<'e> Meta<'e> {
     }
 
     fn assign(&mut self, id: u64, v: Expr) {
+        if std::env::var("RUE_DEBUG").is_ok() {
+            // Reachable holes through assignments.
+            let mut seen = vec![];
+            let mut todo = vec![v.clone()];
+            while let Some(e) = todo.pop() {
+                let mut ms = vec![];
+                collect_mvars(&e, &mut ms);
+                for m in ms {
+                    if m == id {
+                        let chain: Vec<String> = seen
+                            .iter()
+                            .map(|m| {
+                                format!(
+                                    "?m{m} := {:?}",
+                                    self.mvars[*m as usize].val.as_ref().map(|x| self.show(x))
+                                )
+                            })
+                            .collect();
+                        panic!(
+                            "cyclic assignment ?m{id} := {} (was {:?}); {chain:?}",
+                            self.show(&v),
+                            self.mvars[id as usize].val.as_ref().map(|x| self.show(x))
+                        );
+                    }
+                    if !seen.contains(&m) {
+                        seen.push(m);
+                        if let Some(x) = &self.mvars[m as usize].val {
+                            todo.push(x.clone());
+                        }
+                    }
+                }
+            }
+        }
         self.mvars[id as usize].val = Some(v);
         self.trail.push(Trail::Term(id));
     }
@@ -778,21 +815,50 @@ impl<'e> Meta<'e> {
                     self.rollback(m);
                 }
             }
+            let mut failed = false;
             if af {
-                if let Some(r) = self.assign_pattern(&a, &b)? {
-                    return Ok(r);
+                let m = self.mark();
+                match self.assign_pattern(&a, &b)? {
+                    Some(true) => return Ok(true),
+                    Some(false) => {
+                        self.rollback(m);
+                        failed = true;
+                    }
+                    None => {}
                 }
             }
             if bf {
-                if let Some(r) = self.assign_pattern(&b, &a)? {
-                    return Ok(r);
+                let m = self.mark();
+                match self.assign_pattern(&b, &a)? {
+                    Some(true) => return Ok(true),
+                    Some(false) => {
+                        self.rollback(m);
+                        failed = true;
+                    }
+                    None => {}
                 }
+            }
+            if failed {
+                return Ok(false);
             }
             // Not a pattern: unfold the other side if that helps, else wait.
             let a2 = self.whnf_core(&a)?;
             let b2 = self.whnf_core(&b)?;
             if a2 != a || b2 != b {
                 return self.is_def_eq(&a2, &b2);
+            }
+            // First-order approximation: `?m a =?= f b` by `?m =?= f`, `a =?= b`.
+            if af != bf && self.approx {
+                let (flex, rigid) = if af { (&a, &b) } else { (&b, &a) };
+                if let (Kind::App(f1, x1), Kind::App(f2, x2)) = (flex.kind(), rigid.kind()) {
+                    {
+                        let m = self.mark();
+                        if self.is_def_eq(f1, f2)? && self.is_def_eq(x1, x2)? {
+                            return Ok(true);
+                        }
+                        self.rollback(m);
+                    }
+                }
             }
             self.postponed.push((a, b));
             return Ok(true);
@@ -1044,6 +1110,10 @@ impl<'e> Meta<'e> {
             if std::env::var("RUE_DEBUG").is_ok() {
                 eprintln!("assign: value not closed: {}", self.show(&t));
             }
+            return Ok(Some(false));
+        }
+        // Unfolding let-bound locals may have brought the hole back.
+        if mentions_mvar(&self.instantiate(&val), *id) {
             return Ok(Some(false));
         }
         // The types must agree too (this is what fixes universe levels).
@@ -1394,5 +1464,28 @@ pub fn clean(e: &Expr) -> Expr {
         Kind::Pi(b, t, body) => Expr::pi(b.clone(), clean(t), clean(body)),
         Kind::Let(n, t, v, body) => Expr::let_(n.clone(), clean(t), clean(v), clean(body)),
         _ => e.clone(),
+    }
+}
+
+fn collect_mvars(e: &Expr, out: &mut Vec<u64>) {
+    if !e.has_mvar() {
+        return;
+    }
+    match e.kind() {
+        Kind::MVar(j) => out.push(*j),
+        Kind::App(f, a) => {
+            collect_mvars(f, out);
+            collect_mvars(a, out);
+        }
+        Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => {
+            collect_mvars(t, out);
+            collect_mvars(b, out);
+        }
+        Kind::Let(_, t, v, b) => {
+            collect_mvars(t, out);
+            collect_mvars(v, out);
+            collect_mvars(b, out);
+        }
+        _ => {}
     }
 }

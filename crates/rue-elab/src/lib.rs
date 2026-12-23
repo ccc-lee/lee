@@ -15,6 +15,7 @@ pub mod decls;
 pub mod elab;
 pub mod matcher;
 pub mod meta;
+pub mod sugar;
 
 use rue_core::env::Environment;
 use rue_core::level::Name;
@@ -79,6 +80,14 @@ pub struct StructInfo {
     pub defaults: HashMap<String, ast::Expr>,
 }
 
+/// An elaborated `#eval e`: closed, with universe levels set to zero.
+#[derive(Clone, Debug)]
+pub struct EvalCmd {
+    pub value: rue_core::expr::Expr,
+    pub ty: rue_core::expr::Expr,
+    pub pos: Pos,
+}
+
 /// What a declaration left for the back end: the definition with its
 /// recursive calls and matches as written (case trees over `casesOn`).
 #[derive(Clone, Debug)]
@@ -108,6 +117,13 @@ pub struct State {
     pub runtime: HashMap<Name, RuntimeDef>,
     /// `#check` and similar output.
     pub messages: Vec<String>,
+    /// `@[extern "prim"]`: the VM runs the primitive instead of the value.
+    pub externs: HashMap<Name, String>,
+    /// `@[macro_inline]`: the back end inlines these, so arguments the body
+    /// does not use in a branch are not evaluated.
+    pub macro_inline: HashSet<Name>,
+    /// `#eval e`, in order, for `ruec run`.
+    pub evals: Vec<EvalCmd>,
     pub file: String,
 }
 
@@ -173,6 +189,9 @@ impl Elaborator {
             kernel_groups,
             prelude_groups: kernel_groups,
             runtime: HashMap::new(),
+            externs: HashMap::new(),
+            evals: Vec::new(),
+            macro_inline: HashSet::new(),
             messages: vec![],
             file: "<prelude>".into(),
         };

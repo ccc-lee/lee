@@ -1,0 +1,375 @@
+//! The bytecode interpreter.
+
+use crate::bytecode::{Code, Op, Prim};
+use crate::value::{Closure, Pap, Value};
+use rue_core::bignum::BigNat;
+use std::io::{BufRead, Write};
+use std::rc::Rc;
+
+pub enum Global {
+    Ready(Value),
+    /// A constant still to evaluate, with its code (arity 0).
+    Caf(u32),
+    Running,
+}
+
+struct Frame {
+    code: u32,
+    pc: u32,
+    base: usize,
+    env: Option<Rc<Closure>>,
+    /// Arguments to apply the result to (over-saturated calls).
+    after: Vec<Value>,
+}
+
+pub struct Machine {
+    pub codes: Vec<Code>,
+    pub consts: Vec<Value>,
+    pub globals: Vec<Global>,
+    pub global_names: Vec<String>,
+    stack: Vec<Value>,
+    frames: Vec<Frame>,
+    pub out: Box<dyn Write>,
+    pub args: Vec<String>,
+}
+
+pub type RResult<T> = Result<T, String>;
+
+const POW_MAX_BITS: u64 = 1 << 32;
+
+impl Machine {
+    pub fn new(out: Box<dyn Write>) -> Self {
+        Machine {
+            codes: Vec::new(),
+            consts: Vec::new(),
+            globals: Vec::new(),
+            global_names: Vec::new(),
+            stack: Vec::new(),
+            frames: Vec::new(),
+            out,
+            args: Vec::new(),
+        }
+    }
+
+    /// Calls `f` on `args` and runs it to the end.
+    pub fn call(&mut self, f: Value, args: Vec<Value>) -> RResult<Value> {
+        let floor = self.frames.len();
+        match self.apply(f, args, Vec::new())? {
+            Some(v) => Ok(v),
+            None => self.exec(floor),
+        }
+    }
+
+    /// Runs the constant code `code` (arity 0).
+    pub fn run_code(&mut self, code: u32) -> RResult<Value> {
+        let floor = self.frames.len();
+        self.push_frame(code, Vec::new(), None, Vec::new());
+        self.exec(floor)
+    }
+
+    fn push_frame(
+        &mut self,
+        code: u32,
+        args: Vec<Value>,
+        env: Option<Rc<Closure>>,
+        after: Vec<Value>,
+    ) {
+        let base = self.stack.len();
+        self.stack.extend(args);
+        let n = self.codes[code as usize].nslots as usize;
+        if self.stack.len() < base + n {
+            self.stack.resize(base + n, Value::Erased);
+        }
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            base,
+            env,
+            after,
+        });
+    }
+
+    /// Applies `f`. `Some(v)` when the result is at hand, `None` when a frame
+    /// was pushed and the result will be returned to the current one.
+    fn apply(
+        &mut self,
+        mut f: Value,
+        mut args: Vec<Value>,
+        mut after: Vec<Value>,
+    ) -> RResult<Option<Value>> {
+        loop {
+            match f {
+                Value::Closure(c) => {
+                    let ar = self.codes[c.code as usize].arity as usize;
+                    if args.len() < ar {
+                        let p = Value::Pap(Rc::new(Pap {
+                            f: Value::Closure(c),
+                            args,
+                        }));
+                        if after.is_empty() {
+                            return Ok(Some(p));
+                        }
+                        f = p;
+                        args = std::mem::take(&mut after);
+                        continue;
+                    }
+                    let mut extra = args.split_off(ar);
+                    extra.append(&mut after);
+                    let code = c.code;
+                    self.push_frame(code, args, Some(c), extra);
+                    return Ok(None);
+                }
+                Value::Pap(p) => {
+                    let mut a = p.args.clone();
+                    a.append(&mut args);
+                    args = a;
+                    f = p.f.clone();
+                }
+                Value::Erased => return Ok(Some(Value::Erased)),
+                _ => return Err("runtime error: applying a value that is not a function".into()),
+            }
+        }
+    }
+
+    fn global(&mut self, g: u32) -> RResult<Value> {
+        match &self.globals[g as usize] {
+            Global::Ready(v) => Ok(v.clone()),
+            Global::Caf(code) => {
+                let code = *code;
+                self.globals[g as usize] = Global::Running;
+                let v = self.run_code(code)?;
+                self.globals[g as usize] = Global::Ready(v.clone());
+                Ok(v)
+            }
+            Global::Running => Err(format!(
+                "runtime error: `{}` depends on its own value",
+                self.global_names[g as usize]
+            )),
+        }
+    }
+
+    fn exec(&mut self, floor: usize) -> RResult<Value> {
+        loop {
+            let fi = self.frames.len() - 1;
+            let (code, pc, base) = {
+                let f = &mut self.frames[fi];
+                f.pc += 1;
+                (f.code as usize, f.pc - 1, f.base)
+            };
+            let op = self.codes[code].ops[pc as usize];
+            let ret = match op {
+                Op::Local(s) => {
+                    let v = self.stack[base + s as usize].clone();
+                    self.stack.push(v);
+                    None
+                }
+                Op::Free(i) => {
+                    let v = self.frames[fi].env.as_ref().unwrap().env[i as usize].clone();
+                    self.stack.push(v);
+                    None
+                }
+                Op::Global(g) => {
+                    let v = self.global(g)?;
+                    self.stack.push(v);
+                    None
+                }
+                Op::Const(k) => {
+                    self.stack.push(self.consts[k as usize].clone());
+                    None
+                }
+                Op::Erased => {
+                    self.stack.push(Value::Erased);
+                    None
+                }
+                Op::Closure { code, nfree } => {
+                    let env = self.stack.split_off(self.stack.len() - nfree as usize);
+                    self.stack
+                        .push(Value::Closure(Rc::new(Closure { code, env })));
+                    None
+                }
+                Op::Ctor { tag, n } => {
+                    let fields = self.stack.split_off(self.stack.len() - n as usize);
+                    self.stack.push(Value::ctor(tag, fields));
+                    None
+                }
+                Op::Call(n) => {
+                    let args = self.stack.split_off(self.stack.len() - n as usize);
+                    let f = self.stack.pop().unwrap();
+                    if let Some(v) = self.apply(f, args, Vec::new())? {
+                        self.stack.push(v);
+                    }
+                    None
+                }
+                Op::TailCall(n) => {
+                    let args = self.stack.split_off(self.stack.len() - n as usize);
+                    let f = self.stack.pop().unwrap();
+                    let fr = self.frames.pop().unwrap();
+                    self.stack.truncate(fr.base);
+                    self.apply(f, args, fr.after)?.map(|v| (v, Vec::new(), true))
+                }
+                Op::Ret => {
+                    let v = self.stack.pop().unwrap();
+                    let fr = self.frames.pop().unwrap();
+                    self.stack.truncate(fr.base);
+                    Some((v, fr.after, true))
+                }
+                Op::Store(s) => {
+                    let v = self.stack.pop().unwrap();
+                    self.stack[base + s as usize] = v;
+                    None
+                }
+                Op::Case(t) => {
+                    let v = self.stack.pop().unwrap();
+                    let table = &self.codes[code].tables[t as usize];
+                    let (tag, fields) = match &v {
+                        Value::Erased => {
+                            // A proof of a proposition with one constructor.
+                            let Some(arm) = table.first() else {
+                                return Err("runtime error: reached an impossible case".into());
+                            };
+                            (0, vec![Value::Erased; arm.nfields as usize])
+                        }
+                        _ => v
+                            .view()
+                            .ok_or("runtime error: case on a value that is not data")?,
+                    };
+                    let Some(arm) = table.get(tag as usize) else {
+                        return Err("runtime error: constructor out of range".into());
+                    };
+                    let (apc, abase) = (arm.pc, arm.base as usize);
+                    for (i, f) in fields.into_iter().enumerate() {
+                        self.stack[base + abase + i] = f;
+                    }
+                    self.frames[fi].pc = apc;
+                    None
+                }
+                Op::Jump(p) => {
+                    self.frames[fi].pc = p;
+                    None
+                }
+                Op::Panic(k) => {
+                    let msg = self.consts[k as usize]
+                        .to_string_value()
+                        .unwrap_or_default();
+                    return Err(format!("runtime error: {msg}"));
+                }
+                Op::Prim(p) => {
+                    let v = self.prim(p, base)?;
+                    let fr = self.frames.pop().unwrap();
+                    self.stack.truncate(fr.base);
+                    Some((v, fr.after, true))
+                }
+            };
+            // A frame returned `v`: apply it to pending arguments, then hand
+            // it to the caller.
+            if let Some((mut v, after, _)) = ret {
+                if !after.is_empty() {
+                    match self.apply(v, after, Vec::new())? {
+                        Some(v2) => v = v2,
+                        None => continue,
+                    }
+                }
+                if self.frames.len() == floor {
+                    return Ok(v);
+                }
+                self.stack.push(v);
+            }
+        }
+    }
+
+    fn nat_arg(&self, base: usize, i: usize) -> RResult<BigNat> {
+        self.stack[base + i]
+            .to_big()
+            .ok_or_else(|| "runtime error: expected a number".to_string())
+    }
+
+    fn str_arg(&self, base: usize, i: usize) -> RResult<String> {
+        self.stack[base + i]
+            .to_string_value()
+            .ok_or_else(|| "runtime error: expected a string".to_string())
+    }
+
+    fn prim(&mut self, p: Prim, base: usize) -> RResult<Value> {
+        // Fast paths on machine words.
+        if let (Value::Nat(a), Some(Value::Nat(b))) = (&self.stack[base], self.stack.get(base + 1))
+        {
+            let (a, b) = (*a, *b);
+            let fast = match p {
+                Prim::NatAdd => a.checked_add(b).map(Value::Nat),
+                Prim::NatSub => Some(Value::Nat(a.saturating_sub(b))),
+                Prim::NatMul => a.checked_mul(b).map(Value::Nat),
+                Prim::NatDiv => Some(Value::Nat(a.checked_div(b).unwrap_or(0))),
+                Prim::NatMod => Some(Value::Nat(if b == 0 { a } else { a % b })),
+                Prim::NatBeq => Some(Value::bool(a == b)),
+                Prim::NatBle => Some(Value::bool(a <= b)),
+                Prim::NatDecEq => Some(Value::ctor((a == b) as u32, vec![Value::Erased])),
+                _ => None,
+            };
+            if let Some(v) = fast {
+                return Ok(v);
+            }
+        }
+        Ok(match p {
+            Prim::NatAdd => Value::nat(self.nat_arg(base, 0)?.add(&self.nat_arg(base, 1)?)),
+            Prim::NatSub => Value::nat(self.nat_arg(base, 0)?.sub(&self.nat_arg(base, 1)?)),
+            Prim::NatMul => Value::nat(self.nat_arg(base, 0)?.mul(&self.nat_arg(base, 1)?)),
+            Prim::NatDiv => Value::nat(self.nat_arg(base, 0)?.divmod(&self.nat_arg(base, 1)?).0),
+            Prim::NatMod => Value::nat(self.nat_arg(base, 0)?.divmod(&self.nat_arg(base, 1)?).1),
+            Prim::NatPow => match self
+                .nat_arg(base, 0)?
+                .pow(&self.nat_arg(base, 1)?, POW_MAX_BITS)
+            {
+                Some(n) => Value::nat(n),
+                None => return Err("runtime error: `Nat.pow` result too large".into()),
+            },
+            Prim::NatBeq => Value::bool(self.nat_arg(base, 0)? == self.nat_arg(base, 1)?),
+            Prim::NatBle => Value::bool(self.nat_arg(base, 0)? <= self.nat_arg(base, 1)?),
+            Prim::NatDecEq => Value::ctor(
+                (self.nat_arg(base, 0)? == self.nat_arg(base, 1)?) as u32,
+                vec![Value::Erased],
+            ),
+            Prim::NatSucc => match self.stack[base] {
+                Value::Nat(a) if a < u64::MAX => Value::Nat(a + 1),
+                _ => Value::nat(self.nat_arg(base, 0)?.add(&BigNat::from_u64(1))),
+            },
+            Prim::NatRepr => Value::string(&self.nat_arg(base, 0)?.to_string()),
+            Prim::Print | Prim::Println => {
+                let s = self.str_arg(base, 0)?;
+                let r = if p == Prim::Println {
+                    writeln!(self.out, "{s}")
+                } else {
+                    write!(self.out, "{s}")
+                };
+                r.map_err(|e| format!("runtime error: {e}"))?;
+                Value::Tag(0)
+            }
+            Prim::GetLine => {
+                let _ = self.out.flush();
+                let mut line = String::new();
+                std::io::stdin()
+                    .lock()
+                    .read_line(&mut line)
+                    .map_err(|e| format!("runtime error: {e}"))?;
+                if line.ends_with('\n') {
+                    line.pop();
+                }
+                Value::string(&line)
+            }
+            Prim::GetArgs => Value::list(self.args.iter().map(|a| Value::string(a)).collect()),
+            Prim::ReadFile => {
+                let path = self.str_arg(base, 0)?;
+                let s = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("runtime error: cannot read {path}: {e}"))?;
+                Value::string(&s)
+            }
+            Prim::WriteFile => {
+                let path = self.str_arg(base, 0)?;
+                let s = self.str_arg(base, 1)?;
+                std::fs::write(&path, s)
+                    .map_err(|e| format!("runtime error: cannot write {path}: {e}"))?;
+                Value::Tag(0)
+            }
+            Prim::Panic => return Err(format!("panic: {}", self.str_arg(base, 2)?)),
+        })
+    }
+}

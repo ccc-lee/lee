@@ -1,0 +1,326 @@
+//! The bytecode and its compiler from the erased IR.
+//!
+//! A function's frame holds its arguments and locals in numbered slots.
+//! Operands live on the same stack above the slots. Closures capture their
+//! free variables by value.
+
+use crate::erase::{Ir, Var};
+use crate::value::Value;
+use rue_core::Name;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prim {
+    NatAdd,
+    NatSub,
+    NatMul,
+    NatDiv,
+    NatMod,
+    NatPow,
+    NatBeq,
+    NatBle,
+    NatSucc,
+    NatDecEq,
+    NatRepr,
+    Print,
+    Println,
+    GetLine,
+    GetArgs,
+    ReadFile,
+    WriteFile,
+    Panic,
+}
+
+impl Prim {
+    /// The primitive behind a constant, with its arity (every argument,
+    /// erased ones and the IO world included).
+    pub fn lookup(name: &str) -> Option<(Prim, u32)> {
+        Some(match name {
+            "Nat.add" => (Prim::NatAdd, 2),
+            "Nat.sub" => (Prim::NatSub, 2),
+            "Nat.mul" => (Prim::NatMul, 2),
+            "Nat.div" => (Prim::NatDiv, 2),
+            "Nat.mod" => (Prim::NatMod, 2),
+            "Nat.pow" => (Prim::NatPow, 2),
+            "Nat.beq" => (Prim::NatBeq, 2),
+            "Nat.ble" => (Prim::NatBle, 2),
+            "Nat.succ" => (Prim::NatSucc, 1),
+            "Nat.decEq" => (Prim::NatDecEq, 2),
+            "Nat.repr" => (Prim::NatRepr, 1),
+            "IO.print" => (Prim::Print, 2),
+            "IO.println" => (Prim::Println, 2),
+            "IO.getLine" => (Prim::GetLine, 1),
+            "IO.getArgs" => (Prim::GetArgs, 1),
+            "IO.readFile" => (Prim::ReadFile, 2),
+            "IO.writeFile" => (Prim::WriteFile, 3),
+            "panic" => (Prim::Panic, 3),
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Op {
+    Local(u32),
+    Free(u32),
+    Global(u32),
+    Const(u32),
+    Erased,
+    /// Pops the free variables, pushes a closure.
+    Closure {
+        code: u32,
+        nfree: u32,
+    },
+    Ctor {
+        tag: u32,
+        n: u32,
+    },
+    Call(u32),
+    TailCall(u32),
+    Ret,
+    Store(u32),
+    /// Pops the scrutinee and jumps by its constructor.
+    Case(u32),
+    Jump(u32),
+    Panic(u32),
+    Prim(Prim),
+}
+
+#[derive(Clone, Debug)]
+pub struct Arm {
+    pub pc: u32,
+    pub base: u32,
+    pub nfields: u32,
+}
+
+#[derive(Debug)]
+pub struct Code {
+    pub name: String,
+    pub arity: u32,
+    pub nslots: u32,
+    pub ops: Vec<Op>,
+    pub tables: Vec<Vec<Arm>>,
+}
+
+/// What the compiler needs from the program: global and constant indices.
+pub trait Linker {
+    fn global(&mut self, n: &Name) -> u32;
+    fn constant(&mut self, v: Value) -> u32;
+    fn add_code(&mut self, c: Code) -> u32;
+}
+
+struct Fn<'l> {
+    linker: &'l mut dyn Linker,
+    name: String,
+    slots: HashMap<Var, u32>,
+    frees: HashMap<Var, u32>,
+    nslots: u32,
+    ops: Vec<Op>,
+    tables: Vec<Vec<Arm>>,
+}
+
+/// Compiles `fun params => body` (no free variables beyond `frees`).
+pub fn compile_fn(
+    linker: &mut dyn Linker,
+    name: &str,
+    params: &[Var],
+    frees: &[Var],
+    body: &Ir,
+) -> Result<u32, String> {
+    let mut f = Fn {
+        linker,
+        name: name.to_string(),
+        slots: HashMap::new(),
+        frees: frees
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (*v, i as u32))
+            .collect(),
+        nslots: 0,
+        ops: Vec::new(),
+        tables: Vec::new(),
+    };
+    for p in params {
+        let s = f.new_slot();
+        f.slots.insert(*p, s);
+    }
+    f.expr(body, true)?;
+    let code = Code {
+        name: f.name,
+        arity: params.len() as u32,
+        nslots: f.nslots.max(params.len() as u32),
+        ops: f.ops,
+        tables: f.tables,
+    };
+    Ok(f.linker.add_code(code))
+}
+
+/// The free variables of `e`, in first-occurrence order.
+pub fn free_vars(e: &Ir) -> Vec<Var> {
+    fn go(e: &Ir, bound: &mut Vec<Var>, out: &mut Vec<Var>) {
+        match e {
+            Ir::Var(v) => {
+                if !bound.contains(v) && !out.contains(v) {
+                    out.push(*v);
+                }
+            }
+            Ir::Global(_) | Ir::Lit(_) | Ir::Erased | Ir::Panic(_) => {}
+            Ir::Lam(ps, b) => {
+                let n = bound.len();
+                bound.extend(ps.iter().copied());
+                go(b, bound, out);
+                bound.truncate(n);
+            }
+            Ir::App(f, a) => {
+                go(f, bound, out);
+                for x in a {
+                    go(x, bound, out);
+                }
+            }
+            Ir::Let(v, x, b) => {
+                go(x, bound, out);
+                bound.push(*v);
+                go(b, bound, out);
+                bound.pop();
+            }
+            Ir::Ctor(_, a) => {
+                for x in a {
+                    go(x, bound, out);
+                }
+            }
+            Ir::Case(s, arms) => {
+                go(s, bound, out);
+                for (fs, b) in arms {
+                    let n = bound.len();
+                    bound.extend(fs.iter().copied());
+                    go(b, bound, out);
+                    bound.truncate(n);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(e, &mut Vec::new(), &mut out);
+    out
+}
+
+impl Fn<'_> {
+    fn new_slot(&mut self) -> u32 {
+        self.nslots += 1;
+        self.nslots - 1
+    }
+
+    fn ret(&mut self, tail: bool) {
+        if tail {
+            self.ops.push(Op::Ret);
+        }
+    }
+
+    fn var(&mut self, v: Var) -> Result<(), String> {
+        if let Some(s) = self.slots.get(&v) {
+            self.ops.push(Op::Local(*s));
+        } else if let Some(i) = self.frees.get(&v) {
+            self.ops.push(Op::Free(*i));
+        } else {
+            return Err(format!("{}: unbound variable #{v}", self.name));
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, e: &Ir, tail: bool) -> Result<(), String> {
+        match e {
+            Ir::Var(v) => {
+                self.var(*v)?;
+                self.ret(tail);
+            }
+            Ir::Global(n) => {
+                let g = self.linker.global(n);
+                self.ops.push(Op::Global(g));
+                self.ret(tail);
+            }
+            Ir::Lit(n) => {
+                let k = self.linker.constant(Value::nat(n.clone()));
+                self.ops.push(Op::Const(k));
+                self.ret(tail);
+            }
+            Ir::Erased => {
+                self.ops.push(Op::Erased);
+                self.ret(tail);
+            }
+            Ir::Panic(msg) => {
+                let k = self.linker.constant(Value::string(msg));
+                self.ops.push(Op::Panic(k));
+            }
+            Ir::Lam(ps, b) => {
+                let fv = free_vars(e);
+                for v in &fv {
+                    self.var(*v)?;
+                }
+                let name = format!("{}.λ", self.name);
+                let code = compile_fn(self.linker, &name, ps, &fv, b)?;
+                self.ops.push(Op::Closure {
+                    code,
+                    nfree: fv.len() as u32,
+                });
+                self.ret(tail);
+            }
+            Ir::App(f, args) => {
+                self.expr(f, false)?;
+                for a in args {
+                    self.expr(a, false)?;
+                }
+                let n = args.len() as u32;
+                self.ops
+                    .push(if tail { Op::TailCall(n) } else { Op::Call(n) });
+            }
+            Ir::Let(v, x, b) => {
+                self.expr(x, false)?;
+                let s = self.new_slot();
+                self.ops.push(Op::Store(s));
+                self.slots.insert(*v, s);
+                self.expr(b, tail)?;
+            }
+            Ir::Ctor(tag, fields) => {
+                for a in fields {
+                    self.expr(a, false)?;
+                }
+                self.ops.push(Op::Ctor {
+                    tag: *tag,
+                    n: fields.len() as u32,
+                });
+                self.ret(tail);
+            }
+            Ir::Case(s, arms) => {
+                self.expr(s, false)?;
+                let t = self.tables.len() as u32;
+                self.tables.push(Vec::new());
+                self.ops.push(Op::Case(t));
+                let mut jumps = Vec::new();
+                let mut table = Vec::new();
+                for (fields, body) in arms {
+                    let base = self.nslots;
+                    for f in fields {
+                        let s = self.new_slot();
+                        self.slots.insert(*f, s);
+                    }
+                    table.push(Arm {
+                        pc: self.ops.len() as u32,
+                        base,
+                        nfields: fields.len() as u32,
+                    });
+                    self.expr(body, tail)?;
+                    if !tail {
+                        jumps.push(self.ops.len());
+                        self.ops.push(Op::Jump(0));
+                    }
+                }
+                let end = self.ops.len() as u32;
+                for j in jumps {
+                    self.ops[j] = Op::Jump(end);
+                }
+                self.tables[t as usize] = table;
+            }
+        }
+        Ok(())
+    }
+}

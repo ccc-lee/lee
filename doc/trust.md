@@ -9,9 +9,23 @@
 | 「這個項有這個型別」 | `rue-core`：`tc.rs`、`inductive.rs`、`level.rs`、`expr.rs`、`check.rs`、`env.rs`；`bignum.rs`（`Nat` 的原生運算必須與 `prelude.core` 的定義一致）；rustc、標準函式庫、配置器 | M1 完成 |
 | 「沒有證出 ⊥」 | `rue-check`（無快取，每次從頭檢查）；`--show` 印出的公理清單 | M1 完成 |
 | 「這個定理說的是這段文字」 | `print.rs`（`--show` 的輸出）；`syntax.rs` 不被信任：kernel 檢查的是它讀出的項，`--show` 印出的也是那個項 | M1 完成 |
-| 「這段文字代表這個定理」 | elaborator（`rue-elab`），**不受任何檢查**；請用 `rue-check --show NAME` 閱讀陳述 | 尚未實作 |
+| 「這段文字代表這個定理」 | elaborator（`rue-elab`），**不受任何檢查**；請用 `rue-check --show NAME` 閱讀陳述 | M2 完成 |
+| 「`ruec run` 的結果符合證明」 | 見下方〈執行〉 | M3 完成 |
 | 「執行檔符合證明」 | 後端、C 編譯器、硬體 | 尚未實作 |
 | 「電路符合證明」 | 硬體後端、Yosys、FPGA 工具鏈 | 尚未實作 |
+
+## 執行
+
+`ruec run` 執行的不是 kernel 檢查過的項，而是下列信任元件的產物：
+
+- **runtime 版本**：遞迴定義在 kernel 裡是 `brecOn` 展開，VM 執行的是 elaborator 另外產生、遞迴呼叫直接指向自己的版本。兩者由同一段原始碼產生，但沒有人檢查它們相等。`partial def` 與 `opaque` 在 kernel 裡的值是 `Inhabited.default`，只有 runtime 版本才有真正的內容。
+- **`@[extern "prim"]`**：VM 用 Rust 寫的 primitive 取代定義（`bytecode.rs` 的 `Prim::lookup`、`vm.rs` 的 `prim`）。primitive 必須符合定義；`Nat.decEq` 是一例。kernel 內建的 `Nat` 運算也走這條路，與 kernel 的 `bignum.rs` 共用同一份實作。
+- **`@[macro_inline]`**：erasure 把這些定義代入後再抹除，讓 `cond`、`ite`、`dite`、`and`、`or` 的分支只在需要時才求值。代入本身是 β 化簡，不改變值。
+- **erasure**（`erase.rs`）：判斷一個項是型別或證明時用 kernel 的 `TypeChecker`，把它換成 `Erased`。判斷錯會讓程式在執行時當掉（`case on a value that is not data`），不會產生錯誤的值。
+- **bytecode 編譯器與 VM**（`bytecode.rs`、`vm.rs`）。
+- `IO α` 在 kernel 裡是不透明定義 `Unit → α`；證明看不到 IO 動作的效果。
+
+M14 用經過驗證的後端取代這一節的大部分內容。
 
 ## 規則
 

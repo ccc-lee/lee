@@ -1,0 +1,14 @@
+-- `partial def` runs its own recursion at run time.
+-- expect: 111
+-- expect: 27 takes 111 steps
+
+partial def collatz (n steps : Nat) : Nat :=
+  if n == 1 then steps
+  else if n % 2 == 0 then collatz (n / 2) (steps + 1)
+  else collatz (3 * n + 1) (steps + 1)
+
+#eval collatz 27 0
+
+def main : IO Unit := do
+  let s := collatz 27 0
+  IO.println s!"27 takes {s} steps"

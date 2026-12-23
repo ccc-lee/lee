@@ -194,6 +194,24 @@ fn command(st: &mut State, c: &str, e: &ast::Expr, pos: Pos) -> EResult<()> {
             st.messages.push(msg);
             Ok(())
         }
+        "eval" => {
+            let cmd = {
+                let mut el = Elab::new(st, vec![], pos);
+                el.auto_univ = false;
+                let (t, ty) = el.elab(e, None)?;
+                el.synthesize(true)?;
+                let t = el.m.instantiate(&t);
+                let ty = el.m.instantiate(&ty);
+                check_solved(&mut el, &t, pos)?;
+                zero_levels(&mut el, &t);
+                zero_levels(&mut el, &ty);
+                let t = crate::meta::clean(&el.m.instantiate(&t));
+                let ty = crate::meta::clean(&el.m.instantiate(&ty));
+                crate::EvalCmd { value: t, ty, pos }
+            };
+            st.evals.push(cmd);
+            Ok(())
+        }
         _ => err(pos, format!("unknown command `#{c}`")),
     }
 }
@@ -435,6 +453,9 @@ fn elab_def_main(
     }
     add(st, &cmd, pos)?;
     if let Some(rt) = runtime {
+        // Recursive calls name the definition with its final universe list.
+        let ls: Vec<Level> = lps.iter().map(|p| Level::Param(p.clone())).collect();
+        let rt = fix_self_levels(&rt, &fname, &ls);
         st.runtime.insert(
             fname.clone(),
             RuntimeDef {
@@ -452,6 +473,14 @@ fn elab_def_main(
                 recursive: false,
             },
         );
+    }
+    for a in &mods.attrs {
+        if a == "macro_inline" {
+            st.macro_inline.insert(fname.clone());
+        }
+        if let Some(prim) = a.strip_prefix("extern ") {
+            st.externs.insert(fname.clone(), prim.trim().to_string());
+        }
     }
     if kind == DefKind::Instance || mods.attrs.iter().any(|a| a == "instance") {
         register_instance(st, &fname, pos)?;
@@ -749,10 +778,7 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
         }
         Mode::Partial => {
             let inh = Expr::app(
-                Expr::cnst(
-                    "Inhabited".into(),
-                    vec![sort_succ_pred(&mut e, &r_ty, pos)?],
-                ),
+                Expr::cnst("Inhabited".into(), vec![merr(pos, e.m.sort_level(&r_ty))?]),
                 r_ty.clone(),
             );
             let Some(inst) = e.synth(&inh, &e.m.live.clone(), 0, pos)? else {
@@ -764,7 +790,7 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
                     ),
                 );
             };
-            let l = sort_succ_pred(&mut e, &r_ty, pos)?;
+            let l = merr(pos, e.m.sort_level(&r_ty))?;
             let d = Expr::apps(
                 Expr::cnst("Inhabited.default".into(), vec![l]),
                 [r_ty.clone(), inst],
@@ -790,25 +816,6 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
     let value = crate::meta::clean(&value);
     let lps = used_lparams(&e, spec, &[&full_ty, &value]);
     Ok((lps, full_ty, value))
-}
-
-/// For `T : Sort (u+1)`, returns `u`.
-fn sort_succ_pred(e: &mut Elab, t: &Expr, pos: Pos) -> EResult<Level> {
-    let l = merr(pos, e.m.sort_level(t))?;
-    match l {
-        Level::Succ(a) => Ok((*a).clone()),
-        other => {
-            let u = e.m.new_level_mvar();
-            if e.m.level_eq(&other, &Level::succ(u.clone())) {
-                Ok(u)
-            } else {
-                err(
-                    pos,
-                    format!("`{}` is a proposition or of unknown universe", e.show(t)),
-                )
-            }
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1646,3 +1653,27 @@ fn projection(
 
 #[allow(dead_code)]
 fn _mo(_: MOrigin) {}
+
+fn fix_self_levels(e: &Expr, name: &Name, ls: &[Level]) -> Expr {
+    match e.kind() {
+        Kind::Const(n, _) if n == name => Expr::cnst(n.clone(), ls.to_vec()),
+        Kind::App(f, a) => Expr::app(fix_self_levels(f, name, ls), fix_self_levels(a, name, ls)),
+        Kind::Lam(b, t, x) => Expr::lam(
+            b.clone(),
+            fix_self_levels(t, name, ls),
+            fix_self_levels(x, name, ls),
+        ),
+        Kind::Pi(b, t, x) => Expr::pi(
+            b.clone(),
+            fix_self_levels(t, name, ls),
+            fix_self_levels(x, name, ls),
+        ),
+        Kind::Let(n, t, v, x) => Expr::let_(
+            n.clone(),
+            fix_self_levels(t, name, ls),
+            fix_self_levels(v, name, ls),
+            fix_self_levels(x, name, ls),
+        ),
+        _ => e.clone(),
+    }
+}

@@ -290,10 +290,12 @@ impl<'a> Elab<'a> {
                 let n = BigNat::parse(n).unwrap();
                 self.elab_num(n, expected, pos)
             }
-            ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Interp(_) => err(
-                pos,
-                "strings and characters arrive with the standard library (M4)",
-            ),
+            ExprKind::Str(text) => Ok((string_lit(text), Expr::cnst("String".into(), vec![]))),
+            ExprKind::Char(c) => Ok((char_lit(*c), Expr::cnst("Char".into(), vec![]))),
+            ExprKind::Interp(parts) => {
+                let e2 = crate::sugar::desugar_interp(parts, pos);
+                self.elab(&e2, expected)
+            }
             ExprKind::Sort(l) => {
                 let l = self.elab_level(l, pos)?;
                 Ok((Expr::sort(l.clone()), Expr::sort(Level::succ(l))))
@@ -525,7 +527,10 @@ impl<'a> Elab<'a> {
                 }
                 self.elab(&r, expected)
             }
-            ExprKind::Do(_) => err(pos, "`do` notation arrives with the standard library (M4)"),
+            ExprKind::Do(stmts) => {
+                let e2 = crate::sugar::desugar_do(stmts, pos)?;
+                self.elab(&e2, expected)
+            }
             ExprKind::Cdot => err(pos, "`·` is only allowed inside parentheses"),
             ExprKind::By(tac) => self.elab_by(tac, expected, pos),
             ExprKind::Subst(h, e2) => self.elab_subst(h, e2, expected, pos),
@@ -783,16 +788,15 @@ impl<'a> Elab<'a> {
             );
         }
         let dec_goal = self.mk_app_const("Decidable", vec![], vec![cv.clone()]);
-        let Some(dec) = self.synth(&dec_goal, &self.m.live.clone(), 0, c.pos)? else {
-            return err(
-                c.pos,
-                format!(
-                    "failed to decide `{}`: no instance of `{}`",
-                    self.show(&cv),
-                    self.show(&dec_goal)
-                ),
-            );
-        };
+        self.synthesize(false)?;
+        let dec = self.m.new_mvar(dec_goal.clone(), MOrigin::Instance);
+        self.pending_inst.push(PendingInst {
+            hole: dec.clone(),
+            ty: dec_goal,
+            ctx: self.m.live.clone(),
+            pos: c.pos,
+        });
+        self.synthesize(false)?;
         match h {
             None => {
                 let tv = self.check(t, &exp)?;
@@ -1671,6 +1675,25 @@ impl<'a> Elab<'a> {
             if progress {
                 continue;
             }
+            if last && !force && !self.m.postponed.is_empty() && !self.m.approx {
+                let before = self.m.postponed.len();
+                self.m.approx = true;
+                let r = self.m.process_postponed();
+                self.m.approx = false;
+                if let Err((a, b)) = merr(self.decl_pos, r)? {
+                    return err(
+                        self.decl_pos,
+                        format!(
+                            "type mismatch:\n  {}\nis not definitionally equal to\n  {}",
+                            self.show(&a),
+                            self.show(&b)
+                        ),
+                    );
+                }
+                if self.m.postponed.len() < before {
+                    continue;
+                }
+            }
             if last && !force {
                 // Default numerals to `Nat`.
                 let mut defaulted = false;
@@ -1845,4 +1868,25 @@ pub fn replace_term(e: &Expr, from: &Expr, to: &Expr) -> Expr {
         }
         _ => e.clone(),
     }
+}
+
+/// `'c'` is `Char.mk n`.
+pub fn char_lit(c: char) -> Expr {
+    Expr::app(
+        Expr::cnst("Char.mk".into(), vec![]),
+        Expr::nat(BigNat::from_u64(c as u64)),
+    )
+}
+
+/// `"ab"` is `String.mk [Char.mk 97, Char.mk 98]`.
+pub fn string_lit(s: &str) -> Expr {
+    let ch = Expr::cnst("Char".into(), vec![]);
+    let mut l = Expr::app(Expr::cnst("List.nil".into(), vec![Level::Zero]), ch.clone());
+    for c in s.chars().rev() {
+        l = Expr::apps(
+            Expr::cnst("List.cons".into(), vec![Level::Zero]),
+            [ch.clone(), char_lit(c), l],
+        );
+    }
+    Expr::app(Expr::cnst("String.mk".into(), vec![]), l)
 }

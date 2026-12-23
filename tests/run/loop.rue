@@ -1,0 +1,7 @@
+-- Tail calls run in constant stack.
+-- expect: 500000500000
+
+partial def sumTo (n acc : Nat) : Nat :=
+  if n == 0 then acc else sumTo (n - 1) (acc + n)
+
+#eval sumTo 1000000 0

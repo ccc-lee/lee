@@ -464,12 +464,15 @@ flowchart LR
 
 ### M3：VM
 
-- [ ] Erasure：刪除 $0$ 次的項、型別與證明，得到無型別 IR
-- [ ] Bytecode 編譯器與 VM（含尾呼叫）
-- [ ] 基本 IO primitive：檔案、命令列參數、標準輸入輸出
-- [ ] `ruec run foo.rue`
+- [x] Erasure：刪除型別、型別建構子與證明（以型別判斷，`Erased` 佔位），得到無型別 IR；`casesOn` 變成 `case`，`T.rec` 由它的規則產生 runtime 函式
+- [x] Bytecode 編譯器與 VM：closure、部分套用、尾呼叫、多餘參數；`Nat` 以 `u64` 為快速路徑，溢位時改用大數
+- [x] 基本 IO primitive：`IO.print(ln)`、`IO.getLine`、`IO.getArgs`、`IO.readFile`、`IO.writeFile`、`panic`；`@[extern "prim"]` 把定義換成 primitive
+- [x] `@[macro_inline]`：`cond`、`ite`、`dite`、`and`、`or` 的分支延後求值
+- [x] `ruec run foo.rue [args…]`：依序執行 `#eval`，再執行 `main : IO Unit`
+- [x] 為了寫得出程式而提前做的前端功能：字串與字元字面量（`String`、`Char` 是一般的 structure）、`s!"…{x}…"`、`ToString`、`Monad`、`do`（`let`、`←`、`if`、`match`、最後的 `return`）、`else if` 串接、第 1 欄的 `where`
+- 延後到 M4：`let mut`、`for`、提前 `return`、互遞迴的 `partial def`（目前 `where` 的輔助函式不能回頭呼叫主函式）；VM 的效能（目前 debug build 每秒約 35 萬次呼叫，M5 前要量測並最佳化）
 
-**驗收**：用 Rue 寫的小程式（例如 Lisp 直譯器）在 VM 上正確執行；VM 的速度足以讓 S1 在一小時內完成。
+**驗收**：`tests/run/lisp.rue`（tokenizer、reader、動態作用域的求值器）在 VM 上正確執行；一百萬次尾呼叫以固定的堆疊空間完成。✅ 「S1 在一小時內完成」移到 M5 驗收，屆時才有 S1 可量。
 
 ### M4：標準函式庫與自舉子集
 

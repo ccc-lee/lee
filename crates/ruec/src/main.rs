@@ -1,5 +1,6 @@
 //! `ruec`: the Rue compiler driver.
 
+use std::io::Write;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -74,6 +75,69 @@ fn elaborate(o: &Opts) -> Result<rue_elab::Elaborator, ExitCode> {
     }
 }
 
+/// Runs the `#eval` commands in order, then `main` if there is one.
+fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
+    let el = match elaborate(o) {
+        Ok(el) => el,
+        Err(c) => return c,
+    };
+    let defs: std::collections::HashMap<_, _> = el
+        .st
+        .runtime
+        .iter()
+        .map(|(n, d)| (n.clone(), (d.lparams.clone(), d.value.clone())))
+        .collect();
+    let src = rue_vm::Source {
+        env: el.env(),
+        defs: &defs,
+        externs: &el.st.externs,
+        inline: &el.st.macro_inline,
+    };
+    let out = Box::new(std::io::BufWriter::new(std::io::stdout()));
+    let mut prog = rue_vm::Program::new(src, out);
+    prog.m.args = prog_args;
+    let file = &o.files[0];
+    let fail = |prog: &mut rue_vm::Program, pos: rue_syntax::lexer::Pos, msg: String| {
+        prog.flush();
+        eprintln!("{file}:{}:{}: {msg}", pos.line, pos.col);
+        ExitCode::from(1)
+    };
+    for ev in &el.st.evals {
+        let v = match prog.eval(&ev.value) {
+            Ok(v) => v,
+            Err(e) => return fail(&mut prog, ev.pos, e),
+        };
+        let (h, args) = ev.ty.unfold_apps();
+        if h.const_name().map(|n| &**n) == Some("IO") && args.len() == 1 {
+            let r = match prog.run_io(v) {
+                Ok(r) => r,
+                Err(e) => return fail(&mut prog, ev.pos, e),
+            };
+            let unit = args[0].const_name().map(|n| &**n) == Some("Unit")
+                || args[0].const_name().map(|n| &**n) == Some("PUnit");
+            if !unit {
+                let s = prog.show(&r, &args[0]);
+                let _ = writeln!(prog.m.out, "{s}");
+            }
+        } else {
+            let s = prog.show(&v, &ev.ty);
+            let _ = writeln!(prog.m.out, "{s}");
+        }
+    }
+    if el.env().get("main").is_some() {
+        let r = prog
+            .eval(&rue_core::Expr::cnst("main".into(), vec![]))
+            .and_then(|v| prog.run_io(v));
+        if let Err(e) = r {
+            prog.flush();
+            eprintln!("{file}: {e}");
+            return ExitCode::from(1);
+        }
+    }
+    prog.flush();
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
@@ -114,7 +178,30 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        "run" | "build" | "report" => {
+        "run" => {
+            // Arguments after the file go to the program.
+            let rest = &args[1..];
+            let split = rest
+                .iter()
+                .position(|a| !a.starts_with('-'))
+                .map(|i| i + 1)
+                .unwrap_or(rest.len());
+            let o = match parse_opts(&rest[..split]) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("ruec run: {e}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            };
+            let prog_args: Vec<String> = rest[split..].to_vec();
+            // Deep recursion in erasure and in freeing long lists needs room.
+            let h = std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn(move || run(&o, prog_args))
+                .expect("spawn");
+            h.join().unwrap_or(ExitCode::from(3))
+        }
+        "build" | "report" => {
             eprintln!("ruec {cmd}: not implemented yet");
             ExitCode::from(2)
         }

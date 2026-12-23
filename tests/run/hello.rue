@@ -1,0 +1,7 @@
+-- expect: hello, world
+-- expect: 1 + 2 = 3
+
+def main : IO Unit := do
+  IO.println "hello, world"
+  let x := 1 + 2
+  IO.println s!"1 + 2 = {x}"

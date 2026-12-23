@@ -89,6 +89,11 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Definitions that unfold besides abbreviations.
+    pub fn set_unfold(&mut self, unfold: Vec<Name>) {
+        self.unfold = unfold;
+    }
+
     pub fn set_fuel(&mut self, fuel: u64) {
         self.fuel = fuel;
     }

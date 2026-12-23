@@ -1,0 +1,150 @@
+-- A small Lisp: a tokenizer, a reader and an evaluator with dynamic scope.
+-- expect: 3628800
+-- expect: 55
+-- expect: 42
+-- expect: (1 2 3)
+
+inductive SExp where
+  | num (n : Nat)
+  | sym (s : List Char)
+  | nil
+  | cons (a d : SExp)
+  | lam (param : List Char) (body : SExp)
+
+instance : Inhabited SExp := ⟨.nil⟩
+
+inductive Tok where
+  | lp
+  | rp
+  | num (n : Nat)
+  | sym (s : List Char)
+
+def isDigit (c : Char) : Bool := Nat.ble 48 c.val && Nat.ble c.val 57
+def isSpace (c : Char) : Bool := c.val == 32 || c.val == 10
+def isDelim (c : Char) : Bool := isSpace c || c.val == 40 || c.val == 41
+
+def charsEq : List Char → List Char → Bool
+  | [], [] => true
+  | a :: as, b :: bs => a.val == b.val && charsEq as bs
+  | _, _ => false
+
+def List.reverseAux {α : Type u} : List α → List α → List α
+  | [], acc => acc
+  | x :: xs, acc => reverseAux xs (x :: acc)
+
+def List.reverse {α : Type u} (xs : List α) : List α := List.reverseAux xs []
+
+def digitsVal : List Char → Nat → Nat
+  | [], n => n
+  | c :: cs, n => digitsVal cs (n * 10 + (c.val - 48))
+
+def allDigits : List Char → Bool
+  | [] => true
+  | c :: cs => isDigit c && allDigits cs
+
+-- `word` holds the current atom's characters, reversed.
+def flush (word : List Char) (acc : List Tok) : List Tok :=
+  match word with
+  | [] => acc
+  | _ =>
+    let w := word.reverse
+    if allDigits w then .num (digitsVal w 0) :: acc else .sym w :: acc
+
+partial def tokenize (cs : List Char) (word : List Char) (acc : List Tok) : List Tok :=
+  match cs with
+  | [] => (flush word acc).reverse
+  | c :: rest =>
+    if isSpace c then tokenize rest [] (flush word acc)
+    else if c.val == 40 then tokenize rest [] (.lp :: flush word acc)
+    else if c.val == 41 then tokenize rest [] (.rp :: flush word acc)
+    else tokenize rest (c :: word) acc
+
+def mkList : List SExp → SExp
+  | [] => .nil
+  | x :: xs => .cons x (mkList xs)
+
+-- A stack of unfinished lists, innermost first.
+partial def build (ts : List Tok) (stack : List (List SExp)) : SExp :=
+  match ts, stack with
+  | [], top :: _ => match top with
+    | e :: _ => e
+    | [] => .nil
+  | .lp :: ts, st => build ts ([] :: st)
+  | .rp :: ts, top :: parent :: st => build ts ((mkList top.reverse :: parent) :: st)
+  | .num n :: ts, top :: st => build ts ((.num n :: top) :: st)
+  | .sym s :: ts, top :: st => build ts ((.sym s :: top) :: st)
+  | _, _ => .nil
+
+def read (s : String) : SExp := build (tokenize s.data [] []) [[]]
+
+def str (s : String) : List Char := s.data
+
+partial def lookup (env : SExp) (x : List Char) : SExp :=
+  match env with
+  | .cons (.cons (.sym y) v) rest => if charsEq x y then v else lookup rest x
+  | _ => .nil
+
+def numOf : SExp → Nat
+  | .num n => n
+  | _ => 0
+
+def truthy : SExp → Bool
+  | .num 0 => false
+  | .nil => false
+  | _ => true
+
+partial def eval (env : SExp) (e : SExp) : SExp :=
+  match e with
+  | .num n => .num n
+  | .sym s => lookup env s
+  | .cons (.sym op) args =>
+    if charsEq op (str "quote") then
+      match args with
+      | .cons x _ => x
+      | _ => .nil
+    else if charsEq op (str "if") then
+      match args with
+      | .cons c (.cons t (.cons f _)) => if truthy (eval env c) then eval env t else eval env f
+      | _ => .nil
+    else if charsEq op (str "lambda") then
+      match args with
+      | .cons (.cons (.sym p) _) (.cons body _) => .lam p body
+      | _ => .nil
+    else if charsEq op (str "let") then
+      match args with
+      | .cons (.sym x) (.cons v (.cons body _)) =>
+        eval (.cons (.cons (.sym x) (eval env v)) env) body
+      | _ => .nil
+    else
+      match lookup env op, args with
+      | .lam p body, .cons a _ => eval (.cons (.cons (.sym p) (eval env a)) env) body
+      | _, .cons a (.cons b _) =>
+        let x := numOf (eval env a)
+        let y := numOf (eval env b)
+        if charsEq op (str "+") then .num (x + y)
+        else if charsEq op (str "-") then .num (x - y)
+        else if charsEq op (str "*") then .num (x * y)
+        else if charsEq op (str "=") then .num (if x == y then 1 else 0)
+        else .nil
+      | _, _ => .nil
+  | other => other
+
+-- `tail`: inside a list, after its first element.
+partial def render (tail : Bool) (e : SExp) : String :=
+  match tail, e with
+  | false, .num n => toString n
+  | false, .sym s => ⟨s⟩
+  | false, .nil => "()"
+  | false, .lam _ _ => "<lambda>"
+  | false, .cons a d => "(" ++ render false a ++ render true d
+  | true, .nil => ")"
+  | true, .cons a d => " " ++ render false a ++ render true d
+  | true, x => " . " ++ render false x ++ ")"
+
+def run (src : String) : IO Unit := IO.println (render false (eval .nil (read src)))
+
+def main : IO Unit := do
+  run "(let fact (lambda (n) (if (= n 0) 1 (* n (fact (- n 1))))) (fact 10))"
+  run "(let fib (lambda (n) (if (= n 0) 0 (if (= n 1) 1 (+ (fib (- n 1)) (fib (- n 2)))))) (fib 10))"
+  run "(+ 40 2)"
+  run "(quote (1 2 3))"
