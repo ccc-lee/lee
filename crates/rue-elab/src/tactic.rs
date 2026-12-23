@@ -2421,6 +2421,8 @@ impl<'a> Elab<'a> {
         }
         let mut found: Vec<(bool, Expr, u64)> = Vec::new();
         let mut stack: Vec<Expr> = terms.to_vec();
+        let mut out = Vec::new();
+        let mut shifted: Vec<(Expr, u64)> = Vec::new();
         while let Some(t) = stack.pop() {
             if !t.is_closed() {
                 continue;
@@ -2436,6 +2438,20 @@ impl<'a> Elab<'a> {
                 let n = args.len();
                 if let Some(k) = nat_lit(&args[n - 1]).filter(|k| *k >= 1) {
                     let x = args[n - 2].clone();
+                    // `(t + c) % k = (t % k + c) % k` (`Nat.mod_add_mod`):
+                    // the new remainder's quotient is bounded, so the
+                    // search can split on it; `t` unbounded would leave
+                    // `(t + c) / k` and `t / k` unrelated over the rationals.
+                    if is_mod && !shifted.iter().any(|(y, j)| *y == x && *j == k) {
+                        shifted.push((x.clone(), k));
+                        if let Some((l, r, p)) = self.omega_shift_fact(&x, k, pos)? {
+                            stack.push(l);
+                            stack.push(r);
+                            let ty = self.infer(&p, pos)?;
+                            let ty = self.m.instantiate(&ty);
+                            out.extend(self.omega_facts(&ty, p).0);
+                        }
+                    }
                     if !found
                         .iter()
                         .any(|(m, y, j)| *m == is_mod && *y == x && *j == k)
@@ -2487,7 +2503,6 @@ impl<'a> Elab<'a> {
                 nested.push((y.clone(), x, a, b));
             }
         }
-        let mut out = Vec::new();
         for (y, x, a, b) in nested {
             let lit = |k: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(k));
             let bool_ty = Expr::cnst("Bool".into(), vec![]);
@@ -2562,6 +2577,50 @@ impl<'a> Elab<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// For `x = t + c` (`c` a literal, `t` not itself a remainder by `k`):
+    /// the fact `(t % k + c) % k = (t + c) % k`: its two sides and proof.
+    fn omega_shift_fact(
+        &mut self,
+        x: &Expr,
+        k: u64,
+        pos: Pos,
+    ) -> EResult<Option<(Expr, Expr, Expr)>> {
+        if self.st.env.get("Nat.mod_add_mod").is_none() {
+            return Ok(None);
+        }
+        let (h, args) = x.unfold_apps();
+        let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+        let n = args.len();
+        if !matches!((name.as_str(), n), ("Add.add", 4) | ("HAdd.hAdd", 6))
+            || !self.is_nat(&args[0])
+        {
+            return Ok(None);
+        }
+        let Some(c) = nat_lit(&args[n - 1]).filter(|c| *c >= 1) else {
+            return Ok(None);
+        };
+        let t = args[n - 2].clone();
+        let (th, targs) = t.unfold_apps();
+        let tname = th.const_name().map(|n| n.to_string()).unwrap_or_default();
+        if matches!(tname.as_str(), "Mod.mod" | "HMod.hMod")
+            && targs.last().and_then(nat_lit) == Some(k)
+        {
+            return Ok(None);
+        }
+        let lit = |v: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(v));
+        let bool_ty = Expr::cnst("Bool".into(), vec![]);
+        let tt = Expr::cnst("Bool.true".into(), vec![]);
+        let hk = self.mk_app_const("Eq.refl", vec![Level::succ(Level::Zero)], vec![bool_ty, tt]);
+        let p = self.mk_app_const("Nat.mod_add_mod", vec![], vec![t, lit(c), lit(k), hk]);
+        let ty = self.infer(&p, pos)?;
+        let ty = self.m.instantiate(&ty);
+        let (_, a) = ty.unfold_apps();
+        if a.len() != 3 {
+            return Ok(None);
+        }
+        Ok(Some((a[1].clone(), a[2].clone(), p)))
     }
 
     /// Two atoms of `omega` or `ring` are the same: definitionally equal,
@@ -2975,7 +3034,18 @@ impl<'a> Elab<'a> {
         if self.st.env.get("Omega.le_split").is_some() {
             let rows = self.omega_rows.clone();
             if let Some(w) = fm_witness(&rows, atoms.len()) {
-                if let Some(j) = w.iter().position(|(p, q)| *q != 1 && p % q != 0) {
+                // A fractional variable, bounded above if there is one:
+                // splitting an unbounded one (a quotient `x / k` with `x`
+                // free) need never end.
+                let frac: Vec<usize> = (0..w.len())
+                    .filter(|&j| w[j].1 != 1 && w[j].0 % w[j].1 != 0)
+                    .collect();
+                let pick = frac
+                    .iter()
+                    .copied()
+                    .find(|&j| fm_bounded(&rows, atoms.len(), j))
+                    .or(frac.first().copied());
+                if let Some(j) = pick {
                     let (p, q) = w[j];
                     let f = p.div_euclid(q).max(0) as u64;
                     let a = atoms[j].clone();
@@ -3381,6 +3451,17 @@ fn rat(p: i128, q: i128) -> Option<Rat> {
 /// A rational point with `xⱼ ≥ 0` satisfying every row `d₀ + Σ dⱼ xⱼ ≤ 0`
 /// (Fourier–Motzkin, then back-substitution), preferring integers; `None`
 /// when infeasible or too large.
+/// Whether the rows bound variable `j` (from 0) above: `x_j ≥ 2^40` is
+/// infeasible over the rationals.
+fn fm_bounded(rows: &[Vec<i128>], n: usize, j: usize) -> bool {
+    let mut cons: Vec<(Vec<i128>, Vec<i128>)> = rows.iter().map(|d| (d.clone(), vec![])).collect();
+    let mut big = vec![0i128; n + 1];
+    big[0] = 1 << 40;
+    big[j + 1] = -1;
+    cons.push((big, vec![]));
+    fourier_motzkin(cons, n).is_some()
+}
+
 fn fm_witness(rows: &[Vec<i128>], n: usize) -> Option<Vec<Rat>> {
     let mut cur: Vec<Vec<i128>> = rows.to_vec();
     for j in 1..=n {

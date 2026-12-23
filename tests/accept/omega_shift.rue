@@ -1,0 +1,10 @@
+-- Remainders of shifted terms: `(t + c) % k` with `t` unbounded. omega adds
+-- `(t % k + c) % k = (t + c) % k`, whose quotient is bounded, and its
+-- branch and bound splits bounded variables first.
+import Std.Arith
+
+theorem shift_period (r : Nat) : (r + 4) % 4 = r % 4 := by omega
+theorem shift_parity (x : Nat) (h : x % 2 = 1) : (x + 1) % 2 = 0 := by omega
+theorem shift_ne (r : Nat) (h : (r + 1) % 4 = (r + 3) % 4) : False := by omega
+theorem shift_three (x : Nat) (h : x % 3 = 2) : (x + 2) % 3 = 1 := by omega
+theorem shift_both (x : Nat) : (x + 7) % 8 = (x + 15) % 8 := by omega
