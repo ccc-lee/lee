@@ -55,6 +55,48 @@ def aluW : RiscV.AluOp → Nat → Nat → Nat
   | .sra, a, b => sextW (RiscV.shra (a % 4294967296) (b % 32))
   | _, _, _ => 0
 
+/-! ## The M extension -/
+
+def abs (a : Nat) : Nat := if neg a then wordMod - a else a
+
+/-- The upper doubleword of a 128-bit product of magnitude `p`, negated
+when `n`. -/
+def highOf (n : Bool) (p : Nat) : Nat :=
+  if n then (wordMod * wordMod - p) % (wordMod * wordMod) / wordMod else p / wordMod
+
+def negIf (n : Bool) (q : Nat) : Nat := if n then wrap (wordMod - q) else q
+
+/-- As in RV32: division by zero gives all ones or the dividend; the
+signed overflow -2^63 / -1 gives -2^63 and remainder 0. -/
+def mulop : RiscV.MulOp → Nat → Nat → Nat
+  | .mul, a, b => wrap (a * b)
+  | .mulh, a, b => highOf (neg a != neg b) (abs a * abs b)
+  | .mulhsu, a, b => highOf (neg a) (abs a * b)
+  | .mulhu, a, b => a * b / wordMod
+  | .div, a, b =>
+    if b == 0 then wordMod - 1
+    else if a == half && b == wordMod - 1 then a
+    else negIf (neg a != neg b) (abs a / abs b)
+  | .divu, a, b => if b == 0 then wordMod - 1 else a / b
+  | .rem, a, b =>
+    if b == 0 then a
+    else if a == half && b == wordMod - 1 then 0
+    else negIf (neg a) (abs a % abs b)
+  | .remu, a, b => if b == 0 then a else a % b
+
+/-- `mulw`, `divw`, `divuw`, `remw`, `remuw`: the RV32 operation on the low
+words, sign-extended. -/
+def mulopW (op : RiscV.MulOp) (a b : Nat) : Nat :=
+  sextW (RiscV.mulop op (a % 4294967296) (b % 4294967296))
+
+theorem divu_remu (a b : Nat) (hb : b ≠ 0) : b * mulop .divu a b + mulop .remu a b = a
+    unfolding mulop := by
+  have e : (b == 0) = false := Nat.beq_eq_false_of_ne hb
+  show b * (if b == 0 then wordMod - 1 else a / b) + (if b == 0 then a else a % b) = a
+  rw [e]
+  show b * (a / b) + a % b = a
+  exact Nat.div_add_mod a b
+
 def taken : RiscV.BranchOp → Nat → Nat → Bool
   | .beq, a, b => a == b
   | .bne, a, b => a != b
@@ -89,6 +131,9 @@ inductive Instr where
   | opimmw (op : RiscV.AluOp) (rd rs1 imm : Nat)
   /-- `addw`, `subw`, `sllw`, `srlw`, `sraw`. -/
   | opw (op : RiscV.AluOp) (rd rs1 rs2 : Nat)
+  | mulop (op : RiscV.MulOp) (rd rs1 rs2 : Nat)
+  /-- `mulw`, `divw`, `divuw`, `remw`, `remuw`. -/
+  | mulopw (op : RiscV.MulOp) (rd rs1 rs2 : Nat)
   | ecall
   | ebreak
   deriving Repr, BEq
@@ -137,9 +182,12 @@ def decodeOpImmW (x f3 rd rs1 : Nat) : Option Instr :=
   else if f3 == 5 && RiscV.bits x 25 7 == 32 then some (.opimmw .sra rd rs1 (RiscV.bits x 20 5))
   else none
 
-/-- OP-32: `addw`, `subw`, `sllw`, `srlw`, `sraw`. -/
+/-- OP-32: `addw`, `subw`, `sllw`, `srlw`, `sraw`, and with `funct7` 1
+the word multiply and divide. -/
 def decodeOpW (f7 f3 rd rs1 rs2 : Nat) : Option Instr :=
-  if f7 == 0 && f3 == 0 then some (.opw .add rd rs1 rs2)
+  if f7 == 1 then
+    (if f3 == 0 || f3 >= 4 then (RiscV.decodeMul f3).map (fun o => .mulopw o rd rs1 rs2) else none)
+  else if f7 == 0 && f3 == 0 then some (.opw .add rd rs1 rs2)
   else if f7 == 32 && f3 == 0 then some (.opw .sub rd rs1 rs2)
   else if f7 == 0 && f3 == 1 then some (.opw .sll rd rs1 rs2)
   else if f7 == 0 && f3 == 5 then some (.opw .srl rd rs1 rs2)
@@ -164,6 +212,7 @@ def decode (x : Nat) : Option Instr :=
   else if opc == 27 then decodeOpImmW x f3 rd rs1
   else if opc == 51 then
     (if f7 == 0 || f7 == 32 then (RiscV.decodeAlu f3 (f7 == 32)).map (fun o => .op o rd rs1 rs2)
+     else if f7 == 1 then (RiscV.decodeMul f3).map (fun o => .mulop o rd rs1 rs2)
      else none)
   else if opc == 59 then decodeOpW f7 f3 rd rs1 rs2
   else if x == 115 then some .ecall
@@ -223,6 +272,8 @@ def execute (s : State) (i : Instr) : State :=
   | .op op rd rs1 rs2 => { s.setReg rd (alu op (s.reg rs1) (s.reg rs2)) with pc := next }
   | .opimmw op rd rs1 imm => { s.setReg rd (aluW op (s.reg rs1) imm) with pc := next }
   | .opw op rd rs1 rs2 => { s.setReg rd (aluW op (s.reg rs1) (s.reg rs2)) with pc := next }
+  | .mulop op rd rs1 rs2 => { s.setReg rd (mulop op (s.reg rs1) (s.reg rs2)) with pc := next }
+  | .mulopw op rd rs1 rs2 => { s.setReg rd (mulopW op (s.reg rs1) (s.reg rs2)) with pc := next }
   | .ecall => s
   | .ebreak => s
 
@@ -263,6 +314,12 @@ def ld (rd rs1 off : Nat) : Nat := RiscV.encI off rs1 3 rd 3
 def lwu (rd rs1 off : Nat) : Nat := RiscV.encI off rs1 6 rd 3
 def lw (rd rs1 off : Nat) : Nat := RiscV.encI off rs1 2 rd 3
 def sd (rs2 rs1 off : Nat) : Nat := RiscV.encS off rs2 rs1 3 35
+def mul (rd rs1 rs2 : Nat) : Nat := RiscV.encR 1 rs2 rs1 0 rd 51
+def mulhu (rd rs1 rs2 : Nat) : Nat := RiscV.encR 1 rs2 rs1 3 rd 51
+def div (rd rs1 rs2 : Nat) : Nat := RiscV.encR 1 rs2 rs1 4 rd 51
+def rem (rd rs1 rs2 : Nat) : Nat := RiscV.encR 1 rs2 rs1 6 rd 51
+def mulw (rd rs1 rs2 : Nat) : Nat := RiscV.encR 1 rs2 rs1 0 rd 59
+def divw (rd rs1 rs2 : Nat) : Nat := RiscV.encR 1 rs2 rs1 4 rd 59
 def ecall : Nat := 115
 
 end Rv64

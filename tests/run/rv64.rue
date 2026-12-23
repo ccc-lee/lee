@@ -1,12 +1,17 @@
 -- The RV64I model: 64-bit shifts, the word instructions' sign extension,
--- and doubleword stores and loads.
+-- doubleword stores and loads, and the M extension.
 -- expect: 1099511627776
 -- expect: 18446744073709551615
 -- expect: 18446744071562067968
 -- expect: 1099511627776
 -- expect: 18446744071562067968
 -- expect: 2147483648
--- expect: 52
+-- expect: 65536
+-- expect: 2147483648
+-- expect: 18446744073709551615
+-- expect: 18446744071562067968
+-- expect: 18446744071562067968
+-- expect: 72
 import Models.Rv64
 
 open Rv64
@@ -20,6 +25,11 @@ def prog : List Nat :=
   , addi 6 0 512, sd 1 6 0, ld 7 6 0 -- x7 = mem[512] = 2^40
   , subw 8 0 4                       -- x8 = sext(-2^31) = -2^31
   , sd 4 6 8, lwu 9 6 8              -- x9 = 2^31, zero-extended
+  , mulhu 10 1 1                     -- x10 = 2^80 / 2^64 = 2^16
+  , div 11 5 2                       -- x11 = -2^31 / -1 = 2^31
+  , rem 12 2 0                       -- x12 = -1 rem 0 = -1
+  , mulw 13 4 2                      -- x13 = sext(low 32 of -2^31) = -2^31
+  , divw 14 5 2                      -- x14 = word overflow -2^31 / -1 = -2^31
   , ecall ]
 
 -- Checked by the kernel: decoding the word instructions, and wrap-around.
@@ -31,6 +41,6 @@ example : alu .sra 9223372036854775808 63 = 18446744073709551615
 
 def main : IO Unit := do
   let s := run 100 (load prog)
-  for r in [1, 3, 5, 7, 8, 9] do
+  for r in [1, 3, 5, 7, 8, 9, 10, 11, 12, 13, 14] do
     IO.println (toString (s.reg r))
   IO.println (toString s.pc)
