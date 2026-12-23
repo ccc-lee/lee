@@ -499,6 +499,7 @@ flowchart LR
 | v0.64 ✅ | 頁框擁有權是不變量：store 之後其他行程仍擁有自己的頁框（`owns_store`、`step_store_owns`） | M10 作業系統 |
 | v0.65 ✅ | load 與不存取記憶體的指令不改任何行程的抽象記憶體（`step_load_isolated`、`step_plain_isolated`） | M10 作業系統 |
 | v0.66 ✅ | 原子指令與一般化：寫入限於一個頁框的任何狀態改變（`WritesOnly`）都保持其他行程的抽象記憶體與擁有權；`lr`、`sc`、`amo`（`step_mem_isolated`） | M10 作業系統 |
+| v0.67 ✅ | trap 不寫記憶體：到期的中斷、取指與資料的分頁錯誤、使用者存取裝置、`ecall` 都保持每個行程的抽象記憶體與擁有權 | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -715,7 +716,8 @@ flowchart LR
 - [x] 擁有權是不變量（v0.64）：`owns_store`：寫入 `p` 的頁框後，其他行程 `q` 的表項沒被寫，查詢結果不變，所以 `Owns` 仍成立；`step_store_owns` 是對應的一步，讓 `step_store_isolated` 在下一步再次適用
 - [x] load 與其他指令（v0.65）：記憶體相同的兩個狀態在每個位址空間看到的都相同（`view_of_mem`、`absMem_of_mem`）；分頁模式下的 load（`step_load_isolated`）與不存取記憶體的指令（`Platform.step_paged_plain`、`step_plain_isolated`，`ecall`／`ebreak` 除外）不改任何行程的抽象記憶體
 - [x] 原子指令（v0.66）：`WritesOnly s t pa n`（`t` 只在 `pa` 起的 `n` 個位元組與 `s` 不同）；`other_of_writes`：限於 `p` 的一個頁框的寫入，保持其他行程 `q` 的抽象記憶體與 `Owns`。`lr_mem`、`amo_writes`、`sc_writes`（成功或失敗都只寫 `pa` 的字）；`step_mem_isolated` 涵蓋分頁模式下所有存取記憶體的指令
-- [ ] 精化 ① 的其餘部分：暫存器與 trap 進出、`satp` 切換（`switch`）
+- [x] trap 進入（v0.67）：`other_of_mem`（記憶體相同時每個行程的抽象記憶體與 `Owns` 都不變）、`happens_mem`；`step_pending_mem`（到期的中斷）、`step_fetch_fault_mem`、`step_data_fault_mem`、`step_device_fault_mem`、`step_ecall_mem`：使用者模式下每一種 trap 都不寫記憶體。至此分頁模式下的每一種步驟都有對應的隔離定理
+- [ ] 精化 ① 的其餘部分：暫存器（trap 時保存、返回時恢復）與核心的 trap 處理、`satp` 切換（`switch`）；需要以 Rue 或組合語言寫的核心程式
 - [ ] 證明實作精化抽象規格 ①：頁表 `map` / `unmap`、trap 進出、系統呼叫
 - [ ] inline assembly 的合約以 ISA 規格證明
 

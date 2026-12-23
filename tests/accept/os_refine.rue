@@ -81,3 +81,20 @@ example (m : Machine) (ppc pa rd rs1 rs2 : Nat) (op : RiscV.AmoOp) (satp : Nat �
       Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) unfolding memAccess :=
   step_mem_isolated m ⟨satp, fun f => f / 1024⟩ 1 2 ppc _ pa 4 .store _ hp hv hf hd rfl ht hdev
     (amo_writes m.cpu pa op rd rs1 rs2) hin hpa h2 (by decide)
+
+/-- Traps write no memory: an interrupt that is due, a page fault, a
+device access from user mode, `ecall`. Every process keeps its memory and
+its frames. -/
+example (m : Machine) (satp : Nat → Nat) (hp : pending m = true)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2) ∧
+      Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) :=
+  happens_mem m _ ⟨satp, fun f => f / 1024⟩ 2 h2 (step_pending_mem m hp)
+
+example (m : Machine) (ppc : Nat) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc) (hd : RiscV.decode (m.cpu.read ppc 4) = some .ecall)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2) ∧
+      Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) :=
+  happens_mem m _ ⟨satp, fun f => f / 1024⟩ 2 h2 (step_ecall_mem m ppc .ecall hp hv hf hd rfl)
