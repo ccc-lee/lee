@@ -1505,7 +1505,15 @@ impl<'a> Elab<'a> {
             let mut j = 0;
             while let Kind::Pi(b, d, body) = t.kind() {
                 let d = nat_pretty(&self.clean(d));
-                let user = alt.and_then(|a| a.names.get(j)).filter(|n| *n != "_");
+                // As with `cases`, the names are for the explicit fields
+                // (and the induction hypotheses); implicit fields stay
+                // inaccessible.
+                let explicit = b.info == BinderInfo::Default;
+                let user = if explicit {
+                    alt.and_then(|a| a.names.get(j)).filter(|n| *n != "_")
+                } else {
+                    None
+                };
                 let name = match user {
                     Some(n) => n.clone(),
                     None => b.name.to_string(),
@@ -1516,7 +1524,9 @@ impl<'a> Elab<'a> {
                 }
                 t = body.instantiate1(&v);
                 xs.push(v);
-                j += 1;
+                if explicit {
+                    j += 1;
+                }
             }
             // `motive is (c …)` reduces to `Π deps, goal`: introduce deps.
             let mut t = nat_pretty(&self.clean(&t));

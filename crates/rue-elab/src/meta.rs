@@ -1061,6 +1061,14 @@ impl<'e> Meta<'e> {
                 return r;
             }
         }
+        // A numeral whose instance is still a hole against a literal
+        // (`show 5 < 10`, where `5 : ?α` met the goal's `5 : Nat`).
+        if let Some(r) = self.numeral_vs_lit(&a, &b)? {
+            return Ok(r);
+        }
+        if let Some(r) = self.numeral_vs_lit(&b, &a)? {
+            return Ok(r);
+        }
         // Weak head normal forms without delta.
         let a2 = self.whnf_core(&a)?;
         let b2 = self.whnf_core(&b)?;
@@ -1076,6 +1084,37 @@ impl<'e> Meta<'e> {
             }
         }
         self.lazy_delta(a, b)
+    }
+
+    /// `OfNat.ofNat T n ?h =?= m` for a literal `m`: the type must be
+    /// `Nat`, and the instance is then Nat's own.
+    fn numeral_vs_lit(&mut self, a: &Expr, b: &Expr) -> MResult<Option<bool>> {
+        let (h, args) = a.unfold_apps();
+        if h.const_name().map(|n| &**n) != Some("OfNat.ofNat") || args.len() != 3 {
+            return Ok(None);
+        }
+        let inst = self.instantiate(&args[2]);
+        if !is_flex(&inst) || self.env.get("instOfNatNat").is_none() {
+            return Ok(None);
+        }
+        let b = self.whnf(b)?;
+        let Kind::Nat(m) = b.kind() else {
+            return Ok(None);
+        };
+        let Kind::Nat(n) = args[1].kind() else {
+            return Ok(None);
+        };
+        if n != m {
+            return Ok(Some(false));
+        }
+        let nat = Expr::cnst("Nat".into(), vec![]);
+        let mk = self.mark();
+        let v = Expr::app(Expr::cnst("instOfNatNat".into(), vec![]), args[1].clone());
+        if self.is_def_eq(&args[0], &nat)? && self.is_def_eq(&inst, &v)? {
+            return Ok(Some(true));
+        }
+        self.rollback(mk);
+        Ok(None)
     }
 
     fn args_eq(&mut self, xs: &[Expr], ys: &[Expr]) -> MResult<bool> {

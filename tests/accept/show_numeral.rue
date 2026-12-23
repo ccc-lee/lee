@@ -1,0 +1,5 @@
+-- `show` with numerals whose type comes from the goal: `5 : ?α` meets the
+-- goal's literal `5 : Nat`, also behind a projection.
+theorem a : (5 : Nat) < 10 := by show 5 < 10; decide
+theorem b : (Prod.mk 0 5 : Nat × Nat).2 = 5 := by show 5 = 5; rfl
+theorem c : (Prod.mk 0 5 : Nat × Nat).2 < 10 := by show 5 < 10; decide

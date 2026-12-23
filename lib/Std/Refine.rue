@@ -1,0 +1,169 @@
+-- Refinement of labelled transition systems.
+--
+-- A system has initial states and labelled steps. Its traces are the label
+-- sequences of its runs from an initial state. `A` refines `B` when every
+-- trace of `A` is a trace of `B`: whatever `A` does, `B` allows. The usual
+-- way to prove it is a forward simulation: a relation between the states
+-- that the initial states and every step of `A` preserve.
+--
+-- The operating system and CPU proofs (doc/roadmap.md §8) are refinements:
+-- an implementation refines its specification.
+
+namespace Refine
+
+/-- A labelled transition system: states `σ`, labels `ε`. -/
+structure System (σ : Type) (ε : Type) where
+  init : σ → Prop
+  step : σ → ε → σ → Prop
+
+/-- `Run step s es u`: from `s`, steps labelled `es` reach `u`. -/
+inductive Run {σ ε : Type} (step : σ → ε → σ → Prop) : σ → List ε → σ → Prop where
+  | nil (s : σ) : Run step s [] s
+  | cons {s t u : σ} {e : ε} {es : List ε} (h : step s e t) (r : Run step t es u) :
+      Run step s (e :: es) u
+
+/-- `es` is a trace of `A`: a run of `A` from an initial state. -/
+def Trace {σ ε : Type} (A : System σ ε) (es : List ε) : Prop :=
+  ∃ s, A.init s ∧ ∃ u, Run A.step s es u
+
+/-- `s` is reachable in `A`. -/
+def Reachable {σ ε : Type} (A : System σ ε) (u : σ) : Prop :=
+  ∃ s, A.init s ∧ ∃ es, Run A.step s es u
+
+/-- `A` refines `B`: every trace of `A` is a trace of `B`. -/
+def Refines {σ τ ε : Type} (A : System σ ε) (B : System τ ε) : Prop :=
+  ∀ es, Trace A es → Trace B es
+
+theorem refines_refl {σ ε : Type} (A : System σ ε) : Refines A A unfolding Refines :=
+  fun _ h => h
+
+theorem refines_trans {σ τ υ ε : Type} {A : System σ ε} {B : System τ ε} {C : System υ ε}
+    (hab : Refines A B) (hbc : Refines B C) : Refines A C unfolding Refines :=
+  fun es h => hbc es (hab es h)
+
+theorem run_append {σ ε : Type} {step : σ → ε → σ → Prop} {s t u : σ} {es fs : List ε}
+    (r1 : Run step s es t) (r2 : Run step t fs u) : Run step s (es ++ fs) u
+    unfolding List.append := by
+  induction r1 with
+  | nil s => exact r2
+  | cons h r ih => exact Run.cons h (ih r2)
+
+/-! ## Forward simulation -/
+
+/-- `R` is a forward simulation of `A` by `B`. -/
+structure Simulation {σ τ ε : Type} (A : System σ ε) (B : System τ ε) (R : σ → τ → Prop) :
+    Prop where
+  init : ∀ a, A.init a → ∃ b, B.init b ∧ R a b
+  step : ∀ a b e a', R a b → A.step a e a' → ∃ b', B.step b e b' ∧ R a' b'
+
+/-- A run of `A` from a state related to `b` is matched by a run of `B`
+from `b`, ending in related states. -/
+theorem sim_run {σ τ ε : Type} {A : System σ ε} {B : System τ ε} {R : σ → τ → Prop}
+    (sim : Simulation A B R) {a a' : σ} {es : List ε} (r : Run A.step a es a') :
+    ∀ b, R a b → ∃ b', R a' b' ∧ Run B.step b es b' := by
+  induction r with
+  | nil s =>
+    intro b hb
+    exact ⟨b, hb, Run.nil b⟩
+  | cons h r ih =>
+    intro b hb
+    obtain ⟨b1, hs, hr1⟩ := sim.step _ b _ _ hb h
+    obtain ⟨b2, hr2, rb⟩ := ih b1 hr1
+    exact ⟨b2, hr2, Run.cons hs rb⟩
+
+/-- A forward simulation proves refinement. -/
+theorem sim_refines {σ τ ε : Type} {A : System σ ε} {B : System τ ε} {R : σ → τ → Prop}
+    (sim : Simulation A B R) : Refines A B unfolding Refines Trace := by
+  intro es h
+  obtain ⟨s, hs, u, r⟩ := h
+  obtain ⟨b, hb, hr⟩ := sim.init s hs
+  obtain ⟨b', _, rb⟩ := sim_run sim r b hr
+  exact ⟨b, hb, b', rb⟩
+
+/-- Simulations compose: `R` then `S`. -/
+theorem sim_trans {σ τ υ ε : Type} {A : System σ ε} {B : System τ ε} {C : System υ ε}
+    {R : σ → τ → Prop} {S : τ → υ → Prop} (r : Simulation A B R) (s : Simulation B C S) :
+    Simulation A C (fun a c => ∃ b, R a b ∧ S b c) := by
+  constructor
+  · intro a ha
+    obtain ⟨b, hb, hab⟩ := r.init a ha
+    obtain ⟨c, hc, hbc⟩ := s.init b hb
+    exact ⟨c, hc, b, hab, hbc⟩
+  · intro a c e a' hac h
+    obtain ⟨b, hab, hbc⟩ := hac
+    obtain ⟨b', hb, hab'⟩ := r.step a b e a' hab h
+    obtain ⟨c', hc, hbc'⟩ := s.step b c e b' hbc hb
+    exact ⟨c', hc, b', hab', hbc'⟩
+
+/-- Refinement by a function from implementation to specification states
+(a refinement mapping): the simulation is its graph. -/
+theorem mapping_refines {σ τ ε : Type} {A : System σ ε} {B : System τ ε} (f : σ → τ)
+    (hinit : ∀ a, A.init a → B.init (f a))
+    (hstep : ∀ a e a', A.step a e a' → B.step (f a) e (f a')) : Refines A B := by
+  apply sim_refines (R := fun a b => f a = b)
+  constructor
+  · intro a ha
+    exact ⟨f a, hinit a ha, rfl⟩
+  · intro a b e a' hab h
+    subst hab
+    exact ⟨f a', hstep a e a' h, rfl⟩
+
+/-! ## Invariants -/
+
+/-- `P` holds initially and every step preserves it. -/
+structure Inductive {σ ε : Type} (A : System σ ε) (P : σ → Prop) : Prop where
+  init : ∀ s, A.init s → P s
+  step : ∀ s e t, P s → A.step s e t → P t
+
+theorem inductive_run {σ ε : Type} {A : System σ ε} {P : σ → Prop} (h : Inductive A P)
+    {s u : σ} {es : List ε} (r : Run A.step s es u) : P s → P u := by
+  induction r with
+  | nil s => exact fun p => p
+  | cons hs r ih => exact fun p => ih (h.step _ _ _ p hs)
+
+/-- An inductive invariant holds in every reachable state. -/
+theorem inductive_reachable {σ ε : Type} {A : System σ ε} {P : σ → Prop} (h : Inductive A P)
+    {u : σ} (hu : Reachable A u) : P u unfolding Reachable := by
+  obtain ⟨s, hs, es, r⟩ := hu
+  exact inductive_run h r (h.init s hs)
+
+/-- Restricting `A` to an invariant: a simulation need only hold there. -/
+theorem sim_with_invariant {σ τ ε : Type} {A : System σ ε} {B : System τ ε}
+    {P : σ → Prop} {R : σ → τ → Prop} (inv : Inductive A P)
+    (hinit : ∀ a, A.init a → ∃ b, B.init b ∧ R a b)
+    (hstep : ∀ a b e a', P a → R a b → A.step a e a' → ∃ b', B.step b e b' ∧ R a' b') :
+    Simulation A B (fun a b => P a ∧ R a b) := by
+  constructor
+  · intro a ha
+    obtain ⟨b, hb, hab⟩ := hinit a ha
+    exact ⟨b, hb, inv.init a ha, hab⟩
+  · intro a b e a' hab h
+    obtain ⟨pa, rab⟩ := hab
+    obtain ⟨b', hb, rab'⟩ := hstep a b e a' pa rab h
+    exact ⟨b', hb, inv.step a e a' pa h, rab'⟩
+
+/-! ## Synchronous product -/
+
+/-- `A` and `B` side by side, stepping together on each label. -/
+def prod {σ τ ε : Type} (A : System σ ε) (B : System τ ε) : System (σ × τ) ε :=
+  ⟨fun p => A.init p.1 ∧ B.init p.2, fun p e q => A.step p.1 e q.1 ∧ B.step p.2 e q.2⟩
+
+/-- Refinement is compositional: simulations of the parts simulate the product. -/
+theorem sim_prod {σ σ' τ τ' ε : Type} {A : System σ ε} {A' : System σ' ε}
+    {B : System τ ε} {B' : System τ' ε} {R : σ → σ' → Prop} {S : τ → τ' → Prop}
+    (r : Simulation A A' R) (s : Simulation B B' S) :
+    Simulation (prod A B) (prod A' B') (fun p q => R p.1 q.1 ∧ S p.2 q.2) unfolding prod := by
+  constructor
+  · intro p hp
+    obtain ⟨ha, hb⟩ := hp
+    obtain ⟨a', ha', ra⟩ := r.init p.1 ha
+    obtain ⟨b', hb', sb⟩ := s.init p.2 hb
+    exact ⟨(a', b'), ⟨ha', hb'⟩, ra, sb⟩
+  · intro p q e p' hpq h
+    obtain ⟨ra, sb⟩ := hpq
+    obtain ⟨ha, hb⟩ := h
+    obtain ⟨a', ha', ra'⟩ := r.step p.1 q.1 e p'.1 ra ha
+    obtain ⟨b', hb', sb'⟩ := s.step p.2 q.2 e p'.2 sb hb
+    exact ⟨(a', b'), ⟨ha', hb'⟩, ra', sb'⟩
+
+end Refine

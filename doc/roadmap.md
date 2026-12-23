@@ -437,7 +437,7 @@ flowchart LR
 
 | 版本 | 內容 | 里程碑 |
 |---|---|---|
-| v0.5 | `Std.Refine`：轉移系統、trace、模擬關係；證明模擬蘊含 trace 包含、精化的遞移與組合 | M8 `lib/logic/refine` |
+| v0.5 ✅ | `Std.Refine`：轉移系統、trace、模擬關係；證明模擬蘊含 trace 包含、精化的遞移與組合 | M8 `lib/logic/refine` |
 | v0.6 | `Std.Hw` 的時間歸納：`Signal` 的不變量原理（`mealy` 的狀態滿足歸納不變量則每個週期都滿足）、`register` 與 `map` 的引理；證明 `counter8` 在每個週期等於 `t mod 256` | M8 `lib/hw/stream` |
 | v0.7 | `requires` / `ensures` 合約：`def f … requires P ensures Q := 本體`，產生 `f` 與定理 `f.spec`（證明義務可用 `proof by …` 給出，預設嘗試 `omega`） | M9 合約語法 |
 | v0.8 | `models/riscv`：RV32I 的可執行規格（解碼、執行一條指令、跑到停止），在 VM 上執行小程式並比對結果；證明幾條指令的語意引理 | M10 `models/riscv` |
@@ -565,7 +565,7 @@ flowchart LR
 - [ ] 完整的 Presburger：無界變數上的整除（`3x = 3y + 1`、`(r+k) % 4 = (r+j) % 4` 而 `r` 無界）需要 Omega test 的等式消去與 dark shadow；`cc`；`simp` 的 congruence
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
-- [ ] `lib/logic/refine`：trace、模擬關係、精化及其組合定理
+- [x] `lib/logic/refine`（v0.5，`lib/Std/Refine.rue`）：帶標籤的轉移系統 `Refine.System`、`Run`、`Trace`、`Reachable`、`Refines`；`sim_refines`（前向模擬蘊含 trace 包含）、`sim_trans`、`mapping_refines`（精化映射）、`Inductive` 不變量與 `inductive_reachable`、`sim_with_invariant`、同步積 `prod` 與 `sim_prod`（精化可組合）。範例 `tests/accept/refine.rue`：十進位兩位數計數器精化一般計數器。順帶修正：`induction … with` 的名稱只給明確欄位（與 `cases` 一致）；`show 5 < 10` 中型別未定的數字能與目標的 `Nat` 字面值統一
 - [ ] `lib/logic/sep`：分離邏輯；`requires` / `ensures` 產生的證明義務
 - [ ] `lib/hw/stream`：`Signal` 的串流語意與時間歸納
 - [x] `Quot` 與 opt-in 的古典公理：kernel 指令 `init_quot`（`#init_quot`）宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` 並加入歸約規則；prelude 有公理 `Quot.sound` 與由它證出的 `funext`；`import Std.Classical` 加入公理 `propext`、`Classical.choice`，並證出 `Classical.em`（Diaconescu）、`byContradiction`、`not_not`、`choose_spec`（`tests/run/quot.rue`、`tests/accept/classical.rue`、`tests/core/accept/quot.core`）
