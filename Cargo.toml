@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.26.0"
+version = "0.27.0"
 edition = "2021"
 license = "MIT"
 
@@ -11,6 +11,8 @@ license = "MIT"
 # Overflow checks stay on in every profile.
 [profile.dev]
 overflow-checks = true
+# Tests run ruec on large libraries; unoptimized it is about 6x slower.
+opt-level = 1
 
 [profile.release]
 overflow-checks = true

@@ -459,7 +459,8 @@ flowchart LR
 | v0.24 ✅ | `Std.Cpu` 加上 shift（五級桶式移位器）與 `lw`／`sw`（16 字的資料 RAM），與 `Models.RiscV` 比對暫存器、pc 與資料 | M11 |
 | v0.25 ✅ | 把 `compiler/back/Ir.rue` 解析的真正 `.ir` 轉成 `Models.Ir`（`compiler/back/RvRun.rue`），`tests/run` 中標了 `-- rv:` 的程式，其 `result` 走 RISC-V 後端並與 VM 比對 | M14 |
 | v0.26 ✅ | `Std.Sep`：堆積中的串列述詞 `lstIn`（以位址串列表示足跡），WP 形式的 load／store 規則，證明原地串列反轉（配置與釋放延後） | M8 `lib/logic/sep` |
-| v0.27 | 模組快取（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取） | M2 效能 |
+| v0.27 ✅ | 開發建置用 `opt-level = 1`（debug-assertions 與溢位檢查照舊）：`import Std.Hdl` 從 18 秒降到 3 秒，測試快數倍；原訂的模組快取延後到 v0.28 再評估 | 工具 |
+| v0.28 | 模組快取的評估與實作（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取）：kernel 重檢仍要做，快取只能省 elaboration | M2 效能 |
 
 ### M0：專案骨架
 
@@ -496,6 +497,7 @@ flowchart LR
 - [x] `structure`（預設值、投影、匿名建構子 `⟨…⟩`、`{ x := … }`）、`class`／`instance`（確定性的實例搜尋）、數字字面量走 `OfNat`（預設 `Nat`）
 - [x] Hole（`?name`）顯示目標；`ruec check --json` 輸出 JSON 診斷；`ruec dump --core [--all]` 輸出可交給 `rue-check` 的 `.core`
 - [x] 開發速度（v0.21）：`RUE_TIMINGS=MS` 印出花 `MS` 毫秒以上的宣告（含 import 的模組）；golden、`ir_semantics`、`hw` 測試在所有核心上平行執行（約 4.6 核同時工作）；`omega` 對 `x % k` 改用線性事實 `x % k + k * (x / k) = x`（`Nat.mod_add_div_mul`），不再對減法拆分，`Std.Hw.mod256_succ` 從 6.8 秒降到 3 秒，`import Std.Hdl` 從約 21 秒降到 10 秒
+- [x] 開發建置最佳化（v0.27）：`[profile.dev]` 設 `opt-level = 1`，debug-assertions 與 `overflow-checks` 仍開著。`ruec check` 一個 `import Std.Hdl` 的檔案從 18 秒降到 3 秒（release 是 3.5 秒中 kernel 占 1.7 秒），乾淨建置約 15 秒；完整 `cargo test` 從 v0.21 的約 12 分鐘降到 3 分 20 秒（golden 683 → 175 秒）。原訂 v0.27 的模組快取因此延後：kernel 重檢無法省，快取最多省下 elaboration 的一半時間，卻要把整個 elaborator 狀態序列化，風險與收益不成比例
 - 延後：模組、`import`、`pub`、字串、`do`、`extends`、`deriving`、`variable`、互遞迴定義（M4）；index 的 unification 與 tactic（M8）；平行 elaboration（目前是循序的，同一輸入兩次 `.core` 逐位元相同由測試檢查）
 
 **驗收**：`Vec`、`List.map` 的定律與 `Nat.add_assoc` 都能用 `.rue` 寫出並通過 kernel（`tests/accept/`），且 `ruec dump --core --all` 的輸出通過 `rue-check`；錯誤範例在 `tests/reject/`。✅
