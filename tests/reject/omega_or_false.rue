@@ -1,0 +1,5 @@
+-- A disjunction that does not hold is not proved.
+-- error: omega
+import Std.Arith
+
+example (n : Nat) : n < 3 ∨ n > 3 := by omega

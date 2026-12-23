@@ -323,6 +323,19 @@ theorem ne_split {a b : Nat} (h : a ≠ b) {P : Prop} (h1 : a + 1 ≤ b → P) (
   | inl h3 => exact h1 h3
   | inr h4 => exact h2 h4
 
+/-- `omega` proves `a ∨ b` by proving `b` from `¬a` (`a` is a decidable
+comparison, so no classical logic is needed). -/
+theorem or_of_not {a b : Prop} (d : Decidable a) (h : ¬a → b) : a ∨ b :=
+  match d with
+  | .isTrue ha => Or.inl ha
+  | .isFalse hn => Or.inr (h hn)
+
+/-- The other way round: `a` from `¬b`. -/
+theorem or_of_not_right {a b : Prop} (d : Decidable b) (h : ¬b → a) : a ∨ b :=
+  match d with
+  | .isTrue hb => Or.inr hb
+  | .isFalse hn => Or.inl (h hn)
+
 end Omega
 
 -- ---- division by a positive constant (used by `omega`) ----

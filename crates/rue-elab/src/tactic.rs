@@ -2351,12 +2351,50 @@ impl<'a> Elab<'a> {
                     vec![args[1].clone(), args[2].clone(), p1, p2],
                 )
             }
-            _ => {
-                return err(
-                    pos,
-                    "`omega`: the goal is not `False`, `≤`, `<` or `=` over `Nat`",
+            // `a ∨ b`: `b` from `¬a`, else `a` from `¬b`. `a ∧ b`: both.
+            ("Or", 2) => {
+                let mut found = None;
+                for (side, lemma) in [(0, "Omega.or_of_not"), (1, "Omega.or_of_not_right")] {
+                    let (x, y) = (args[side].clone(), args[1 - side].clone());
+                    let not_x = self.mk_app_const("Not", vec![], vec![x.clone()]);
+                    let ty = Expr::pi(rue_core::expr::Binder::new("h"), not_x, y);
+                    let sub = self.new_goal(ty);
+                    let r = self.tac_omega(&sub, pos);
+                    self.enter(&cur);
+                    if r.is_ok() {
+                        found = Some((x, self.m.instantiate(&sub.hole), lemma));
+                        break;
+                    }
+                }
+                let Some((x, p, lemma)) = found else {
+                    return err(pos, "`omega` could not prove either side of the `∨` from the negation of the other");
+                };
+                let dec = self.mk_app_const("Decidable", vec![], vec![x]);
+                let live = self.m.live.clone();
+                let Some(d) = self.synth(&dec, &live, 0, pos)? else {
+                    return err(pos, "`omega`: cannot decide a side of `∨`");
+                };
+                self.mk_app_const(lemma, vec![], vec![args[0].clone(), args[1].clone(), d, p])
+            }
+            ("And", 2) => {
+                let mut ps = Vec::new();
+                for a in &args {
+                    let sub = self.new_goal(a.clone());
+                    self.tac_omega(&sub, pos)?;
+                    self.enter(&cur);
+                    ps.push(self.m.instantiate(&sub.hole));
+                }
+                let (pa, pb) = (ps[0].clone(), ps[1].clone());
+                self.mk_app_const(
+                    "And.intro",
+                    vec![],
+                    vec![args[0].clone(), args[1].clone(), pa, pb],
                 )
             }
+            _ => return err(
+                pos,
+                "`omega`: the goal is not `False`, `≤`, `<`, `=` over `Nat`, `∧` or `∨` of them",
+            ),
         };
         self.close(&cur, &proof, pos)
     }

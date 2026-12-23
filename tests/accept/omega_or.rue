@@ -1,0 +1,9 @@
+-- `omega` proves `∨` and `∧` of linear facts: `a ∨ b` by proving `b` from
+-- `¬a`, `a ∧ b` by proving both.
+import Std.Arith
+
+example (n : Nat) : n = 0 ∨ n ≥ 1 := by omega
+example (n : Nat) : n < 5 ∨ n = 5 ∨ 5 < n := by omega
+example (a b : Nat) (h : a < b) : a ≤ b ∧ a + 1 ≤ b := by omega
+example (x : Nat) (h : x % 2 = 1) : x ≥ 1 ∧ (x = 1 ∨ x ≥ 3) := by omega
+example (n : Nat) : n ≠ 3 ∨ n + 1 = 4 := by omega
