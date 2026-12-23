@@ -1,0 +1,20 @@
+-- User-defined infix operators: `infixl`, `infixr` and `infix` with a
+-- precedence, a symbol and the function it stands for. They work in the
+-- rest of the file and in every file that imports it.
+import Std.Arith
+
+def dist (a b : Nat) : Nat := (a - b) + (b - a)
+
+infixl:65 " ⊕ " => dist
+infixr:67 " +> " => List.cons
+infix:50 " ≈ " => Eq
+
+-- left-associative, at the precedence of `+`
+example : 2 ⊕ 5 ⊕ 10 = 7 unfolding dist := rfl
+example (a : Nat) : a ⊕ a + 1 = 1 unfolding dist := by
+  show (a - a) + (a - a) + 1 = 1
+  omega
+-- right-associative
+example : (1 +> 2 +> []) = [1, 2] := rfl
+-- an operator for a relation
+example : 3 ⊕ 7 ≈ 4 unfolding dist := rfl

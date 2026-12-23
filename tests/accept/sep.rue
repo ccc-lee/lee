@@ -5,7 +5,8 @@ import Std.Sep
 open Sep
 
 -- Swapping two cells, for all their contents.
-example (va vb : Nat) : Triple (star (pts 0 va) (pts 1 vb)) swap (star (pts 0 vb) (pts 1 va)) :=
+-- `⋆` is `Sep.star`, an operator `Std.Sep` declares with `infixr`.
+example (va vb : Nat) : Triple (pts 0 va ⋆ pts 1 vb) swap (pts 0 vb ⋆ pts 1 va) :=
   swap_spec va vb
 
 -- `while x do x := x - 1` ends with `x = 0`, and the cell `[5] ↦ 7` is

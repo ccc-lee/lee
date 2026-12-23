@@ -462,7 +462,7 @@ flowchart LR
 | v0.27 ✅ | 開發建置用 `opt-level = 1`（debug-assertions 與溢位檢查照舊）：`import Std.Hdl` 從 18 秒降到 3 秒，測試快數倍；原訂的模組快取延後到 v0.28 再評估 | 工具 |
 | v0.28 ✅ | `Std.Sep` 的配置與釋放：`alloc`（非決定地挑一個空的非零位址）與 `free`，frame 性質延伸到這兩個指令；`alloc_rule`、`free_rule`，例子證明配置、寫、讀、釋放後堆積為空 | M8 |
 | v0.29 ✅ | 平台的使用者模式：`mstatus.MPP`，`mret` 回到使用者模式；使用者模式下 `ecall`（cause 8）、CSR 指令與 `mret`（2）、裝置存取（5／7）都陷入機器模式；小核心讓使用者程式以系統呼叫印字 | M10 `models/platform` |
-| v0.30 | 模組快取的評估與實作（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取）：kernel 重檢仍要做，快取只能省 elaboration | M2 效能 |
+| v0.30 ✅ | 使用者自訂的中序運算子：`infixl`／`infixr`／`infix`（優先順序、符號、函數），在宣告的檔案與匯入它的檔案中都能用；`Std.Sep` 以 `⋆` 表示 `star`。模組快取經量測後取消（見 M2） | M2 前端 |
 
 ### M0：專案骨架
 
@@ -499,7 +499,7 @@ flowchart LR
 - [x] `structure`（預設值、投影、匿名建構子 `⟨…⟩`、`{ x := … }`）、`class`／`instance`（確定性的實例搜尋）、數字字面量走 `OfNat`（預設 `Nat`）
 - [x] Hole（`?name`）顯示目標；`ruec check --json` 輸出 JSON 診斷；`ruec dump --core [--all]` 輸出可交給 `rue-check` 的 `.core`
 - [x] 開發速度（v0.21）：`RUE_TIMINGS=MS` 印出花 `MS` 毫秒以上的宣告（含 import 的模組）；golden、`ir_semantics`、`hw` 測試在所有核心上平行執行（約 4.6 核同時工作）；`omega` 對 `x % k` 改用線性事實 `x % k + k * (x / k) = x`（`Nat.mod_add_div_mul`），不再對減法拆分，`Std.Hw.mod256_succ` 從 6.8 秒降到 3 秒，`import Std.Hdl` 從約 21 秒降到 10 秒
-- [x] 開發建置最佳化（v0.27）：`[profile.dev]` 設 `opt-level = 1`，debug-assertions 與 `overflow-checks` 仍開著。`ruec check` 一個 `import Std.Hdl` 的檔案從 18 秒降到 3 秒（release 是 3.5 秒中 kernel 占 1.7 秒），乾淨建置約 15 秒；完整 `cargo test` 從 v0.21 的約 12 分鐘降到 3 分 20 秒（golden 683 → 175 秒）。原訂 v0.27 的模組快取因此延後：kernel 重檢無法省，快取最多省下 elaboration 的一半時間，卻要把整個 elaborator 狀態序列化，風險與收益不成比例
+- [x] 開發建置最佳化（v0.27）：`[profile.dev]` 設 `opt-level = 1`，debug-assertions 與 `overflow-checks` 仍開著。`ruec check` 一個 `import Std.Hdl` 的檔案從 18 秒降到 3 秒（release 是 3.5 秒中 kernel 占 1.7 秒），乾淨建置約 15 秒；完整 `cargo test` 從 v0.21 的約 12 分鐘降到 3 分 20 秒（golden 683 → 175 秒）。原訂 v0.27 的模組快取因此延後：kernel 重檢無法省，快取最多省下 elaboration 的一半時間，卻要把整個 elaborator 狀態序列化，風險與收益不成比例。v0.30 量測後取消：逐一檢查所有 `tests/accept` 與 `tests/run` 檔案合計約 70 秒（最慢的 `uart_tx` 11 秒），golden 的 175 秒大多花在執行程式（RISC-V 模型、yosys、`Sem.rue`），快取幫不上
 - 延後：模組、`import`、`pub`、字串、`do`、`extends`、`deriving`、`variable`、互遞迴定義（M4）；index 的 unification 與 tactic（M8）；平行 elaboration（目前是循序的，同一輸入兩次 `.core` 逐位元相同由測試檢查）
 
 **驗收**：`Vec`、`List.map` 的定律與 `Nat.add_assoc` 都能用 `.rue` 寫出並通過 kernel（`tests/accept/`），且 `ruec dump --core --all` 的輸出通過 `rue-check`；錯誤範例在 `tests/reject/`。✅
@@ -556,7 +556,8 @@ flowchart LR
 工作：
 
 - [ ] Meta API：Rue 程式可以讀目標與 local context、建立與統一項、呼叫內建 tactic（`exact`、`rw`、`omega`…）；elaborator 透過 VM 執行使用者的 tactic
-- [ ] `macro` / `syntax`：使用者用 Rue 定義新的 tactic 與項的寫法
+- [x] 中序運算子（v0.30）：`infixl:65 " ⊕ " => f`、`infixr`、`infix`。符號必須由非字母數字的字元組成；比內建符號長時優先（`<+>` 不會被切成 `<`）。parser 在詞法分析前先掃描檔案裡的運算子宣告，`elab_source` 先處理 `import` 再詞法分析整個檔案，所以匯入的運算子也認得；登記的是解析後的全名，在沒有 `open` 該 namespace 的檔案中也能用。像 Lean 的 notation 一樣是全域的。`tests/accept/notation.rue`，`tests/reject/notation_*.rue`
+- [ ] `macro` / `syntax`：使用者用 Rue 定義新的 tactic 與一般的 mixfix 寫法
 - [ ] 用這個 API 以 Rue 改寫一兩個現有的 tactic（例如 `split`）當驗收，行為與 Rust 版相同
 
 不做（除非日後被 Rust 前端卡住）：用 Rue 改寫 parser 與 elaborator、S4 不動點、`stage0/*.c`、Rust 前端與 VM 退役。

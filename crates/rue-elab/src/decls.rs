@@ -12,6 +12,16 @@ use rue_syntax::ast::{self, DefBody, DefKind, Pos};
 use std::collections::HashMap;
 
 pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
+    // Imports first, so their operators are known when this file is lexed.
+    let imports: Vec<&str> = src
+        .lines()
+        .map(|l| if l.starts_with("import ") { l } else { "" })
+        .collect();
+    if imports.iter().any(|l| !l.is_empty()) {
+        if let Ok(decls) = rue_syntax::parse_file(&imports.join("\n")) {
+            elab_decls(st, &decls)?;
+        }
+    }
     let decls = rue_syntax::parse_file(src).map_err(|e| Diagnostic {
         file: st.file.clone(),
         pos: e.pos,
@@ -217,6 +227,24 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             Ok(())
         }
         ast::Decl::Import(m, pos) => import(st, m, *pos),
+        ast::Decl::Infix {
+            sym,
+            prec,
+            right,
+            func,
+            pos,
+        } => {
+            // The full name, so the operator works where `func`'s
+            // namespace is not open.
+            let Some(full) = st.resolve_global(func) else {
+                return err(
+                    *pos,
+                    format!("unknown function `{func}` for the operator `{sym}`"),
+                );
+            };
+            rue_syntax::notation::register(sym, *prec, *right, full.as_ref());
+            Ok(())
+        }
         ast::Decl::Command(c, e, pos) => command(st, c, e, *pos),
         ast::Decl::Axiom {
             name,

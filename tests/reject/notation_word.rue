@@ -1,0 +1,3 @@
+-- An operator is made of symbols: a word would change how names lex.
+-- error: an operator is made of symbols
+infixl:65 " plus " => Nat.add

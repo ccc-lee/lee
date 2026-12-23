@@ -564,6 +564,9 @@ abbrev Assn : Type := Stack → Heap → Prop
 abbrev star (P Q : Assn) : Assn := fun s h =>
   Exists (fun h1 => Exists (fun h2 => Disjoint h1 h2 ∧ h = union h1 h2 ∧ P s h1 ∧ Q s h2))
 
+/-- `P ⋆ Q` -/
+infixr:70 " ⋆ " => star
+
 /-- `[x] ↦ v`: the heap is one cell, at the address `x` holds, containing `v`. -/
 abbrev pts (x v : Nat) : Assn := fun s h => h (s x) = some v ∧ ((a : Nat) → ¬(a = s x) → h a = none)
 

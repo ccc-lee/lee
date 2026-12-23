@@ -489,7 +489,13 @@ impl Parser {
                 };
                 continue;
             }
-            let Some((op, prec, right)) = binop_info(self.peek()) else {
+            let user = match self.peek() {
+                Tok::Sym(s) if binop_info(self.peek()).is_none() => crate::notation::lookup(s),
+                _ => None,
+            };
+            let Some((op, prec, right)) =
+                binop_info(self.peek()).or_else(|| user.as_ref().map(|u| (u.sym, u.prec, u.right)))
+            else {
                 break;
             };
             if prec < min_prec {
@@ -501,6 +507,17 @@ impl Parser {
             } else {
                 self.expr(if right { prec } else { prec + 1 })?
             };
+            if let Some(u) = &user {
+                let f = Expr {
+                    pos,
+                    kind: ExprKind::Ident(u.func.clone(), None),
+                };
+                lhs = Expr {
+                    pos,
+                    kind: ExprKind::App(Box::new(f), vec![Arg::Pos(lhs), Arg::Pos(rhs)]),
+                };
+                continue;
+            }
             lhs = Expr {
                 pos,
                 kind: match op {
@@ -2014,6 +2031,43 @@ impl Parser {
         };
         self.next();
         match kw.as_str() {
+            "infixl" | "infixr" | "infix" => {
+                self.expect_sym(":")?;
+                let prec = match self.next() {
+                    Tok::Num(n) => n.parse::<u32>().map_err(|_| ParseError {
+                        pos,
+                        msg: "bad precedence".into(),
+                    })?,
+                    t => return self.err(format!("expected a precedence, found {}", describe(&t))),
+                };
+                let sym = match self.next() {
+                    Tok::Str(s) => s.trim().to_string(),
+                    t => {
+                        return self.err(format!(
+                            "expected the operator as a string, found {}",
+                            describe(&t)
+                        ))
+                    }
+                };
+                if sym.is_empty()
+                    || sym
+                        .chars()
+                        .any(|c| c.is_alphanumeric() || c.is_whitespace())
+                {
+                    return self.err(format!("an operator is made of symbols, not `{sym}`"));
+                }
+                self.expect_sym("=>")?;
+                let func = self.ident()?;
+                let right = kw == "infixr";
+                crate::notation::register(&sym, prec, right, &func);
+                Ok(Decl::Infix {
+                    sym,
+                    prec,
+                    right,
+                    func,
+                    pos,
+                })
+            }
             "def" | "theorem" | "abbrev" | "example" | "opaque" => {
                 let kind = match kw.as_str() {
                     "def" => DefKind::Def,
@@ -2600,6 +2654,17 @@ fn cdot_to_lambda(e: Expr) -> Expr {
 
 /// Parses a whole file.
 pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
+    // Operators declared in this file, before lexing it.
+    for line in src.lines() {
+        if ["infixl:", "infixr:", "infix:"]
+            .iter()
+            .any(|k| line.starts_with(k))
+        {
+            if let Ok(mut p) = Parser::new(line) {
+                let _ = p.decl();
+            }
+        }
+    }
     let mut p = Parser::new(src)?;
     let mut out = Vec::new();
     while !p.at_eof() {

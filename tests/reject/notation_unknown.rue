@@ -1,0 +1,3 @@
+-- An operator must name a function that exists.
+-- error: unknown function `nope` for the operator `⊕`
+infixl:65 " ⊕ " => nope

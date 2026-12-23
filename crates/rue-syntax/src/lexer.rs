@@ -302,7 +302,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             continue;
         } else {
             let rest: String = cs[i..cs.len().min(i + 3)].iter().collect();
-            match SYMS.iter().find(|s| rest.starts_with(**s)) {
+            let long: String = cs[i..cs.len().min(i + 8)].iter().collect();
+            let builtin = SYMS.iter().find(|s| rest.starts_with(**s)).copied();
+            // A user operator wins when it is longer than the built-in one.
+            let user = crate::notation::longest_prefix(&long)
+                .filter(|u| builtin.is_none_or(|b| u.chars().count() > b.chars().count()));
+            match user.or(builtin).as_ref() {
                 Some(s) => {
                     for _ in 0..s.chars().count() {
                         bump!();

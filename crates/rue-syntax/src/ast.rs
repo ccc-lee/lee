@@ -274,6 +274,14 @@ pub struct Modifiers {
 
 #[derive(Clone, Debug)]
 pub enum Decl {
+    /// `infixl:65 " ⊕ " => f`, `infixr`, `infix`
+    Infix {
+        sym: String,
+        prec: u32,
+        right: bool,
+        func: String,
+        pos: Pos,
+    },
     Def {
         kind: DefKind,
         name: String,
@@ -347,6 +355,7 @@ impl Decl {
             | Decl::Universe(_, pos)
             | Decl::Variable(_, pos)
             | Decl::Import(_, pos)
+            | Decl::Infix { pos, .. }
             | Decl::Command(_, _, pos) => *pos,
         }
     }
