@@ -6,6 +6,7 @@
 
 pub mod bytecode;
 pub mod erase;
+pub mod export;
 pub mod value;
 pub mod vm;
 
@@ -113,30 +114,7 @@ impl<'a> Program<'a> {
                 Global::Ready(Value::Closure(Rc::new(Closure { code, env: vec![] })));
             return Ok(());
         }
-        let env = self.src.env;
-        let Some(decl) = env.get(n) else {
-            return Err(format!("unknown constant `{n}`"));
-        };
-        let ir = match &decl.kind {
-            DeclKind::Def { value, unfold, .. } => {
-                let (lps, v) = match self.src.defs.get(n) {
-                    Some((l, v)) => (l.clone(), v.clone()),
-                    None => (decl.lparams.clone(), value.clone()),
-                };
-                let mut er = Eraser::with_unfold(env, lps, unfold.clone(), self.src.inline);
-                if er.irrelevant(&v)? {
-                    Ir::Erased
-                } else {
-                    er.erase(&v).map_err(|e| format!("{n}: {e}"))?
-                }
-            }
-            DeclKind::Rec { .. } => {
-                let mut er = Eraser::new(env, decl.lparams.clone(), self.src.inline);
-                er.erase_rec(n).map_err(|e| format!("{n}: {e}"))?
-            }
-            DeclKind::Axiom => Ir::Panic(format!("the axiom `{n}` has no implementation")),
-            _ => Ir::Erased,
-        };
+        let ir = global_ir(&self.src, n)?;
         self.set(g, ir, n)
     }
 
@@ -311,6 +289,45 @@ fn show_ctor(
         cty = b.instantiate1(&Expr::prop());
     }
     parts.join(" ")
+}
+
+/// The primitive behind `n`, by name, if any.
+pub fn prim_name(src: &Source, n: &Name) -> Option<String> {
+    if let Some(p) = src.externs.get(n) {
+        return Prim::lookup(p).map(|_| p.clone());
+    }
+    match src.env.get(n) {
+        Some(d) if d.builtin => Prim::lookup(n).map(|_| n.to_string()),
+        _ => None,
+    }
+}
+
+/// The erased definition of a global that is not a primitive.
+pub fn global_ir(src: &Source, n: &Name) -> RResult<Ir> {
+    let env = src.env;
+    let Some(decl) = env.get(n) else {
+        return Err(format!("unknown constant `{n}`"));
+    };
+    Ok(match &decl.kind {
+        DeclKind::Def { value, unfold, .. } => {
+            let (lps, v) = match src.defs.get(n) {
+                Some((l, v)) => (l.clone(), v.clone()),
+                None => (decl.lparams.clone(), value.clone()),
+            };
+            let mut er = Eraser::with_unfold(env, lps, unfold.clone(), src.inline);
+            if er.irrelevant(&v)? {
+                Ir::Erased
+            } else {
+                er.erase(&v).map_err(|e| format!("{n}: {e}"))?
+            }
+        }
+        DeclKind::Rec { .. } => {
+            let mut er = Eraser::new(env, decl.lparams.clone(), src.inline);
+            er.erase_rec(n).map_err(|e| format!("{n}: {e}"))?
+        }
+        DeclKind::Axiom => Ir::Panic(format!("the axiom `{n}` has no implementation")),
+        _ => Ir::Erased,
+    })
 }
 
 #[cfg(test)]

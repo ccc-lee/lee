@@ -10,6 +10,7 @@ commands:
   check [--json] FILE        elaborate and kernel-check a file
   dump --core [--all] FILE   print the checked declarations as .core text
                              (--all: with the Rue prelude, for rue-check)
+  dump --ir FILE             print the erased program reachable from `main`
   run FILE                   check and run a file on the VM
   build FILE                 compile a file to an executable
   report --json              list what a run took on trust
@@ -20,6 +21,7 @@ exit codes: 0 ok, 1 the file has errors, 2 usage or unreadable file";
 struct Opts {
     json: bool,
     core: bool,
+    ir: bool,
     all: bool,
     files: Vec<String>,
 }
@@ -28,6 +30,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut o = Opts {
         json: false,
         core: false,
+        ir: false,
         all: false,
         files: vec![],
     };
@@ -35,6 +38,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         match a.as_str() {
             "--json" => o.json = true,
             "--core" => o.core = true,
+            "--ir" => o.ir = true,
             "--all" => o.all = true,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
             s => o.files.push(s.to_string()),
@@ -71,6 +75,32 @@ fn elaborate(o: &Opts) -> Result<rue_elab::Elaborator, ExitCode> {
                 eprintln!("{d}");
             }
             Err(ExitCode::from(1))
+        }
+    }
+}
+
+/// The erased program reachable from `main`.
+fn dump_ir(el: &rue_elab::Elaborator) -> ExitCode {
+    let defs: std::collections::HashMap<_, _> = el
+        .st
+        .runtime
+        .iter()
+        .map(|(n, d)| (n.clone(), (d.lparams.clone(), d.value.clone())))
+        .collect();
+    let src = rue_vm::Source {
+        env: el.env(),
+        defs: &defs,
+        externs: &el.st.externs,
+        inline: &el.st.macro_inline,
+    };
+    match rue_vm::export::export(&src, &["main".into()]) {
+        Ok(t) => {
+            print!("{t}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ruec dump --ir: {e}");
+            ExitCode::from(1)
         }
     }
 }
@@ -161,15 +191,17 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            if cmd == "dump" && !o.core {
-                eprintln!("ruec dump: say what to dump: --core");
+            if cmd == "dump" && o.core == o.ir {
+                eprintln!("ruec dump: say what to dump: --core or --ir");
                 return ExitCode::from(2);
             }
             let el = match elaborate(&o) {
                 Ok(el) => el,
                 Err(c) => return c,
             };
-            if cmd == "dump" {
+            if cmd == "dump" && o.ir {
+                return dump_ir(&el);
+            } else if cmd == "dump" {
                 print!("{}", el.core_text(o.all));
             } else if !o.json {
                 println!("ok: {} declarations", el.user_commands());

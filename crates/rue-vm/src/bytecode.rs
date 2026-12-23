@@ -225,7 +225,7 @@ pub fn free_vars(e: &Ir) -> Vec<Var> {
                     out.push(*v);
                 }
             }
-            Ir::Global(_) | Ir::Lit(_) | Ir::Erased | Ir::Panic(_) => {}
+            Ir::Global(_) | Ir::Lit(_) | Ir::Str(_) | Ir::Erased | Ir::Panic(_) => {}
             Ir::Lam(ps, b) => {
                 let n = bound.len();
                 bound.extend(ps.iter().copied());
@@ -324,6 +324,11 @@ impl Fn<'_> {
             Ir::Global(n) => {
                 let g = self.linker.global(n);
                 self.ops.push(Op::Global(g));
+                self.ret(tail);
+            }
+            Ir::Str(st) => {
+                let k = self.linker.constant(Value::string(st));
+                self.ops.push(Op::Const(k));
                 self.ret(tail);
             }
             Ir::Lit(n) => {

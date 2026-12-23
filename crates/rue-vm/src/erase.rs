@@ -24,6 +24,8 @@ pub enum Ir {
     /// Arms in constructor order, each binding its fields.
     Case(Box<Ir>, Vec<(Vec<Var>, Ir)>),
     Panic(String),
+    /// A string literal: `String.mk` of a closed list of characters.
+    Str(String),
 }
 
 pub type EResult<T> = Result<T, String>;
@@ -192,6 +194,11 @@ impl<'a> Eraser<'a> {
                 Ir::App(Box::new(f), a)
             });
         };
+        if &**c == "String.mk" && args.len() == 1 {
+            if let Some(s) = lit_string(&args[0]) {
+                return Ok(Ir::Str(s));
+            }
+        }
         let Some(decl) = self.env.get(c) else {
             return Err(format!("erasure: unknown constant `{c}`"));
         };
@@ -335,5 +342,29 @@ impl<'a> Eraser<'a> {
             params,
             Box::new(Ir::Case(Box::new(Ir::Var(major)), arms)),
         ))
+    }
+}
+
+/// The characters of a closed `List Char` literal.
+fn lit_string(e: &Expr) -> Option<String> {
+    let mut out = String::new();
+    let mut cur = e.clone();
+    loop {
+        let (h, args) = cur.unfold_apps();
+        match h.const_name().map(|n| &**n) {
+            Some("List.nil") if args.len() == 1 => return Some(out),
+            Some("List.cons") if args.len() == 3 => {
+                let (ch, cargs) = args[1].unfold_apps();
+                if ch.const_name().map(|n| &**n) != Some("Char.mk") || cargs.len() != 1 {
+                    return None;
+                }
+                let Kind::Nat(n) = cargs[0].kind() else {
+                    return None;
+                };
+                out.push(char::from_u32(u32::try_from(n.to_u64()?).ok()?)?);
+                cur = args[2].clone();
+            }
+            _ => return None,
+        }
     }
 }

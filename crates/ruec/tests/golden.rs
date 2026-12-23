@@ -4,7 +4,8 @@
 //! - `tests/reject/**/*.rue`: `ruec check` must exit 1, and stderr must contain
 //!   the text of every `-- error: TEXT` line.
 //! - `tests/run/**/*.rue`: `ruec run` must succeed, and stdout must equal the
-//!   `-- expect: TEXT` lines, one per output line.
+//!   `-- expect: TEXT` lines, one per output line. When the file has a
+//!   `main`, `ruec dump --ir` must succeed and print balanced s-expressions.
 //!
 //! Set `RUE_TEST_FILTER=substr` to run a subset.
 
@@ -56,6 +57,31 @@ fn ruec(args: &[&str], file: &Path) -> std::process::Output {
         .expect("spawn ruec")
 }
 
+/// Every line is one balanced s-expression; strings may hold parentheses.
+fn balanced(text: &str) -> bool {
+    text.lines().all(|line| {
+        let (mut depth, mut in_str, mut esc) = (0i64, false, false);
+        for c in line.chars() {
+            match (in_str, esc, c) {
+                (true, true, _) => esc = false,
+                (true, false, '\\') => esc = true,
+                (true, false, '"') => in_str = false,
+                (true, false, _) => {}
+                (false, _, '"') => in_str = true,
+                (false, _, '(') => depth += 1,
+                (false, _, ')') => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        depth == 0 && !in_str
+    }) && !text.is_empty()
+}
+
 #[test]
 fn golden() {
     let mut failures = Vec::new();
@@ -100,6 +126,19 @@ fn golden() {
             .iter()
             .map(|l| format!("{l}\n"))
             .collect();
+        if src.contains("def main") {
+            let ir = ruec(&["dump", "--ir"], &f);
+            let text = String::from_utf8_lossy(&ir.stdout);
+            if !ir.status.success() || !balanced(&text) {
+                failures.push(format!(
+                    "{}: dump --ir: status {:?}, balanced {}\n{}",
+                    f.display(),
+                    ir.status.code(),
+                    balanced(&text),
+                    String::from_utf8_lossy(&ir.stderr)
+                ));
+            }
+        }
         if !o.status.success() || out != want {
             failures.push(format!(
                 "{}: status {:?}\n--- want\n{want}--- got\n{out}--- stderr\n{}",

@@ -1,0 +1,42 @@
+# 抹除後的程式：`.ir` 格式
+
+`ruec dump --ir FILE` 印出從 `main` 可達的、已抹除型別與證明的程式。這是 Rust 前端與用 Rue 寫的後端（`compiler/back`，M5）之間的介面：前端負責檢查與抹除，後端讀這份文字，做 λ_RC、Perceus 與 C 程式碼產生。
+
+```text
+file  ::= item*                       每行一個 item
+item  ::= (def "name" ir)
+        | (prim "name" "primitive" arity)
+ir    ::= xN                          區域變數
+        | (global "name")
+        | (nat 123)                   任意大小的自然數
+        | (str "…")                   UTF-8 字串
+        | erased                      型別、證明、或沒有計算內容的值
+        | (fun (x1 x2) ir)
+        | (app ir ir+)
+        | (let xN ir ir)
+        | (ctor tag ir*)              建構子：tag 是它在型別中的序號，參數已移除
+        | (case ir ((x1 x2) ir)*)     第 i 個分支對應 tag i，綁定建構子的欄位
+        | (panic "…")
+```
+
+字串的跳脫只有 `\"`、`\\`、`\n` 與 `\u{…}`（其他控制字元）。item 依照從 `main` 第一次到達的順序排列；`prim` 是由 VM 用 Rust 實作的 primitive，後端必須在 `runtime/` 提供同名、同語意的實作（見 [trust.md](trust.md) 的執行一節）。
+
+## 值的表示
+
+- `Nat` 是任意大小的自然數；`Char` 是 `ctor 0` 包一個 `Nat`。
+- `String` 在 IR 中是不透明的值：只透過 `(str …)` 與 `String.*` primitive 產生與使用。對 `String` 做 `case` 時，它的唯一欄位是 `List Char`。
+- `Array` 同理，`case` 時唯一欄位是 `List α`。
+- 沒有欄位的建構子（`Bool.true`、`List.nil`）是 `(ctor tag)`。
+
+## 例子
+
+```text
+(def "main" (app (global "IO.println") (str "hello, world")))
+(prim "IO.println" "IO.println" 2)
+```
+
+`IO α` 抹除成接受一個 world 參數的函數，所以 `IO.println` 的 arity 是 2。
+
+## 測試
+
+`tests/run` 中有 `main` 的檔案，golden 測試都會跑 `ruec dump --ir`，要求成功且每行是平衡的 s-expression。

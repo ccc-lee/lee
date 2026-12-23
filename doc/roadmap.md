@@ -491,7 +491,8 @@ flowchart LR
 - [x] Nested inductive（kernel 把它翻成互遞迴型別再檢查，如 Lean；`T.rec_k` 是輔助型別的遞迴子；結構遞迴仍不支援 nested，用 `partial def`）
 - [x] 原生字串：kernel 仍看到 `⟨List Char⟩`，VM 存 UTF-8；`append`、`push` 在不共享時原地進行（`tests/run/strings.rue` 逐一與 `.data` 上的計算比對）
 - [ ] 單態化、unboxing
-- [ ] λ_RC 與 `.ir` 文字格式
+- [x] `.ir` 文字格式：`ruec dump --ir`（[ir.md](ir.md)）；字串字面值抹除成單一節點
+- [ ] λ_RC
 - [ ] Perceus、借用推論、記憶體重用（FBIP）
 - [ ] C 後端與 `runtime/`
 - [ ] 用 VM 執行後端，編譯後端自己，得到原生 `rue-back`（S1）
