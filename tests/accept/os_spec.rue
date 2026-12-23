@@ -1,0 +1,18 @@
+-- The abstract OS specification (lib/Os/Spec.rue) and isolation ⓪: a time
+-- slice of the running process leaves every other process unchanged, and
+-- what it computes depends only on its own state.
+import Os.Spec
+
+open Os
+
+/-- Process 1 writes 7 to address 3 of its memory. -/
+def slice : List Op := [.li 1 3, .li 2 7, .store 1 2]
+
+theorem slice_noSwitch : noSwitch slice = true unfolding slice noSwitch := rfl
+
+example (s : Sys) (h : s.cur = 1) : (run s slice).procs 0 = s.procs 0 :=
+  run_other slice s slice_noSwitch 0 (by rw [h]; omega)
+
+example (s t : Sys) (hs : s.cur = 1) (ht : t.cur = 1) (h : s.procs 1 = t.procs 1) :
+    (run s slice).procs 1 = (run t slice).procs 1 :=
+  run_agree slice s t slice_noSwitch 1 hs ht h

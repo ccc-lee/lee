@@ -1,0 +1,157 @@
+-- The abstract specification of the operating system (doc/roadmap.md M10):
+-- a state machine in which each process has its own memory and registers,
+-- and the safety property ⓪, isolation. A step of the running process
+-- changes only that process (`step_other`), and what a process computes
+-- depends only on its own state (`step_agree`, noninterference): two
+-- systems that agree on process `p` still agree on it after any step.
+import Std.Arith
+
+namespace Os
+
+/-- A process: its memory and registers (`Nat → Nat`, all zero at first). -/
+structure Proc where
+  mem : Nat → Nat
+  regs : Nat → Nat
+
+/-- `f` with `v` at `k`. -/
+def upd {α : Type} (f : Nat → α) (k : Nat) (v : α) : Nat → α :=
+  fun q => if q == k then v else f q
+
+theorem upd_same {α : Type} (f : Nat → α) (k : Nat) (v : α) : upd f k v k = v unfolding upd := by
+  show (if k == k then v else f k) = v
+  rw [Nat.beq_refl]
+
+theorem upd_other {α : Type} (f : Nat → α) {k q : Nat} (v : α) (h : q ≠ k) : upd f k v q = f q
+    unfolding upd := by
+  show (if q == k then v else f q) = f q
+  rw [Nat.beq_eq_false_of_ne h]
+
+/-- The system: every process, and which one runs. -/
+structure Sys where
+  procs : Nat → Proc
+  cur : Nat
+
+/-- What the running process does. -/
+inductive Op where
+  /-- `r := k` -/
+  | li (r k : Nat)
+  /-- `r := a + b` (registers) -/
+  | add (r a b : Nat)
+  /-- `r := mem[regs a]` -/
+  | load (r a : Nat)
+  /-- `mem[regs a] := regs r` -/
+  | store (a r : Nat)
+  /-- The scheduler runs process `p` next. -/
+  | switch (p : Nat)
+
+/-- One step of a process on its own state. -/
+def Proc.exec (pr : Proc) : Op → Proc
+  | .li r k => { pr with regs := upd pr.regs r k }
+  | .add r a b => { pr with regs := upd pr.regs r (pr.regs a + pr.regs b) }
+  | .load r a => { pr with regs := upd pr.regs r (pr.mem (pr.regs a)) }
+  | .store a r => { pr with mem := upd pr.mem (pr.regs a) (pr.regs r) }
+  | .switch _ => pr
+
+/-- One step of the system: the running process runs `op` on its own
+state; `switch` changes only which process runs. -/
+def step (s : Sys) : Op → Sys
+  | .switch p => { s with cur := p }
+  | op => { s with procs := upd s.procs s.cur ((s.procs s.cur).exec op) }
+
+/-- The steps never change a process other than the running one. -/
+theorem step_other (s : Sys) (op : Op) (q : Nat) (h : q ≠ s.cur) :
+    (step s op).procs q = s.procs q unfolding step := by
+  cases op with
+  | switch p => rfl
+  | li r k => exact upd_other s.procs _ h
+  | add r a b => exact upd_other s.procs _ h
+  | load r a => exact upd_other s.procs _ h
+  | store a r => exact upd_other s.procs _ h
+
+/-- Running `ops` in order. -/
+def run : Sys → List Op → Sys
+  | s, [] => s
+  | s, op :: ops => run (step s op) ops
+
+/-- `ops` never switch processes. -/
+def noSwitch : List Op → Bool
+  | [] => true
+  | .switch _ :: _ => false
+  | _ :: ops => noSwitch ops
+
+theorem step_cur (s : Sys) (op : Op) (h : noSwitch [op] = true) : (step s op).cur = s.cur
+    unfolding step noSwitch := by
+  cases op with
+  | switch p => exact False.elim (Bool.false_ne_true h)
+  | li r k => rfl
+  | add r a b => rfl
+  | load r a => rfl
+  | store a r => rfl
+
+theorem noSwitch_head {op : Op} {ops : List Op} (h : noSwitch (op :: ops) = true) :
+    noSwitch [op] = true unfolding noSwitch := by
+  cases op with
+  | switch p => exact h
+  | li r k => rfl
+  | add r a b => rfl
+  | load r a => rfl
+  | store a r => rfl
+
+theorem noSwitch_tail {op : Op} {ops : List Op} (h : noSwitch (op :: ops) = true) :
+    noSwitch ops = true unfolding noSwitch := by
+  cases op with
+  | switch p => exact False.elim (Bool.false_ne_true h)
+  | li r k => exact h
+  | add r a b => exact h
+  | load r a => exact h
+  | store a r => exact h
+
+/-- Isolation over a whole time slice: while process `p` runs, every
+other process is left as it was. -/
+theorem run_other : (ops : List Op) → (s : Sys) → noSwitch ops = true → (q : Nat) →
+    q ≠ s.cur → (run s ops).procs q = s.procs q unfolding run
+  | [], _, _, _, _ => rfl
+  | op :: ops, s, h, q, hq => by
+    have hc : (step s op).cur = s.cur := step_cur s op (noSwitch_head h)
+    have hq' : q ≠ (step s op).cur := by
+      rw [hc]
+      exact hq
+    show (run (step s op) ops).procs q = s.procs q
+    rw [run_other ops (step s op) (noSwitch_tail h) q hq', step_other s op q hq]
+
+/-- Noninterference: if two systems agree on process `p` and both run
+`p`, they agree on `p` after the step, whatever the other processes
+hold. -/
+theorem step_agree (s t : Sys) (op : Op) (p : Nat) (hs : s.cur = p) (ht : t.cur = p)
+    (h : s.procs p = t.procs p) : (step s op).procs p = (step t op).procs p unfolding step := by
+  cases op with
+  | switch k => exact h
+  | li r k =>
+    show upd s.procs s.cur ((s.procs s.cur).exec (.li r k)) p = upd t.procs t.cur ((t.procs t.cur).exec (.li r k)) p
+    rw [hs, ht, upd_same, upd_same, h]
+  | add r a b =>
+    show upd s.procs s.cur ((s.procs s.cur).exec (.add r a b)) p = upd t.procs t.cur ((t.procs t.cur).exec (.add r a b)) p
+    rw [hs, ht, upd_same, upd_same, h]
+  | load r a =>
+    show upd s.procs s.cur ((s.procs s.cur).exec (.load r a)) p = upd t.procs t.cur ((t.procs t.cur).exec (.load r a)) p
+    rw [hs, ht, upd_same, upd_same, h]
+  | store a r =>
+    show upd s.procs s.cur ((s.procs s.cur).exec (.store a r)) p = upd t.procs t.cur ((t.procs t.cur).exec (.store a r)) p
+    rw [hs, ht, upd_same, upd_same, h]
+
+/-- Noninterference over a time slice of `p`. -/
+theorem run_agree : (ops : List Op) → (s t : Sys) → noSwitch ops = true → (p : Nat) →
+    s.cur = p → t.cur = p → s.procs p = t.procs p → (run s ops).procs p = (run t ops).procs p
+    unfolding run
+  | [], _, _, _, _, _, _, h => h
+  | op :: ops, s, t, hn, p, hs, ht, h => by
+    have hs' : (step s op).cur = p := by
+      rw [step_cur s op (noSwitch_head hn)]
+      exact hs
+    have ht' : (step t op).cur = p := by
+      rw [step_cur t op (noSwitch_head hn)]
+      exact ht
+    exact run_agree ops (step s op) (step t op) (noSwitch_tail hn) p hs' ht'
+      (step_agree s t op p hs ht h)
+
+end Os
