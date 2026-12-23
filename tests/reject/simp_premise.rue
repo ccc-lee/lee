@@ -1,0 +1,8 @@
+-- error: `simp` made no progress
+-- The premise `y ≤ x` cannot be proved, so the rule is not used.
+import Std.Arith
+
+theorem sub_add (a b : Nat) (h : b ≤ a) : a - b + b = a := Nat.sub_add_cancel h
+
+theorem s3 (x y : Nat) (e : x - y + y = 7) : x - y + y = 7 := by
+  simp [sub_add]

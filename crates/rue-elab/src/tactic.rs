@@ -604,13 +604,15 @@ impl<'a> Elab<'a> {
             TacticKind::Induction(x, alts) => self.tac_induction(g, x, alts, pos),
             TacticKind::Rw(rules, at) => {
                 let mut cur = g.clone();
+                self.rw_side.clear();
                 for r in rules {
                     self.enter(&cur);
                     match self.rewrite(&cur, r, at.as_deref(), pos)? {
                         Some(n) => cur = n,
-                        None => return Ok(vec![]),
+                        None => return Ok(std::mem::take(&mut self.rw_side)),
                     }
                 }
+                let side = std::mem::take(&mut self.rw_side);
                 // Like Lean, only a goal that is literally `=` or `↔`.
                 let ty = self.goal_ty(&cur);
                 let literal_eq = matches!(
@@ -621,11 +623,13 @@ impl<'a> Elab<'a> {
                     self.enter(&cur);
                     let mk = self.m.mark();
                     if self.tac_rfl(&cur, pos).is_ok() {
-                        return Ok(vec![]);
+                        return Ok(side);
                     }
                     self.m.rollback(mk);
                 }
-                Ok(vec![cur])
+                let mut out = vec![cur];
+                out.extend(side);
+                Ok(out)
             }
             TacticKind::Simp { only, rules, at } => {
                 self.tac_simp(g, *only, rules, at.as_deref(), pos)
@@ -1582,11 +1586,16 @@ impl<'a> Elab<'a> {
     // ---- rewriting ------------------------------------------------------
 
     /// The equation of a rewrite rule: (lhs, rhs, proof of lhs = rhs, type).
-    fn rule_eq(&mut self, r: &ast::RwRule, pos: Pos) -> EResult<(Expr, Expr, Expr, Expr)> {
+    fn rule_eq(
+        &mut self,
+        r: &ast::RwRule,
+        pos: Pos,
+    ) -> EResult<(Expr, Expr, Expr, Expr, Vec<Expr>)> {
         let (mut v, ty) = self.elab(&r.e, None)?;
         self.synthesize(false)?;
         let mut ty = self.m.instantiate(&ty);
         let mut insts = Vec::new();
+        let mut premises = Vec::new();
         loop {
             let (h, args) = ty.unfold_apps();
             if h.const_name().map(|n| &**n) == Some("Eq") && args.len() == 3 {
@@ -1610,6 +1619,8 @@ impl<'a> Elab<'a> {
                     let m = self.m.new_mvar(d.clone(), MOrigin::Natural);
                     if b.info == BinderInfo::Instance {
                         insts.push((m.clone(), d.clone()));
+                    } else {
+                        premises.push(m.clone());
                     }
                     v = Expr::app(v, m.clone());
                     ty = body.instantiate1(&m);
@@ -1635,7 +1646,7 @@ impl<'a> Elab<'a> {
             std::mem::swap(&mut lhs, &mut rhs);
         }
         let _ = insts;
-        Ok((lhs, rhs, v, alpha))
+        Ok((lhs, rhs, v, alpha, premises))
     }
 
     /// Finds the first instance of `pat` in `e` (assigning its holes).
@@ -1709,7 +1720,7 @@ impl<'a> Elab<'a> {
                 }
             }
         }
-        let (lhs, rhs, heq, alpha) = self.rule_eq(r, pos)?;
+        let (lhs, rhs, heq, alpha, premises) = self.rule_eq(r, pos)?;
         let (target, hyp) = match at {
             Some(h) => {
                 let Some(x) = self.lookup_local(h) else {
@@ -1732,16 +1743,48 @@ impl<'a> Elab<'a> {
             );
         };
         self.synthesize(false)?;
+        // Premises (`h : a ≤ b → f a b = …`) the match did not determine:
+        // `simp` proves them, `rw` leaves them as goals.
+        let mut side = Vec::new();
+        for m in &premises {
+            let m = self.m.instantiate(m);
+            if !crate::meta::is_flex(&m) {
+                continue;
+            }
+            let mty = self.infer(&m, pos)?;
+            let mty = self.m.instantiate(&mty);
+            if !merr(pos, self.m.is_prop(&mty))? || self.m.first_unassigned(&mty).is_some() {
+                continue;
+            }
+            let goal = Goal {
+                hole: m.clone(),
+                ty: mty.clone(),
+                live: self.m.live.clone(),
+                scope: self.scope.clone(),
+            };
+            if self.rw_discharge {
+                if !self.discharge(&goal, pos) {
+                    return err(
+                        pos,
+                        format!("`simp`: could not prove the premise {}", self.pp(&mty)),
+                    );
+                }
+            } else {
+                side.push(goal);
+            }
+        }
         // The subterm found, which may differ from the pattern up to defeq.
         let lhs = found;
         let rhs = self.m.instantiate(&rhs);
         let heq = self.m.instantiate(&heq);
-        if self.m.first_unassigned(&heq).is_some() {
-            return err(
-                pos,
-                "`rw`: could not infer every argument of the rule (does it have premises?)",
-            );
+        // Every hole left must be a side goal.
+        let side_ids: Vec<Expr> = side.iter().map(|g| g.hole.head().clone()).collect();
+        if let Some(u) = self.m.first_unassigned(&heq) {
+            if !side_ids.contains(&Expr::mvar(u)) {
+                return err(pos, "`rw`: could not infer every argument of the rule");
+            }
         }
+        self.rw_side.extend(side);
         let alpha = self.m.instantiate(&alpha);
         let z = self
             .m
@@ -2024,12 +2067,51 @@ impl<'a> Elab<'a> {
                 });
             }
         }
+        let saved = std::mem::replace(&mut self.rw_discharge, true);
+        let r = self.simp_loop(g, &all, at, pos);
+        self.rw_discharge = saved;
+        r
+    }
+
+    /// Proves a side condition with `assumption`, `rfl`, `decide` or `omega`.
+    fn discharge(&mut self, goal: &Goal, pos: Pos) -> bool {
+        let saved = (self.m.live.clone(), self.scope.clone());
+        let t = |kind| Tactic { kind, pos };
+        let tac = t(TacticKind::First(vec![
+            vec![t(TacticKind::Assumption)],
+            vec![t(TacticKind::Rfl)],
+            vec![t(TacticKind::Decide)],
+            vec![t(TacticKind::Omega)],
+        ]));
+        let mk = self.m.mark();
+        let inner = std::mem::replace(&mut self.rw_discharge, false);
+        let mut goals = vec![goal.clone()];
+        let ok = matches!(
+            self.run_tacs(std::slice::from_ref(&tac), &mut goals),
+            Ok(())
+        ) && goals.is_empty();
+        self.rw_discharge = inner;
+        if !ok {
+            self.m.rollback(mk);
+        }
+        self.m.live = saved.0;
+        self.scope = saved.1;
+        ok
+    }
+
+    fn simp_loop(
+        &mut self,
+        g: &Goal,
+        all: &[ast::RwRule],
+        at: Option<&str>,
+        pos: Pos,
+    ) -> EResult<Vec<Goal>> {
         let mut cur = g.clone();
         let mut progress = false;
         let mut rounds = 0;
         loop {
             let mut changed = false;
-            for r in &all {
+            for r in all {
                 if rounds > 200 {
                     break;
                 }

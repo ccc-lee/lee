@@ -1,0 +1,18 @@
+-- Rewriting with rules that have premises.
+import Std.Arith
+
+theorem sub_add (a b : Nat) (h : b ≤ a) : a - b + b = a := Nat.sub_add_cancel h
+
+-- `simp` proves the premise from the context.
+theorem s1 (x y : Nat) (h : y ≤ x) : x - y + y = x := by
+  simp [sub_add]
+
+-- … or with `omega`.
+theorem s2 (x : Nat) (h : 3 ≤ x) : x - 2 + 2 = x := by
+  simp [sub_add]
+
+-- `rw` leaves the premise as a goal.
+theorem r1 (x y : Nat) (h : y + 1 ≤ x) : x - y + y = x := by
+  rw [sub_add]
+  omega
+

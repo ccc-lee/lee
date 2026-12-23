@@ -109,6 +109,9 @@ pub struct Elab<'a> {
     pub tac_holes: Option<Vec<(Option<usize>, crate::tactic::Goal)>>,
     /// `cases` on an indexed family: unreachable arms are not errors.
     pub allow_redundant: bool,
+    /// `simp` discharges a rule's premises; `rw` makes them side goals.
+    pub rw_discharge: bool,
+    pub rw_side: Vec<crate::tactic::Goal>,
     /// Termination goals of well-founded calls, proved after the body.
     pub wf_pending: Vec<(crate::tactic::Goal, Option<Vec<ast::Tactic>>, Pos)>,
     /// `omega`: the disequalities of the context.
@@ -161,6 +164,8 @@ impl<'a> Elab<'a> {
             absurd_try: false,
             tac_holes: None,
             allow_redundant: false,
+            rw_discharge: false,
+            rw_side: Vec::new(),
             wf_pending: Vec::new(),
             omega_nes: Vec::new(),
         }
