@@ -31,3 +31,24 @@ example (p : Prop) : p → p := by intro_exact h
 macro "arith2" : tactic => `(tactic| (arith))
 
 example (a : Nat) : a * 2 = a + a := by arith2
+
+-- a tactic argument (parenthesised where it is used)
+macro "twice" t:tactic : tactic => `(tactic| $t; $t)
+
+example (p q : Prop) (hp : p) (hq : q) : p → q → p ∧ q := by
+  twice intro
+  exact ⟨hp, hq⟩
+
+-- Term macros: `: term` and `` `(body) ``. An argument is a single argument,
+-- so `dbl 3 + 1` is `(dbl 3) + 1`.
+macro "dbl" x:term : term => `($x + $x)
+
+example : dbl 3 + 1 = 7 := rfl
+example : dbl (1 + 2) = 6 := rfl
+example (n : Nat) : dbl n = 2 * n := by omega
+
+macro "ifz" c:term a:term b:term : term => `(if $c = 0 then $a else $b)
+
+def sign (n : Nat) : Nat := ifz n 0 1
+
+example : sign 0 = 0 ∧ sign 5 = 1 unfolding sign := by decide

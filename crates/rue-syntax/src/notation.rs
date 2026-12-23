@@ -77,10 +77,13 @@ pub fn longest_prefix(rest: &str) -> Option<&'static str> {
         .max_by_key(|s| s.chars().count())
 }
 
-/// A tactic macro: `macro "name" x:term : tactic => `(tactic| exact $x)`.
+/// A macro: `macro "name" x:term : tactic => `(tactic| exact $x)`, or
+/// `macro "dbl" x:term : term => `($x + $x)`.
 #[derive(Clone, Debug)]
 pub struct Macro {
     pub name: String,
+    /// `tactic` or `term`.
+    pub cat: String,
     /// Parameter names and kinds (`term`, `ident`, `num`).
     pub params: Vec<(String, String)>,
     /// The expansion, with `$x` for parameter `x`.
@@ -92,15 +95,15 @@ static MACROS: Mutex<Vec<Macro>> = Mutex::new(Vec::new());
 /// Adds or replaces the tactic macro `m.name`.
 pub fn register_macro(m: Macro) {
     let mut v = MACROS.lock().unwrap();
-    v.retain(|x| x.name != m.name);
+    v.retain(|x| x.name != m.name || x.cat != m.cat);
     v.push(m);
 }
 
-pub fn lookup_macro(name: &str) -> Option<Macro> {
+pub fn lookup_macro(name: &str, cat: &str) -> Option<Macro> {
     MACROS
         .lock()
         .unwrap()
         .iter()
-        .find(|m| m.name == name)
+        .find(|m| m.name == name && m.cat == cat)
         .cloned()
 }

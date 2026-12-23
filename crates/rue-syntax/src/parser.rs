@@ -1074,6 +1074,19 @@ impl Parser {
 
     fn app(&mut self) -> PResult<Expr> {
         let pos = self.pos();
+        if let Tok::Ident(name) = self.peek() {
+            if let Some(m) = crate::notation::lookup_macro(name, "term") {
+                if self.expansions >= 64 {
+                    return self.err(format!("macro `{}` expands without end", m.name));
+                }
+                self.next();
+                self.expand_macro(m, pos)?;
+                self.expansions += 1;
+                let r = self.app();
+                self.expansions -= 1;
+                return r;
+            }
+        }
         let f = self.postfix()?;
         let mut args = Vec::new();
         while self.starts_arg() {
@@ -1711,8 +1724,14 @@ impl Parser {
                 }
                 k(TacticKind::Calc(steps))
             }
-            _ => match crate::notation::lookup_macro(&name) {
-                Some(m) => self.expand_macro(m, pos),
+            _ => match crate::notation::lookup_macro(&name, "tactic") {
+                Some(m) => {
+                    self.expand_macro(m, pos)?;
+                    self.expansions += 1;
+                    let r = self.tactic();
+                    self.expansions -= 1;
+                    r
+                }
                 None => Err(ParseError {
                     pos,
                     msg: format!("unknown tactic `{name}`"),
@@ -1722,9 +1741,10 @@ impl Parser {
     }
 
     /// The macro `m`, whose name was just read at `pos`: reads its
-    /// arguments, puts `( body )` with them substituted in place of the
-    /// call, and parses that.
-    fn expand_macro(&mut self, m: crate::notation::Macro, pos: Pos) -> PResult<Tactic> {
+    /// arguments and puts `( body )` with them substituted in place of the
+    /// call, to be parsed next. A term macro's arguments are single
+    /// arguments (`dbl x + 1` is `(dbl x) + 1`).
+    fn expand_macro(&mut self, m: crate::notation::Macro, pos: Pos) -> PResult<()> {
         if self.expansions >= 64 {
             return self.err(format!("macro `{}` expands without end", m.name));
         }
@@ -1733,8 +1753,14 @@ impl Parser {
         for (_, kind) in &m.params {
             let start = self.i;
             match kind.as_str() {
+                "term" if m.cat == "term" => {
+                    self.postfix()?;
+                }
                 "term" => {
                     self.term()?;
+                }
+                "tactic" => {
+                    self.tactic()?;
                 }
                 "ident" => {
                     self.ident_any()?;
@@ -1766,13 +1792,21 @@ impl Parser {
                 (&t.tok, m.body.get(j + 1).map(|t| &t.tok))
             {
                 if let Some(k) = m.params.iter().position(|(p, _)| p == x) {
-                    let wrap = m.params[k].1 == "term";
+                    let wrap = m.params[k].1 == "term" || m.params[k].1 == "tactic";
                     if wrap {
                         out.push(tok(Tok::Sym("("), moved(t.pos)));
                     }
                     out.extend(args[k].iter().cloned());
                     if wrap {
-                        out.push(tok(Tok::Sym(")"), moved(t.pos)));
+                        // After the argument, so layout sees it inside.
+                        let p = args[k].last().map(|a| a.pos).unwrap_or(moved(t.pos));
+                        out.push(tok(
+                            Tok::Sym(")"),
+                            Pos {
+                                line: p.line,
+                                col: p.col + 1,
+                            },
+                        ));
                     }
                     j += 2;
                     continue;
@@ -1794,10 +1828,7 @@ impl Parser {
         ));
         self.toks.splice(call..end, out);
         self.i = call;
-        self.expansions += 1;
-        let r = self.tactic();
-        self.expansions -= 1;
-        r
+        Ok(())
     }
 
     // ---- do blocks ------------------------------------------------------------
@@ -2162,23 +2193,26 @@ impl Parser {
                     let x = self.ident_any()?;
                     self.expect_sym(":")?;
                     let kind = self.ident_any()?;
-                    if !["term", "ident", "num"].contains(&kind.as_str()) {
+                    if !["term", "ident", "num", "tactic"].contains(&kind.as_str()) {
                         return self.err(format!(
-                            "a macro parameter is a `term`, `ident` or `num`, not `{kind}`"
+                            "a macro parameter is a `term`, `ident`, `num` or `tactic`, not `{kind}`"
                         ));
                     }
                     params.push((x, kind));
                 }
                 self.expect_sym(":")?;
-                if self.ident_any()? != "tactic" {
-                    return self.err("only tactic macros are supported (`: tactic`)");
+                let cat = self.ident_any()?;
+                if cat != "tactic" && cat != "term" {
+                    return self.err("a macro is a `tactic` or a `term`");
                 }
                 self.expect_sym("=>")?;
                 self.expect_sym("`(")?;
-                if self.ident_any()? != "tactic" {
-                    return self.err("expected `(tactic| …)");
+                if cat == "tactic" {
+                    if self.ident_any()? != "tactic" {
+                        return self.err("expected `(tactic| …)");
+                    }
+                    self.expect_sym("|")?;
                 }
-                self.expect_sym("|")?;
                 let mut depth = 1;
                 let mut body = Vec::new();
                 loop {
@@ -2201,7 +2235,12 @@ impl Parser {
                 if body.is_empty() {
                     return self.err("empty macro body");
                 }
-                crate::notation::register_macro(crate::notation::Macro { name, params, body });
+                crate::notation::register_macro(crate::notation::Macro {
+                    name,
+                    cat,
+                    params,
+                    body,
+                });
                 Ok(Decl::Macro(pos))
             }
             "infixl" | "infixr" | "infix" | "prefix" => {

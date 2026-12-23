@@ -479,6 +479,7 @@ flowchart LR
 | v0.44 ✅ | RISC-V 規格加上 M 擴充（乘除法八個指令，含除以零與溢位的規定結果，定理 `divu_remu`）；後端的乘法改用 `mul` | M9 `models/riscv` |
 | v0.45 ✅ | RISC-V 規格加上 A 擴充：`lr.w`／`sc.w`（保留位址，定理 `sc_fails`）與九個 AMO | M9 `models/riscv` |
 | v0.46 ✅ | tactic 巨集：`macro "名稱" x:term : tactic => `(tactic| …)`，參數可以是 `term`、`ident`、`num` | M6 巨集 |
+| v0.47 ✅ | term 巨集（`macro "dbl" x:term : term => `($x + $x)`）與 tactic 參數（`t:tactic`） | M6 巨集 |
 
 ### M0：專案骨架
 
@@ -579,7 +580,8 @@ flowchart LR
 - [x] `omega` 的 `∧`／`∨` 目標（v0.37）：`a ∧ b` 分別證明；`a ∨ b` 先試著從 `¬a` 證 `b`，失敗再從 `¬b` 證 `a`，以 `Omega.or_of_not`／`or_of_not_right` 加上合成的 `Decidable` 實例組成證明，`Std.Arith` 仍不依賴古典公理。`tests/accept/omega_or.rue`，`tests/reject/omega_or_false.rue`
 - [x] 常用引理（v0.38）：`lib/Std/List.rue` 以結構遞迴證明 `append_nil`、`append_assoc`、`length_append`、`length_map`、`map_append`、`map_map`、`map_id`、`reverseAux_eq`、`reverse_cons`、`reverse_append`、`reverse_reverse`、`length_reverse`（`Std.LeanList` 是從 Lean 匯入同樣的事實）；`lib/core/Basic.rue` 加上 `Or.elim`、`Or.symm`、`Or.imp`、`And.symm`、`Ne.symm`；`Std.Arith` 加上 `Nat.beq_refl` 等。`tests/accept/std_list.rue`
 - [x] tactic 巨集（v0.46）：`macro "name" x:term h:ident n:num : tactic => `(tactic| tactics)`。parser 解析時登記（與運算子同一套全域登記，匯入的檔案也能用）；呼叫處讀入引數，把本體裡的 `$x` 換成引數的 token（`term` 加上括號），整段包成 `( … )` 放回 token 流再解析，所以巨集可以呼叫巨集，多行的本體保留相對排版；巢狀展開超過 64 層就報錯（`tests/reject/macro_loop.rue`）。`tests/accept/macro.rue`
-- [ ] `syntax`：一般的 mixfix 寫法與 term 巨集；巨集參數可以是 tactic 序列
+- [x] term 巨集與 tactic 參數（v0.47）：`macro "dbl" x:term : term => `($x + $x)` 在 `app` 開頭展開，引數只讀一個引數（`dbl 3 + 1` 是 `(dbl 3) + 1`），展開後仍可再接引數；tactic 巨集的 `t:tactic` 參數讀一個 tactic，代入時加括號。巨集與同名的定義並存時巨集優先
+- [ ] `syntax`：一般的 mixfix 寫法（非前綴的關鍵字、多個關鍵字）；巨集參數可以是 tactic 序列
 - [ ] 用這個 API 以 Rue 改寫一兩個現有的 tactic（例如 `split`）當驗收，行為與 Rust 版相同
 
 不做（除非日後被 Rust 前端卡住）：用 Rue 改寫 parser 與 elaborator、S4 不動點、`stage0/*.c`、Rust 前端與 VM 退役。
