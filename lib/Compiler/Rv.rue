@@ -24,6 +24,8 @@ inductive Asm where
   | br (op : BranchOp) (rs1 rs2 l : Nat)
   /-- `rd := address of l` -/
   | la (rd l : Nat)
+  /-- A machine word as it is (for instructions `Instr` does not cover). -/
+  | raw (w : Nat)
 
 def Asm.size : Asm → Nat
   | .ins _ => 1
@@ -31,6 +33,7 @@ def Asm.size : Asm → Nat
   | .jl _ _ => 1
   | .br _ _ _ _ => 2
   | .la _ _ => 2
+  | .raw _ => 1
 
 def labels : Nat → List Asm → List (Nat × Nat)
   | _, [] => []
@@ -55,18 +58,21 @@ def hiLo (a : Nat) : Nat × Nat :=
   if a % 4096 < 2048 then (a / 4096 * 4096, a % 4096)
   else ((a / 4096 + 1) * 4096, minus (4096 - a % 4096))
 
-def emit (ls : List (Nat × Nat)) : Nat → List Asm → List Instr
+def emit (ls : List (Nat × Nat)) : Nat → List Asm → List Nat
   | _, [] => []
-  | pc, .ins i :: rest => i :: emit ls (pc + 4) rest
+  | pc, .ins i :: rest => encode i :: emit ls (pc + 4) rest
   | pc, .lab _ :: rest => emit ls pc rest
-  | pc, .jl rd l :: rest => .jal rd (rel pc (addrOf ls l)) :: emit ls (pc + 4) rest
+  | pc, .jl rd l :: rest => encode (.jal rd (rel pc (addrOf ls l))) :: emit ls (pc + 4) rest
   | pc, .br op a b l :: rest =>
-    .branch (inverse op) a b 8 :: .jal 0 (rel (pc + 4) (addrOf ls l)) :: emit ls (pc + 8) rest
+    encode (.branch (inverse op) a b 8) :: encode (.jal 0 (rel (pc + 4) (addrOf ls l))) ::
+      emit ls (pc + 8) rest
   | pc, .la rd l :: rest =>
     let p := hiLo (addrOf ls l)
-    .lui rd p.1 :: .opimm .add rd rd p.2 :: emit ls (pc + 8) rest
+    encode (.lui rd p.1) :: encode (.opimm .add rd rd p.2) :: emit ls (pc + 8) rest
+  | pc, .raw w :: rest => w :: emit ls (pc + 4) rest
 
-def assemble (code : List Asm) : List Instr := emit (labels 0 code) 0 code
+/-- The machine words, from address 0. -/
+def assemble (code : List Asm) : List Nat := emit (labels 0 code) 0 code
 
 /-! ## Registers and small sequences -/
 
@@ -264,7 +270,7 @@ partial def compGlobals (g : List Ir) : List (Nat × Ir) → St → List Asm × 
     ([.lab i] ++ prologue ++ c.1 ++ epilogue ++ r.1, r.2)
 
 /-- The program: set up, call definition `main`, stop. -/
-def compile (g : List Ir) (main : Nat) : List Instr :=
+def compile (g : List Ir) (main : Nat) : List Nat :=
   let start := li sp stackTop ++ li hp heapStart ++ [addi fp sp 0, .jl ra main, .ins .ecall]
   let c := compGlobals g (indexed 0 g) { next := g.length, funs := [] }
   assemble (start ++ c.1 ++ c.2.funs)
@@ -285,7 +291,7 @@ partial def readVal (s : State) (w : Nat) : Option Val :=
 
 /-- Runs definition `main` of `g` for at most `fuel` steps. -/
 def exec (g : List Ir) (main fuel : Nat) : Option Val :=
-  let r := run fuel (load (compile g main))
+  let r := run fuel (boot (compile g main))
   if r.2 then readVal r.1 (r.1.reg a0) else none
 
 /-! ## Comparing with the model -/

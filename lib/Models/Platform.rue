@@ -14,11 +14,53 @@ def uartAddr : Nat := 268435456
 /-- The machine timer `mtime` (as in the CLINT). -/
 def mtimeAddr : Nat := 33603576
 
+/-- `mtimecmp` (in the CLINT): the timer interrupts when `mtime` reaches it. -/
+def mtimecmpAddr : Nat := 33570816
+
+/-- The machine-mode CSRs the platform has. -/
+structure Csr where
+  /-- `mstatus.MIE`, `mstatus.MPIE` -/
+  ie : Bool
+  pie : Bool
+  /-- `mie.MTIE` -/
+  mtie : Bool
+  mtvec : Nat
+  mscratch : Nat
+  mepc : Nat
+  mcause : Nat
+  mtimecmp : Nat
+
+def Csr.init : Csr := ⟨false, false, false, 0, 0, 0, 0, 0⟩
+
+def bit (v k : Nat) : Bool := v / 2 ^ k % 2 == 1
+def ofBit (b : Bool) (k : Nat) : Nat := if b then 2 ^ k else 0
+
+/-- CSR numbers: `mstatus` 0x300, `mie` 0x304, `mtvec` 0x305, `mscratch`
+0x340, `mepc` 0x341, `mcause` 0x342; the others read 0. -/
+def Csr.read (c : Csr) (n : Nat) : Nat :=
+  if n == 768 then ofBit c.ie 3 + ofBit c.pie 7
+  else if n == 772 then ofBit c.mtie 7
+  else if n == 773 then c.mtvec
+  else if n == 832 then c.mscratch
+  else if n == 833 then c.mepc
+  else if n == 834 then c.mcause
+  else 0
+
+def Csr.write (c : Csr) (n v : Nat) : Csr :=
+  if n == 768 then { c with ie := bit v 3, pie := bit v 7 }
+  else if n == 772 then { c with mtie := bit v 7 }
+  else if n == 773 then { c with mtvec := v }
+  else if n == 832 then { c with mscratch := v }
+  else if n == 833 then { c with mepc := v }
+  else if n == 834 then { c with mcause := v }
+  else c
+
 structure Machine where
   cpu : State
   /-- Bytes sent so far, the latest first. -/
   out : List Nat
   time : Nat
+  csr : Csr
 
 /-- What a device does with an instruction, if it is a device access. -/
 def device (m : Machine) : Instr → Option Machine
@@ -26,6 +68,9 @@ def device (m : Machine) : Instr → Option Machine
     if add (m.cpu.reg rs1) off == uartAddr then
       some { m with cpu := { m.cpu with pc := add m.cpu.pc 4 }, out := m.cpu.reg rs2 % 256 :: m.out,
                     time := m.time + 1 }
+    else if add (m.cpu.reg rs1) off == mtimecmpAddr then
+      some { m with cpu := { m.cpu with pc := add m.cpu.pc 4 },
+                    csr := { m.csr with mtimecmp := m.cpu.reg rs2 }, time := m.time + 1 }
     else none
   | .load _ _ rd rs1 off =>
     if add (m.cpu.reg rs1) off == mtimeAddr then
@@ -33,18 +78,54 @@ def device (m : Machine) : Instr → Option Machine
     else none
   | _ => none
 
-/-- One step: a device access, or the ISA's step. `none` when the machine
-stops (`ecall`, `ebreak` or an illegal instruction). -/
+/-- The timer interrupt is enabled and due. -/
+def pending (m : Machine) : Bool := m.csr.ie && m.csr.mtie && m.csr.mtimecmp ≤ m.time
+
+/-- Taking the timer interrupt: save pc in `mepc`, disable interrupts, go
+to `mtvec`. -/
+def trap (m : Machine) : Machine :=
+  { m with cpu := { m.cpu with pc := m.csr.mtvec },
+           csr := { m.csr with mepc := m.cpu.pc, mcause := 2147483655, pie := m.csr.ie, ie := false },
+           time := m.time + 1 }
+
+/-- `mret` -/
+def mretWord : Nat := 807403635
+
+/-- The instructions only this platform knows: `mret` and the CSR
+instructions (`csrrw`, `csrrs`, `csrrc` and their immediate forms). -/
+def privileged (m : Machine) (w : Nat) : Option Machine :=
+  if w == mretWord then
+    some { m with cpu := { m.cpu with pc := m.csr.mepc },
+                  csr := { m.csr with ie := m.csr.pie, pie := true }, time := m.time + 1 }
+  else if bits w 0 7 == 115 then
+    let f3 := bits w 12 3
+    let rd := bits w 7 5
+    let src := bits w 15 5
+    let n := bits w 20 12
+    let old := m.csr.read n
+    let x := if f3 ≥ 5 then src else m.cpu.reg src
+    let new := if f3 % 4 == 1 then x else if f3 % 4 == 2 then Nat.lor old x else Nat.land old (Nat.xor x 4294967295)
+    if f3 % 4 == 0 then none
+    else
+      some { m with cpu := { m.cpu.setReg rd old with pc := add m.cpu.pc 4 },
+                    csr := m.csr.write n new, time := m.time + 1 }
+  else none
+
+/-- One step: the timer interrupt if it is due, else the instruction at pc:
+a device access, an instruction of the ISA, or a privileged one. `none`
+when the machine stops (`ecall`, `ebreak` or an illegal instruction). -/
 def step (m : Machine) : Option Machine :=
-  match decode (m.cpu.read m.cpu.pc 4) with
-  | some i =>
-    match device m i with
-    | some m' => some m'
-    | none =>
-      match RiscV.step m.cpu with
-      | .next s => some { m with cpu := s, time := m.time + 1 }
-      | _ => none
-  | none => none
+  if pending m then some (trap m)
+  else
+    match decode (m.cpu.read m.cpu.pc 4) with
+    | some i =>
+      match device m i with
+      | some m' => some m'
+      | none =>
+        match RiscV.step m.cpu with
+        | .next s => some { m with cpu := s, time := m.time + 1 }
+        | _ => none
+    | none => privileged m (m.cpu.read m.cpu.pc 4)
 
 /-- At most `fuel` steps: the machine, and whether it stopped. -/
 def run : Nat → Machine → Machine × Bool
@@ -54,11 +135,17 @@ def run : Nat → Machine → Machine × Bool
     | some m' => run n m'
     | none => (m, true)
 
-/-- A machine with the words `prog` from address 0. -/
-def boot (prog : List Nat) : Machine := ⟨RiscV.boot prog, [], 0⟩
+/-- A machine with the words `prog` from address 0, interrupts off. -/
+def boot (prog : List Nat) : Machine := ⟨RiscV.boot prog, [], 0, Csr.init⟩
 
 /-- What the UART sent, as text. -/
 def Machine.output (m : Machine) : String := String.ofList (m.out.reverse.map Char.ofNat)
+
+/-! ## Assembling privileged instructions -/
+
+/-- `csrrw rd, n, rs1` (`f3` 1), `csrrs` (2), `csrrc` (3); 5, 6, 7 take
+an immediate in place of `rs1`. -/
+def csr (f3 rd n rs1 : Nat) : Nat := 115 + rd * 128 + f3 * 4096 + rs1 * 32768 + n * 1048576
 
 /-! ## Facts -/
 
@@ -73,15 +160,17 @@ theorem device_uart (m : Machine) (w : Width) (rs1 rs2 off : Nat)
     device m (.store w rs1 rs2 off) =
       some { m with cpu := { m.cpu with pc := add m.cpu.pc 4 }, out := m.cpu.reg rs2 % 256 :: m.out,
                     time := m.time + 1 } unfolding device := by
-  show (if add (m.cpu.reg rs1) off == uartAddr then _ else none) = _
+  show (if add (m.cpu.reg rs1) off == uartAddr then _ else _) = _
   rw [h, beq_self]
 
-/-- Instructions that touch no device run as the ISA says. -/
-theorem step_isa (m : Machine) (i : Instr) (s : State)
+/-- Without a due interrupt, instructions that touch no device run as the
+ISA says. -/
+theorem step_isa (m : Machine) (i : Instr) (s : State) (hp : pending m = false)
     (hd : decode (m.cpu.read m.cpu.pc 4) = some i) (hn : device m i = none)
     (hs : RiscV.step m.cpu = .next s) :
     step m = some { m with cpu := s, time := m.time + 1 } unfolding step := by
-  show (match decode (m.cpu.read m.cpu.pc 4) with
+  show (if pending m then some (trap m) else
+    match decode (m.cpu.read m.cpu.pc 4) with
     | some i =>
       match device m i with
       | some m' => some m'
@@ -89,8 +178,8 @@ theorem step_isa (m : Machine) (i : Instr) (s : State)
         match RiscV.step m.cpu with
         | .next s => some { m with cpu := s, time := m.time + 1 }
         | _ => none
-    | none => none) = _
-  rw [hd]
+    | none => privileged m (m.cpu.read m.cpu.pc 4)) = _
+  rw [hp, hd]
   show (match device m i with
       | some m' => some m'
       | none =>
@@ -102,5 +191,10 @@ theorem step_isa (m : Machine) (i : Instr) (s : State)
         | .next s => some { m with cpu := s, time := m.time + 1 }
         | _ => none) = _
   rw [hs]
+
+/-- A due interrupt is taken before anything else. -/
+theorem step_pending (m : Machine) (hp : pending m = true) : step m = some (trap m) unfolding step := by
+  show (if pending m then some (trap m) else _) = _
+  rw [hp]
 
 end Platform

@@ -448,17 +448,18 @@ flowchart LR
 | v0.13 ✅ | `Std.Tensor`：形狀寫在型別裡的張量（`Tensor α [m, n]`），`map`、`zipWith`、`matmul`、`transpose`；形狀不合在編譯期被拒絕；整數 MLP 前向傳播範例 | M13 `Tensor` |
 | v0.14 ✅ | `ring` tactic：`Nat` 上交換半環的正規化（`Std.Ring`，以反射在 kernel 中檢查）；用它證明 `Int` 的乘法結合律與分配律 | M8 tactic |
 | v0.15 ✅ | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
-| v0.16 ✅ | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則、迴圈不變量規則；證明 swap（串列反轉移到 v0.23） | M8 `lib/logic/sep` |
+| v0.16 ✅ | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則、迴圈不變量規則；證明 swap（串列反轉移到 v0.26） | M8 `lib/logic/sep` |
 | v0.17 ✅ | `.ir` 核心的模型語意：以燃料遞迴的全函式 `evalN`，證明多給燃料不改變結果，因此大步關係 `Eval` 是決定性的；在 Rue 中證明小程式的求值 | M9 `.ir` 語意 |
 | v0.18 ✅ | RV32 多週期 CPU：用 `Std.Hdl` 寫（無 shift 與 load/store），與 `Models.RiscV` 比對停機時的暫存器與 pc，輸出 Verilog 並以 Icarus 驗證、Yosys 合成 | M11 |
 | v0.19 ✅ | RISC-V 後端：`Models.Ir` 的核心（自然數帶標記、建構子與閉包放在堆積）→ RV32I，在 `Models.RiscV` 上執行，與模型語意 `evalN` 比對結果 | M14 原生後端 |
 | v0.20 ✅ | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心（兩個工作協作式切換） | M10 |
 | v0.21 ✅ | 開發速度：`RUE_TIMINGS` 印出慢的宣告；golden、`ir_semantics`、`hw` 測試平行執行；`omega` 對 `%` 改用線性事實，不再拆減法 | 工具 |
 | v0.22 ✅ | `Models.RiscV` 的記憶體與暫存器改成以位址位元分支的 trie（讀寫 O(32)，證明讀寫引理），取指不再走過所有寫入；RISC-V 後端測試加回 `fib 10`（6 分鐘 → 17 秒） | M10 `models/riscv` |
-| v0.23 | `Std.Sep`：配置與釋放、串列片段述詞 `lseg`，證明原地串列反轉 | M8 `lib/logic/sep` |
-| v0.24 | Zicsr 與 trap：`mtvec`、`mepc`、`mcause`、`mstatus`、`mret`，CLINT 計時器中斷；小核心改成以計時器中斷搶占式切換 | M10 |
-| v0.25 | `Std.Cpu` 加上 shift 與 load/store（小的資料記憶體），與 `Models.RiscV` 比對 | M11 |
-| v0.26 | 模組快取（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取） | M2 效能 |
+| v0.23 ✅ | 平台的 trap 與計時器中斷：`mstatus`／`mie`／`mtvec`／`mscratch`／`mepc`／`mcause` 與 `mtimecmp`，`csrrw`／`csrrs`／`csrrc`（含立即數）與 `mret`；小核心改成以計時器中斷搶占式切換 | M10 |
+| v0.24 | `Std.Cpu` 加上 shift 與 load/store（小的資料記憶體），與 `Models.RiscV` 比對 | M11 |
+| v0.25 | 把 `compiler/back/Ir.rue` 解析的真正 `.ir` 轉成 `Models.Ir`，`tests/run` 中只用自然數與建構子的函數走 RISC-V 後端並與 VM 比對 | M14 |
+| v0.26 | `Std.Sep`：配置與釋放、串列片段述詞 `lseg`，證明原地串列反轉 | M8 `lib/logic/sep` |
+| v0.27 | 模組快取（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取） | M2 效能 |
 
 ### M0：專案骨架
 
@@ -631,7 +632,8 @@ flowchart LR
 - [x] 記憶體與暫存器改成 trie（v0.22，`RiscV.Mem`）：`leaf v` 表示底下每個位址都是 `v`，`node l r` 依位址最低位分支；`Mem.get`、`Mem.set` 走過位址的位元（記憶體 32 層、暫存器 5 層）。`get_set_same`、`get_set_other`（位址都小於 `2 ^ d` 且不同）證明讀寫的語意；`setReg_same`、`setReg_other` 改由它們證明（需要暫存器編號小於 32）。原本是一串閉包，每次讀取都要走過之前所有的寫入
 - [ ] `models/riscv`：RV64I + M + A + Zicsr + 特權架構 + Sv39 的可執行規格；與 QEMU、Spike 比對測試
 - [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.rue`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.rue`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進
-- [ ] `models/platform`：中斷（CLINT 計時器中斷、PLIC）、virtio；需要 Zicsr 與 trap
+- [x] trap 與計時器中斷（v0.23，`Models.Platform`）：機器模式 CSR（`mstatus` 的 MIE／MPIE、`mie` 的 MTIE、`mtvec`、`mscratch`、`mepc`、`mcause`）與 CLINT 的 `mtimecmp`（MMIO）。`RiscV.decode` 不認得的字由平台處理：`csrrw`／`csrrs`／`csrrc` 與立即數版本、`mret`。每一步先看計時器中斷是否到期且開啟（`pending`），是就 trap：`mepc` 存 pc、關中斷、跳到 `mtvec`（`step_pending`；`step_isa` 多了「沒有待處理的中斷」的前提）。`tests/run/preempt.rue`：兩個從不讓出的工作，各印自己的字母與計數，計時器中斷的 handler 經 `mscratch` 騰出 `t0`，把暫存器與 `mepc` 存進工作的 context、換工作、設下一個期限、`mret`；輸出顯示中斷落在字母與數字之間，而兩個計數都連續。`Rv.assemble` 改為輸出機器字，`Rv.Asm.raw` 放 `Instr` 沒有的指令
+- [ ] `models/platform`：PLIC、virtio；使用者模式與 `ecall` trap
 - [ ] 在 QEMU `virt` 開機：UART、trap、計時器中斷
 - [ ] Sv39 分頁、行程、排程器、系統呼叫
 - [ ] 簡單檔案系統與 shell

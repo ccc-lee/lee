@@ -56,7 +56,7 @@ def kernel : List Asm :=
   [lw sp t2 0, lw s2 sp 0, lw ra sp 4, addi sp sp 8, .ins (.jalr 0 ra 0)]
 
 def final : Platform.Machine × Bool :=
-  Platform.run 2000 (Platform.boot ((assemble kernel).map encode))
+  Platform.run 2000 (Platform.boot (assemble kernel))
 
 def main : IO Unit := do
   IO.print final.1.output
