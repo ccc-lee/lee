@@ -1,4 +1,4 @@
--- User-defined infix operators: `infixl`, `infixr` and `infix` with a
+-- User-defined operators: `infixl`, `infixr`, `infix` and `prefix` with a
 -- precedence, a symbol and the function it stands for. They work in the
 -- rest of the file and in every file that imports it.
 import Std.Arith
@@ -18,3 +18,18 @@ example (a : Nat) : a ⊕ a + 1 = 1 unfolding dist := by
 example : (1 +> 2 +> []) = [1, 2] := rfl
 -- an operator for a relation
 example : 3 ⊕ 7 ≈ 4 unfolding dist := rfl
+
+-- `prefix`: one operand after the symbol; `max` takes an argument, so
+-- `♯3 + 1` is `(♯3) + 1`.
+def double (n : Nat) : Nat := n + n
+
+prefix:max "♯" => double
+
+example : ♯3 + 1 = 7 unfolding double := rfl
+example : ♯(1 + 2) = 6 unfolding double := rfl
+example : ♯♯1 = 4 unfolding double := rfl
+
+-- a low precedence takes the whole sum
+prefix:60 "♮" => double
+
+example : ♮1 + 2 = 6 unfolding double := rfl

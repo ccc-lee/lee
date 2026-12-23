@@ -473,6 +473,7 @@ flowchart LR
 | v0.38 ✅ | 補常用引理：`Std.List`（append、length、map、reverse 的基本性質，以 Rue 自己證明）、核心的 `Or.elim`／`Or.symm`／`Or.imp`／`And.symm`／`Ne.symm`、`Std.Arith` 的 `Nat.beq_refl`／`eq_of_beq_eq_true`／`ne_of_beq_eq_false`／`lt_irrefl`／`sub_self`／`add_sub_cancel`／`div_add_mod` | 函式庫 |
 | v0.39 ✅ | 平台的 UART 接收與外部中斷：輸入佇列、UART 資料與狀態暫存器、PLIC 的 claim／complete、`mie.MEIE`，外部中斷優先於計時器；中斷驅動的回顯核心 | M10 `models/platform` |
 | v0.40 ✅ | LSP 在證明中顯示目標：hover 在 tactic 那一行時顯示執行它之前的目標 | M9 工具 |
+| v0.41 ✅ | 前序運算子：`prefix:max "♯" => f`（`max` 表示運算元是一個引數） | M2 前端 |
 
 ### M0：專案骨架
 
@@ -567,6 +568,7 @@ flowchart LR
 
 - [ ] Meta API：Rue 程式可以讀目標與 local context、建立與統一項、呼叫內建 tactic（`exact`、`rw`、`omega`…）；elaborator 透過 VM 執行使用者的 tactic
 - [x] 中序運算子（v0.30）：`infixl:65 " ⊕ " => f`、`infixr`、`infix`。符號必須由非字母數字的字元組成；比內建符號長時優先（`<+>` 不會被切成 `<`）。parser 在詞法分析前先掃描檔案裡的運算子宣告，`elab_source` 先處理 `import` 再詞法分析整個檔案，所以匯入的運算子也認得；登記的是解析後的全名，在沒有 `open` 該 namespace 的檔案中也能用。像 Lean 的 notation 一樣是全域的。`tests/accept/notation.rue`，`tests/reject/notation_*.rue`
+- [x] 前序運算子（v0.41）：`prefix:N "sym" => f`，運算元以優先順序 `N` 解析；`prefix:max` 的運算元是一個引數（`♯3 + 1` 是 `(♯3) + 1`）。與中序運算子共用登記表
 - [x] 括號內的 `if`（v0.35）：括號、方括號等以 `no_layout` 解析的地方，`if` 的 `then`／`else` 不再要求比 `if` 更右邊；括號已經界定範圍，巢狀的 `else` 照文法歸給最近的 `if`。do 區塊與一般縮排下的規則不變。`tests/accept/if_layout.rue`
 - [x] 推論 `match` 的型別（v0.36）：沒有預期型別時以一個型別 metavariable 當作非相依的 motive，分支 elaborate 後由它決定型別。`tests/run/match_infer.rue`
 - [x] `omega` 的 `∧`／`∨` 目標（v0.37）：`a ∧ b` 分別證明；`a ∨ b` 先試著從 `¬a` 證 `b`，失敗再從 `¬b` 證 `a`，以 `Omega.or_of_not`／`or_of_not_right` 加上合成的 `Decidable` 實例組成證明，`Std.Arith` 仍不依賴古典公理。`tests/accept/omega_or.rue`，`tests/reject/omega_or_false.rue`

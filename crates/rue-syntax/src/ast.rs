@@ -274,11 +274,12 @@ pub struct Modifiers {
 
 #[derive(Clone, Debug)]
 pub enum Decl {
-    /// `infixl:65 " ⊕ " => f`, `infixr`, `infix`
+    /// `infixl:65 " ⊕ " => f`, `infixr`, `infix`, `prefix`
     Infix {
         sym: String,
         prec: u32,
         right: bool,
+        prefix: bool,
         func: String,
         pos: Pos,
     },

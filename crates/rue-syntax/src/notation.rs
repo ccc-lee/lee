@@ -11,15 +11,26 @@ pub struct Infix {
     pub sym: &'static str,
     pub prec: u32,
     pub right: bool,
+    /// `prefix`: one operand, after the symbol.
+    pub prefix: bool,
     pub func: String,
 }
 
 static INFIX: Mutex<Vec<Infix>> = Mutex::new(Vec::new());
 
-/// Adds or replaces the operator `sym`.
+/// Adds or replaces the infix operator `sym`.
 pub fn register(sym: &str, prec: u32, right: bool, func: &str) {
+    add(sym, prec, right, false, func)
+}
+
+/// Adds or replaces the prefix operator `sym`.
+pub fn register_prefix(sym: &str, prec: u32, func: &str) {
+    add(sym, prec, false, true, func)
+}
+
+fn add(sym: &str, prec: u32, right: bool, prefix: bool, func: &str) {
     let mut v = INFIX.lock().unwrap();
-    if let Some(i) = v.iter_mut().find(|i| i.sym == sym) {
+    if let Some(i) = v.iter_mut().find(|i| i.sym == sym && i.prefix == prefix) {
         i.prec = prec;
         i.right = right;
         i.func = func.to_string();
@@ -30,12 +41,29 @@ pub fn register(sym: &str, prec: u32, right: bool, func: &str) {
         sym,
         prec,
         right,
+        prefix,
         func: func.to_string(),
     });
 }
 
+/// The infix operator `sym`.
 pub fn lookup(sym: &str) -> Option<Infix> {
-    INFIX.lock().unwrap().iter().find(|i| i.sym == sym).cloned()
+    INFIX
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|i| i.sym == sym && !i.prefix)
+        .cloned()
+}
+
+/// The prefix operator `sym`.
+pub fn lookup_prefix(sym: &str) -> Option<Infix> {
+    INFIX
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|i| i.sym == sym && i.prefix)
+        .cloned()
 }
 
 /// The longest operator that `rest` starts with.

@@ -531,6 +531,20 @@ impl Parser {
 
     fn prefix(&mut self) -> PResult<Expr> {
         let pos = self.pos();
+        if let Tok::Sym(s) = self.peek() {
+            if let Some(op) = crate::notation::lookup_prefix(s) {
+                self.next();
+                let e = self.expr(op.prec)?;
+                let f = Expr {
+                    pos,
+                    kind: ExprKind::Ident(op.func.clone(), None),
+                };
+                return Ok(Expr {
+                    pos,
+                    kind: ExprKind::App(Box::new(f), vec![Arg::Pos(e)]),
+                });
+            }
+        }
         if self.eat_sym("¬") {
             let e = self.expr(40)?;
             return Ok(Expr {
@@ -2042,9 +2056,11 @@ impl Parser {
         };
         self.next();
         match kw.as_str() {
-            "infixl" | "infixr" | "infix" => {
+            "infixl" | "infixr" | "infix" | "prefix" => {
                 self.expect_sym(":")?;
                 let prec = match self.next() {
+                    // `max`: the operand is an argument (`√x`, `√(a + b)`)
+                    Tok::Ident(m) if m == "max" => 1024,
                     Tok::Num(n) => n.parse::<u32>().map_err(|_| ParseError {
                         pos,
                         msg: "bad precedence".into(),
@@ -2070,11 +2086,17 @@ impl Parser {
                 self.expect_sym("=>")?;
                 let func = self.ident()?;
                 let right = kw == "infixr";
-                crate::notation::register(&sym, prec, right, &func);
+                let prefix = kw == "prefix";
+                if prefix {
+                    crate::notation::register_prefix(&sym, prec, &func);
+                } else {
+                    crate::notation::register(&sym, prec, right, &func);
+                }
                 Ok(Decl::Infix {
                     sym,
                     prec,
                     right,
+                    prefix,
                     func,
                     pos,
                 })
@@ -2667,7 +2689,7 @@ fn cdot_to_lambda(e: Expr) -> Expr {
 pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
     // Operators declared in this file, before lexing it.
     for line in src.lines() {
-        if ["infixl:", "infixr:", "infix:"]
+        if ["infixl:", "infixr:", "infix:", "prefix:"]
             .iter()
             .any(|k| line.starts_with(k))
         {
