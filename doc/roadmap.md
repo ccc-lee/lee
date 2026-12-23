@@ -444,7 +444,7 @@ flowchart LR
 | v0.9 ✅ | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
 | v0.10 ✅ | FFI 的字串與不透明指標，以及有副作用的 C 函數（結果型別為 `IO α`） | M9 FFI |
 | v0.11 ✅ | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
-| v0.12 | `Std.Int`：整數（`ofNat` / `negSucc`）、加減乘、比較、`toString`，環的基本定理 | M13 前置 |
+| v0.12 ✅ | `Std.Int`：整數（`ofNat` / `negSucc`）、加減乘、比較、`toString`，環的基本定理 | M13 前置 |
 | v0.13 | `Std.Tensor`：形狀寫在型別裡的張量（`Tensor α [m, n]`），`map`、`zipWith`、`matmul`、`transpose`；形狀不合在編譯期被拒絕；整數 MLP 前向傳播範例 | M13 `Tensor` |
 | v0.14 | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
 | v0.15 | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
@@ -666,6 +666,8 @@ flowchart LR
 
 ### M13：AI
 
+- [x] `Std.Int`（v0.12）：整數 `ofNat n | negSucc n`，運算都經過 `subNatNat a b`（a − b），所以整數的定律化成 `posPart`、`negPart` 上的線性等式，由 `omega` 證明：加法交換群（`add_comm`、`add_assoc`、`add_left_neg`、`neg_neg`）、全序（`le_total`、`le_antisymm`、`add_le_add_right`）、`mul_comm`、`mul_one`、`mul_zero`；`#eval` 印成 `-5`。`tests/accept/int.rue`、`tests/run/int.rue`
+- [ ] `Int` 的乘法結合律與分配律（需要 `Nat` 上的環正規化，`omega` 不處理乘積）
 - [ ] `Tensor α [d₀, …, dₙ]` 在編譯期檢查形狀
 - [ ] 以編譯器轉換實作的自動微分
 - [ ] MLIR（linalg → GPU）後端

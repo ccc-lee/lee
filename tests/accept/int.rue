@@ -1,0 +1,25 @@
+-- Integer laws from Std.Int: a commutative group under `+`, a total order
+-- compatible with `+`, and multiplication facts.
+import Std.Int
+
+open Int
+
+example (i j k : Int) : i + j + k = k + (j + i) := by
+  show add (add i j) k = add k (add j i)
+  rw [add_comm k (add j i), add_comm j i]
+
+example (i : Int) : i - i = 0 := sub_self i
+
+example (i : Int) : -(-i) = i := neg_neg i
+
+example (i j : Int) (h : i ≤ j) : i + 5 ≤ j + 5 := add_le_add_right h 5
+
+example (i j : Int) (h1 : i ≤ j) (h2 : j ≤ i) : i = j := le_antisymm h1 h2
+
+example (i : Int) : i * 1 = i := mul_one i
+
+example (i j : Int) : i * j = j * i := mul_comm i j
+
+-- Closed facts compute.
+example : (-4 : Int) * 6 + 30 = 6 unfolding Int.mul Int.add Int.neg Int.subNatNat Int.posPart Int.negPart := rfl
+example : (-3 : Int) < 2 unfolding Int.neg Int.subNatNat Int.posPart Int.negPart := by decide

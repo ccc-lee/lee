@@ -1,0 +1,25 @@
+import Std.Int
+
+def xs : List Int := [3, -5, 0, 7 - 10, (-4) * (-6), (-4) * 6]
+
+def sum (l : List Int) : Int := l.foldl (fun a b => a + b) 0
+
+#eval xs
+#eval sum xs
+#eval decide ((-3 : Int) < 2)
+#eval decide ((2 : Int) ≤ -3)
+#eval Int.natAbs (-17)
+#eval (12345678901234567890 : Int) - 12345678901234567891
+
+def main : IO Unit := do
+  IO.println (toString (sum xs))
+  IO.println (toString ((-7 : Int) * 3 + 1))
+
+-- expect: [3, -5, 0, -3, 24, -24]
+-- expect: -5
+-- expect: true
+-- expect: false
+-- expect: 17
+-- expect: -1
+-- expect: -5
+-- expect: -20

@@ -203,6 +203,15 @@ fn show(tc: &mut TypeChecker, env: &Environment, v: &Value, ty: &Expr) -> String
                 .unwrap_or_else(|| "?".into()),
             None => "?".into(),
         },
+        // `Std.Int`: `ofNat n` is n, `negSucc n` is -(n + 1).
+        ("Int", _) => match v.view() {
+            Some((t, f)) => match f.first().and_then(|n| n.to_big()) {
+                Some(n) if t == 0 => n.to_string(),
+                Some(n) => format!("-{}", n.add(&rue_core::bignum::BigNat::from_u64(1))),
+                None => "?".into(),
+            },
+            None => "?".into(),
+        },
         ("List", _) if args.len() == 1 => {
             let mut items = Vec::new();
             let mut cur = v.clone();

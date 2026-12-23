@@ -1,0 +1,236 @@
+-- Integers: `ofNat n` is n, `negSucc n` is -(n + 1), so each integer has
+-- one representation. Every operation goes through `subNatNat a b`, the
+-- integer a - b, so that laws about integers become linear facts about
+-- the natural numbers `posPart` and `negPart`, which `omega` proves.
+import Std.Arith
+
+inductive Int where
+  | ofNat (n : Nat)
+  | negSucc (n : Nat)
+
+namespace Int
+
+/-- `a - b` as an integer. -/
+def subNatNat (a b : Nat) : Int :=
+  if b ≤ a then .ofNat (a - b) else .negSucc (b - a - 1)
+
+/-- `i = posPart i - negPart i`, with one of them zero. -/
+def posPart : Int → Nat
+  | .ofNat n => n
+  | .negSucc _ => 0
+
+def negPart : Int → Nat
+  | .ofNat _ => 0
+  | .negSucc n => n + 1
+
+def neg (i : Int) : Int := subNatNat (negPart i) (posPart i)
+def add (i j : Int) : Int := subNatNat (posPart i + posPart j) (negPart i + negPart j)
+def sub (i j : Int) : Int := add i (neg j)
+def mul (i j : Int) : Int :=
+  subNatNat (posPart i * posPart j + negPart i * negPart j)
+    (posPart i * negPart j + negPart i * posPart j)
+
+abbrev le (i j : Int) : Prop := posPart i + negPart j ≤ posPart j + negPart i
+abbrev lt (i j : Int) : Prop := posPart i + negPart j + 1 ≤ posPart j + negPart i
+
+def beq : Int → Int → Bool
+  | .ofNat a, .ofNat b => a == b
+  | .negSucc a, .negSucc b => a == b
+  | _, _ => false
+
+/-- The absolute value. -/
+def natAbs (i : Int) : Nat := posPart i + negPart i
+
+def toString : Int → String
+  | .ofNat n => Nat.repr n
+  | .negSucc n => "-" ++ Nat.repr (n + 1)
+
+/-! ## `subNatNat` -/
+
+theorem posPart_sub (a b : Nat) :
+    posPart (subNatNat a b) + b = a + negPart (subNatNat a b) unfolding subNatNat posPart negPart := by
+  unfold subNatNat
+  split
+  · show a - b + b = a + 0
+    omega
+  · show 0 + b = a + (b - a - 1 + 1)
+    omega
+
+theorem sub_zero_part (a b : Nat) :
+    posPart (subNatNat a b) = 0 ∨ negPart (subNatNat a b) = 0 unfolding subNatNat posPart negPart := by
+  unfold subNatNat
+  split
+  · right
+    rfl
+  · left
+    rfl
+
+/-- Two differences are equal integers when they are equal differences. -/
+theorem sub_eq {a b c d : Nat} (h : a + d = c + b) : subNatNat a b = subNatNat c d unfolding subNatNat := by
+  unfold subNatNat
+  split
+  · split
+    · have e : a - b = c - d := by omega
+      rw [e]
+    · exfalso
+      omega
+  · split
+    · exfalso
+      omega
+    · have e : b - a - 1 = d - c - 1 := by omega
+      rw [e]
+
+theorem subNatNat_of_le {a b : Nat} (h : b ≤ a) : subNatNat a b = .ofNat (a - b) unfolding subNatNat := by
+  unfold subNatNat
+  split <;> first | rfl | exfalso <;> omega
+
+theorem subNatNat_of_lt {a b : Nat} (h : a < b) : subNatNat a b = .negSucc (b - a - 1) unfolding subNatNat := by
+  unfold subNatNat
+  split <;> first | rfl | exfalso <;> omega
+
+theorem eta : (i : Int) → subNatNat (posPart i) (negPart i) = i unfolding posPart negPart
+  | .ofNat n => by
+    show subNatNat n 0 = .ofNat n
+    rw [subNatNat_of_le (Nat.zero_le n)]
+  | .negSucc n => by
+    show subNatNat 0 (n + 1) = .negSucc n
+    have l : 0 < n + 1 := by omega
+    rw [subNatNat_of_lt l]
+
+theorem part_zero : (i : Int) → posPart i = 0 ∨ negPart i = 0 unfolding posPart negPart
+  | .ofNat _ => Or.inr rfl
+  | .negSucc _ => Or.inl rfl
+
+
+/-- Integers are equal when their differences are. -/
+theorem ext {i j : Int} (h : posPart i + negPart j = posPart j + negPart i) : i = j := by
+  rw [← eta i, ← eta j]
+  exact sub_eq h
+
+/-! ## Addition -/
+
+theorem add_comm (i j : Int) : add i j = add j i unfolding add := by
+  unfold add
+  apply sub_eq
+  omega
+
+theorem add_assoc (i j k : Int) : add (add i j) k = add i (add j k) unfolding add := by
+  unfold add
+  apply sub_eq
+  have h1 := posPart_sub (posPart i + posPart j) (negPart i + negPart j)
+  have h2 := posPart_sub (posPart j + posPart k) (negPart j + negPart k)
+  omega
+
+theorem zero_add (i : Int) : add (.ofNat 0) i = i unfolding add posPart negPart := by
+  unfold add
+  show subNatNat (0 + posPart i) (0 + negPart i) = i
+  rw [Nat.zero_add, Nat.zero_add]
+  exact eta i
+
+theorem add_zero (i : Int) : add i (.ofNat 0) = i := by
+  rw [add_comm]
+  exact zero_add i
+
+theorem add_left_neg (i : Int) : add (neg i) i = .ofNat 0 unfolding add neg posPart negPart := by
+  unfold add
+  unfold neg
+  rw [← eta (.ofNat 0)]
+  apply sub_eq
+  have h := posPart_sub (negPart i) (posPart i)
+  show posPart (subNatNat (negPart i) (posPart i)) + posPart i + 0
+      = 0 + (negPart (subNatNat (negPart i) (posPart i)) + negPart i)
+  omega
+
+theorem add_right_neg (i : Int) : add i (neg i) = .ofNat 0 := by
+  rw [add_comm]
+  exact add_left_neg i
+
+theorem neg_neg (i : Int) : neg (neg i) = i unfolding neg := by
+  unfold neg
+  apply ext
+  have h := posPart_sub (negPart i) (posPart i)
+  have h2 := posPart_sub (negPart (subNatNat (negPart i) (posPart i)))
+    (posPart (subNatNat (negPart i) (posPart i)))
+  omega
+
+theorem sub_self (i : Int) : sub i i = .ofNat 0 unfolding sub := by
+  unfold sub
+  exact add_right_neg i
+
+/-! ## Multiplication -/
+
+theorem mul_comm (i j : Int) : mul i j = mul j i unfolding mul := by
+  unfold mul
+  apply sub_eq
+  rw [Nat.mul_comm (posPart j) (posPart i), Nat.mul_comm (negPart j) (negPart i),
+    Nat.mul_comm (posPart j) (negPart i), Nat.mul_comm (negPart j) (posPart i)]
+  omega
+
+theorem mul_one (i : Int) : mul i (.ofNat 1) = i unfolding mul posPart negPart := by
+  unfold mul
+  show subNatNat (posPart i * 1 + negPart i * 0) (posPart i * 0 + negPart i * 1) = i
+  rw [Nat.mul_one, Nat.mul_one, Nat.mul_zero, Nat.mul_zero, Nat.add_zero, Nat.zero_add]
+  exact eta i
+
+theorem one_mul (i : Int) : mul (.ofNat 1) i = i := by
+  rw [mul_comm]
+  exact mul_one i
+
+theorem mul_zero (i : Int) : mul i (.ofNat 0) = .ofNat 0 unfolding mul posPart negPart := by
+  unfold mul
+  show subNatNat 0 0 = .ofNat 0
+  exact subNatNat_of_le (Nat.zero_le 0)
+
+/-! ## Order -/
+
+theorem le_refl (i : Int) : le i i unfolding le := by
+  unfold le
+  omega
+
+theorem le_trans {i j k : Int} (h1 : le i j) (h2 : le j k) : le i k unfolding le := by
+  unfold le
+  unfold le at h1
+  unfold le at h2
+  omega
+
+theorem le_antisymm {i j : Int} (h1 : le i j) (h2 : le j i) : i = j unfolding le := by
+  unfold le at h1
+  unfold le at h2
+  apply ext
+  omega
+
+theorem le_total (i j : Int) : le i j ∨ le j i unfolding le := by
+  unfold le
+  unfold le
+  cases Nat.le_or_succ_le (posPart i + negPart j) (posPart j + negPart i) with
+  | inl h =>
+    left
+    exact h
+  | inr h =>
+    right
+    omega
+
+theorem add_le_add_right {i j : Int} (h : le i j) (k : Int) : le (add i k) (add j k) unfolding le add := by
+  unfold le
+  unfold le at h
+  unfold add
+  have h1 := posPart_sub (posPart i + posPart k) (negPart i + negPart k)
+  have h2 := posPart_sub (posPart j + posPart k) (negPart j + negPart k)
+  omega
+
+end Int
+
+instance : Add Int := ⟨Int.add⟩
+instance : Sub Int := ⟨Int.sub⟩
+instance : Mul Int := ⟨Int.mul⟩
+instance : Neg Int := ⟨Int.neg⟩
+instance : LE Int := ⟨Int.le⟩
+instance : LT Int := ⟨Int.lt⟩
+instance (i j : Int) : Decidable (i ≤ j) :=
+  Nat.decLe (Int.posPart i + Int.negPart j) (Int.posPart j + Int.negPart i)
+instance (i j : Int) : Decidable (i < j) :=
+  Nat.decLe (Int.posPart i + Int.negPart j + 1) (Int.posPart j + Int.negPart i)
+instance : BEq Int := ⟨Int.beq⟩
+instance : Inhabited Int := ⟨.ofNat 0⟩
+instance {n : Nat} : OfNat Int n := ⟨.ofNat n⟩
+instance : ToString Int := ⟨Int.toString⟩
