@@ -1412,6 +1412,17 @@ impl<'a> Elab<'a> {
     ) -> EResult<(Expr, Expr)> {
         let mut postponed: Vec<(Expr, &ast::Expr, Expr)> = Vec::new();
         let mut propagated = false;
+        // A function with `requires`: its preconditions, proved here.
+        let auto: Vec<String> = match f.kind() {
+            Kind::Const(n, _) => self.st.auto_params.get(n).cloned(),
+            Kind::FVar(id) => self
+                .rec
+                .as_ref()
+                .filter(|r| r.frec == *id)
+                .and_then(|r| self.st.auto_params.get(&r.full).cloned()),
+            _ => None,
+        }
+        .unwrap_or_default();
         loop {
             if !matches!(fty.kind(), Kind::Pi(..)) {
                 if args.is_empty() && named.is_empty() && selfarg.is_none() {
@@ -1510,6 +1521,8 @@ impl<'a> Elab<'a> {
                     v.unwrap()
                 } else if let Some(a) = args.pop_front() {
                     self.elab_arg(a, &dom, &mut postponed)?
+                } else if !explicit && auto.iter().any(|n| **n == *b.name) {
+                    self.prove_requires(&f, &b.name, &dom, pos)?
                 } else if !named.is_empty() || selfarg.is_some() {
                     return err(
                         pos,
@@ -1543,6 +1556,40 @@ impl<'a> Elab<'a> {
         }
         self.synthesize(false)?;
         Ok((f, fty))
+    }
+
+    /// The precondition `name : dom` of a call of `f` (a function with
+    /// `requires`), proved from the context by `assumption`, `decide` or
+    /// `omega`.
+    fn prove_requires(&mut self, f: &Expr, name: &str, dom: &Expr, pos: Pos) -> EResult<Expr> {
+        let tacs = {
+            let src = "example : True := by\n  first | assumption | decide | omega\n";
+            let d = rue_syntax::parse_file(src).expect("the precondition tactic parses");
+            match &d[0] {
+                ast::Decl::Def {
+                    body: ast::DefBody::Expr(e),
+                    ..
+                } => match &e.kind {
+                    ExprKind::By(t) => t.clone(),
+                    _ => unreachable!(),
+                },
+                _ => unreachable!(),
+            }
+        };
+        match self.elab_by(&tacs, Some(dom), pos) {
+            Ok((v, _)) => Ok(v),
+            Err(_) => {
+                let dom = self.m.instantiate(dom);
+                err(
+                    pos,
+                    format!(
+                        "cannot prove the precondition `{name} : {}` of `{}`: give it as an argument, or put it in the context (`if {name} : … then … else …`, `have`)",
+                        self.show(&dom),
+                        self.show(f.head())
+                    ),
+                )
+            }
+        }
     }
 
     /// Do not insert trailing implicit arguments when the expected type is

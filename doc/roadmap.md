@@ -493,6 +493,7 @@ flowchart LR
 | v0.58 ✅ | 位址空間的隔離：store 不改另一個位址空間（`satp`）看到的內容，只要它的頁表項與資料頁不在 store 的頁框（`step_view_other`） | M10 作業系統 |
 | v0.59 ✅ | LSP 顯示 `def` 本體中區域變數的型別（`fun`、`let`、`have` 等綁定的名稱） | M9 工具 |
 | v0.60 ✅ | LSP 在 tactic 那一行同時顯示執行後的目標 | M9 工具 |
+| v0.61 ✅ | `requires` 成為呼叫端的證明義務：前置條件是函數最後的參數，每次呼叫由 elaborator 從脈絡證明 | M9 合約語法 |
 
 ### M0：專案骨架
 
@@ -634,7 +635,7 @@ flowchart LR
 - [x] `lib/logic/sep`（v0.16，`lib/Std/Sep.rue`）：堆積是 `Nat → Option Nat`，小指令語言（賦值、`x := [y]`、`[x] := e`、`if`、`while`）的大步語意 `Exec`，存取未配置位址會 abort。`frame`（小堆積上安全的執行延伸到加上不相交部分的堆積）與 `safe_mono`（大堆積上 abort 則小堆積上也 abort）對推導做歸納；由它們證明 frame rule `triple_frame`（旁側條件：框住的斷言不讀 `mods c`），以及 `triple_seq`、`triple_conseq`、`triple_while`（不變量）、`assign_rule`、`load_rule`、`store_rule`、`star_comm`。`swap_spec`：交換兩格的程式對任何內容都正確。`tests/accept/sep.rue`
 - [x] 原地串列反轉（v0.26）：`lstIn vs p h A` 表示從 `p` 起 `h` 以 `[值, 下一個]` 的格子存著 `vs`（以 0 結尾），`A` 是它用到的位址；分離就是位址串列不相交（`Disj`），寫在足跡外的位址不影響串列（`lstIn_hupd`），所以不必做堆積 union 的代數。WP 形式的 `load_wp`、`store_wp` 配合 `assign_rule`、`triple_seq` 由後往前串起迴圈體；不變量 `RevInv`：剩下的串列在 `x`、已反轉的在 `y`、兩者分離、`reverseAux as bs = L.reverse`。`rev_spec`：對任意 `L`，執行後 `y` 指向 `L.reverse`，用的是同一批格子
 - [x] 配置與釋放（v0.28）：`Cmd.alloc x` 非決定地挑一個空的非零位址並寫入 0，`Cmd.free x` 釋放 `x` 指向的格子（未配置則中止）。非決定的配置讓 frame 性質仍然成立：大堆積上挑到的位址在小堆積上也是空的。`alloc_rule`：`emp` 下 `alloc x` 之後 `x ↦ 0` 且 `x ≠ 0`；`free_rule`：`x ↦ v` 釋放後 `emp`。`tests/accept/sep.rue` 證明配置、寫 5、讀回、釋放之後堆積為空（沒有洩漏）且讀到 5
-- [ ] `requires` / `ensures` 產生的證明義務
+- [x] `requires` 產生呼叫端的證明義務（v0.61）：`requires h : P` 成為 `f` 最後的明確參數 `(h : P)`（`State.auto_params` 記下哪些參數是前置條件），呼叫沒給它時，elaborator 在呼叫處的脈絡以 `first | assumption | decide | omega` 證明（`if h : … then`、`have`、函數自己的前提都算），證不出來就是錯誤；遞迴呼叫也一樣。證明項是一般的參數，由 kernel 檢查，執行時抹除。`f.spec` 的結論變成 `Q[result := f xs h]`。`tests/run/requires.rue`、`tests/reject/requires_unproved.rue`
 - [x] `lib/hw/stream`（v0.6，`lib/Std/Hw.rue`）：`Signal` 的串流語意與時間歸納。`Signal.ext`、`pure_at`、`map_at`、`map2_at`、`register_zero`／`register_succ`、`mealy_at`；`mealy_invariant`（狀態不變量對每個週期成立）、`mealy_related`、`mealy_equiv`（以狀態間的關係證明兩個 Mealy 機產生相同訊號：等價檢查，例如狀態編碼不同或暫存器複製的電路）；`Hw.counter8_spec`：一直致能的 8 位元計數器在第 `t` 個週期是 `t mod 256`。範例 `tests/accept/hw_time.rue`
 - [x] `Quot` 與 opt-in 的古典公理：kernel 指令 `init_quot`（`#init_quot`）宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` 並加入歸約規則；prelude 有公理 `Quot.sound` 與由它證出的 `funext`；`import Std.Classical` 加入公理 `propext`、`Classical.choice`，並證出 `Classical.em`（Diaconescu）、`byContradiction`、`not_not`、`choose_spec`（`tests/run/quot.rue`、`tests/accept/classical.rue`、`tests/core/accept/quot.core`）
 - [ ] 匯入 Lean 證明項：沿用 ruolean（`/Users/Shared/ccc/project/lean/ruolean`，作者自己的專案）讀取 `.olean` 的程式碼，直接解出宣告的 `Expr`（不必經 `lean4export`），翻成 `.core`，由 Rue 的 kernel 與 `rue-check` 重新檢查。Rue 不信任 Lean：翻譯或 Lean 本身有誤都會被 kernel 拒絕。步驟：

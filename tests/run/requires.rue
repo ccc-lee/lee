@@ -1,0 +1,42 @@
+-- Preconditions are obligations of the caller: `requires h : P` adds a
+-- last argument `(h : P)` that each call proves from its context
+-- (`assumption`, `decide`, `omega`), unless it is given.
+-- expect: 9
+-- expect: 0
+-- expect: 3
+-- expect: 6
+import Std.Arith
+
+def pred' (n : Nat) : Nat
+    requires h : 0 < n
+    ensures result + 1 = n := n - 1
+
+-- The context proves it: an `if` with a name.
+def safePred (n : Nat) : Nat := if h : 0 < n then pred' n else 0
+
+-- A literal: `decide` (or `omega`).
+def nine : Nat := pred' 10
+
+-- `omega` from a hypothesis of the caller.
+def predSucc (n : Nat) (hn : 2 ≤ n) : Nat := pred' (n - 1)
+
+-- Given explicitly.
+def predOf (n : Nat) (p : 0 < n) : Nat := pred' n p
+
+-- A recursive function with a precondition proves it at its own calls.
+def countDown (n : Nat) : Nat
+    requires h : n ≤ 100
+    ensures result = 0 :=
+  match n with
+  | 0 => 0
+  | k + 1 => countDown k
+  ensures_by
+    induction n with
+    | zero => rfl
+    | succ k ih => exact ih (by omega)
+
+def main : IO Unit := do
+  IO.println (toString nine)
+  IO.println (toString (safePred 0))
+  IO.println (toString (predSucc 5 (by decide)))
+  IO.println (toString (predOf 7 (by decide)))

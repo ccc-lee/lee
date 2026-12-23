@@ -1,0 +1,10 @@
+-- error: cannot prove the precondition `h : 0 < n` of `pred'`
+-- A call must establish the precondition; nothing in the context gives
+-- `0 < n` here.
+import Std.Arith
+
+def pred' (n : Nat) : Nat
+    requires h : 0 < n
+    ensures result + 1 = n := n - 1
+
+def bad (n : Nat) : Nat := pred' n

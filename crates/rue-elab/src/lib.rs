@@ -192,6 +192,9 @@ pub struct State {
     pub messages: Vec<String>,
     /// `@[extern "prim"]`: the VM runs the primitive instead of the value.
     pub externs: HashMap<Name, String>,
+    /// The preconditions of a function with `requires`: the names of the
+    /// arguments the elaborator proves at each call.
+    pub auto_params: HashMap<Name, Vec<String>>,
     /// `@[macro_inline]`: the back end inlines these, so arguments the body
     /// does not use in a branch are not evaluated.
     pub macro_inline: HashSet<Name>,
@@ -322,6 +325,7 @@ impl Elaborator {
             prelude_groups: kernel_groups,
             runtime: HashMap::new(),
             externs: HashMap::new(),
+            auto_params: HashMap::new(),
             evals: Vec::new(),
             macro_inline: HashSet::new(),
             phase: 0,

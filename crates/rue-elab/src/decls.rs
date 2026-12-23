@@ -1122,6 +1122,28 @@ fn elab_def(
         name.to_string()
     };
     let full = st.full_name(&name);
+    // `requires h : P` is a last argument `(h : P)` that each call proves.
+    let with_pre;
+    let binders = if mods.requires.is_empty() {
+        binders
+    } else {
+        let mut bs = binders.to_vec();
+        let mut names = Vec::new();
+        for (i, c) in mods.requires.iter().enumerate() {
+            let n = c.name.clone().unwrap_or_else(|| format!("pre{}", i + 1));
+            bs.push(ast::Binder {
+                name: n.clone(),
+                ty: Some(c.expr.clone()),
+                kind: ast::BinderKind::Explicit,
+                mult: ast::Mult::Many,
+                pos: c.start,
+            });
+            names.push(n);
+        }
+        st.auto_params.insert(full.as_str().into(), names);
+        with_pre = bs;
+        &with_pre[..]
+    };
     if kind == DefKind::Partial && !wheres.is_empty() && st.phase == 0 {
         // The helpers and the definition may call each other.
         let d = ast::Decl::Def {
