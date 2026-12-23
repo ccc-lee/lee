@@ -1,6 +1,7 @@
--- An executable specification of RV32I (the base integer instruction set,
--- without fences, CSRs and the privileged architecture): decoding, the
--- effect of each instruction, and running a program until `ecall`.
+-- An executable specification of RV32IM (the base integer instruction set
+-- and the M extension, without fences, CSRs and the privileged
+-- architecture): decoding, the effect of each instruction, and running a
+-- program until `ecall`.
 --
 -- Values are `Nat`s below 2^32; arithmetic wraps. Memory is a function
 -- from byte addresses to bytes, little-endian. The operating system and
@@ -53,6 +54,11 @@ inductive AluOp where
   deriving Repr, BEq
 
 /-- Access width: byte, half word, word. -/
+/-- The M extension: multiplication and division. -/
+inductive MulOp where
+  | mul | mulh | mulhsu | mulhu | div | divu | rem | remu
+  deriving Repr, BEq
+
 inductive Width where
   | b | h | w
   deriving Repr, BEq
@@ -68,6 +74,7 @@ inductive Instr where
   | store (w : Width) (rs1 rs2 off : Nat)
   | opimm (op : AluOp) (rd rs1 imm : Nat)
   | op (op : AluOp) (rd rs1 rs2 : Nat)
+  | mulop (op : MulOp) (rd rs1 rs2 : Nat)
   | ecall
   | ebreak
   deriving Repr, BEq
@@ -83,6 +90,43 @@ def alu : AluOp → Nat → Nat → Nat
   | .sra, a, b => shra a b
   | .or, a, b => Nat.lor a b
   | .and, a, b => Nat.land a b
+
+/-- The magnitude of `a` read as a signed word. -/
+def abs (a : Nat) : Nat := if neg a then wordMod - a else a
+
+/-- The upper word of a 64-bit product of magnitude `p`, negated when `n`. -/
+def highOf (n : Bool) (p : Nat) : Nat :=
+  if n then (wordMod * wordMod - p) % (wordMod * wordMod) / wordMod else p / wordMod
+
+/-- `q` negated (mod 2^32) when `n`. -/
+def negIf (n : Bool) (q : Nat) : Nat := if n then wrap (wordMod - q) else q
+
+/-- Division by zero gives all ones (`div`, `divu`) or the dividend (`rem`,
+`remu`); the signed overflow -2^31 / -1 gives -2^31 and remainder 0. -/
+def mulop : MulOp → Nat → Nat → Nat
+  | .mul, a, b => wrap (a * b)
+  | .mulh, a, b => highOf (neg a != neg b) (abs a * abs b)
+  | .mulhsu, a, b => highOf (neg a) (abs a * b)
+  | .mulhu, a, b => a * b / wordMod
+  | .div, a, b =>
+    if b == 0 then wordMod - 1
+    else if a == 2147483648 && b == wordMod - 1 then a
+    else negIf (neg a != neg b) (abs a / abs b)
+  | .divu, a, b => if b == 0 then wordMod - 1 else a / b
+  | .rem, a, b =>
+    if b == 0 then a
+    else if a == 2147483648 && b == wordMod - 1 then 0
+    else negIf (neg a) (abs a % abs b)
+  | .remu, a, b => if b == 0 then a else a % b
+
+/-- Unsigned division: quotient and remainder recombine to the dividend. -/
+theorem divu_remu (a b : Nat) (hb : b ≠ 0) : b * mulop .divu a b + mulop .remu a b = a
+    unfolding mulop := by
+  have e : (b == 0) = false := Nat.beq_eq_false_of_ne hb
+  show b * (if b == 0 then wordMod - 1 else a / b) + (if b == 0 then a else a % b) = a
+  rw [e]
+  show b * (a / b) + a % b = a
+  exact Nat.div_add_mod a b
 
 def taken : BranchOp → Nat → Nat → Bool
   | .beq, a, b => a == b
@@ -132,6 +176,17 @@ def decodeAlu : Nat → Bool → Option AluOp
   | _, _ => none
 
 /-- The ALU operation of an I-type instruction: only shifts use bit 30. -/
+def decodeMul : Nat → Option MulOp
+  | 0 => some .mul
+  | 1 => some .mulh
+  | 2 => some .mulhsu
+  | 3 => some .mulhu
+  | 4 => some .div
+  | 5 => some .divu
+  | 6 => some .rem
+  | 7 => some .remu
+  | _ => none
+
 def decodeAluImm (f3 : Nat) (b30 : Bool) : Option AluOp :=
   if f3 == 1 || f3 == 5 then decodeAlu f3 b30 else decodeAlu f3 false
 
@@ -162,6 +217,7 @@ def decode (x : Nat) : Option Instr :=
       .opimm o rd rs1 (if f3 == 1 || f3 == 5 then bits x 20 5 else immI x))
   else if opc == 51 then
     (if bits x 25 7 == 0 || bits x 25 7 == 32 then (decodeAlu f3 b30).map (fun o => .op o rd rs1 rs2)
+     else if bits x 25 7 == 1 then (decodeMul f3).map (fun o => .mulop o rd rs1 rs2)
      else none)
   else if x == 115 then some .ecall
   else if x == 1048691 then some .ebreak
@@ -345,6 +401,7 @@ def execute (s : State) (i : Instr) : State :=
     { s.write (add (s.reg rs1) off) (s.reg rs2) (bytesOf wd) with pc := next }
   | .opimm op rd rs1 imm => { s.setReg rd (alu op (s.reg rs1) imm) with pc := next }
   | .op op rd rs1 rs2 => { s.setReg rd (alu op (s.reg rs1) (s.reg rs2)) with pc := next }
+  | .mulop op rd rs1 rs2 => { s.setReg rd (mulop op (s.reg rs1) (s.reg rs2)) with pc := next }
   | .ecall => s
   | .ebreak => s
 
@@ -405,6 +462,10 @@ def aluF3 : AluOp → Nat
 def branchF3 : BranchOp → Nat
   | .beq => 0 | .bne => 1 | .blt => 4 | .bge => 5 | .bltu => 6 | .bgeu => 7
 
+def mulF3 : MulOp → Nat
+  | .mul => 0 | .mulh => 1 | .mulhsu => 2 | .mulhu => 3
+  | .div => 4 | .divu => 5 | .rem => 6 | .remu => 7
+
 def widthF3 : Width → Nat
   | .b => 0 | .h => 1 | .w => 2
 
@@ -419,6 +480,7 @@ def encode : Instr → Nat
   | .opimm o rd rs1 i =>
     if o == .sra then encI (i % 32 + 1024) rs1 5 rd 19 else encI i rs1 (aluF3 o) rd 19
   | .op o rd rs1 rs2 => encR (if o == .sub || o == .sra then 32 else 0) rs2 rs1 (aluF3 o) rd 51
+  | .mulop o rd rs1 rs2 => encR 1 rs2 rs1 (mulF3 o) rd 51
   | .ecall => 115
   | .ebreak => 1048691
 

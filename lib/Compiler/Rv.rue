@@ -1,5 +1,5 @@
 -- A RISC-V backend for the .ir core of Models.Ir: `compile` turns the
--- top-level definitions into RV32I code, which runs on the specification
+-- top-level definitions into RV32IM code, which runs on the specification
 -- Models.RiscV. Tests compare the result with the model semantics `evalN`.
 --
 -- Values: a natural number `n` is the word `2n + 1`; a constructor is a
@@ -160,11 +160,8 @@ def binop (s : St) : IrSem.Op → List Asm × St
     let q := p.2.fresh
     ([.ins (.op .sltu t1 t0 a0), .br .bne t1 0 p.1, .ins (.op .sub a0 t0 a0), addi a0 a0 1,
       .jl 0 q.1, .lab p.1] ++ li a0 1 ++ [.lab q.1], q.2)
-  | .mul =>
-    let p := s.fresh
-    let q := p.2.fresh
-    ([subi t0 t0 1, .ins (.opimm .srl a0 a0 1), addi t1 0 0, .lab p.1, .br .beq a0 0 q.1,
-      .ins (.op .add t1 t1 t0), subi a0 a0 1, .jl 0 p.1, .lab q.1, addi a0 t1 1], q.2)
+  -- `(2x + 1, 2y + 1) ↦ 2xy + 1 = 2x · y + 1`, with the M extension's `mul`
+  | .mul => ([subi t0 t0 1, .ins (.opimm .srl a0 a0 1), .ins (.mulop .mul a0 t0 a0), addi a0 a0 1], s)
   | .beq =>
     ([.ins (.op .sub t1 t0 a0), .ins (.opimm .sltu t1 t1 1), .ins (.op .add t1 t1 t1), addi t1 t1 1,
       sw t1 hp 0, sw 0 hp 4, addi a0 hp 0, addi hp hp 8], s)

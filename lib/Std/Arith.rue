@@ -409,6 +409,13 @@ theorem ne_of_beq_eq_false {a b : Nat} (h : (a == b) = false) : a ≠ b := by
   rw [e, beq_refl] at h
   exact Bool.true_ne_false h
 
+theorem beq_eq_false_aux {a b : Nat} (h : a ≠ b) : (c : Bool) → (a == b) = c → (a == b) = false
+  | false, e => e
+  | true, e => False.elim (h (eq_of_beq_eq_true a b e))
+
+theorem beq_eq_false_of_ne {a b : Nat} (h : a ≠ b) : (a == b) = false :=
+  beq_eq_false_aux h (a == b) rfl
+
 theorem lt_irrefl (n : Nat) : ¬(n < n) := by omega
 
 theorem sub_self (n : Nat) : n - n = 0 := by omega

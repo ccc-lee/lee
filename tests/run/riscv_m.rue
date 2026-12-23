@@ -1,0 +1,33 @@
+-- The M extension of the RV32 specification: products, quotients and
+-- remainders, signed and unsigned, with RISC-V's results for division by
+-- zero and for -2^31 / -1. Programs are encoded and decoded again by `load`.
+-- expect: [42, 4294967295, 4294967290, 4294967293, 1, 3, 4294967295, 2147483648, 0, 7, 4294967295, 4294967295, 1]
+import Models.RiscV
+
+open RiscV
+
+def prog : List Instr := [
+  .opimm .add 1 0 6,                -- x1 := 6
+  .opimm .add 2 0 7,                -- x2 := 7
+  .opimm .add 3 0 (minus 7),        -- x3 := -7
+  .opimm .add 4 0 (minus 1),        -- x4 := -1
+  .lui 5 2147483648,                -- x5 := -2^31
+  .opimm .add 6 0 2,                -- x6 := 2
+  .mulop .mul 10 1 2,               -- 6 * 7 = 42
+  .mulop .mulh 11 1 3,              -- high word of 6 * -7 = -42: -1
+  .mulop .mul 12 1 4,               -- 6 * -1 = -6
+  .mulop .div 13 3 6,               -- -7 / 2 = -3 (rounds towards zero)
+  .mulop .mulhu 14 4 6,             -- (2^32 - 1) * 2, high word: 1
+  .mulop .divu 15 2 6,              -- 7 / 2 = 3
+  .mulop .div 16 2 0,               -- 7 / 0 = -1
+  .mulop .div 17 5 4,               -- -2^31 / -1 = -2^31 (overflow)
+  .mulop .rem 18 5 4,               -- -2^31 % -1 = 0
+  .mulop .rem 19 2 0,               -- 7 % 0 = 7
+  .mulop .rem 20 3 6,               -- -7 % 2 = -1 (sign of the dividend)
+  .mulop .mulhsu 21 4 6,            -- -1 (signed) * 2 (unsigned), high word: -1
+  .mulop .remu 22 2 6,              -- 7 % 2 = 1
+  .ecall]
+
+def main : IO Unit := do
+  let (s, _) := run 100 (load prog)
+  IO.println (toString ([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].map s.reg))
