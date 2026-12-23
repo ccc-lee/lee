@@ -89,4 +89,37 @@ theorem step_store_isolated (m : Machine) (L : Layout) (p q : Nat) (ppc pa : Nat
     (happens_forall (Platform.step m) (fun m' va => view m'.cpu (L.satp q) va = view m.cpu (L.satp q) va) each)
     (fun m' h => funext (fun va => absMem_congr m.cpu m'.cpu (L.satp q) va (h va)))
 
+/-- Ownership is an invariant: a store into a frame of `p` leaves every
+other process `q` owning the frames of its translation (its table
+entries are not written, so its walks do not change). -/
+theorem owns_store (s : RiscV.State) (L : Layout) (p q pa : Nat) (wd : RiscV.Width) (rs1 rs2 off : Nat)
+    (hpa32 : pa < 4294967296) (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hpq : q ≠ p) (hq : Owns s L q) :
+    Owns (memExec s pa (.store wd rs1 rs2 off)) L q unfolding Owns := fun va => by
+  obtain ⟨a1, a0, ad⟩ := hq va
+  have e1 := store_read_other s pa wd rs1 rs2 off _ hpa32 hin (l1Addr_lt _ va)
+    (l1Addr_aligned _ va) (owned_ne L _ _ p q a1 hpa hpq)
+  have e0 := store_read_other s pa wd rs1 rs2 off _ hpa32 hin (l0Addr_lt _ va)
+    (l0Addr_aligned _ va) (owned_ne L _ _ p q a0 hpa hpq)
+  have hw := walk_congr s _ (L.satp q) va .load e1 e0
+  refine ⟨a1, ?_, ?_⟩
+  · rw [e1]
+    exact a0
+  · rw [hw]
+    exact ad
+
+/-- The step form: after the store, `q` still owns its frames, so
+`step_store_isolated` applies again at the next step. -/
+theorem step_store_owns (m : Machine) (L : Layout) (p q : Nat) (ppc pa : Nat)
+    (wd : RiscV.Width) (rs1 rs2 off : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hq : Owns m.cpu L q) (hpq : q ≠ p) :
+    Happens (fun m' => Owns m'.cpu L q) (Platform.step m) unfolding memAccess Happens := by
+  rw [step_paged_mem m ppc (RiscV.add (m.cpu.reg rs1) off) pa .store (.store wd rs1 rs2 off) hp hv hf hd rfl ht hdev]
+  exact owns_store m.cpu L p q pa wd rs1 rs2 off (translate_lt m _ pa .store ht) hin hpa hpq hq
+
 end Os.Refine

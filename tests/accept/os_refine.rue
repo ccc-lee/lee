@@ -23,3 +23,17 @@ example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (rs1 rs2 off : Nat) (sat
      | none => False) :=
   step_store_isolated m ⟨satp, fun f => f / 1024⟩ 1 2 ppc pa wd rs1 rs2 off hp hv hf hd ht hdev hin
     hpa h2 (by decide)
+
+/-- Ownership is kept by the store, so the isolation theorem applies
+again at the next step. -/
+example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (rs1 rs2 off : Nat) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : pa / 4096 / 1024 = 1)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) :=
+  step_store_owns m ⟨satp, fun f => f / 1024⟩ 1 2 ppc pa wd rs1 rs2 off hp hv hf hd ht hdev hin
+    hpa h2 (by decide)
