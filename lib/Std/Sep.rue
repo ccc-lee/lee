@@ -25,6 +25,9 @@ abbrev Disjoint (h1 h2 : Heap) : Prop := (a : Nat) → h1 a = none ∨ h2 a = no
 
 def hupd (h : Heap) (l v : Nat) : Heap := fun a => if a == l then some v else h a
 
+/-- `h` with the cell `l` freed. -/
+def hdel (h : Heap) (l : Nat) : Heap := fun a => if a == l then none else h a
+
 def supd (s : Stack) (x v : Nat) : Stack := fun y => if y == x then v else s y
 
 /-! ## The language -/
@@ -52,6 +55,10 @@ inductive Cmd where
   | store (x : Nat) (e : Exp)
   | ite (e : Exp) (c1 c2 : Cmd)
   | while (e : Exp) (c : Cmd)
+  /-- `x := alloc`: a fresh nonzero cell holding 0. -/
+  | alloc (x : Nat)
+  /-- `free x`: give back the cell `x` points to. -/
+  | free (x : Nat)
 
 /-- Big-step execution; `none` is an abort (an unallocated address). -/
 inductive Exec : Cmd → Stack → Heap → Option (Stack × Heap) → Prop where
@@ -77,6 +84,12 @@ inductive Exec : Cmd → Stack → Heap → Option (Stack × Heap) → Prop wher
       (hc : ¬(e.eval s = 0)) (e1 : Exec (.seq c (.while e c)) s h r) : Exec (.while e c) s h r
   | while_f {s : Stack} {h : Heap} {e : Exp} {c : Cmd}
       (hc : e.eval s = 0) : Exec (.while e c) s h (some (s, h))
+  | alloc {s : Stack} {h : Heap} {x l : Nat} (hl : h l = none) (nz : ¬(l = 0)) :
+      Exec (.alloc x) s h (some (supd s x l, hupd h l 0))
+  | free {s : Stack} {h : Heap} {x v : Nat} (hv : h (s x) = some v) :
+      Exec (.free x) s h (some (s, hdel h (s x)))
+  | free_err {s : Stack} {h : Heap} {x : Nat} (hv : h (s x) = none) :
+      Exec (.free x) s h none
 
 /-! ## Heap lemmas -/
 
@@ -185,6 +198,80 @@ theorem none_ne_some {α : Type} {a : α} (h : none = some a) : False :=
 theorem pair_inj {α β : Type} {a a' : α} {b b' : β} (h : (a, b) = (a', b')) : a = a' ∧ b = b' :=
   ⟨congrArg Prod.fst h, congrArg Prod.snd h⟩
 
+theorem union_hupd_any {h1 h2 : Heap} {l v : Nat} :
+    hupd (union h1 h2) l v = union (hupd h1 l v) h2 := by
+  apply funext
+  intro a
+  by_cases e : (a == l) = true
+  · rw [hupd_eq e, union_some (hupd_eq e)]
+  · rw [hupd_ne e]
+    cases opt_cases (h1 a) with
+    | inl e2 =>
+      have s1 : hupd h1 l v a = none := by
+        rw [hupd_ne e, e2]
+      rw [union_none e2, union_none s1]
+    | inr e2 =>
+      obtain ⟨u, e2⟩ := e2
+      have e2 : h1 a = some u := e2
+      have s1 : hupd h1 l v a = some u := by
+        rw [hupd_ne e, e2]
+      rw [union_some e2, union_some s1]
+
+theorem disjoint_hupd_free {h1 h2 : Heap} {l v : Nat} (d : Disjoint h1 h2) (hl : h2 l = none) :
+    Disjoint (hupd h1 l v) h2 := by
+  intro a
+  by_cases e : (a == l) = true
+  · right
+    rw [Ring.beq_eq a l e]
+    exact hl
+  · cases d a with
+    | inl h =>
+      left
+      rw [hupd_ne e, h]
+    | inr h =>
+      right
+      exact h
+
+theorem hdel_eq {h : Heap} {l a : Nat} (e : (a == l) = true) : hdel h l a = none unfolding hdel := by
+  show (if a == l then none else h a) = none
+  rw [e]
+
+theorem hdel_ne {h : Heap} {l a : Nat} (e : ¬((a == l) = true)) : hdel h l a = h a unfolding hdel := by
+  show (if a == l then none else h a) = h a
+  rw [Nat.bool_eq_false (a == l) e]
+
+theorem union_hdel {h1 h2 : Heap} {l : Nat} (hl : h2 l = none) :
+    hdel (union h1 h2) l = union (hdel h1 l) h2 := by
+  apply funext
+  intro a
+  by_cases e : (a == l) = true
+  · rw [hdel_eq e, union_none (hdel_eq e), Ring.beq_eq a l e, hl]
+  · rw [hdel_ne e]
+    cases opt_cases (h1 a) with
+    | inl e2 =>
+      have s1 : hdel h1 l a = none := by
+        rw [hdel_ne e, e2]
+      rw [union_none e2, union_none s1]
+    | inr e2 =>
+      obtain ⟨u, e2⟩ := e2
+      have e2 : h1 a = some u := e2
+      have s1 : hdel h1 l a = some u := by
+        rw [hdel_ne e, e2]
+      rw [union_some e2, union_some s1]
+
+theorem disjoint_hdel {h1 h2 : Heap} {l : Nat} (d : Disjoint h1 h2) : Disjoint (hdel h1 l) h2 := by
+  intro a
+  by_cases e : (a == l) = true
+  · left
+    exact hdel_eq e
+  · cases d a with
+    | inl h =>
+      left
+      rw [hdel_ne e, h]
+    | inr h =>
+      right
+      exact h
+
 /-! ## Executions on a bigger heap -/
 
 /-- A safe execution on `h1` runs the same on `h1` with a disjoint `h2`
@@ -272,6 +359,38 @@ theorem frame {c : Cmd} {s : Stack} {H : Heap} {r : Option (Stack × Heap)} (ex 
     exact ⟨h1, ⟨hH, ⟨d, .while_f hc⟩⟩⟩
 
 /-- An execution that aborts on `h1` with `h2` added aborts on `h1`. -/
+  | alloc hl nz =>
+    intro s' H' hr h1 h2 hH d _
+    obtain ⟨es, eh⟩ := pair_inj (some_inj' hr)
+    rw [← es, ← eh]
+    rw [hH] at hl
+    have n1 := none_of_union hl
+    have n2 : h2 _ = none := by
+      rw [union_none n1] at hl
+      exact hl
+    rw [hH]
+    exact ⟨hupd h1 _ 0, ⟨union_hupd_any, ⟨disjoint_hupd_free d n2, .alloc n1 nz⟩⟩⟩
+  | free hv =>
+    intro s' H' hr h1 h2 hH d safe
+    obtain ⟨es, eh⟩ := pair_inj (some_inj' hr)
+    rw [← es, ← eh]
+    cases opt_cases (h1 _) with
+    | inl e => exact False.elim (safe (.free_err e))
+    | inr e =>
+      obtain ⟨w, e⟩ := e
+      have e : h1 _ = some w := e
+      have n2 : h2 _ = none := by
+        cases d _ with
+        | inl h =>
+          rw [e] at h
+          exact False.elim (some_ne_none h)
+        | inr h => exact h
+      rw [hH]
+      exact ⟨hdel h1 _, ⟨union_hdel n2, ⟨disjoint_hdel d, .free e⟩⟩⟩
+  | free_err hv =>
+    intro s' H' hr
+    exact False.elim (none_ne_some hr)
+
 theorem safe_mono {c : Cmd} {s : Stack} {H : Heap} {r : Option (Stack × Heap)} (ex : Exec c s H r) :
     r = none → (h1 h2 : Heap) → H = union h1 h2 → Disjoint h1 h2 → Exec c s h1 none := by
   induction ex with
@@ -318,6 +437,16 @@ theorem safe_mono {c : Cmd} {s : Stack} {H : Heap} {r : Option (Stack × Heap)} 
   | while_f hc =>
     intro hr
     exact False.elim (none_ne_some (Eq.symm hr))
+  | alloc hl nz =>
+    intro hr
+    exact False.elim (none_ne_some (Eq.symm hr))
+  | free hv =>
+    intro hr
+    exact False.elim (none_ne_some (Eq.symm hr))
+  | free_err hv =>
+    intro _ h1 h2 hH _
+    rw [hH] at hv
+    exact .free_err (none_of_union hv)
 
 /-! ## Modified variables -/
 
@@ -334,6 +463,8 @@ def mods : Cmd → List Nat
   | .store _ _ => []
   | .ite _ c1 c2 => mods c1 ++ mods c2
   | .while _ c => mods c
+  | .alloc x => [x]
+  | .free _ => []
 
 theorem or_false_left {a b : Bool} (h : or a b = false) : a = false := by
   cases a with
@@ -414,6 +545,16 @@ theorem exec_mods {c : Cmd} {s : Stack} {H : Heap} {r : Option (Stack × Heap)} 
   | while_f hc =>
     intro s' H' hr y _
     rw [← (pair_inj (some_inj' hr)).1]
+  | alloc hl nz =>
+    intro s' H' hr y hy
+    rw [← (pair_inj (some_inj' hr)).1]
+    exact supd_other (or_false_left hy)
+  | free hv =>
+    intro s' H' hr y _
+    rw [← (pair_inj (some_inj' hr)).1]
+  | free_err hv =>
+    intro s' H' hr
+    exact False.elim (none_ne_some hr)
 
 /-! ## Assertions and triples -/
 
@@ -549,6 +690,49 @@ theorem assign_rule {x : Nat} {e : Exp} {Q : Assn} :
   cases ex with
   | assign => exact q
 
+/-- The empty heap. -/
+abbrev emp : Assn := fun _ h => (a : Nat) → h a = none
+
+/-- `x := alloc` from the empty heap: `x` points to a fresh nonzero cell. -/
+theorem alloc_rule {x : Nat} :
+    Triple emp (.alloc x) (fun s h => pts x 0 s h ∧ ¬(s x = 0)) := by
+  intro s h p
+  refine ⟨fun ab => by cases ab, ?_⟩
+  intro s' h' ex
+  cases ex with
+  | alloc hl nz =>
+    refine ⟨⟨?_, ?_⟩, ?_⟩
+    · rw [supd_same]
+      exact hupd_eq (beq_refl _)
+    · intro a ha
+      rw [supd_same] at ha
+      rw [hupd_ne (fun hb => ha (Ring.beq_eq _ _ hb))]
+      exact p a
+    · rw [supd_same]
+      exact nz
+
+/-- `free x` gives back the one cell; facts `F` about the stack stay. -/
+theorem free_rule {x v : Nat} (F : Stack → Prop) :
+    Triple (fun s h => pts x v s h ∧ F s) (.free x) (fun s h => emp s h ∧ F s) := by
+  intro s h p
+  obtain ⟨pt, f⟩ := p
+  obtain ⟨hv, rest⟩ := pt
+  refine ⟨?_, ?_⟩
+  · intro ab
+    cases ab with
+    | free_err e =>
+      rw [hv] at e
+      exact some_ne_none e
+  · intro s' h' ex
+    cases ex with
+    | free e =>
+      refine ⟨?_, f⟩
+      intro a
+      by_cases b : (a == s x) = true
+      · exact hdel_eq b
+      · rw [hdel_ne b]
+        exact rest a (fun ha => b (by rw [ha]; exact beq_refl _))
+
 abbrev WhilePost (I : Assn) (e : Exp) (r : Option (Stack × Heap)) : Prop :=
   ¬(r = none) ∧ ((s' : Stack) → (h' : Heap) → r = some (s', h') → I s' h' ∧ e.eval s' = 0)
 
@@ -576,6 +760,9 @@ theorem while_aux {I : Assn} {e : Exp} {c : Cmd} (t : Triple (fun s h => I s h �
     exact False.elim ((t _ _ ⟨hi, hcond⟩).1 e1)
   | ite_t hc e1 ih => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
   | ite_f hc e2 ih => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | alloc hl nz => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | free hv => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | free_err hv => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
   | while_t hcond e1 ih =>
     refine ⟨?_, fun hc => by cases hc⟩
     intro hc hi

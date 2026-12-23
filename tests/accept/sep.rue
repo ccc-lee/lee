@@ -26,3 +26,16 @@ example (L : List Nat) :
     Triple (fun s h => Exists (fun A => lstIn L (s 0) h A)) rev
       (fun s h => Exists (fun B => lstIn L.reverse (s 1) h B)) :=
   rev_spec L
+
+-- Allocate a cell, write 5, read it back into variable 1, free it: the
+-- heap ends empty (nothing leaks) and variable 1 holds 5.
+example :
+    Triple emp
+      (.seq (.alloc 0) (.seq (.store 0 (.num 5)) (.seq (.load 1 0) (.free 0))))
+      (fun s h => emp s h ∧ s 1 = 5) unfolding Exp.eval :=
+  triple_seq alloc_rule
+    (triple_seq (triple_conseq (store_rule (fun s => ¬(s 0 = 0))) (fun _ _ p => p) (fun _ _ q => q))
+      (triple_seq
+        (triple_conseq (load_rule (x := 1) (y := 0) (v := 5) (by omega))
+          (fun _ _ q => q.1) (fun _ _ q => q))
+        (free_rule (fun s => s 1 = 5))))
