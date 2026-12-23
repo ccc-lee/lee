@@ -17,7 +17,7 @@ Rue 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明�
 - **小而可信的 kernel**：`rue-check` 是不連結 elaborator 的獨立檢查器，會印出定理的陳述與它依賴的所有公理。
 - **為 AI 作者設計**：elaborator 只接受唯一解、不猜測；錯誤訊息是結構化資料；附有給 AI 讀的寫作指南。
 - **AI**：在型別中檢查 tensor 形狀、編譯期自動微分、GPU 後端。
-- **自舉**：第一版用 Rust 撰寫；後端從一開始就用 Rue 寫，先由 VM 直譯執行。自舉後只要有 C 編譯器就能重建。
+- **實作**：kernel、檢查器與前端用 Rust 撰寫；後端用 Rue 寫，由 VM 直譯執行。不做完整自舉，改為讓使用者用 Rue 寫 tactic 與巨集。
 
 ## 範例（暫定語法）
 
@@ -93,14 +93,13 @@ flowchart LR
 | `lib/` | 標準函式庫：`core`、`std`、`bits`、`logic`、`hw`、`os` |
 | `models/` | RISC-V ISA 與平台周邊的形式規格（可執行） |
 | `examples/` | 作業系統、CPU |
-| `stage0/` | 自舉後提交的 C 原始碼 |
 | `tests/`、`bench/` | 測試與效能比較 |
 | `skills/`、`AGENTS.md` | 給 AI 讀的寫作指南 |
 | `doc/` | 設計文件 |
 
 ## 文件
 
-- [路線圖](doc/roadmap.md)：目標、核心型別論、自舉策略、作業系統、HLS、端到端驗證、信任基礎、里程碑 M0–M14
+- [路線圖](doc/roadmap.md)：目標、核心型別論、作業系統、HLS、端到端驗證、信任基礎、里程碑 M0–M14
 
 ## 參考
 

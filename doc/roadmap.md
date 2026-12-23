@@ -1,7 +1,7 @@
 # Rue 路線圖
 
 > Rue 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度和 Rust 同級**，並且能用同一個語言寫**作業系統、應用程式、AI 程式，以及硬體電路（HLS）**。
-> 第一版用 Rust 撰寫，最終以 Rue 自舉。
+> kernel、檢查器與前端用 Rust 撰寫，後端用 Rue 撰寫；不做完整自舉，改以 Rue 寫的 tactic 與巨集擴充證明工具（見 M6）。
 
 本版參考了 Anthropic 的 [Rattle](https://github.com/anthropics/rattle)（可驗證的系統語言）與其證明助理 AnTT 的經驗，見 [§12](#12-從-rattle--antt-學到的事)。
 
@@ -37,7 +37,7 @@
 | 端到端驗證 | 作業系統的證明與 CPU 的證明在同一份 RISC-V ISA 規格上接合，組合成「這個作業系統在這顆 CPU 上的行為符合規格」（§8） |
 | AI | 在型別中檢查 tensor 形狀、編譯期自動微分、GPU 後端；也可以用 HLS 設計 AI 加速器 |
 | AI 作者 | 行為可預測的 elaborator、結構化的錯誤訊息、給 AI 讀的 skill 文件 |
-| 自舉 | Rust 只當跳板；自舉後只需要 C 編譯器就能重建 |
+| 可擴充 | 後端用 Rue 寫；使用者用 Rue 寫 tactic 與巨集。前端與 kernel 留在 Rust，不做完整自舉（2026-12-23 決定，見 M6） |
 
 **最終展示目標（capstone）**：
 
@@ -108,6 +108,8 @@ flowchart TB
 三者都要有**正規化的文字表示**，相同輸入產生逐位元相同的輸出。
 
 ## 5. 自舉策略
+
+> 2026-12-23：不做完整自舉（見 M6）。本節的 5.1、5.2 已實現於 M5（後端用 Rue 寫、由 VM 執行）；用 Rue 改寫前端、stage0 等後續步驟不再列入計畫，留作記錄。
 
 ### 5.1 學 Rattle：讓 Rue 先能被直譯執行
 
@@ -413,7 +415,7 @@ flowchart LR
   M7 --> M13[M13 AI]
   M14 --> V1[v1.0]
   M13 --> V1
-  V1 --> M6[M6 完整自舉]
+  V1 --> M6[M6 Rue 寫的 tactic]
 ```
 
 | 階段 | 里程碑 | 語言 |
@@ -425,9 +427,9 @@ flowchart LR
 | 五、硬體 | M11–M12 | Rue |
 | 六、端到端 | Capstone、M14 | Rue |
 | 七、AI | M13 | Rue（可以和四、五平行） |
-| 八、完整自舉 | M6（在 v1.0 之後） | Rue |
+| 八、可擴充的證明工具 | M6（在 v1.0 之後；不做完整自舉） | Rue |
 
-**v1.0** 定義為 M7–M14 與 Capstone 全部完成：語言、證明工具、作業系統、硬體、AI 與驗證後端都可用，前端仍是 Rust。自舉（M6）在 v1.0 之後才開始（2026-12-23 決定）。
+**v1.0** 定義為 M7–M14 與 Capstone 全部完成：語言、證明工具、作業系統、硬體、AI 與驗證後端都可用，前端仍是 Rust。M6 在 v1.0 之後，只做 Rue 寫的 tactic 與巨集，不做完整自舉（2026-12-23 決定）。
 
 ### M0：專案骨架
 
@@ -507,19 +509,28 @@ flowchart LR
 
 - 延後到 M9：單態化與 unboxing（機器整數、`Array` 的未裝箱元素）；Perceus 的其餘部分（借用推論、記憶體重用 FBIP、drop 特化）；已知 lambda 的直接呼叫；`bench/` 與 Rust 相比在 $1.5\times$ 以內
 
-### M6：完整自舉（`compiler/front`）
+### M6：Rue 寫的 tactic 與巨集（取代完整自舉）
 
-順序調整（2026-12-23）：M6 移到 v1.0 之後，v1.0 完成前不做自舉。原先移到 M8 之後的理由仍然成立：用 Rue 改寫 elaborator 是最大、最難驗證的一步，M7、M8 都不依賴它；先把語言（M7）與證明工具（M8）做完，M6 改寫的對象也就穩定了。
+決定（2026-12-23）：不做完整自舉。前端（parser、elaborator）留在 Rust；kernel 與 `rue-check` 本來就永遠留在 Rust。理由：
 
-- [ ] 用 Rue 改寫 parser 與 elaborator，所有測試的 `.core` 與 Rust 前端相同
-- [ ] 達成 S4 不動點；提交 `stage0/*.c` 並建立更新流程
-- [ ] Rust 前端與 VM 退役；`rue-check` 保留
+- elaborator 不在信任基礎裡，用 Rue 重寫不會讓證明更可信
+- 自舉最大的實際好處是讓使用者用 Rue 擴充 tactic 與語法（Lean 4 的主要收穫），這可以用擴充 API 做到，不必重寫整個前端
+- 後端已經是 Rue 寫的（M5），M14 要證明的正是它
+- 重寫前端、維護 stage0 與不動點的成本很高，而且會讓每個新功能都要寫兩次
 
-**驗收**：$c_2 \equiv c_3$；記錄 Rue 版與 Rust 版前端處理同一份原始碼的時間比。
+工作：
+
+- [ ] Meta API：Rue 程式可以讀目標與 local context、建立與統一項、呼叫內建 tactic（`exact`、`rw`、`omega`…）；elaborator 透過 VM 執行使用者的 tactic
+- [ ] `macro` / `syntax`：使用者用 Rue 定義新的 tactic 與項的寫法
+- [ ] 用這個 API 以 Rue 改寫一兩個現有的 tactic（例如 `split`）當驗收，行為與 Rust 版相同
+
+不做（除非日後被 Rust 前端卡住）：用 Rue 改寫 parser 與 elaborator、S4 不動點、`stage0/*.c`、Rust 前端與 VM 退役。
+
+**驗收**：一個只用 Rue 寫的新 tactic（例如有限範圍的窮舉 `fin_cases`）在測試中證出定理。
 
 ### M7：QTT 與完整依賴型別
 
-- [x] kernel 檢查次數（`crates/rue-core/src/usage.rs`）：次數 $0$ 的變數只能出現在被抹除的位置（型別、證明、次數 $0$ 的參數、消去子的參數、motive 與 index）；次數 $1$ 的變數在每條路徑上恰好用一次（`match` 與 `if` 的分支各算一條路徑；消去子的主要前提算用一次）。Rue 版 kernel 等 M6 再同步
+- [x] kernel 檢查次數（`crates/rue-core/src/usage.rs`）：次數 $0$ 的變數只能出現在被抹除的位置（型別、證明、次數 $0$ 的參數、消去子的參數、motive 與 index）；次數 $1$ 的變數在每條路徑上恰好用一次（`match` 與 `if` 的分支各算一條路徑；消去子的主要前提算用一次）。不另寫 Rue 版 kernel
 - [x] 線性型別語法 `(0 x : T)`、`(1 x : T)` 與錯誤訊息；lambda 從期望的型別取得次數；執行時沒用到的隱式參數自動推論為 $0$；結構遞迴先試明確參數（避免在向量長度這類 index 上遞迴，讓長度留在執行期）
 - 限制：比對一個線性值得到的欄位不是線性的（Idris 2 讓欄位繼承次數，留到需要線性資源的 M9）
 - [x] 依賴型別的 pattern matching：index 不是相異變數時，先換成新的 index 與等式 `is' = ts`（原本的值變成沿等式的 cast），分完 case 後在每個分支解等式：代換、injection、conflict（不可能的分支不需要寫）、刪除；沒有 arm 剩下時，試著拆一個所有建構子都不可能的變數（`Vec.get` 的 `.nil` 與 `Fin 0`）。kernel 加上 K-like 歸約，讓目標提到被比對的值時 cast 能化簡（`tests/run/dependent.rue`）
@@ -670,7 +681,7 @@ flowchart LR
 
 | 風險 | 對策 |
 |---|---|
-| 範圍極大（語言、證明、OS、硬體、AI） | 嚴守自舉子集；M6 之前不做證明、OS、硬體、tensor；每個里程碑都要有可展示的成果 |
+| 範圍極大（語言、證明、OS、硬體、AI） | 不做完整自舉；每個里程碑都要有可展示的成果，難的部分可以延後 |
 | VM 太慢，S1 跑不完 | M3 就做效能測試；必要時改進 VM（例如 bytecode 的 superinstruction） |
 | Elaborator 過度複雜 | 只做 pattern unification，不猜測；寧可要求使用者多寫標註 |
 | Kernel 有 soundness 漏洞 | 兩個獨立實作、定律測試、mutation testing、對抗測試、漏洞紀錄 |
