@@ -1,0 +1,26 @@
+-- The model semantics of the .ir core (Models.Ir): a recursive top-level
+-- definition runs in the model, and its result is unique.
+import Models.Ir
+
+open IrSem
+
+-- double n = case n of zero => 0 | succ m => double m + 2
+def double : Ir :=
+  .lam 0 (.cas (.var 0)
+    [([], .nat 0),
+     ([1], .prim .add [.app (.glob 0) (.var 1), .nat 2])])
+
+def prog : List Ir := [double]
+
+def main : Ir := .app (.glob 0) (.nat 5)
+
+theorem main_runs : evalN 40 prog [] main = some (.nat 10) unfolding prog double main := rfl
+
+theorem main_eval : Eval prog [] main (.nat 10) unfolding Eval := ⟨40, main_runs⟩
+
+-- Any result of `main` is 10.
+theorem main_unique (v : Val) (h : Eval prog [] main v) : v = .nat 10 :=
+  eval_det h main_eval
+
+-- With too little fuel the model says nothing.
+theorem main_short : evalN 3 prog [] main = none unfolding prog double main := rfl

@@ -449,7 +449,7 @@ flowchart LR
 | v0.14 ✅ | `ring` tactic：`Nat` 上交換半環的正規化（`Std.Ring`，以反射在 kernel 中檢查）；用它證明 `Int` 的乘法結合律與分配律 | M8 tactic |
 | v0.15 ✅ | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
 | v0.16 ✅ | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
-| v0.17 | `.ir` 的歸納語意：把大步語意寫成歸納關係 `Eval`，證明它是決定性的，並在 Rue 中證明幾個小程式的求值 | M9 `.ir` 語意 |
+| v0.17 ✅ | `.ir` 核心的模型語意：以燃料遞迴的全函式 `evalN`，證明多給燃料不改變結果，因此大步關係 `Eval` 是決定性的；在 Rue 中證明小程式的求值 | M9 `.ir` 語意 |
 | v0.18 | RV32I 單週期 CPU：用 `Std.Hdl` 寫，與 `Models.RiscV` 逐指令比對（模擬），輸出 Verilog 並以 Icarus 驗證 | M12 |
 | v0.19 | RISC-V 後端：`.ir` 的子集（自然數用 32 位元、建構子放在堆積）→ RV32I 組合語言，在 `Models.RiscV` 上執行，與 VM 比對輸出 | M14 原生後端 |
 | v0.20 | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心 | M10 |
@@ -614,7 +614,8 @@ flowchart LR
 - [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式（`lower.rs`、`jit.rs`），讓 `ruec run` 與後端的不動點測試不必經 C 編譯器。放在 `rue-vm` 之外的 crate，`rue-core`、`rue-check` 仍無外部依賴。不用於 kernel 歸約（否則要擴大信任基礎）
 - [x] `requires` / `ensures` 合約語法（v0.7）：`def f xs : T requires h : P ensures Q := 本體`，`Q` 裡的 `result` 是 `f xs`；elaborator 產生定理 `f.spec xs (h : P) : Q₁ ∧ Q₂ …`，證明寫在本體後的 `ensures_by tactics`（定理可以展開 `f`），沒寫時預設展開 `f` 後對每個 `ensures` 試 `rfl`、`decide`、`omega`、`simp`。前置條件不在呼叫端檢查：它們是 `f.spec` 的前提（像 Dafny 的 `requires` 但不強制呼叫者）。`tests/accept/contracts.rue`、`tests/reject/contract_false.rue`
 - [x] `.ir` 的形式語意（v0.11）：`compiler/back/Sem.rue` 是用 Rue 寫的大步語意求值器（值：自然數、字串、陣列、建構子、閉包、部分套用的 primitive；`case` 對 `Nat`、`String`、`Array` 的看法與 VM 相同），每個 primitive 由證明看到的程式庫定義計算（`String.extract`、`Nat.land`、`Array.setAux`…）。解析器拆到 `compiler/back/Ir.rue`，後端與求值器共用。golden 測試 `ir_semantics` 要求每個有 `main` 的 `tests/run` 程式，Sem.rue 印出的與 VM 相同（19 個程式），所以 VM 的 primitive 也與它們的規格比對過
-- [ ] 把求值器寫成歸納定義的關係，並證明 `Sem.rue` 的求值與它一致（定理 ② 的起點）
+- [x] `.ir` 核心的模型語意（v0.17，`lib/Models/Ir.rue`）：`Ir`（變數、全域定義、自然數、`lam`、`app`、`let`、建構子、`case`、primitive）與 `Val`（自然數、建構子、閉包）。`evalN fuel g env e` 對燃料遞迴所以是全函式；`evalN_mono` 證明多給燃料結果不變，所以「某個燃料算出 `v`」的關係 `Eval` 是決定性的（`eval_det`）。`tests/accept/ir_model.rue` 在模型裡跑一個遞迴的全域定義並證明結果唯一。選燃料而不選歸納關係：同一個定義既能 `rfl` 計算，也能拿來證明
+- [ ] 證明 `Sem.rue` 的求值在核心子集上與 `Models.Ir` 一致（定理 ② 的起點）
 - [ ] RISC-V 64 交叉編譯
 
 ### M10：驗證作業系統（`examples/os`）
