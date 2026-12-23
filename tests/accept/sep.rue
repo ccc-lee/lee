@@ -20,3 +20,9 @@ example : Triple (pts 5 7) countdown (fun s h => pts 5 7 s h ∧ s 0 = 0) unfold
   show h (supd s 0 (s 0 - 1) 5) = some 7 ∧ ((a : Nat) → ¬(a = supd s 0 (s 0 - 1) 5) → h a = none)
   rw [e5]
   exact p.1
+
+-- In-place list reversal, for every list.
+example (L : List Nat) :
+    Triple (fun s h => Exists (fun A => lstIn L (s 0) h A)) rev
+      (fun s h => Exists (fun B => lstIn L.reverse (s 1) h B)) :=
+  rev_spec L

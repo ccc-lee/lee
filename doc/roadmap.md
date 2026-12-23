@@ -458,7 +458,7 @@ flowchart LR
 | v0.23 ✅ | 平台的 trap 與計時器中斷：`mstatus`／`mie`／`mtvec`／`mscratch`／`mepc`／`mcause` 與 `mtimecmp`，`csrrw`／`csrrs`／`csrrc`（含立即數）與 `mret`；小核心改成以計時器中斷搶占式切換 | M10 |
 | v0.24 ✅ | `Std.Cpu` 加上 shift（五級桶式移位器）與 `lw`／`sw`（16 字的資料 RAM），與 `Models.RiscV` 比對暫存器、pc 與資料 | M11 |
 | v0.25 ✅ | 把 `compiler/back/Ir.rue` 解析的真正 `.ir` 轉成 `Models.Ir`（`compiler/back/RvRun.rue`），`tests/run` 中標了 `-- rv:` 的程式，其 `result` 走 RISC-V 後端並與 VM 比對 | M14 |
-| v0.26 | `Std.Sep`：配置與釋放、串列片段述詞 `lseg`，證明原地串列反轉 | M8 `lib/logic/sep` |
+| v0.26 ✅ | `Std.Sep`：堆積中的串列述詞 `lstIn`（以位址串列表示足跡），WP 形式的 load／store 規則，證明原地串列反轉（配置與釋放延後） | M8 `lib/logic/sep` |
 | v0.27 | 模組快取（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取） | M2 效能 |
 
 ### M0：專案骨架
@@ -585,7 +585,8 @@ flowchart LR
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [x] `lib/logic/refine`（v0.5，`lib/Std/Refine.rue`）：帶標籤的轉移系統 `Refine.System`、`Run`、`Trace`、`Reachable`、`Refines`；`sim_refines`（前向模擬蘊含 trace 包含）、`sim_trans`、`mapping_refines`（精化映射）、`Inductive` 不變量與 `inductive_reachable`、`sim_with_invariant`、同步積 `prod` 與 `sim_prod`（精化可組合）。範例 `tests/accept/refine.rue`：十進位兩位數計數器精化一般計數器。順帶修正：`induction … with` 的名稱只給明確欄位（與 `cases` 一致）；`show 5 < 10` 中型別未定的數字能與目標的 `Nat` 字面值統一
 - [x] `lib/logic/sep`（v0.16，`lib/Std/Sep.rue`）：堆積是 `Nat → Option Nat`，小指令語言（賦值、`x := [y]`、`[x] := e`、`if`、`while`）的大步語意 `Exec`，存取未配置位址會 abort。`frame`（小堆積上安全的執行延伸到加上不相交部分的堆積）與 `safe_mono`（大堆積上 abort 則小堆積上也 abort）對推導做歸納；由它們證明 frame rule `triple_frame`（旁側條件：框住的斷言不讀 `mods c`），以及 `triple_seq`、`triple_conseq`、`triple_while`（不變量）、`assign_rule`、`load_rule`、`store_rule`、`star_comm`。`swap_spec`：交換兩格的程式對任何內容都正確。`tests/accept/sep.rue`
-- [ ] 分離邏輯：配置與釋放、串列述詞與串列反轉；`requires` / `ensures` 產生的證明義務
+- [x] 原地串列反轉（v0.26）：`lstIn vs p h A` 表示從 `p` 起 `h` 以 `[值, 下一個]` 的格子存著 `vs`（以 0 結尾），`A` 是它用到的位址；分離就是位址串列不相交（`Disj`），寫在足跡外的位址不影響串列（`lstIn_hupd`），所以不必做堆積 union 的代數。WP 形式的 `load_wp`、`store_wp` 配合 `assign_rule`、`triple_seq` 由後往前串起迴圈體；不變量 `RevInv`：剩下的串列在 `x`、已反轉的在 `y`、兩者分離、`reverseAux as bs = L.reverse`。`rev_spec`：對任意 `L`，執行後 `y` 指向 `L.reverse`，用的是同一批格子
+- [ ] 分離邏輯：配置與釋放；`requires` / `ensures` 產生的證明義務
 - [x] `lib/hw/stream`（v0.6，`lib/Std/Hw.rue`）：`Signal` 的串流語意與時間歸納。`Signal.ext`、`pure_at`、`map_at`、`map2_at`、`register_zero`／`register_succ`、`mealy_at`；`mealy_invariant`（狀態不變量對每個週期成立）、`mealy_related`、`mealy_equiv`（以狀態間的關係證明兩個 Mealy 機產生相同訊號：等價檢查，例如狀態編碼不同或暫存器複製的電路）；`Hw.counter8_spec`：一直致能的 8 位元計數器在第 `t` 個週期是 `t mod 256`。範例 `tests/accept/hw_time.rue`
 - [x] `Quot` 與 opt-in 的古典公理：kernel 指令 `init_quot`（`#init_quot`）宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` 並加入歸約規則；prelude 有公理 `Quot.sound` 與由它證出的 `funext`；`import Std.Classical` 加入公理 `propext`、`Classical.choice`，並證出 `Classical.em`（Diaconescu）、`byContradiction`、`not_not`、`choose_spec`（`tests/run/quot.rue`、`tests/accept/classical.rue`、`tests/core/accept/quot.core`）
 - [ ] 匯入 Lean 證明項：沿用 ruolean（`/Users/Shared/ccc/project/lean/ruolean`，作者自己的專案）讀取 `.olean` 的程式碼，直接解出宣告的 `Expr`（不必經 `lean4export`），翻成 `.core`，由 Rue 的 kernel 與 `rue-check` 重新檢查。Rue 不信任 Lean：翻譯或 Lean 本身有誤都會被 kernel 拒絕。步驟：

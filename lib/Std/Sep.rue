@@ -715,4 +715,228 @@ theorem swap_spec (va vb : Nat) :
     rw [e, f2] at p
     exact p.1
 
+/-! ## Weakest-precondition rules for the heap -/
+
+/-- `x := [y]`, for any postcondition. -/
+theorem load_wp {x y : Nat} {Q : Assn} :
+    Triple (fun s h => Exists (fun v => h (s y) = some v ∧ Q (supd s x v) h)) (.load x y) Q := by
+  intro s h p
+  obtain ⟨v, hv, q⟩ := p
+  have hv : h (s y) = some v := hv
+  refine ⟨?_, ?_⟩
+  · intro ab
+    cases ab with
+    | load_err e =>
+      rw [hv] at e
+      exact some_ne_none e
+  · intro s' h' ex
+    cases ex with
+    | load e =>
+      rw [some_inj (Eq.trans (Eq.symm e) hv)]
+      exact q
+
+/-- `[x] := e`, for any postcondition. -/
+theorem store_wp {x : Nat} {e : Exp} {Q : Assn} :
+    Triple (fun s h => Exists (fun w => h (s x) = some w) ∧ Q s (hupd h (s x) (e.eval s))) (.store x e) Q := by
+  intro s h p
+  obtain ⟨hw, q⟩ := p
+  obtain ⟨w, hw⟩ := hw
+  have hw : h (s x) = some w := hw
+  refine ⟨?_, ?_⟩
+  · intro ab
+    cases ab with
+    | store_err e =>
+      rw [hw] at e
+      exact some_ne_none e
+  · intro s' h' ex
+    cases ex with
+    | store e => exact q
+
+/-! ## Lists in the heap -/
+
+/-- `lstIn vs p h A`: from `p`, `h` holds the list `vs` as cells
+`[value, next]` ending in 0, and `A` lists the addresses it uses. Two lists
+are separate when their address lists are. -/
+def lstIn : List Nat → Nat → Heap → List Nat → Prop
+  | [], p, _, A => p = 0 ∧ A = []
+  | v :: vs, p, h, A => ¬(p = 0) ∧ h p = some v ∧
+      Exists (fun q => Exists (fun B => h (p + 1) = some q ∧ A = p :: (p + 1) :: B ∧
+        occurs p B = false ∧ occurs (p + 1) B = false ∧ lstIn vs q h B))
+
+abbrev Disj (A B : List Nat) : Prop := (a : Nat) → occurs a A = true → occurs a B = false
+
+theorem beq_symm_false {a b : Nat} (h : Nat.beq a b = false) : Nat.beq b a = false := by
+  by_cases e : a = b
+  · rw [e, beq_refl] at h
+    exact False.elim (Bool.true_ne_false h)
+  · exact beq_ne (fun e2 => e (Eq.symm e2))
+
+theorem not_true_of_false {b : Bool} (h : b = false) : ¬(b = true) := by
+  intro t
+  rw [h] at t
+  exact Bool.false_ne_true t
+
+/-- Writing outside a list's addresses leaves the list. -/
+theorem lstIn_hupd {l v : Nat} : (vs : List Nat) → (p : Nat) → (h : Heap) → (A : List Nat) →
+    occurs l A = false → lstIn vs p h A → lstIn vs p (hupd h l v) A unfolding lstIn
+  | [], _, _, _, _, hp => hp
+  | w :: vs, p, h, A, hl, hp => by
+    obtain ⟨p0, hw, q, hq⟩ := hp
+    obtain ⟨B, hB⟩ := hq
+    obtain ⟨hq, hA, n1, n2, rest⟩ := hB
+    rw [hA] at hl
+    have hl' : or (Nat.beq l p) (or (Nat.beq l (p + 1)) (occurs l B)) = false := hl
+    have lp := or_false_left hl'
+    have lp1 := or_false_left (or_false_right hl')
+    have lB := or_false_right (or_false_right hl')
+    refine ⟨p0, ?_, q, B, ?_, hA, n1, n2, lstIn_hupd vs q h B lB rest⟩
+    · rw [hupd_ne (not_true_of_false (beq_symm_false lp))]
+      exact hw
+    · rw [hupd_ne (not_true_of_false (beq_symm_false lp1))]
+      exact hq
+
+/-- A list at address 0 is empty. -/
+theorem lstIn_zero {h : Heap} {A : List Nat} : (vs : List Nat) → lstIn vs 0 h A → vs = [] unfolding lstIn
+  | [], _ => rfl
+  | _ :: _, hp => False.elim (hp.1 rfl)
+
+/-! ## Example: reversing a list in place -/
+
+/-- With `x` = 0, `y` = 1, `z` = 2, `t` = 3:
+`y := 0; while x do (z := x + 1; t := [z]; [z] := y; y := x; x := t)`. -/
+def revBody : Cmd :=
+  .seq (.assign 2 (.add (.var 0) (.num 1))) (.seq (.load 3 2)
+    (.seq (.store 2 (.var 1)) (.seq (.assign 1 (.var 0)) (.assign 0 (.var 3)))))
+
+def rev : Cmd := .seq (.assign 1 (.num 0)) (.while (.var 0) revBody)
+
+/-- The loop invariant: the rest of the list from `x`, the reversed part
+from `y`, separate, and together the reversal of `L`. -/
+abbrev RevInv (L : List Nat) : Assn := fun s h =>
+  Exists (fun as => Exists (fun bs => Exists (fun A => Exists (fun B =>
+    lstIn as (s 0) h A ∧ lstIn bs (s 1) h B ∧ Disj A B ∧ List.reverseAux as bs = L.reverse))))
+
+theorem or_true_right (b : Bool) : or b true = true := by
+  cases b <;> rfl
+
+/-- An address in a list other than `p`, where `p` is not in the list. -/
+theorem beq_of_occurs {a p : Nat} {B : List Nat} (ha : occurs a B = true) (hp : occurs p B = false) :
+    Nat.beq a p = false := by
+  by_cases e : Nat.beq a p = true
+  · rw [Ring.beq_eq a p e] at ha
+    rw [ha] at hp
+    exact False.elim (Bool.true_ne_false hp)
+  · exact Nat.bool_eq_false (Nat.beq a p) e
+
+theorem succ_ne_self (n : Nat) : ¬(n = n + 1) := by omega
+
+/-- The loop body keeps the invariant. -/
+theorem rev_body (L : List Nat) :
+    Triple (fun s h => RevInv L s h ∧ ¬(Exp.eval s (.var 0) = 0)) revBody (RevInv L)
+    unfolding revBody Exp.eval lstIn List.reverseAux := by
+  unfold revBody
+  refine triple_conseq (triple_seq assign_rule (triple_seq load_wp
+    (triple_seq store_wp (triple_seq assign_rule assign_rule)))) ?_ (fun _ _ q => q)
+  intro s h p
+  obtain ⟨inv, cond⟩ := p
+  obtain ⟨as, bs, A, B, la, lb, dj, hr⟩ := inv
+  have c0 : ¬(s 0 = 0) := cond
+  cases as with
+  | nil => exact False.elim (c0 la.1)
+  | cons a as' =>
+    obtain ⟨p0, ha, q, B', hq, hA, n1, n2, rest⟩ := la
+    have hq : h (s 0 + 1) = some q := hq
+    -- the stack after each step
+    have e2 : supd s 2 (s 0 + 1) 2 = s 0 + 1 := supd_same
+    have e20 : supd s 2 (s 0 + 1) 0 = s 0 := supd_other rfl
+    have e21 : supd s 2 (s 0 + 1) 1 = s 1 := supd_other rfl
+    have f2 : supd (supd s 2 (s 0 + 1)) 3 q 2 = supd s 2 (s 0 + 1) 2 := supd_other rfl
+    have f1 : supd (supd s 2 (s 0 + 1)) 3 q 1 = supd s 2 (s 0 + 1) 1 := supd_other rfl
+    have f0 : supd (supd s 2 (s 0 + 1)) 3 q 0 = supd s 2 (s 0 + 1) 0 := supd_other rfl
+    -- addresses of the head cell are not in the rest, nor in the other list
+    have inA0 : occurs (s 0) A = true := by
+      rw [hA]
+      show or (Nat.beq (s 0) (s 0)) (occurs (s 0) ((s 0 + 1) :: B')) = true
+      rw [beq_refl]
+    have inA1 : occurs (s 0 + 1) A = true := by
+      rw [hA]
+      show or (Nat.beq (s 0 + 1) (s 0)) (or (Nat.beq (s 0 + 1) (s 0 + 1)) (occurs (s 0 + 1) B')) = true
+      rw [beq_refl, or_true_right]
+    have b0 : occurs (s 0) B = false := dj (s 0) inA0
+    have b1 : occurs (s 0 + 1) B = false := dj (s 0 + 1) inA1
+    refine ⟨q, ?_, ?_⟩
+    · show h (supd s 2 (s 0 + 1) 2) = some q
+      rw [e2]
+      exact hq
+    · refine ⟨⟨q, ?_⟩, ?_⟩
+      · show h (supd (supd s 2 (s 0 + 1)) 3 q 2) = some q
+        rw [f2, e2]
+        exact hq
+      · -- the new heap and stack
+        have h0 : supd (supd s 2 (s 0 + 1)) 3 q 2 = s 0 + 1 := by rw [f2, e2]
+        have h1 : supd (supd s 2 (s 0 + 1)) 3 q 1 = s 1 := by rw [f1, e21]
+        have h00 : supd (supd s 2 (s 0 + 1)) 3 q 0 = s 0 := by rw [f0, e20]
+        have h3 : supd (supd s 2 (s 0 + 1)) 3 q 3 = q := supd_same
+        show RevInv L (supd (supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (supd (supd s 2 (s 0 + 1)) 3 q 0)) 0
+            (supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (supd (supd s 2 (s 0 + 1)) 3 q 0) 3))
+          (hupd h (supd (supd s 2 (s 0 + 1)) 3 q 2) (supd (supd s 2 (s 0 + 1)) 3 q 1))
+        rw [h0, h1, h00]
+        have x0 : supd (supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (s 0)) 0
+            (supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (s 0) 3) 0 = q := by
+          have g : supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (s 0) 3 = supd (supd s 2 (s 0 + 1)) 3 q 3 :=
+            supd_other rfl
+          rw [supd_same, g, h3]
+        have x1 : supd (supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (s 0)) 0
+            (supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (s 0) 3) 1 = s 0 := by
+          have g : supd (supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (s 0)) 0
+              (supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (s 0) 3) 1 =
+              supd (supd (supd s 2 (s 0 + 1)) 3 q) 1 (s 0) 1 := supd_other rfl
+          rw [g, supd_same]
+        refine ⟨as', a :: bs, B', s 0 :: (s 0 + 1) :: B, ?_, ?_, ?_, hr⟩
+        · rw [x0]
+          exact lstIn_hupd as' q h B' n2 rest
+        · rw [x1]
+          refine ⟨p0, ?_, s 1, B, ?_, rfl, b0, b1, lstIn_hupd bs (s 1) h B b1 lb⟩
+          · rw [hupd_ne (fun e => succ_ne_self (s 0) (Ring.beq_eq _ _ e))]
+            exact ha
+          · exact hupd_eq (beq_refl (s 0 + 1))
+        · intro x hx
+          have xA : occurs x A = true := by
+            rw [hA]
+            show or (Nat.beq x (s 0)) (or (Nat.beq x (s 0 + 1)) (occurs x B')) = true
+            rw [hx, or_true_right, or_true_right]
+          show or (Nat.beq x (s 0)) (or (Nat.beq x (s 0 + 1)) (occurs x B)) = false
+          rw [beq_of_occurs hx n1, beq_of_occurs hx n2, dj x xA]
+
+
+/-- In-place reversal: a list at `x` becomes its reverse at `y`, using the
+same cells. -/
+theorem rev_spec (L : List Nat) :
+    Triple (fun s h => Exists (fun A => lstIn L (s 0) h A)) rev
+      (fun s h => Exists (fun B => lstIn L.reverse (s 1) h B))
+    unfolding rev Exp.eval lstIn List.reverse List.reverseAux := by
+  unfold rev
+  refine triple_seq (triple_conseq assign_rule ?_ (fun _ _ q => q))
+    (triple_conseq (triple_while (rev_body L)) (fun _ _ p => p) ?_)
+  · intro s h p
+    obtain ⟨A, hA⟩ := p
+    have e0 : supd s 1 0 0 = s 0 := supd_other rfl
+    have e1 : supd s 1 0 1 = 0 := supd_same
+    show RevInv L (supd s 1 0) h
+    refine ⟨L, [], A, [], ?_, ?_, fun _ _ => rfl, rfl⟩
+    · rw [e0]
+      exact hA
+    · rw [e1]
+      exact ⟨rfl, rfl⟩
+  · intro s h p
+    obtain ⟨inv, stop⟩ := p
+    have z : s 0 = 0 := stop
+    obtain ⟨as, bs, A, B, la, lb, _, hr⟩ := inv
+    rw [z] at la
+    have e : as = [] := lstIn_zero as la
+    rw [e] at hr
+    have hr : bs = L.reverse := hr
+    rw [← hr]
+    exact ⟨B, lb⟩
+
 end Sep
