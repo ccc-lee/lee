@@ -1,7 +1,8 @@
 //! Cross-compiles some `tests/run` programs with `ruec build --target
 //! riscv64`, runs them under Spike's proxy kernel (`spike pk`) and checks
-//! their `-- expect:` lines. Skipped when `spike`,
-//! `riscv64-unknown-elf-gcc` or `pk` is missing (`RUE_PK` names `pk`).
+//! their `-- expect:` lines; then builds them with `--target riscv64-virt`
+//! and boots them bare metal on QEMU `virt`. Skipped when the tools are
+//! missing (`RUE_PK` names `pk`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -75,6 +76,95 @@ fn riscv64_programs_run() {
             .collect();
         if got != want {
             failed.push(format!("{name}: expected {want:?}, got {got:?}"));
+        }
+    }
+    std::fs::remove_dir_all(&tmp).ok();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Boots `elf` on QEMU `virt`, killing it after 60 s: whether it exited
+/// with status 0, and its output lines.
+fn boot(elf: &Path) -> (bool, Vec<String>) {
+    use std::io::Read;
+    let mut child = Command::new("qemu-system-riscv64")
+        .args([
+            "-machine",
+            "virt",
+            "-bios",
+            "none",
+            "-m",
+            "512M",
+            "-nographic",
+            "-no-reboot",
+        ])
+        .arg("-kernel")
+        .arg(elf)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start qemu");
+    let start = std::time::Instant::now();
+    let ok = loop {
+        if let Some(st) = child.try_wait().expect("wait qemu") {
+            break st.success();
+        }
+        if start.elapsed() > std::time::Duration::from_secs(60) {
+            child.kill().ok();
+            child.wait().ok();
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut out = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut out).ok();
+    (
+        ok,
+        out.replace('\r', "").lines().map(str::to_string).collect(),
+    )
+}
+
+fn expected(src: &Path) -> Vec<String> {
+    std::fs::read_to_string(src)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("-- expect: ").map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn riscv64_programs_boot_on_qemu() {
+    if !has("qemu-system-riscv64") || !has("riscv64-unknown-elf-gcc") {
+        eprintln!("riscv64_programs_boot_on_qemu: skipped (needs qemu-system-riscv64, riscv64-unknown-elf-gcc)");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tmp = std::env::temp_dir().join(format!("rue-virt-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mut failed = Vec::new();
+    for name in PROGRAMS {
+        let src = root.join(format!("tests/run/{name}.rue"));
+        let out = tmp.join(name);
+        let built = Command::new(env!("CARGO_BIN_EXE_ruec"))
+            .args(["build", "--target", "riscv64-virt", "-o"])
+            .arg(&out)
+            .arg(&src)
+            .env("RUE_PATH", root.join("lib"))
+            .output()
+            .expect("run ruec");
+        if !built.status.success() {
+            failed.push(format!(
+                "{name}: build failed: {}",
+                String::from_utf8_lossy(&built.stderr)
+            ));
+            continue;
+        }
+        let (ok, got) = boot(&out);
+        let want = expected(&src);
+        if got != want || !ok {
+            failed.push(format!(
+                "{name}: expected {want:?}, got {got:?} (exited cleanly: {ok})"
+            ));
         }
     }
     std::fs::remove_dir_all(&tmp).ok();

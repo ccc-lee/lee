@@ -19,6 +19,9 @@ commands:
   build --target riscv64 FILE  cross-compile for bare RISC-V 64 with
                              riscv64-unknown-elf-gcc (or $RUE_TARGET_CC);
                              run it with `spike pk OUT`
+  build --target riscv64-virt FILE  the same, bare metal on QEMU `virt`:
+                             qemu-system-riscv64 -machine virt -bios none
+                             -m 512M -nographic -kernel OUT
   run --no-eval FILE         run `main` only, without the `#eval` commands
   --ffi PATH                 (run, build) C code for `@[extern_c]` functions:
                              a .c file (compiled for `run`), or for `run` a
@@ -65,8 +68,10 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--ffi" => o.ffi.push(it.next().ok_or("`--ffi` needs a file")?.clone()),
             "--target" => {
                 let t = it.next().ok_or("`--target` needs a target")?;
-                if t != "riscv64" {
-                    return Err(format!("unknown target `{t}` (known: riscv64)"));
+                if t != "riscv64" && t != "riscv64-virt" {
+                    return Err(format!(
+                        "unknown target `{t}` (known: riscv64, riscv64-virt)"
+                    ));
                 }
                 o.target = Some(t.clone());
             }
@@ -296,6 +301,26 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
     // run it with `spike pk`): no threads, so the runtime runs `main` on
     // the main stack.
     let bare = o.target.is_some();
+    // `riscv64-virt`: bare metal on QEMU `virt` (machine mode, no proxy
+    // kernel): our start code, system calls and memory map.
+    let virt: Vec<std::ffi::OsString> = if o.target.as_deref() == Some("riscv64-virt") {
+        let v = rt.join("virt");
+        vec![
+            "-mcmodel=medany".into(),
+            "-nostartfiles".into(),
+            "-nostdlib".into(),
+            "-Wl,--no-warn-rwx-segments".into(),
+            "-T".into(),
+            v.join("link.ld").into(),
+            v.join("crt.S").into(),
+            v.join("sys.c").into(),
+            "-lc".into(),
+            "-lm".into(),
+            "-lgcc".into(),
+        ]
+    } else {
+        vec![]
+    };
     let cc = if bare {
         std::env::var("RUE_TARGET_CC").unwrap_or_else(|_| "riscv64-unknown-elf-gcc".into())
     } else {
@@ -308,6 +333,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         .arg(&c_path)
         .arg(rt.join("rue.c"))
         .args(&o.ffi)
+        .args(&virt)
         .args(["-o", &out])
         .args(if bare { &[][..] } else { &["-lpthread"] })
         .status();

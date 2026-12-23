@@ -17,6 +17,7 @@ ruec check FILE.rue          # elaborate and kernel-check
 ruec run FILE.rue            # run #eval commands and `main` on the VM
 ruec build -o OUT FILE.rue   # native executable through C
 ruec build --target riscv64 -o OUT FILE.rue   # bare RISC-V 64 (newlib); run with `spike pk OUT`
+ruec build --target riscv64-virt -o OUT FILE.rue   # bare metal on QEMU virt: qemu-system-riscv64 -machine virt -bios none -m 512M -nographic -kernel OUT
 ruec dump --core FILE.rue    # the checked terms; --ir for the erased program
 rue-check FILE.core          # recheck core terms with the kernel alone
 ```
