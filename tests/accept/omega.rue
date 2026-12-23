@@ -25,3 +25,9 @@ theorem d5 (x : Nat) : x = 2 * (x / 2) + x % 2 := by omega
 theorem d6 (x y : Nat) (h : x ≤ y) : x / 4 ≤ y / 4 + 1 := by omega
 theorem d7 (x y : Nat) (h : x ≤ y) : x / 4 ≤ y / 4 := by omega
 theorem d8 (x : Nat) : (x + 2) / 2 = x / 2 + 1 := by omega
+
+-- Integrality: branch and bound on bounded variables.
+theorem i1 (x : Nat) (h1 : 2 * x ≤ 1) (h2 : 1 ≤ 2 * x) : False := by omega
+theorem i2 (x : Nat) (h : x < 4) : (x + 1) % 4 = if x = 3 then 0 else x + 1 := by
+  split <;> omega
+theorem i3 (x y : Nat) (hx : x < 3) (hy : y < 3) (h : 3 * x + y = 7) : x = 2 := by omega

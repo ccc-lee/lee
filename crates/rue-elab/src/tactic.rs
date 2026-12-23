@@ -2607,6 +2607,37 @@ impl<'a> Elab<'a> {
                 vec![a.clone(), b.clone(), p.clone(), fls, l1, l2],
             ));
         }
+        // Branch and bound: the rational relaxation has a solution; split
+        // on a variable whose value there is not an integer.
+        if self.st.env.get("Omega.le_split").is_some() {
+            let rows = self.omega_rows.clone();
+            if let Some(w) = fm_witness(&rows, atoms.len()) {
+                if let Some(j) = w.iter().position(|(p, q)| *q != 1 && p % q != 0) {
+                    let (p, q) = w[j];
+                    let f = p.div_euclid(q).max(0) as u64;
+                    let a = atoms[j].clone();
+                    let lit = |k: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(k));
+                    let branch = |s: &mut Self, l: &Expr, r: &Expr| -> EResult<Expr> {
+                        let hty = s.le_ty(l, r);
+                        let h = s.m.push_local("h✝", hty, None, BinderInfo::Default);
+                        let mut fs = facts.to_vec();
+                        fs.push((l.clone(), r.clone(), h.clone()));
+                        let res = s.omega_search(&fs, nes, split, depth + 1, pos);
+                        let lam = res.map(|p| s.m.mk_lam(std::slice::from_ref(&h), p));
+                        s.m.pop_locals(1);
+                        lam
+                    };
+                    let l1 = branch(self, &a, &lit(f))?;
+                    let f1 = self.nat_add1(&lit(f));
+                    let l2 = branch(self, &f1, &a)?;
+                    return Ok(self.mk_app_const(
+                        "Omega.le_split",
+                        vec![],
+                        vec![a, lit(f), fls, l1, l2],
+                    ));
+                }
+            }
+        }
         err(
             pos,
             "`omega` could not prove the goal from the linear facts in the context",
@@ -2651,6 +2682,7 @@ impl<'a> Elab<'a> {
             lam[i] = 1;
             cons.push((d, lam));
         }
+        self.omega_rows = cons.iter().map(|c| c.0.clone()).collect();
         let Some(lam) = fourier_motzkin(cons, n) else {
             return (None, atoms);
         };
@@ -2860,10 +2892,19 @@ fn gcd(a: i128, b: i128) -> i128 {
 /// constant `≥ 1` (each row is `lhs - rhs` of a fact `lhs ≤ rhs`).
 fn fourier_motzkin(mut cons: Vec<(Vec<i128>, Vec<i128>)>, n: usize) -> Option<Vec<i128>> {
     let done = |c: &(Vec<i128>, Vec<i128>)| c.0[0] >= 1 && c.0[1..].iter().all(|v| *v >= 0);
-    for j in 1..=n {
+    let mut left: Vec<usize> = (1..=n).collect();
+    while !left.is_empty() {
         if let Some(c) = cons.iter().find(|c| done(c)) {
             return Some(c.1.clone());
         }
+        // The variable with the fewest new rows first.
+        let cost = |j: usize| {
+            let p = cons.iter().filter(|c| c.0[j] > 0).count();
+            let m = cons.iter().filter(|c| c.0[j] < 0).count();
+            p * m
+        };
+        let k = (0..left.len()).min_by_key(|&k| cost(left[k]))?;
+        let j = left.remove(k);
         let (neg, keep): (Vec<_>, Vec<_>) = cons.into_iter().partition(|c| c.0[j] < 0);
         let pos: Vec<_> = keep.iter().filter(|c| c.0[j] > 0).cloned().collect();
         let mut next = keep;
@@ -2880,6 +2921,10 @@ fn fourier_motzkin(mut cons: Vec<(Vec<i128>, Vec<i128>)>, n: usize) -> Option<Ve
                 if l.iter().any(|v| *v > (1i128 << 40)) {
                     continue;
                 }
+                // Implied by nonnegativity alone: useless.
+                if d[0] <= 0 && d[1..].iter().all(|v| *v <= 0) {
+                    continue;
+                }
                 if !next.iter().any(|c| c.0 == d) {
                     next.push((d, l));
                 }
@@ -2891,6 +2936,121 @@ fn fourier_motzkin(mut cons: Vec<(Vec<i128>, Vec<i128>)>, n: usize) -> Option<Ve
         cons = next;
     }
     cons.into_iter().find(|c| done(c)).map(|c| c.1)
+}
+
+type Rat = (i128, i128);
+
+fn rat(p: i128, q: i128) -> Option<Rat> {
+    if q == 0 {
+        return None;
+    }
+    let g = gcd(p, q).max(1);
+    let (p, q) = (p / g, q / g);
+    Some(if q < 0 { (-p, -q) } else { (p, q) })
+}
+
+/// A rational point with `xⱼ ≥ 0` satisfying every row `d₀ + Σ dⱼ xⱼ ≤ 0`
+/// (Fourier–Motzkin, then back-substitution), preferring integers; `None`
+/// when infeasible or too large.
+fn fm_witness(rows: &[Vec<i128>], n: usize) -> Option<Vec<Rat>> {
+    let mut cur: Vec<Vec<i128>> = rows.to_vec();
+    for j in 1..=n {
+        let mut r = vec![0i128; n + 1];
+        r[j] = -1;
+        cur.push(r);
+    }
+    // Eliminate the variable with the fewest new rows first.
+    let mut left: Vec<usize> = (1..=n).collect();
+    let mut stages: Vec<(usize, Vec<Vec<i128>>)> = Vec::new();
+    while !left.is_empty() {
+        let cost = |j: usize| {
+            let p = cur.iter().filter(|c| c[j] > 0).count();
+            let m = cur.iter().filter(|c| c[j] < 0).count();
+            p * m
+        };
+        let k = (0..left.len()).min_by_key(|&k| cost(left[k]))?;
+        let j = left.remove(k);
+        stages.push((j, cur.clone()));
+        let (neg, keep): (Vec<_>, Vec<_>) = cur.into_iter().partition(|c| c[j] < 0);
+        let pos: Vec<_> = keep.iter().filter(|c| c[j] > 0).cloned().collect();
+        let mut next: Vec<Vec<i128>> = keep.into_iter().filter(|c| c[j] == 0).collect();
+        for nc in &neg {
+            for pc in &pos {
+                let (a, b) = (pc[j], -nc[j]);
+                let mut d = Vec::with_capacity(n + 1);
+                for (x, y) in nc.iter().zip(pc) {
+                    d.push(a.checked_mul(*x)?.checked_add(b.checked_mul(*y)?)?);
+                }
+                let g = d.iter().fold(0, |g, v| gcd(g, *v));
+                if g > 1 {
+                    d.iter_mut().for_each(|v| *v /= g);
+                }
+                // A row implied by nonnegativity alone adds nothing.
+                if d[1..].iter().all(|v| *v <= 0) && d[0] <= 0 {
+                    continue;
+                }
+                if !next.contains(&d) {
+                    next.push(d);
+                }
+            }
+        }
+        if next.len() > 20000 {
+            return None;
+        }
+        cur = next;
+    }
+    if cur.iter().any(|c| c[0] > 0) {
+        return None;
+    }
+    let mut val: Vec<Rat> = vec![(0, 1); n + 1];
+    let mut known = vec![false; n + 1];
+    for (j, rows) in stages.iter().rev() {
+        let j = *j;
+        let (mut lo, mut hi): (Option<Rat>, Option<Rat>) = (None, None);
+        for c in rows {
+            if c[j] == 0 {
+                continue;
+            }
+            // c0 + cj xj + Σ ck xk ≤ 0, the other variables already known
+            let mut rest: Rat = (c[0], 1);
+            for k in 1..=n {
+                if k == j || c[k] == 0 {
+                    continue;
+                }
+                if !known[k] {
+                    return None;
+                }
+                let (p, q) = val[k];
+                rest = rat(
+                    rest.0
+                        .checked_mul(q)?
+                        .checked_add(c[k].checked_mul(p)?.checked_mul(rest.1)?)?,
+                    rest.1.checked_mul(q)?,
+                )?;
+            }
+            let b = rat(-rest.0, rest.1.checked_mul(c[j])?)?;
+            let le = |x: Rat, y: Rat| x.0 * y.1 <= y.0 * x.1;
+            if c[j] > 0 {
+                hi = Some(match hi {
+                    Some(h) if le(h, b) => h,
+                    _ => b,
+                });
+            } else {
+                lo = Some(match lo {
+                    Some(l) if le(b, l) => l,
+                    _ => b,
+                });
+            }
+        }
+        let lo = lo.unwrap_or((0, 1));
+        let ceil = lo.0.div_euclid(lo.1) + i128::from(lo.0.rem_euclid(lo.1) != 0);
+        val[j] = match hi {
+            Some(h) if ceil * h.1 <= h.0 => (ceil, 1),
+            _ => lo,
+        };
+        known[j] = true;
+    }
+    Some(val[1..].to_vec())
 }
 
 /// The first `ite c …` / `dite c …` in `e` outside binders: (dependent, c).

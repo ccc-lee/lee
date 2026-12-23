@@ -532,7 +532,8 @@ flowchart LR
 - [x] `variable`（宣告用到哪些就加入哪些，含相關的 instance binder；在 `section`／`namespace` 結束時移除）；`deriving DecidableEq`（含遞迴與參數化型別，證明以 `subst`、`cases` 產生）；prelude 加入 `¬`、`∧`、`∨` 的 `Decidable` instance；instance 搜尋會套用函數型別的區域 instance（`[DecidableEq α]`）（`tests/run/variable.rue`、`tests/run/deceq.rue`）
 - [x] 條件重寫：有前提的規則（`h : b ≤ a → a - b + b = a`），`simp` 用 `assumption`、`rfl`、`decide`、`omega` 證明前提，證不出就不用這條規則；`rw` 把前提留成新的目標
 - [x] `omega` 處理除以常數與取餘數：`x / k`、`x % k`（`k` 是 ≥ 1 的字面值）自動加入 `k·(x/k) ≤ x < k·(x/k) + k` 與 `x % k = x - k·(x/k)`（`Std.Arith` 的 `Nat.div_mul_le`、`Nat.lt_div_mul_add`，由 kernel 的 `Nat.div` 定義證出）；假設中的 `∧` 會拆開
-- [ ] 完整的 Presburger：單一事實的整數收緊（`2x ≤ 1 ∧ 1 ≤ 2x`、`3x = 3y + 1` 仍證不出，需要在 reflection 證書中加入收緊步驟）、`cc`；`simp` 的 congruence
+- [x] `omega` 的整數性：branch and bound。實數鬆弛可行時，以 Fourier–Motzkin 回代求出有理數解，對非整數的變數分 `x ≤ ⌊v⌋`、`⌊v⌋+1 ≤ x` 兩種情況（`Omega.le_split`）；變數有界時會終止（`2x ≤ 1 ∧ 1 ≤ 2x`、`x < 4 → (x+1) % 4 = …`）。消去順序改成每次選新列最少的變數
+- [ ] 完整的 Presburger：無界變數上的整除（`3x = 3y + 1`、`(r+k) % 4 = (r+j) % 4` 而 `r` 無界）需要 Omega test 的等式消去與 dark shadow；`cc`；`simp` 的 congruence
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [ ] `lib/logic/refine`：trace、模擬關係、精化及其組合定理

@@ -313,6 +313,11 @@ theorem sub_split (a b : Nat) {P : Prop} (h1 : b ≤ a → a - b + b = a → P)
   | inl h => exact h1 h (Nat.sub_add_cancel h)
   | inr h => exact h2 h (Nat.sub_eq_zero_of_le (Nat.le_trans (Nat.le_succ a) h))
 
+theorem le_split (a f : Nat) {P : Prop} (h1 : a ≤ f → P) (h2 : f + 1 ≤ a → P) : P := by
+  cases Nat.le_or_succ_le a f with
+  | inl h => exact h1 h
+  | inr h => exact h2 h
+
 theorem ne_split {a b : Nat} (h : a ≠ b) {P : Prop} (h1 : a + 1 ≤ b → P) (h2 : b + 1 ≤ a → P) : P := by
   cases Nat.lt_or_gt_of_ne h with
   | inl h3 => exact h1 h3

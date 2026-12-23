@@ -112,6 +112,8 @@ pub struct Elab<'a> {
     /// `simp` discharges a rule's premises; `rw` makes them side goals.
     pub rw_discharge: bool,
     pub rw_side: Vec<crate::tactic::Goal>,
+    /// The last `omega` problem's rows `d₀ + Σ dⱼ xⱼ ≤ 0`, for branching.
+    pub omega_rows: Vec<Vec<i128>>,
     /// Termination goals of well-founded calls, proved after the body.
     pub wf_pending: Vec<(crate::tactic::Goal, Option<Vec<ast::Tactic>>, Pos)>,
     /// `omega`: the disequalities of the context.
@@ -166,6 +168,7 @@ impl<'a> Elab<'a> {
             allow_redundant: false,
             rw_discharge: false,
             rw_side: Vec::new(),
+            omega_rows: Vec::new(),
             wf_pending: Vec::new(),
             omega_nes: Vec::new(),
         }
