@@ -260,8 +260,14 @@ fn show_ctor(
         return "?".into();
     };
     let short = cname.rsplit('.').next().unwrap_or(cname);
+    // `none` and `some` are exported: they print short, as in Lean.
+    let head = if ind == "Option" {
+        short.to_string()
+    } else {
+        format!("{ind}.{short}")
+    };
     if fields.is_empty() {
-        return format!("{ind}.{short}");
+        return head;
     }
     let mut cty = env
         .get(cname)
@@ -272,7 +278,7 @@ fn show_ctor(
             cty = b.instantiate1(a);
         }
     }
-    let mut parts = vec![format!("{ind}.{short}")];
+    let mut parts = vec![head];
     for f in &fields {
         let Kind::Pi(_, d, b) = cty.kind() else { break };
         let s = if d.is_closed() {
@@ -332,7 +338,10 @@ mod tests {
             "340282366920938463426481119284349108225"
         );
         assert_eq!(eval(&app("Nat.beq", vec![nat(4), nat(4)])), "true");
-        assert_eq!(eval(&app("Nat.succ", vec![nat(u64::MAX)])), "18446744073709551616");
+        assert_eq!(
+            eval(&app("Nat.succ", vec![nat(u64::MAX)])),
+            "18446744073709551616"
+        );
     }
 
     /// `Nat.rec` runs through its rules: `Nat.rec 0 (fun n ih => ih + 2) 5`.

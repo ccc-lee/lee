@@ -1,0 +1,25 @@
+-- Characters: a Unicode scalar value as a Nat.
+
+namespace Char
+
+def toNat (c : Char) : Nat := c.val
+def ofNat (n : Nat) : Char := ⟨n⟩
+
+def beq (a b : Char) : Bool := a.val == b.val
+
+def isDigit (c : Char) : Bool := 48 ≤ c.val && c.val ≤ 57
+def isUpper (c : Char) : Bool := 65 ≤ c.val && c.val ≤ 90
+def isLower (c : Char) : Bool := 97 ≤ c.val && c.val ≤ 122
+def isAlpha (c : Char) : Bool := isUpper c || isLower c
+def isAlphanum (c : Char) : Bool := isAlpha c || isDigit c
+def isWhitespace (c : Char) : Bool := c.val == 32 || c.val == 9 || c.val == 10 || c.val == 13
+
+def toLower (c : Char) : Char := if isUpper c then ⟨c.val + 32⟩ else c
+def toUpper (c : Char) : Char := if isLower c then ⟨c.val - 32⟩ else c
+
+end Char
+
+instance : BEq Char := ⟨Char.beq⟩
+instance : Ord Char := ⟨fun a b => Nat.compare' a.val b.val⟩
+instance : Hashable Char := ⟨fun c => c.val⟩
+instance : Repr Char := ⟨fun c => "'" ++ ToString.toString c ++ "'"⟩

@@ -50,6 +50,9 @@ pub struct StructRec {
     pub fixed: Vec<(usize, Expr)>,
     pub idx_pos: Vec<usize>,
     pub rec_pos: usize,
+    /// Arguments before the recursion argument that change in recursive
+    /// calls: the motive takes them after it.
+    pub vary: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -223,8 +226,10 @@ impl<'a> Elab<'a> {
     /// Elaborates `e` against `expected`; returns the term.
     pub fn check(&mut self, e: &ast::Expr, expected: &Expr) -> EResult<Expr> {
         // Implicit lambdas: `fun x => ...` against `{α : Type} → ...`.
-        let opts_out = matches!(&e.kind, ExprKind::Explicit(..) | ExprKind::Hole | ExprKind::NamedHole(_))
-            || matches!(&e.kind, ExprKind::Lam(bs, _) if bs.first().is_some_and(|b| b.kind != ast::BinderKind::Explicit));
+        let opts_out = matches!(
+            &e.kind,
+            ExprKind::Explicit(..) | ExprKind::Hole | ExprKind::NamedHole(_)
+        ) || matches!(&e.kind, ExprKind::Lam(bs, _) if bs.first().is_some_and(|b| b.kind != ast::BinderKind::Explicit));
         if !opts_out {
             let w = self.whnf(expected, e.pos)?;
             if let Kind::Pi(b, dom, body) = w.kind() {
@@ -238,8 +243,46 @@ impl<'a> Elab<'a> {
             }
         }
         let (t, ty) = self.elab(e, Some(expected))?;
+        if let Some(c) = self.coerce(&t, &ty, expected, e.pos)? {
+            return Ok(c);
+        }
         self.expect_type(&t, &ty, expected, e.pos)?;
         Ok(t)
+    }
+
+    /// Coercions, tried when `got` is not `want`: a decidable proposition
+    /// where a `Bool` is expected becomes `decide p`.
+    fn coerce(&mut self, t: &Expr, got: &Expr, want: &Expr, pos: Pos) -> EResult<Option<Expr>> {
+        let mk = self.m.mark();
+        if self.defeq(got, want, pos)? {
+            self.m.rollback(mk);
+            return Ok(None);
+        }
+        self.m.rollback(mk);
+        if self.st.env.get("decide").is_none() {
+            return Ok(None);
+        }
+        let g = self.whnf(got, pos)?;
+        let w = self.whnf(want, pos)?;
+        let is_prop = matches!(g.kind(), Kind::Sort(l) if l.is_zero());
+        let is_bool = matches!(w.kind(), Kind::Const(n, _) if &**n == "Bool");
+        if is_prop && is_bool {
+            let dec = Expr::app(Expr::cnst("Decidable".into(), vec![]), t.clone());
+            // Solved with the other pending instances.
+            let inst = self.m.new_mvar(dec.clone(), MOrigin::Instance);
+            self.pending_inst.push(PendingInst {
+                hole: inst.clone(),
+                ty: dec,
+                ctx: self.m.live.clone(),
+                pos,
+            });
+            self.synthesize(false)?;
+            return Ok(Some(Expr::apps(
+                Expr::cnst("decide".into(), vec![]),
+                [t.clone(), inst],
+            )));
+        }
+        Ok(None)
     }
 
     pub fn elab_type(&mut self, e: &ast::Expr) -> EResult<Expr> {
@@ -844,7 +887,8 @@ impl<'a> Elab<'a> {
             "++" => ("Append.append", false),
             "::" => ("List.cons", false),
             "=" => ("Eq", false),
-            "≠" | "!=" => ("Ne", false),
+            "≠" => ("Ne", false),
+            "!=" => ("bne", false),
             "==" => ("BEq.beq", false),
             "<" => ("LT.lt", false),
             ">" => ("LT.lt", true),
@@ -1341,7 +1385,8 @@ impl<'a> Elab<'a> {
             AArg::Syn(s) => {
                 let d = self.m.instantiate(dom);
                 // An argument that will get implicit lambdas needs its type known.
-                let implicit_dom = matches!(d.kind(), Kind::Pi(b, _, _) if b.info != BinderInfo::Default);
+                let implicit_dom =
+                    matches!(d.kind(), Kind::Pi(b, _, _) if b.info != BinderInfo::Default);
                 if (postponable(s) || implicit_dom) && self.m.first_unassigned(&d).is_some() {
                     let h = self.m.new_mvar(d.clone(), MOrigin::Natural);
                     postponed.push((h.clone(), s, d));
@@ -1381,6 +1426,7 @@ impl<'a> Elab<'a> {
         }
         for (i, x) in &sr.fixed {
             if !self.defeq(&args[*i], x, pos)? {
+                self.st.vary_hint.set(Some(*i));
                 return err(
                     pos,
                     format!(
@@ -1395,7 +1441,8 @@ impl<'a> Elab<'a> {
         }
         let mut want: Vec<Expr> = sr.idx_pos.iter().map(|i| args[*i].clone()).collect();
         want.push(args[sr.rec_pos].clone());
-        let rest: Vec<Expr> = args[sr.rec_pos + 1..].to_vec();
+        let mut rest: Vec<Expr> = sr.vary.iter().map(|i| args[*i].clone()).collect();
+        rest.extend(args[sr.rec_pos + 1..].iter().cloned());
         // Search the `below` locals, innermost first.
         let belows: Vec<u64> = self
             .m
@@ -1636,7 +1683,12 @@ impl<'a> Elab<'a> {
                     self.pending_inst.push(p);
                     continue;
                 }
-                match self.synth(&goal, &p.ctx, 0, p.pos)? {
+                // Search in the instance's own context: its holes may
+                // mention locals that are out of scope by now.
+                let saved = std::mem::replace(&mut self.m.live, p.ctx.clone());
+                let r = self.synth(&goal, &p.ctx, 0, p.pos);
+                self.m.live = saved;
+                match r? {
                     Some(v) => {
                         if !self.defeq(&p.hole, &v, p.pos)? {
                             return err(

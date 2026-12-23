@@ -1,0 +1,105 @@
+-- Strings: a list of characters underneath.
+
+namespace String
+
+def toList (s : String) : List Char := s.data
+def ofList (cs : List Char) : String := ⟨cs⟩
+def singleton (c : Char) : String := ⟨[c]⟩
+
+def beq (a b : String) : Bool := List.beq a.data b.data
+def isEmpty (s : String) : Bool := s.data.isEmpty
+
+def push (s : String) (c : Char) : String := ⟨s.data ++ [c]⟩
+
+def get? (s : String) (i : Nat) : Option Char := s.data.get? i
+def get (s : String) (i : Nat) : Char := s.data.getD i ⟨0⟩
+
+def take (s : String) (n : Nat) : String := ⟨s.data.take n⟩
+def drop (s : String) (n : Nat) : String := ⟨s.data.drop n⟩
+
+-- `s.extract b e` is the characters at positions `b` up to `e`.
+def extract (s : String) (b e : Nat) : String := ⟨(s.data.drop b).take (e - b)⟩
+
+def map (f : Char → Char) (s : String) : String := ⟨s.data.map f⟩
+def any (s : String) (p : Char → Bool) : Bool := s.data.any p
+def all (s : String) (p : Char → Bool) : Bool := s.data.all p
+def contains (s : String) (c : Char) : Bool := s.data.elem c
+
+def toUpper (s : String) : String := s.map Char.toUpper
+def toLower (s : String) : String := s.map Char.toLower
+
+def isPrefixOfAux : List Char → List Char → Bool
+  | [], _ => true
+  | _, [] => false
+  | a :: as, b :: bs => a == b && isPrefixOfAux as bs
+
+def isPrefixOf (p s : String) : Bool := isPrefixOfAux p.data s.data
+def startsWith (s p : String) : Bool := isPrefixOf p s
+
+def dropWhileAux (p : Char → Bool) : List Char → List Char
+  | [] => []
+  | c :: cs => if p c then dropWhileAux p cs else c :: cs
+
+def trimLeft (s : String) : String := ⟨dropWhileAux Char.isWhitespace s.data⟩
+def trimRight (s : String) : String :=
+  ⟨(dropWhileAux Char.isWhitespace s.data.reverse).reverse⟩
+def trim (s : String) : String := s.trimLeft.trimRight
+
+-- Splits on every character `p` accepts; keeps empty pieces.
+def splitAux (p : Char → Bool) : List Char → List Char → List String → List String
+  | [], cur, acc => (⟨cur.reverse⟩ :: acc).reverse
+  | c :: cs, cur, acc =>
+    if p c then splitAux p cs [] (⟨cur.reverse⟩ :: acc) else splitAux p cs (c :: cur) acc
+
+def split (s : String) (p : Char → Bool) : List String := splitAux p s.data [] []
+def splitOn (s : String) (c : Char) : List String := s.split (fun d => d == c)
+
+def joinAux (sep : String) : List String → String
+  | [] => ""
+  | [a] => a
+  | a :: as => a ++ sep ++ joinAux sep as
+
+def intercalate (sep : String) (xs : List String) : String := joinAux sep xs
+def join (xs : List String) : String := joinAux "" xs
+
+def toNatAux : List Char → Nat → Option Nat
+  | [], n => some n
+  | c :: cs, n => if c.isDigit then toNatAux cs (10 * n + (c.val - 48)) else none
+
+def toNat? (s : String) : Option Nat :=
+  if s.isEmpty then none else toNatAux s.data 0
+
+def toNat! (s : String) : Nat :=
+  match s.toNat? with
+  | some n => n
+  | none => panic ("String.toNat!: not a number: " ++ s)
+
+def hashAux : List Char → Nat → Nat
+  | [], h => h
+  | c :: cs, h => hashAux cs ((h * 31 + c.val) % 18446744073709551557)
+
+@[extern "String.hash"]
+def hash (s : String) : Nat := hashAux s.data 7
+
+def ltAux : List Char → List Char → Bool
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: as, b :: bs => if a.val < b.val then true else if a.val == b.val then ltAux as bs else false
+
+def compare' (a b : String) : Ordering :=
+  if ltAux a.data b.data then .lt else if a.beq b then .eq else .gt
+
+def escapeChar (c : Char) : String :=
+  if c.val == 34 then "\\\"" else if c.val == 92 then "\\\\"
+  else if c.val == 10 then "\\n" else if c.val == 9 then "\\t" else singleton c
+
+def quote (s : String) : String := "\"" ++ join (s.data.map escapeChar) ++ "\""
+
+end String
+
+instance : BEq String := ⟨String.beq⟩
+instance : Ord String := ⟨String.compare'⟩
+instance : Hashable String := ⟨String.hash⟩
+instance : Repr String := ⟨String.quote⟩
+

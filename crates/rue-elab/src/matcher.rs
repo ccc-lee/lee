@@ -37,18 +37,18 @@ impl<'a> Elab<'a> {
         expected: &Expr,
         pos: Pos,
     ) -> EResult<Expr> {
-        let goal = self.m.instantiate(expected);
+        let mut goal = self.m.instantiate(expected);
         if crate::meta::is_flex(&goal) {
-            return err(
-                pos,
-                "`match`: the expected type is not known; add a type ascription",
-            );
+            // Solve what can be solved first; if the type is still unknown,
+            // the arms decide it (the motive does not depend on the
+            // discriminants).
+            self.synthesize(false)?;
+            goal = self.m.instantiate(&goal);
         }
         // Discriminants that are not locals become new locals, abstracted
         // in the goal.
         let mut vars = Vec::new();
         let mut gen: Vec<(Expr, Expr)> = Vec::new();
-        let mut goal = goal;
         for d in discrs {
             let (v, ty) = self.elab(d, None)?;
             let v = self.m.instantiate(&v);

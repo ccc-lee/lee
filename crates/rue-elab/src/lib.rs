@@ -29,7 +29,26 @@ pub const PRELUDE: &str = include_str!("prelude.rue");
 
 /// `lib/core`, loaded after the prelude in every file, in this order.
 pub const CORE: &[(&str, &str)] = &[
-    ("lib/core/Basic.rue", include_str!("../../../lib/core/Basic.rue")),
+    (
+        "lib/core/Basic.rue",
+        include_str!("../../../lib/core/Basic.rue"),
+    ),
+    (
+        "lib/core/Nat.rue",
+        include_str!("../../../lib/core/Nat.rue"),
+    ),
+    (
+        "lib/core/List.rue",
+        include_str!("../../../lib/core/List.rue"),
+    ),
+    (
+        "lib/core/Char.rue",
+        include_str!("../../../lib/core/Char.rue"),
+    ),
+    (
+        "lib/core/String.rue",
+        include_str!("../../../lib/core/String.rue"),
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -130,6 +149,11 @@ pub struct State {
     /// Files already imported (canonical paths), and the chain being
     /// imported now, to report cycles.
     pub imported: Vec<String>,
+    /// Set by a recursive call whose argument before the recursion
+    /// argument changes: structural recursion retries with it varying.
+    pub vary_hint: std::cell::Cell<Option<usize>>,
+    /// `export` aliases: short name → full name.
+    pub aliases: HashMap<String, String>,
     pub importing: Vec<String>,
     /// Two-pass elaboration of `partial def` groups: 1 adds the kernel
     /// declarations only, 2 elaborates the runtime bodies only.
@@ -162,7 +186,24 @@ impl State {
                 return Some(d.name.clone());
             }
         }
-        None
+        self.aliases
+            .get(n)
+            .and_then(|f| self.env.get(f))
+            .map(|d| d.name.clone())
+    }
+
+    /// The namespace `n` names from here: `ns.n` or `n`, if any constant
+    /// lives in it.
+    pub fn resolve_namespace(&self, n: &str) -> Option<String> {
+        let mut cands = Vec::new();
+        if !self.ns.is_empty() {
+            cands.push(format!("{}.{n}", self.ns));
+        }
+        cands.push(n.to_string());
+        cands.into_iter().find(|c| {
+            let pre = format!("{c}.");
+            self.env.get(c).is_some() || self.env.order().iter().any(|k| k.starts_with(&pre))
+        })
     }
 
     pub fn full_name(&self, short: &str) -> String {
@@ -206,6 +247,8 @@ impl Elaborator {
             macro_inline: HashSet::new(),
             phase: 0,
             imported: Vec::new(),
+            aliases: HashMap::new(),
+            vary_hint: std::cell::Cell::new(None),
             importing: Vec::new(),
             messages: vec![],
             file: "<prelude>".into(),

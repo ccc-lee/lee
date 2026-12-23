@@ -1,0 +1,68 @@
+-- lib/core: Option, Except, List, Char, String, do with mut/for/return.
+-- expect: [1, 4, 9]
+-- expect: 15
+-- expect: [3, 2, 1]
+-- expect: some 3
+-- expect: none
+-- expect: [0, 1, 2, 3, 4]
+-- expect: ["a", "bb", "", "c"]
+-- expect: "a-bb--c"
+-- expect: 42
+-- expect: "HELLO"
+-- expect: [1, 2, 3]
+-- expect: "ok 21"
+-- expect: "error: division by zero"
+-- expect: 6
+-- expect: first even: 4
+-- expect: "q\"uote"
+-- expect: [(0, 10), (1, 20)]
+-- expect: true
+-- expect: [1, 2, 3, 5, 8]
+
+def safeDiv (a b : Nat) : Except String Nat :=
+  if b == 0 then throw "division by zero" else pure (a / b)
+
+def calc (a b c : Nat) : Except String Nat := do
+  let x ← safeDiv a b
+  let y ← safeDiv x c
+  return x + y
+
+def showE : Except String Nat → String
+  | .ok n => "ok " ++ toString n
+  | .error e => "error: " ++ e
+
+def sumTo (n : Nat) : Nat := Id.run do
+  let mut s := 0
+  for i in List.range (n + 1) do
+    s := s + i
+  return s
+
+def firstEven (xs : List Nat) : Option Nat := Id.run do
+  for x in xs do
+    if x % 2 == 0 then
+      return some x
+  return none
+
+#eval [1, 2, 3].map (fun x => x * x)
+#eval [1, 2, 3, 4, 5].foldl (· + ·) 0
+#eval [1, 2, 3].reverse
+#eval [1, 2, 3].getLast?
+#eval ([] : List Nat).head?
+#eval List.range 5
+#eval "a,bb,,c".splitOn ','
+#eval "-".intercalate ("a,bb,,c".splitOn ',')
+#eval "42".toNat!
+#eval "hello".toUpper
+#eval [1, 2, 1, 3, 2].eraseDups
+#eval showE (calc 14 1 2)
+#eval showE (calc 14 0 2)
+#eval sumTo 3
+
+def main : IO Unit := do
+  match firstEven [1, 3, 4, 6] with
+  | some x => IO.println ("first even: " ++ toString x)
+  | none => IO.println "none"
+  IO.println (repr "q\"uote")
+  IO.println (toString (List.enum [10, 20]))
+  IO.println (toString ("abc".startsWith "ab"))
+  IO.println (toString ([5, 3, 8, 1, 2].sortBy (· < ·)))

@@ -1,0 +1,176 @@
+-- Lists.
+
+namespace List
+
+def isEmpty {α : Type u} : List α → Bool
+  | [] => true
+  | _ :: _ => false
+
+def head? {α : Type u} : List α → Option α
+  | [] => none
+  | a :: _ => some a
+
+def headD {α : Type u} : List α → α → α
+  | [], d => d
+  | a :: _, _ => a
+
+def head! {α : Type u} [Inhabited α] : List α → α
+  | [] => panic "List.head!: empty list"
+  | a :: _ => a
+
+def tail {α : Type u} : List α → List α
+  | [] => []
+  | _ :: as => as
+
+def get? {α : Type u} : List α → Nat → Option α
+  | [], _ => none
+  | a :: _, 0 => some a
+  | _ :: as, n + 1 => get? as n
+
+def getD {α : Type u} (xs : List α) (i : Nat) (d : α) : α := (xs.get? i).getD d
+
+def get! {α : Type u} [Inhabited α] (xs : List α) (i : Nat) : α :=
+  match xs.get? i with
+  | some a => a
+  | none => panic "List.get!: index out of bounds"
+
+def getLast? {α : Type u} : List α → Option α
+  | [] => none
+  | [a] => some a
+  | _ :: as => getLast? as
+
+def filter {α : Type u} (p : α → Bool) : List α → List α
+  | [] => []
+  | a :: as => if p a then a :: filter p as else filter p as
+
+def filterMap {α : Type u} {β : Type v} (f : α → Option β) : List α → List β
+  | [] => []
+  | a :: as =>
+    match f a with
+    | none => filterMap f as
+    | some b => b :: filterMap f as
+
+def foldl {α : Type u} {β : Type v} (f : β → α → β) (init : β) : List α → β
+  | [] => init
+  | a :: as => foldl f (f init a) as
+
+def foldr {α : Type u} {β : Type v} (f : α → β → β) (b : β) : List α → β
+  | [] => b
+  | a :: as => f a (foldr f b as)
+
+def reverseAux {α : Type u} : List α → List α → List α
+  | [], acc => acc
+  | a :: as, acc => reverseAux as (a :: acc)
+
+def reverse {α : Type u} (as : List α) : List α := reverseAux as []
+
+def take {α : Type u} : Nat → List α → List α
+  | 0, _ => []
+  | _, [] => []
+  | n + 1, a :: as => a :: take n as
+
+def drop {α : Type u} : Nat → List α → List α
+  | 0, as => as
+  | _, [] => []
+  | n + 1, _ :: as => drop n as
+
+def zip {α : Type u} {β : Type v} : List α → List β → List (α × β)
+  | a :: as, b :: bs => (a, b) :: zip as bs
+  | _, _ => []
+
+def any {α : Type u} (p : α → Bool) : List α → Bool
+  | [] => false
+  | a :: as => p a || any p as
+
+def all {α : Type u} (p : α → Bool) : List α → Bool
+  | [] => true
+  | a :: as => p a && all p as
+
+def elem {α : Type u} [BEq α] (a : α) : List α → Bool
+  | [] => false
+  | b :: bs => a == b || elem a bs
+
+def contains {α : Type u} [BEq α] (as : List α) (a : α) : Bool := elem a as
+
+def find? {α : Type u} (p : α → Bool) : List α → Option α
+  | [] => none
+  | a :: as => if p a then some a else find? p as
+
+def lookup {α : Type u} {β : Type v} [BEq α] (k : α) : List (α × β) → Option β
+  | [] => none
+  | (a, b) :: rest => if k == a then some b else lookup k rest
+
+def replicate {α : Type u} : Nat → α → List α
+  | 0, _ => []
+  | n + 1, a => a :: replicate n a
+
+def rangeAux : Nat → List Nat → List Nat
+  | 0, acc => acc
+  | n + 1, acc => rangeAux n (n :: acc)
+
+-- `[0, 1, …, n-1]`
+def range (n : Nat) : List Nat := rangeAux n []
+
+def join {α : Type u} : List (List α) → List α
+  | [] => []
+  | xs :: xss => xs ++ join xss
+
+def bind' {α : Type u} {β : Type v} (xs : List α) (f : α → List β) : List β := join (xs.map f)
+
+def sum (xs : List Nat) : Nat := List.foldl (· + ·) 0 xs
+
+def intersperse {α : Type u} (sep : α) : List α → List α
+  | [] => []
+  | [a] => [a]
+  | a :: as => a :: sep :: intersperse sep as
+
+def enumFromAux {α : Type u} : Nat → List α → List (Nat × α)
+  | _, [] => []
+  | n, a :: as => (n, a) :: enumFromAux (n + 1) as
+
+def enum {α : Type u} (xs : List α) : List (Nat × α) := enumFromAux 0 xs
+
+def beq {α : Type u} [BEq α] : List α → List α → Bool
+  | [], [] => true
+  | a :: as, b :: bs => a == b && beq as bs
+  | _, _ => false
+
+def eraseDupsAux {α : Type u} [BEq α] : List α → List α → List α
+  | [], seen => reverse seen
+  | a :: as, seen => if elem a seen then eraseDupsAux as seen else eraseDupsAux as (a :: seen)
+
+-- Keeps the first copy of each element.
+def eraseDups {α : Type u} [BEq α] (xs : List α) : List α := eraseDupsAux xs []
+
+def partition {α : Type u} (p : α → Bool) (xs : List α) : List α × List α :=
+  (xs.filter p, xs.filter (fun a => !(p a)))
+
+def insertBy {α : Type u} (lt : α → α → Bool) (a : α) : List α → List α
+  | [] => [a]
+  | b :: bs => if lt b a then b :: insertBy lt a bs else a :: b :: bs
+
+-- Insertion sort: stable, quadratic.
+def sortBy {α : Type u} (lt : α → α → Bool) : List α → List α
+  | [] => []
+  | a :: as => insertBy lt a (sortBy lt as)
+
+def toStringAux {α : Type u} [ToString α] : List α → String
+  | [] => ""
+  | [a] => ToString.toString a
+  | a :: as => ToString.toString a ++ ", " ++ toStringAux as
+
+end List
+
+instance {α : Type u} [BEq α] : BEq (List α) := ⟨List.beq⟩
+
+instance {α : Type u} [ToString α] : ToString (List α) :=
+  ⟨fun xs => "[" ++ List.toStringAux xs ++ "]"⟩
+
+def List.reprAux {α : Type u} [Repr α] : List α → String
+  | [] => ""
+  | [a] => Repr.repr a
+  | a :: as => Repr.repr a ++ ", " ++ reprAux as
+
+instance {α : Type u} [Repr α] : Repr (List α) := ⟨fun xs => "[" ++ List.reprAux xs ++ "]"⟩
+
+def List.pure {α : Type u} (a : α) : List α := [a]

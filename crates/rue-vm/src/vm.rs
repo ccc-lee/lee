@@ -205,7 +205,8 @@ impl Machine {
                     let f = self.stack.pop().unwrap();
                     let fr = self.frames.pop().unwrap();
                     self.stack.truncate(fr.base);
-                    self.apply(f, args, fr.after)?.map(|v| (v, Vec::new(), true))
+                    self.apply(f, args, fr.after)?
+                        .map(|v| (v, Vec::new(), true))
                 }
                 Op::Ret => {
                     let v = self.stack.pop().unwrap();

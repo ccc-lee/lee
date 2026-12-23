@@ -1,0 +1,48 @@
+-- Natural numbers.
+
+namespace Nat
+
+def min (a b : Nat) : Nat := if a ≤ b then a else b
+def max (a b : Nat) : Nat := if a ≤ b then b else a
+
+def blt (a b : Nat) : Bool := Nat.ble (a + 1) b
+
+def compare' (a b : Nat) : Ordering :=
+  if a < b then .lt else if a == b then .eq else .gt
+
+-- Bitwise operations, by recursion on a bound on the number of bits.
+-- The VM runs them natively.
+def bitwiseAux (f : Bool → Bool → Bool) : Nat → Nat → Nat → Nat
+  | 0, _, _ => 0
+  | fuel + 1, a, b =>
+    if a == 0 && b == 0 then 0
+    else
+      let rest := bitwiseAux f fuel (a / 2) (b / 2)
+      let bit := if f (a % 2 == 1) (b % 2 == 1) then 1 else 0
+      2 * rest + bit
+
+def bitwise (f : Bool → Bool → Bool) (a b : Nat) : Nat := bitwiseAux f (a + b + 1) a b
+
+@[extern "Nat.land"]
+def land (a b : Nat) : Nat := bitwise and a b
+@[extern "Nat.lor"]
+def lor (a b : Nat) : Nat := bitwise or a b
+@[extern "Nat.xor"]
+def xor (a b : Nat) : Nat := bitwise (fun x y => x != y) a b
+@[extern "Nat.shiftLeft"]
+def shiftLeft (a b : Nat) : Nat := a * 2 ^ b
+@[extern "Nat.shiftRight"]
+def shiftRight (a b : Nat) : Nat := a / 2 ^ b
+
+def toDigitsAux : Nat → Nat → List Char → List Char
+  | 0, _, acc => acc
+  | fuel + 1, n, acc =>
+    let acc := Char.mk (48 + n % 10) :: acc
+    if n < 10 then acc else toDigitsAux fuel (n / 10) acc
+
+end Nat
+
+instance : Ord Nat := ⟨Nat.compare'⟩
+instance : Hashable Nat := ⟨fun n => n⟩
+
+-- `a != b` on any `BEq` type.

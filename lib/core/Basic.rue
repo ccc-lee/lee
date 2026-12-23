@@ -49,6 +49,8 @@ abbrev flip {α : Sort u} {β : Sort v} {γ : Sort w} (f : α → β → γ) (b 
 
 -- Option
 
+export Option (none some)
+
 namespace Option
 
 def map {α : Type u} {β : Type v} (f : α → β) : Option α → Option β

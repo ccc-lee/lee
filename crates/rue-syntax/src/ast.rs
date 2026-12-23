@@ -136,6 +136,9 @@ pub enum DoStmt {
         pos: Pos,
     },
     Return(Option<Expr>, Pos),
+    /// `break` and `continue` in a `for` body
+    Break(Pos),
+    Continue(Pos),
 }
 
 #[derive(Clone, Debug)]
@@ -294,6 +297,8 @@ pub enum Decl {
     Section(Option<String>, Pos),
     End(Option<String>, Pos),
     Open(Vec<String>, Pos),
+    /// `export NS (a b)`: `a` and `b` name `NS.a` and `NS.b` everywhere.
+    Export(String, Vec<String>, Pos),
     Universe(Vec<String>, Pos),
     Variable(Vec<Binder>, Pos),
     Import(String, Pos),
@@ -313,6 +318,7 @@ impl Decl {
             | Decl::Section(_, pos)
             | Decl::End(_, pos)
             | Decl::Open(_, pos)
+            | Decl::Export(_, _, pos)
             | Decl::Universe(_, pos)
             | Decl::Variable(_, pos)
             | Decl::Import(_, pos)

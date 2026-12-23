@@ -169,6 +169,8 @@ abbrev not (b : Bool) : Bool :=
   | true => false
   | false => true
 
+abbrev bne {α : Type u} [BEq α] (a b : α) : Bool := not (BEq.beq a b)
+
 @[macro_inline]
 abbrev and (a b : Bool) : Bool :=
   match a with
@@ -342,11 +344,18 @@ opaque IO.writeFile (path contents : String) : IO Unit
 opaque panic {α : Type u} [Inhabited α] (msg : String) : α
 
 
+-- What one turn of a `for` loop says: stop with `done`, go on with `yield`.
+inductive ForInStep (α : Type u) where
+  | done (a : α)
+  | yield (a : α)
+
 def List.forIn {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
-    (xs : List α) (b : β) (f : α → β → m β) : m β :=
+    (xs : List α) (b : β) (f : α → β → m (ForInStep β)) : m β :=
   match xs with
   | [] => pure b
-  | x :: xs => Monad.bind (f x b) (fun b => List.forIn xs b f)
+  | x :: xs => Monad.bind (f x b) (fun r => (match r with
+      | .done b => pure b
+      | .yield b => List.forIn xs b f : m β))
 
 -- The identity monad, for `do` in pure code: `Id.run do …`.
 def Id (α : Type u) : Type u := α

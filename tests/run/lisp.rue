@@ -28,12 +28,6 @@ def charsEq : List Char → List Char → Bool
   | a :: as, b :: bs => a.val == b.val && charsEq as bs
   | _, _ => false
 
-def List.reverseAux {α : Type u} : List α → List α → List α
-  | [], acc => acc
-  | x :: xs, acc => reverseAux xs (x :: acc)
-
-def List.reverse {α : Type u} (xs : List α) : List α := List.reverseAux xs []
-
 def digitsVal : List Char → Nat → Nat
   | [], n => n
   | c :: cs, n => digitsVal cs (n * 10 + (c.val - 48))

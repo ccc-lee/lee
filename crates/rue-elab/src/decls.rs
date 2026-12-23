@@ -85,6 +85,19 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             }
             Ok(())
         }
+        ast::Decl::Export(ns, names, pos) => {
+            let Some(full_ns) = st.resolve_namespace(ns) else {
+                return err(*pos, format!("unknown namespace `{ns}`"));
+            };
+            for n in names {
+                let full = format!("{full_ns}.{n}");
+                if st.env.get(&full).is_none() {
+                    return err(*pos, format!("unknown constant `{full}`"));
+                }
+                st.aliases.insert(n.clone(), full);
+            }
+            Ok(())
+        }
         ast::Decl::Open(ns, _) => {
             for n in ns {
                 st.opens.push(n.clone());
@@ -163,7 +176,13 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             if ds.iter().all(|d| matches!(d, ast::Decl::Inductive { .. })) {
                 elab_inductives(st, ds)
             } else if ds.iter().all(|d| {
-                matches!(d, ast::Decl::Def { kind: DefKind::Partial | DefKind::Opaque, .. })
+                matches!(
+                    d,
+                    ast::Decl::Def {
+                        kind: DefKind::Partial | DefKind::Opaque,
+                        ..
+                    }
+                )
             }) {
                 two_pass(st, ds)
             } else {
@@ -192,17 +211,28 @@ fn search_roots(file: &str) -> Vec<std::path::PathBuf> {
         }
     }
     if let Ok(p) = std::env::var("RUE_PATH") {
-        roots.extend(p.split(':').filter(|s| !s.is_empty()).map(std::path::PathBuf::from));
+        roots.extend(
+            p.split(':')
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from),
+        );
     }
     roots
 }
 
 fn import(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
     let rel = format!("{}.rue", m.replace('.', "/"));
-    let Some(path) = search_roots(&st.file).into_iter().map(|r| r.join(&rel)).find(|p| p.is_file()) else {
+    let Some(path) = search_roots(&st.file)
+        .into_iter()
+        .map(|r| r.join(&rel))
+        .find(|p| p.is_file())
+    else {
         return err(pos, format!("cannot find module `{m}` (looked for `{rel}` beside this file, in `lib/` and in RUE_PATH)"));
     };
-    let key = std::fs::canonicalize(&path).unwrap_or(path.clone()).to_string_lossy().to_string();
+    let key = std::fs::canonicalize(&path)
+        .unwrap_or(path.clone())
+        .to_string_lossy()
+        .to_string();
     if st.imported.contains(&key) {
         return Ok(());
     }
@@ -329,13 +359,15 @@ pub struct DefSpec<'s> {
     pub pos: Pos,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Mode {
     /// The type only.
     Header,
     Plain,
     Runtime,
-    Struct(usize),
+    /// Structural recursion on argument `p`, with the arguments `vary`
+    /// before it moved into the motive.
+    Struct(usize, Vec<usize>),
     Partial,
 }
 
@@ -447,7 +479,11 @@ fn elab_def_main(
         }
         let rt = elab_defn(st, &spec, Mode::Runtime)?.2;
         let fname: Name = full.into();
-        let lps = st.env.get(full).map(|d| d.lparams.clone()).unwrap_or_default();
+        let lps = st
+            .env
+            .get(full)
+            .map(|d| d.lparams.clone())
+            .unwrap_or_default();
         let ls: Vec<Level> = lps.iter().map(|p| Level::Param(p.clone())).collect();
         let rt = fix_self_levels(&rt, &fname, &ls);
         st.runtime.insert(
@@ -479,10 +515,24 @@ fn elab_def_main(
         let mut first_inapplicable = true;
         let mut found = None;
         for p in 0..n {
-            let r = elab_defn(st, &spec, Mode::Struct(p));
-            if std::env::var("RUE_DEBUG").is_ok() {
-                eprintln!("struct attempt {p}: {:?}", r.as_ref().err().map(|e| &e.msg));
-            }
+            let mut vary: Vec<usize> = Vec::new();
+            let r = loop {
+                st.vary_hint.set(None);
+                let r = elab_defn(st, &spec, Mode::Struct(p, vary.clone()));
+                if std::env::var("RUE_DEBUG").is_ok() {
+                    eprintln!(
+                        "struct attempt {p} {vary:?}: {:?}",
+                        r.as_ref().err().map(|e| &e.msg)
+                    );
+                }
+                match (r.is_err(), st.vary_hint.take()) {
+                    (true, Some(i)) if !vary.contains(&i) && i < p => {
+                        vary.push(i);
+                        vary.sort();
+                    }
+                    _ => break r,
+                }
+            };
             match r {
                 Err(e) if e.msg == NO_MORE_ARGS => break,
                 Ok(r) => {
@@ -906,14 +956,17 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
             );
             e.m.mk_lam(&all, d)
         }
-        Mode::Struct(p) => struct_rec(
-            &mut e, spec, &all, &xs, &intro, &r_ty, p, &full_ty, lps_now, &elab_body,
+        Mode::Struct(p, ref vary) => struct_rec(
+            &mut e, spec, &all, &xs, &intro, &r_ty, p, vary, &full_ty, lps_now, &elab_body,
         )?,
     };
     e.synthesize(true)?;
     let mut value = e.m.instantiate(&value);
     if let (Mode::Runtime, Some(r)) = (&mode, &e.rec) {
-        let c = Expr::cnst(r.full.clone(), r.lparams.iter().map(|p| Level::param(p)).collect());
+        let c = Expr::cnst(
+            r.full.clone(),
+            r.lparams.iter().map(|p| Level::param(p)).collect(),
+        );
         value = value.abstract_fvars(&[r.frec]).instantiate1(&c);
     }
     let full_ty = e.m.instantiate(&full_ty);
@@ -940,6 +993,7 @@ fn struct_rec(
     intro: &[Expr],
     r_ty: &Expr,
     p: usize,
+    vary: &[usize],
     full_ty: &Expr,
     lps_now: Vec<Name>,
     elab_body: &BodyFn<'_>,
@@ -1006,9 +1060,23 @@ fn struct_rec(
     }
     let is_ids: Vec<u64> = idx_pos.iter().map(|k| Meta::fvar_id(&all[*k])).collect();
     let mut fixed = Vec::new();
+    let vary_ids: Vec<u64> = vary.iter().map(|k| Meta::fvar_id(&all[*k])).collect();
+    if vary.iter().any(|k| idx_pos.contains(k)) {
+        return err(
+            pos,
+            "structural recursion: an index changes in a recursive call",
+        );
+    }
     for (k, a) in all[..p].iter().enumerate() {
-        if idx_pos.contains(&k) {
+        if idx_pos.contains(&k) || vary.contains(&k) {
             continue;
+        }
+        let t = e.m.instantiate(&e.m.decl(a).ty.clone());
+        if vary_ids.iter().any(|i| t.mentions_fvar(*i)) {
+            return err(
+                pos,
+                "structural recursion: a fixed argument depends on one that changes",
+            );
         }
         let t = e.m.instantiate(&e.m.decl(a).ty.clone());
         if is_ids.iter().any(|i| t.mentions_fvar(*i)) {
@@ -1024,7 +1092,24 @@ fn struct_rec(
             return err(pos, "structural recursion: a parameter depends on an index");
         }
     }
-    let after: Vec<Expr> = all[p + 1..].to_vec();
+    for i in &is_ids {
+        let t = e.m.instantiate(&e.m.locals[i].ty.clone());
+        if vary_ids.iter().any(|v| t.mentions_fvar(*v)) {
+            return err(
+                pos,
+                "structural recursion: an index depends on an argument that changes",
+            );
+        }
+    }
+    if vary_ids.iter().any(|v| xty.mentions_fvar(*v)) {
+        return err(
+            pos,
+            "structural recursion: the recursion argument depends on one that changes",
+        );
+    }
+    let vary_args: Vec<Expr> = vary.iter().map(|k| all[*k].clone()).collect();
+    // The motive takes the changing arguments, then the ones after.
+    let after: Vec<Expr> = vary_args.iter().chain(&all[p + 1..]).cloned().collect();
     let after_ids: Vec<u64> = after.iter().map(Meta::fvar_id).collect();
     let mot_body = e.m.mk_pi(&after, r_ty.clone());
     let level = merr(pos, e.m.sort_level(&mot_body))?;
@@ -1105,6 +1190,7 @@ fn struct_rec(
             fixed,
             idx_pos: idx_pos.clone(),
             rec_pos: p,
+            vary: vary.to_vec(),
         }),
     });
     let r = elab_body(e, discrs, &goal);

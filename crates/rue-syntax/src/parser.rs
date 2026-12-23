@@ -1442,6 +1442,14 @@ impl Parser {
                 }
             }
         }
+        if self.is_kw("break") {
+            self.next();
+            return Ok(DoStmt::Break(pos));
+        }
+        if self.is_kw("continue") {
+            self.next();
+            return Ok(DoStmt::Continue(pos));
+        }
         if self.is_kw("return") {
             self.next();
             let e = if self.starts_arg()
@@ -1829,6 +1837,16 @@ impl Parser {
                     ns.push(self.ident()?);
                 }
                 Ok(Decl::Open(ns, pos))
+            }
+            "export" => {
+                let ns = self.ident()?;
+                self.expect_sym("(")?;
+                let mut names = Vec::new();
+                while let Tok::Ident(_) = self.peek() {
+                    names.push(self.ident()?);
+                }
+                self.expect_sym(")")?;
+                Ok(Decl::Export(ns, names, pos))
             }
             "universe" => {
                 let mut ns = Vec::new();
