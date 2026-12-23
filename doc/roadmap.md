@@ -575,7 +575,7 @@ flowchart LR
 - [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）
 - [ ] HLS：迴圈排程、管線化、展開
 - [x] VM 與 Verilog 模擬器逐週期比對測試（`cargo test` 的 `hw`，用 Icarus Verilog；沒有 `iverilog` 時略過）
-- [ ] Yosys 合成進入測試
+- [x] Yosys 合成進入測試：`hw` 測試先以 `check -assert` 檢查（沒有驅動的導線、多重驅動、組合迴路），再 `synth`（沒有 `yosys` 時略過）。4 位元計數器合成為 11 個 cell（含 4 個同步重置正反器），8 位元加法器 44 個 cell
 
 **驗收**：UART、FIFO、RV32I 單週期 CPU 合成成功，且通過與軟體模擬的比對；證明 UART 與 FIFO 符合規格。
 

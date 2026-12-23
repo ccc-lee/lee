@@ -12,7 +12,8 @@
 //! - `tests/hw/**/*.rue`: `ruec run` prints SystemVerilog (a module and a
 //!   testbench), a line `// ---`, then Rue's simulation, one line per cycle;
 //!   Icarus Verilog's run of the testbench must print the same lines
-//!   (skipped when there is no `iverilog`).
+//!   (skipped when there is no `iverilog`), and Yosys must synthesize the
+//!   module and pass `check -assert` (skipped when there is no `yosys`).
 //!
 //! Set `RUE_TEST_FILTER=substr` to run a subset.
 
@@ -246,6 +247,43 @@ fn backend_fixed_point() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn has_yosys() -> bool {
+    Command::new("yosys")
+        .arg("-V")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Synthesizes the circuit (the text before the testbench) with Yosys.
+/// `check -assert` runs before optimization, which would hide an undriven
+/// wire; it fails on undriven wires, multiple drivers and loops.
+fn synthesize(tmp: &Path, stem: &str, sv: &str) -> Result<(), String> {
+    let module = sv.split("module tb;").next().unwrap_or(sv);
+    let top = module
+        .strip_prefix("module ")
+        .and_then(|r| r.split('(').next())
+        .ok_or("the Verilog does not start with a module")?;
+    let src = tmp.join(format!("{stem}_synth.sv"));
+    std::fs::write(&src, module).unwrap();
+    let script = format!(
+        "read_verilog -sv {}; hierarchy -top {top}; proc; check -assert; synth -top {top}",
+        src.display()
+    );
+    let o = Command::new("yosys")
+        .args(["-q", "-p", &script])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if o.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "yosys failed\n{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ))
+    }
+}
+
 fn has_iverilog() -> bool {
     Command::new("iverilog").arg("-V").output().is_ok()
 }
@@ -271,11 +309,18 @@ fn hw() {
             failures.push(format!("{}: no `// ---` line", f.display()));
             continue;
         };
+        let stem = f.file_stem().unwrap().to_string_lossy().to_string();
+        if has_yosys() {
+            if let Err(e) = synthesize(&tmp, &stem, sv) {
+                failures.push(format!("{}: {e}", f.display()));
+            }
+        } else {
+            eprintln!("no yosys: synthesis of {} skipped", f.display());
+        }
         if !has_iverilog() {
             eprintln!("no iverilog: {} skipped", f.display());
             continue;
         }
-        let stem = f.file_stem().unwrap().to_string_lossy().to_string();
         let (src, exe) = (
             tmp.join(format!("{stem}.sv")),
             tmp.join(format!("{stem}.vvp")),
