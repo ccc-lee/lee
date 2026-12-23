@@ -57,6 +57,13 @@ pub mod names {
     ];
 }
 
+/// The result of lazy delta reduction: decided, or both sides with no more
+/// definitions to unfold at the head.
+enum LazyDelta {
+    Done(bool),
+    Pair(Expr, Expr),
+}
+
 /// The largest literal `Nat.pow` computes natively, in bits.
 const POW_MAX_BITS: u64 = 1 << 24;
 
@@ -416,16 +423,14 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// `Nat.zero` as `0` and `Nat.succ n` as `n + 1` when `n` is a literal.
+    /// `e` as a literal, through `succ` and offsets `x + k` (a loop: `x + k`
+    /// unfolds to `k` nested `succ`s).
     fn as_nat_lit(&mut self, e: &Expr) -> Result<Option<BigNat>> {
-        let w = self.whnf(e)?;
-        match w.kind() {
-            Kind::Nat(n) => Ok(Some((**n).clone())),
-            Kind::Const(n, _) if &**n == names::NAT_ZERO => Ok(Some(BigNat::zero())),
-            Kind::App(f, a) if f.const_name().is_some_and(|n| &**n == names::NAT_SUCC) => {
-                Ok(self.as_nat_lit(a)?.map(|n| n.add(&BigNat::from_u64(1))))
-            }
-            _ => Ok(None),
-        }
+        let (b, k) = self.peel(e)?;
+        Ok(match b.kind() {
+            Kind::Nat(n) if n.is_zero() => Some(k),
+            _ => None,
+        })
     }
 
     fn reduce_nat(&mut self, e: &Expr) -> Result<Option<Expr>> {
@@ -622,6 +627,10 @@ impl<'a> TypeChecker<'a> {
         if a == b {
             return Ok(true);
         }
+        // Before `whnf_core` turns `x + k` into `succ (x + (k - 1))`.
+        if let Some(r) = self.offset_def_eq(a, b)? {
+            return Ok(r);
+        }
         // Proof irrelevance: two proofs of the same proposition are equal.
         let ta = self.infer(a)?;
         if self.is_prop(&ta)? {
@@ -638,14 +647,68 @@ impl<'a> TypeChecker<'a> {
         }
         // Lazy delta: compare applications of the same constant first, then
         // unfold and try again.
-        let (a, b) = self.lazy_delta(a, b)?;
+        let (a, b) = match self.lazy_delta(a, b)? {
+            LazyDelta::Done(r) => return Ok(r),
+            LazyDelta::Pair(a, b) => (a, b),
+        };
         if let Some(r) = self.quick_def_eq(&a, &b)? {
             return Ok(r);
         }
         self.def_eq_whnf(&a, &b)
     }
 
-    fn lazy_delta(&mut self, mut a: Expr, mut b: Expr) -> Result<(Expr, Expr)> {
+    fn nat_offset(&self, e: &Expr) -> Option<(Expr, BigNat)> {
+        nat_offset(e, self.has_nat_add())
+    }
+
+    /// The kernel's own `Nat.add` is there, so `Nat.add x k` is `x + k`.
+    fn has_nat_add(&self) -> bool {
+        self.native_nat && self.env.get("Nat.add").is_some_and(|d| d.builtin)
+    }
+
+    /// `e` as `base + k` with every offset peeled off, iteratively, and
+    /// `base` in weak head normal form (a literal base is folded into `k`, so
+    /// it becomes `0`).
+    fn peel(&mut self, e: &Expr) -> Result<(Expr, BigNat)> {
+        let mut acc = BigNat::zero();
+        let mut e = e.clone();
+        loop {
+            self.tick()?;
+            if let Some((b, k)) = self.nat_offset(&e) {
+                acc = acc.add(&k);
+                e = b;
+                continue;
+            }
+            let w = self.whnf(&e)?;
+            if let Some((b, k)) = self.nat_offset(&w) {
+                acc = acc.add(&k);
+                e = b;
+                continue;
+            }
+            return Ok(match w.kind() {
+                Kind::Nat(n) => (Expr::nat(BigNat::zero()), acc.add(n)),
+                Kind::Const(n, _) if &**n == names::NAT_ZERO => (Expr::nat(BigNat::zero()), acc),
+                _ => (w, acc),
+            });
+        }
+    }
+
+    /// `a ≡ b` when either is an offset (see `nat_offset`): peel both and
+    /// cancel. `x + j ≡ y` with `j ≥ 1` and `y` a normal form that is no
+    /// `succ` (zero or stuck) is false: `x + j` reduces to a `succ`.
+    fn offset_def_eq(&mut self, a: &Expr, b: &Expr) -> Result<Option<bool>> {
+        if self.nat_offset(a).is_none() && self.nat_offset(b).is_none() {
+            return Ok(None);
+        }
+        let (x, j) = self.peel(a)?;
+        let (y, k) = self.peel(b)?;
+        if j != k {
+            return Ok(Some(false));
+        }
+        Ok(Some(self.is_def_eq(&x, &y)?))
+    }
+
+    fn lazy_delta(&mut self, mut a: Expr, mut b: Expr) -> Result<LazyDelta> {
         loop {
             self.tick()?;
             if let Some(r) = self.reduce_nat(&a)? {
@@ -656,6 +719,9 @@ impl<'a> TypeChecker<'a> {
                 b = self.whnf_core(&r)?;
                 continue;
             }
+            if let Some(r) = self.offset_def_eq(&a, &b)? {
+                return Ok(LazyDelta::Done(r));
+            }
             let (ha, hb) = (
                 a.head().const_name().cloned(),
                 b.head().const_name().cloned(),
@@ -663,10 +729,18 @@ impl<'a> TypeChecker<'a> {
             let ua = ha.as_ref().is_some_and(|n| self.can_unfold(n).is_some());
             let ub = hb.as_ref().is_some_and(|n| self.can_unfold(n).is_some());
             if ua && ub && ha == hb && self.same_head_args(&a, &b)? {
-                return Ok((a.clone(), a));
+                return Ok(LazyDelta::Done(true));
             }
+            // Keep an offset `x + k` folded while the other side unfolds
+            // towards one.
+            let (oa, ob) = (self.nat_offset(&a).is_some(), self.nat_offset(&b).is_some());
+            let (ua, ub) = match (oa, ob) {
+                (true, false) if ub => (false, true),
+                (false, true) if ua => (true, false),
+                _ => (ua, ub),
+            };
             match (ua, ub) {
-                (false, false) => return Ok((a, b)),
+                (false, false) => return Ok(LazyDelta::Pair(a, b)),
                 (true, false) => a = self.whnf_core(&self.delta(&a).unwrap())?,
                 (false, true) => b = self.whnf_core(&self.delta(&b).unwrap())?,
                 (true, true) => {
@@ -675,7 +749,7 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             if a == b {
-                return Ok((a.clone(), a));
+                return Ok(LazyDelta::Done(true));
             }
         }
     }
@@ -1043,4 +1117,60 @@ pub fn is_k_like(
         t = b.clone();
     }
     matches!(t.kind(), Kind::Sort(l) if l.is_zero())
+}
+
+/// `e` as `base + k` for a literal `k ≥ 1`: `Nat.succ base` (k = 1),
+/// `Nat.add base k` (when `nat_add`: `Nat.add` is the builtin) or
+/// `Nat.add`'s unfolded body, where `k` may also be an offset itself.
+/// Comparing offsets subtracts literals instead of unfolding `Nat.add` one
+/// `succ` at a time, which takes as many steps (and stack frames) as the
+/// literal is large.
+pub fn nat_offset(e: &Expr, nat_add: bool) -> Option<(Expr, BigNat)> {
+    let (f, args) = e.unfold_apps();
+    // `x + (y + n)` is `(x + y) + n`: `n` iota steps either way.
+    let major = |m: &Expr, rebuild: &dyn Fn(Expr) -> Expr| match m.kind() {
+        Kind::Nat(k) if !k.is_zero() => Some((rebuild(Expr::nat(BigNat::zero())), (**k).clone())),
+        Kind::Nat(_) => None,
+        _ => nat_offset(m, nat_add).map(|(y, n)| (rebuild(y), n)),
+    };
+    // `Nat.add`'s body: `Nat.rec m x (fun _ ih => Nat.succ ih) k` is
+    // `x + k` (by `k` iota steps, whatever the motive).
+    if f.const_name().is_some_and(|n| &**n == "Nat.rec") && args.len() == 4 {
+        if let Kind::Lam(_, _, body) = args[2].kind() {
+            if let Kind::Lam(_, _, body) = body.kind() {
+                if let Kind::App(g, v) = body.kind() {
+                    if g.const_name().is_some_and(|n| &**n == names::NAT_SUCC)
+                        && matches!(v.kind(), Kind::BVar(0))
+                    {
+                        let rebuild = |y: Expr| {
+                            if matches!(y.kind(), Kind::Nat(z) if z.is_zero()) {
+                                args[1].clone()
+                            } else {
+                                Expr::apps(
+                                    f.clone(),
+                                    [args[0].clone(), args[1].clone(), args[2].clone(), y],
+                                )
+                            }
+                        };
+                        return major(&args[3], &rebuild);
+                    }
+                }
+            }
+        }
+    }
+    match (f.const_name().map(|n| &**n), args.len()) {
+        (Some(names::NAT_SUCC), 1) => Some((args[0].clone(), BigNat::from_u64(1))),
+        // only the builtin `Nat.add` (as `reduce_nat` requires)
+        (Some("Nat.add"), 2) if nat_add => {
+            let rebuild = |y: Expr| {
+                if matches!(y.kind(), Kind::Nat(z) if z.is_zero()) {
+                    args[0].clone()
+                } else {
+                    Expr::apps(f.clone(), [args[0].clone(), y])
+                }
+            };
+            major(&args[1], &rebuild)
+        }
+        _ => None,
+    }
 }

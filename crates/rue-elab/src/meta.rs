@@ -12,7 +12,7 @@ use rue_core::env::{DeclKind, Environment, Transparency};
 use rue_core::expr::Mult;
 use rue_core::expr::{Binder, BinderInfo, Expr, Kind};
 use rue_core::level::{Level, Name};
-use rue_core::tc::names;
+use rue_core::tc::{names, nat_offset};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -1061,6 +1061,9 @@ impl<'e> Meta<'e> {
                 return r;
             }
         }
+        if let Some(r) = self.offset_def_eq(&a, &b)? {
+            return Ok(r);
+        }
         // A numeral whose instance is still a hole against a literal
         // (`show 5 < 10`, where `5 : ?α` met the goal's `5 : Nat`).
         if let Some(r) = self.numeral_vs_lit(&a, &b)? {
@@ -1084,6 +1087,72 @@ impl<'e> Meta<'e> {
             }
         }
         self.lazy_delta(a, b)
+    }
+
+    fn nat_add(&self) -> bool {
+        self.env.get("Nat.add").is_some_and(|d| d.builtin)
+    }
+
+    /// `e` as `base + k`, every offset peeled off in a loop (see
+    /// `nat_offset`), `base` in weak head normal form; a literal base is
+    /// folded into `k` and becomes `0`.
+    fn peel(&mut self, e: &Expr) -> MResult<(Expr, BigNat)> {
+        let na = self.nat_add();
+        let mut acc = BigNat::zero();
+        let mut e = e.clone();
+        loop {
+            self.tick()?;
+            if let Some((b, k)) = nat_offset(&e, na) {
+                acc = acc.add(&k);
+                e = b;
+                continue;
+            }
+            let w = self.whnf(&e)?;
+            if let Some((b, k)) = nat_offset(&w, na) {
+                acc = acc.add(&k);
+                e = b;
+                continue;
+            }
+            return Ok(match lit_of(&w) {
+                Some(n) => (Expr::nat(BigNat::zero()), acc.add(&n)),
+                None => (w, acc),
+            });
+        }
+    }
+
+    /// `a =?= b` when either is an offset `x + k`: peel both and cancel,
+    /// rather than unfolding one `succ` per step.
+    fn offset_def_eq(&mut self, a: &Expr, b: &Expr) -> MResult<Option<bool>> {
+        let na = self.nat_add();
+        if nat_offset(a, na).is_none() && nat_offset(b, na).is_none() {
+            return Ok(None);
+        }
+        let (x, j) = self.peel(a)?;
+        let (y, k) = self.peel(b)?;
+        if j == k {
+            return Ok(Some(self.is_def_eq(&x, &y)?));
+        }
+        let (x, d, y) = if j > k {
+            (x, j.sub(&k), y)
+        } else {
+            (y, k.sub(&j), x)
+        };
+        // `x + d =?= y` with `d ≥ 1`: `y` is a normal form and no offset.
+        let y = self.instantiate(&y);
+        if is_flex(&y) && na {
+            let lhs = if matches!(x.kind(), Kind::Nat(z) if z.is_zero()) {
+                Expr::nat(d)
+            } else {
+                Expr::apps(Expr::cnst("Nat.add".into(), vec![]), [x, Expr::nat(d)])
+            };
+            return Ok(Some(self.is_def_eq(&lhs, &y)?));
+        }
+        if y.has_mvar() {
+            // it may still reduce to a `succ` once its holes are filled
+            return Ok(None);
+        }
+        // `x + d` reduces to a `succ`; `y` is zero or stuck.
+        Ok(Some(false))
     }
 
     /// `OfNat.ofNat T n ?h =?= m` for a literal `m`: the type must be

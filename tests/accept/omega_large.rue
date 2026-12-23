@@ -1,0 +1,10 @@
+-- Large literals: `x + k` compares by subtracting literals, not one `succ`
+-- per step, which overflowed the stack for k ≥ 32768.
+import Std.Arith
+
+example (x : Nat) (h : x ≤ 3) : x ≤ 65536 := by omega
+example (x : Nat) (h : x ≤ 3) (h2 : 4294967296 ≤ x) : False := by omega
+example (x : Nat) : x % 4294967296 < 4294967296 := by omega
+example (x : Nat) : x ≤ x + 4294967296 := by omega
+example (x : Nat) : x + 70000 = Nat.succ (x + 69999) := rfl
+example (x y : Nat) : x + (y + 70000) = (x + y) + 70000 := rfl

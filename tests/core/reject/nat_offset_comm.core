@@ -1,0 +1,6 @@
+-- error: declared type
+-- `x + 70000` and `70000 + x` are equal, but not by definition.
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+theorem bad : (x : Nat) → Eq.{1} Nat (Nat.add x 70000) (Nat.add 70000 x) :=
+  fun (x : Nat) => Eq.refl.{1} Nat (Nat.add x 70000)

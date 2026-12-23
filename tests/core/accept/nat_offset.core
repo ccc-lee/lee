@@ -1,0 +1,14 @@
+-- Offsets `x + k` with large literals compare by subtracting literals, not
+-- one `succ` per step (which overflowed the stack for k ≥ 32768).
+
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+theorem succ_big : (x : Nat) → Eq.{1} Nat (Nat.add x 4294967296) (Nat.succ (Nat.add x 4294967295)) :=
+  fun (x : Nat) => Eq.refl.{1} Nat (Nat.add x 4294967296)
+
+theorem add_add_big : (x : Nat) → Eq.{1} Nat (Nat.add (Nat.add x 2) 70000) (Nat.add x 70002) :=
+  fun (x : Nat) => Eq.refl.{1} Nat (Nat.add x 70002)
+
+theorem assoc_big : (x y : Nat) → Eq.{1} Nat (Nat.add x (Nat.add y 70000)) (Nat.add (Nat.add x y) 70000) :=
+  fun (x y : Nat) => Eq.refl.{1} Nat (Nat.add (Nat.add x y) 70000)

@@ -485,6 +485,7 @@ flowchart LR
 | v0.50 ✅ | 平台的 Sv32 分頁：`satp`、`mtval`，user 模式的取指與記憶體存取經兩層頁表轉換，缺頁以 cause 12／13／15 陷入（定理 `step_fetch_fault`） | M10 `models/platform` |
 | v0.51 ✅ | 行程與位址空間：兩個行程在同一虛擬位址執行同一程式，各有頁表與資料頁；計時器搶占時核心保存暫存器、切換 `satp`；系統呼叫印字元 | M10 作業系統 |
 | v0.52 ✅ | 作業系統的抽象規格與隔離 ⓪：`Os.Spec` 的狀態機，`run_other`（時間片內其他行程不變）與 `run_agree`（非干擾） | M10 作業系統 |
+| v0.53 ✅ | 大字面量的位移比較：`x + k` 減去字面量比較，不逐一展開 `succ`；`omega` 對 `2^32` 等大常數不再堆疊溢位 | kernel、M8 證明工具 |
 
 ### M0：專案骨架
 
@@ -617,6 +618,7 @@ flowchart LR
 - [x] `omega` 的整數性：branch and bound。實數鬆弛可行時，以 Fourier–Motzkin 回代求出有理數解，對非整數的變數分 `x ≤ ⌊v⌋`、`⌊v⌋+1 ≤ x` 兩種情況（`Omega.le_split`）；變數有界時會終止（`2x ≤ 1 ∧ 1 ≤ 2x`、`x < 4 → (x+1) % 4 = …`）。消去順序改成每次選新列最少的變數
 - [x] `ring`（v0.14，`lib/Std/Ring.rue`）：`Nat` 上由 `+`、`*`、`^ 數字`、數字與原子組成的等式。兩邊化成多項式（係數與排序過的原子下標），`Ring.prove ctx a b rfl` 的布林比較由 kernel 計算；健全性 `Ring.norm_sound` 在 Rue 中證明。`tests/accept/ring.rue`、`tests/reject/ring_false.rue`
 - [x] 等式的同餘反駁（v0.42）：`l = r` 兩邊的變數係數的 gcd 為 `g ≥ 2`，而常數項模 `g` 不同時無解（`3x = 3y + 1`、`4a + 6b = 9`、`x + x = 7`）。Fourier–Motzkin 在有理數上做，找不到這種矛盾；`omega_mod` 先檢查每一對 `l ≤ r`、`r ≤ l`，以 `Omega.mod_contra` 產生證明（兩邊寫成 `餘數 + g·多項式`，由 `peq` 反射檢查，`mod_core` 證明餘數不同的兩數不相等）
+- [x] 大字面量（v0.53）：`x + k`（`Nat.succ`、`Nat.add x k`，以及 `Nat.add` 展開後的 `Nat.rec`；`k` 本身也可以是位移，`x + (y + n) ≡ (x + y) + n`）在 kernel 與 elaborator 都先剝掉所有字面量再比較，`x + j ≡ y + k` 在 `j ≠ k` 且兩邊的底都不是 `succ` 時直接不等。以前逐一展開 `succ`，`k ≥ 32768` 就堆疊溢位（`omega` 證 `x % 4294967296 < 4294967296` 會當掉）。`tests/accept/omega_large.rue`、`tests/core/accept/nat_offset.core`、`tests/core/reject/nat_offset_*.core`、`tests/reject/nat_offset_ne.rue`
 - [ ] 完整的 Presburger：等式消去後與其他不等式結合的整除（`(r+k) % 4 = (r+j) % 4` 而 `r` 無界）需要 Omega test 的等式消去與 dark shadow；`cc`；`simp` 的 congruence
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
