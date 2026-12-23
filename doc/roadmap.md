@@ -483,6 +483,7 @@ flowchart LR
 | v0.48 ✅ | 巨集的關鍵字（mixfix）：`macro "bigger" a:term "than" b:term : term => …` | M6 巨集 |
 | v0.49 ✅ | 後序運算子（`postfix:max "⁺" => succ`）與巨集的 `t:tacticSeq` 參數；代入的引數重新定位，排版不再互相干擾 | M6 巨集 |
 | v0.50 ✅ | 平台的 Sv32 分頁：`satp`、`mtval`，user 模式的取指與記憶體存取經兩層頁表轉換，缺頁以 cause 12／13／15 陷入（定理 `step_fetch_fault`） | M10 `models/platform` |
+| v0.51 ✅ | 行程與位址空間：兩個行程在同一虛擬位址執行同一程式，各有頁表與資料頁；計時器搶占時核心保存暫存器、切換 `satp`；系統呼叫印字元 | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -683,7 +684,8 @@ flowchart LR
 - [ ] `models/platform`：virtio、多個中斷來源與優先權
 - [ ] 在 QEMU `virt` 開機：UART、trap、計時器中斷
 - [x] Sv32 分頁（v0.50，RV32 版的 Sv39，在 `Models.Platform`）：`satp`（0x180，bit 31 開啟分頁，低 22 位元是根頁表的頁號）與 `mtval`（0x343）；user 模式且分頁開啟時 `pagedStep` 先轉換 pc 再取指，load／store／`lr`／`sc`／AMO 的位址也經 `translate`（兩層，第一層可以是 4 MiB 的 superpage；葉節點要有 U 位元與對應的 R／W／X）。轉換失敗以 cause 12（取指）、13（load）、15（store、AMO）陷入，`mtval` 是虛擬位址；轉換到裝置位址仍是 access fault。A／D 位元不模擬，跨頁的存取只轉換第一個位元組。定理 `step_fetch_fault`。`tests/run/paging.rue`：核心建頁表、開分頁、以虛擬位址進入使用者程式，使用者程式讀寫自己的資料頁，再碰未映射的頁（13）或寫自己的程式碼頁（15）
-- [ ] 行程、排程器、系統呼叫（建在 Sv32 分頁上）；RV64 與 Sv39
+- [x] 行程（v0.51，`tests/run/processes.rue`）：兩個行程執行同一段使用者程式、同一個虛擬位址，各有自己的頁表，資料頁 0x401000 對應到不同的實體頁；`ecall`（a7 = 1）是印字元的系統呼叫；計時器中斷時核心把暫存器存進行程的 context、換 `satp` 與暫存器、重設 `mtimecmp`、`mret`。兩個行程的計數器在同一虛擬位址卻互不干擾
+- [ ] 用 Rue 寫的核心（目前核心是組合語言），行程的建立與結束、等待等系統呼叫；RV64 與 Sv39
 - [ ] 簡單檔案系統與 shell
 - [ ] 作業系統抽象規格（狀態機），證明安全性質 ⓪：行程隔離
 - [ ] 證明實作精化抽象規格 ①：頁表 `map` / `unmap`、trap 進出、系統呼叫
