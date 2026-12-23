@@ -1,0 +1,12 @@
+-- The UART transmitter wired to the receiver: Bool run against the
+-- simulator's run of the Verilog. Frames 0xA5, then 0x3C sent while idle.
+import Std.Uart
+
+def vec (n x : Nat) : List Bool := (List.range n).map (fun k => (x >>> k) % 2 == 1)
+
+def stim : List (Bool × Nat) :=
+  [(false, 0), (true, 0xA5)] ++ List.replicate 40 (false, 0) ++ [(true, 0x3C)] ++
+    List.replicate 42 (false, 0)
+
+def main : IO Unit :=
+  Uart.loopDesign.check "uart_loop" (stim.map (fun e => [e.1] ++ vec 8 e.2))

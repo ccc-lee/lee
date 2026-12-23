@@ -1,0 +1,37 @@
+-- The receiver circuit against the receiver controller, both fed by the
+-- transmitter; the bytes received are the bytes sent.
+import Std.Uart
+
+open Uart
+
+def vec (n x : Nat) : List Bool := (List.range n).map (fun k => (x >>> k) % 2 == 1)
+
+def num (bs : List Bool) : Nat := bs.foldr (fun b n => 2 * n + (if b then 1 else 0)) 0
+
+/-- Send each byte once the transmitter is idle; report what the receivers
+flag valid, and any cycle where the circuit and the controller disagree. -/
+def go : Nat → List Bool → Tx → Rx → List Nat → List String
+  | 0, _, _, _, _ => []
+  | fuel + 1, s, t, r, todo =>
+    let send := !t.busy && !todo.isEmpty
+    let d := todo.headD 0
+    let o := (loopCircuit s ([send] ++ vec 8 d)).2
+    let line := o.getD 0 true
+    let t' := txStep t send d
+    let r' := rxStep r t.line
+    let s' := (loopCircuit s ([send] ++ vec 8 d)).1
+    let o' := (loopCircuit s' ([false] ++ vec 8 0)).2
+    let agree := line == t.line && o'.getD 9 false == r'.valid &&
+      (!r'.valid || num ((o'.drop 1).take 8) == num r'.out)
+    let here := if !agree then ["disagree"] else if r'.valid then [toString (num r'.out)] else []
+    here ++ go fuel s' t' r' (if send then todo.tail else todo)
+
+def main : IO Unit := do
+  for l in go 260 (List.replicate 39 false) ⟨false, 0, 0, 0⟩ Rx.idle [165, 60, 0, 255, 1] do
+    IO.println l
+
+-- expect: 165
+-- expect: 60
+-- expect: 0
+-- expect: 255
+-- expect: 1

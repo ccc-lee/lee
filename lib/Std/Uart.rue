@@ -137,6 +137,85 @@ theorem tx_ok (r : Tx) (h : r.ok) (send : Bool) (d : Nat) : (txStep r send d).ok
   cases r with
   | mk busy idx cnt data => exact tx_ok_aux data send d busy idx cnt h.1 h.2.1 h.2.2
 
+-- ---- the receiver: waits for a start bit, samples each bit mid-cell ----
+
+structure Rx where
+  busy : Bool
+  idx : Nat
+  cnt : Nat
+  bits : List Bool
+  out : List Bool
+  valid : Bool
+
+def Rx.idle : Rx := ⟨false, 0, 0, [], [], false⟩
+
+/-- One cycle. `cnt` counts the cycles of the current bit already seen; the
+line is sampled at the third. The stop bit's sample ends the frame, so a
+following start bit is seen in time. -/
+def rxStep (r : Rx) (line : Bool) : Rx :=
+  if r.busy then
+    if r.cnt = 2 then
+      (if r.idx = 9 then ⟨false, 0, 0, [], (if line then r.bits else r.out), line⟩
+       else if r.idx = 0 then ⟨true, 0, 3, [], r.out, false⟩
+       else ⟨true, r.idx, 3, r.bits ++ [line], r.out, false⟩)
+    else if r.cnt = 3 then ⟨true, r.idx + 1, 0, r.bits, r.out, false⟩
+    else ⟨true, r.idx, r.cnt + 1, r.bits, r.out, false⟩
+  else if line then ⟨false, 0, 0, [], r.out, false⟩ else ⟨true, 0, 1, [], r.out, false⟩
+
+/-- The transmitter and the receiver joined by the line, for `n` cycles. -/
+def link (d : Nat) : Nat → Tx × Rx → Tx × Rx
+  | 0, s => s
+  | n + 1, s => link d n (txStep s.1 false d, rxStep s.2 s.1.line)
+
+theorem link_add (d b : Nat) : (a : Nat) → (s : Tx × Rx) → link d (b + a) s = link d b (link d a s)
+    unfolding link
+  | 0, _ => rfl
+  | a + 1, s => link_add d b a (txStep s.1 false d, rxStep s.2 s.1.line)
+
+/-- The first four cycles: the start bit. -/
+theorem link_start (d : Nat) :
+    link d 4 (txStep ⟨false, 0, 0, 0⟩ true d, Rx.idle) = (⟨true, 1, 0, d⟩, ⟨true, 1, 0, [], [], false⟩)
+    unfolding link txStep rxStep Tx.line Rx.idle frameBit div := rfl
+
+/-- Four cycles on data bit `k`: the receiver samples what the transmitter sends. -/
+theorem link_cell (d : Nat) (bits : List Bool) : (k : Nat) → 1 ≤ k → k ≤ 8 →
+    link d 4 (⟨true, k, 0, d⟩, ⟨true, k, 0, bits, [], false⟩) =
+      (⟨true, k + 1, 0, d⟩, ⟨true, k + 1, 0, bits ++ [frameBit d k], [], false⟩)
+    unfolding link txStep rxStep Tx.line div
+  | 0, h, _ => False.elim (by omega)
+  | 1, _, _ => rfl
+  | 2, _, _ => rfl
+  | 3, _, _ => rfl
+  | 4, _, _ => rfl
+  | 5, _, _ => rfl
+  | 6, _, _ => rfl
+  | 7, _, _ => rfl
+  | 8, _, _ => rfl
+  | _ + 9, _, h => False.elim (by omega)
+
+/-- Three cycles into the stop bit the receiver has the byte. -/
+theorem link_stop (d : Nat) (bits : List Bool) :
+    (link d 3 (⟨true, 9, 0, d⟩, ⟨true, 9, 0, bits, [], false⟩)).2 = ⟨false, 0, 0, [], bits, true⟩
+    unfolding link txStep rxStep Tx.line frameBit div := rfl
+
+/-- The data bits of `d`, LSB first. -/
+def dataBits (d : Nat) : List Bool := (List.range 8).map (fun k => frameBit d (k + 1))
+
+/-- Loopback: whatever byte is sent, the receiver gets its data bits and
+flags them valid on the cycle it samples the stop bit (cycle 39). -/
+theorem loopback (d : Nat) :
+    (link d 39 (txStep ⟨false, 0, 0, 0⟩ true d, Rx.idle)).2 = ⟨false, 0, 0, [], dataBits d, true⟩
+    unfolding dataBits List.range List.rangeAux List.map List.append := by
+  show (link d (3 + (4 + (4 + (4 + (4 + (4 + (4 + (4 + (4 + 4)))))))))
+    (txStep ⟨false, 0, 0, 0⟩ true d, Rx.idle)).2 = _
+  rw [link_add d 3, link_add d 4, link_add d 4, link_add d 4, link_add d 4, link_add d 4,
+    link_add d 4, link_add d 4, link_add d 4, link_start,
+    link_cell d _ 1 (by decide) (by decide), link_cell d _ 2 (by decide) (by decide),
+    link_cell d _ 3 (by decide) (by decide), link_cell d _ 4 (by decide) (by decide),
+    link_cell d _ 5 (by decide) (by decide), link_cell d _ 6 (by decide) (by decide),
+    link_cell d _ 7 (by decide) (by decide), link_cell d _ 8 (by decide) (by decide), link_stop]
+
+
 -- ---- the circuit: busy (1 bit), index (4), counter (2), data (8) ----
 
 section Circuit
@@ -170,7 +249,47 @@ def txCircuit (s i : List β) : List β × List β :=
   let line := mux busy (frameMux idx data) one
   ([busy'] ++ idx' ++ cnt' ++ data', [line, busy])
 
+/-- State: busy, idx (4 bits), cnt (2 bits), shift register (8), out (8),
+valid. Input: the line. Outputs: out, valid. -/
+def rxCircuit (s i : List β) : List β × List β :=
+  let busy := s.getD 0 (Bit.lit false)
+  let idx := (s.drop 1).take 4
+  let cnt := (s.drop 5).take 2
+  let sh := (s.drop 7).take 8
+  let out := (s.drop 15).take 8
+  let valid := s.getD 23 (Bit.lit false)
+  let line := i.getD 0 (Bit.lit true)
+  let one := Bit.lit true
+  let c2 := eqN cnt (constN 2 2)
+  let c3 := eqN cnt (constN 2 3)
+  let i0 := eqN idx (zeros 4)
+  let i9 := eqN idx (constN 4 9)
+  let stop := Bit.band busy (Bit.band c2 i9)
+  let sample := Bit.band busy (Bit.band c2 (Bit.bnot (Bit.bor i0 i9)))
+  let got := Bit.band stop line
+  let busy' := mux busy (Bit.bnot (Bit.band c2 i9)) (Bit.bnot line)
+  let idx' := muxN busy (muxN c3 (incr one idx) (muxN (Bit.band c2 i9) (zeros 4) idx)) (zeros 4)
+  let cnt' := muxN busy (muxN (Bit.band c2 i9) (zeros 2) (incr one cnt))
+    (muxN line (zeros 2) (constN 2 1))
+  let sh' := muxN sample (sh.drop 1 ++ [line]) sh
+  let out' := muxN got sh out
+  ([busy'] ++ idx' ++ cnt' ++ sh' ++ out' ++ [got], out ++ [valid])
+
+/-- A transmitter wired to a receiver. Inputs: send, data (8 bits). Outputs:
+the line, the receiver's out (8 bits) and valid. -/
+def loopCircuit (s i : List β) : List β × List β :=
+  let tx := txCircuit (s.take 15) i
+  let line := tx.2.getD 0 (Bit.lit true)
+  let rx := rxCircuit (s.drop 15) [line]
+  (tx.1 ++ rx.1, [line] ++ rx.2)
+
 end Circuit
+
+def rxDesign : Hdl.Design :=
+  { nin := 1, init := List.replicate 24 false, step := fun s i => rxCircuit s i }
+
+def loopDesign : Hdl.Design :=
+  { nin := 9, init := List.replicate 39 false, step := fun s i => loopCircuit s i }
 
 def txDesign : Hdl.Design :=
   { nin := 9, init := List.replicate 15 false, step := fun s i => txCircuit s i }
