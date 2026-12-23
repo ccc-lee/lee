@@ -461,7 +461,7 @@ flowchart LR
 | v0.26 ✅ | `Std.Sep`：堆積中的串列述詞 `lstIn`（以位址串列表示足跡），WP 形式的 load／store 規則，證明原地串列反轉（配置與釋放延後） | M8 `lib/logic/sep` |
 | v0.27 ✅ | 開發建置用 `opt-level = 1`（debug-assertions 與溢位檢查照舊）：`import Std.Hdl` 從 18 秒降到 3 秒，測試快數倍；原訂的模組快取延後到 v0.28 再評估 | 工具 |
 | v0.28 ✅ | `Std.Sep` 的配置與釋放：`alloc`（非決定地挑一個空的非零位址）與 `free`，frame 性質延伸到這兩個指令；`alloc_rule`、`free_rule`，例子證明配置、寫、讀、釋放後堆積為空 | M8 |
-| v0.29 | 平台的使用者模式：`mstatus.MPP`、`ecall` 進 trap（`mcause` 8／11），`mret` 回到使用者模式；小核心讓使用者工作以 `ecall` 印字 | M10 `models/platform` |
+| v0.29 ✅ | 平台的使用者模式：`mstatus.MPP`，`mret` 回到使用者模式；使用者模式下 `ecall`（cause 8）、CSR 指令與 `mret`（2）、裝置存取（5／7）都陷入機器模式；小核心讓使用者程式以系統呼叫印字 | M10 `models/platform` |
 | v0.30 | 模組快取的評估與實作（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取）：kernel 重檢仍要做，快取只能省 elaboration | M2 效能 |
 
 ### M0：專案骨架
@@ -639,7 +639,8 @@ flowchart LR
 - [ ] `models/riscv`：RV64I + M + A + Zicsr + 特權架構 + Sv39 的可執行規格；與 QEMU、Spike 比對測試
 - [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.rue`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.rue`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進
 - [x] trap 與計時器中斷（v0.23，`Models.Platform`）：機器模式 CSR（`mstatus` 的 MIE／MPIE、`mie` 的 MTIE、`mtvec`、`mscratch`、`mepc`、`mcause`）與 CLINT 的 `mtimecmp`（MMIO）。`RiscV.decode` 不認得的字由平台處理：`csrrw`／`csrrs`／`csrrc` 與立即數版本、`mret`。每一步先看計時器中斷是否到期且開啟（`pending`），是就 trap：`mepc` 存 pc、關中斷、跳到 `mtvec`（`step_pending`；`step_isa` 多了「沒有待處理的中斷」的前提）。`tests/run/preempt.rue`：兩個從不讓出的工作，各印自己的字母與計數，計時器中斷的 handler 經 `mscratch` 騰出 `t0`，把暫存器與 `mepc` 存進工作的 context、換工作、設下一個期限、`mret`；輸出顯示中斷落在字母與數字之間，而兩個計數都連續。`Rv.assemble` 改為輸出機器字，`Rv.Asm.raw` 放 `Instr` 沒有的指令
-- [ ] `models/platform`：PLIC、virtio；使用者模式與 `ecall` trap
+- [x] 使用者模式（v0.29）：`Csr` 加上目前模式 `user` 與 `mstatus.MPP`（`mppUser`，讀寫第 11、12 位元）。trap 一律以 `trapWith m cause` 進入：`mepc` 存 pc、`MPP` 存目前模式、關中斷、切到機器模式；`mret` 回到 `MPP` 的模式並把 `MPP` 設成使用者。使用者模式下 `ecall` 陷入（cause 8，定理 `step_ecall_user`），CSR 指令與 `mret` 是非法指令（2），裝置存取是 access fault（load 5、store 7），機器模式的中斷一律開啟；機器模式的 `ecall` 仍是平台的關機。`tests/run/usermode.rue`：核心經 `mret` 進入使用者程式，使用者以系統呼叫印 `Hi`，試著寫 `mtvec` 與直接寫 UART 都被擋下（印出 `!2!7`），最後以 exit 系統呼叫結束
+- [ ] `models/platform`：PLIC、virtio
 - [ ] 在 QEMU `virt` 開機：UART、trap、計時器中斷
 - [ ] Sv39 分頁、行程、排程器、系統呼叫
 - [ ] 簡單檔案系統與 shell
