@@ -49,6 +49,79 @@ theorem mealyState_succ {d : Domain} {σ ι ο : Type} (f : σ → ι → σ × 
     mealyState f s0 i (t + 1) = (f (mealyState f s0 i t) (i.at t)).1
     unfolding mealyState := rfl
 
+/-! ## Reasoning about signals over time -/
+
+namespace Signal
+
+/-- Signals are equal when they agree in every cycle. -/
+theorem ext {d : Domain} {α : Type} {a b : Signal d α} (h : ∀ t, a.at t = b.at t) : a = b := by
+  cases a with
+  | mk fa =>
+    cases b with
+    | mk fb =>
+      have e : fa = fb := funext h
+      rw [e]
+
+theorem pure_at {d : Domain} {α : Type} (a : α) (t : Nat) : (pure (d := d) a).at t = a
+    unfolding pure := rfl
+
+theorem map_at {d : Domain} {α β : Type} (f : α → β) (s : Signal d α) (t : Nat) :
+    (map f s).at t = f (s.at t) unfolding map := rfl
+
+theorem map2_at {d : Domain} {α β γ : Type} (f : α → β → γ) (a : Signal d α) (b : Signal d β)
+    (t : Nat) : (map2 f a b).at t = f (a.at t) (b.at t) unfolding map2 := rfl
+
+end Signal
+
+theorem register_zero {d : Domain} {α : Type} (init : α) (s : Signal d α) :
+    (register init s).at 0 = init unfolding register := rfl
+
+theorem register_succ {d : Domain} {α : Type} (init : α) (s : Signal d α) (t : Nat) :
+    (register init s).at (t + 1) = s.at t unfolding register := rfl
+
+theorem mealyState_zero {d : Domain} {σ ι ο : Type} (f : σ → ι → σ × ο) (s0 : σ)
+    (i : Signal d ι) : mealyState f s0 i 0 = s0
+    unfolding mealyState := rfl
+
+theorem mealy_at {d : Domain} {σ ι ο : Type} (f : σ → ι → σ × ο) (s0 : σ) (i : Signal d ι)
+    (t : Nat) : (mealy f s0 i).at t = (f (mealyState f s0 i t) (i.at t)).2
+    unfolding mealy := rfl
+
+/-- Time induction: a property of the state that holds at reset and that
+every cycle preserves holds in every cycle. -/
+theorem mealy_invariant {d : Domain} {σ ι ο : Type} (f : σ → ι → σ × ο) (s0 : σ)
+    (i : Signal d ι) (P : σ → Prop) (h0 : P s0) (hs : ∀ s x, P s → P (f s x).1) :
+    (t : Nat) → P (mealyState f s0 i t)
+  | 0 => by rw [mealyState_zero]; exact h0
+  | t + 1 => by
+      rw [mealyState_succ]
+      exact hs _ _ (mealy_invariant f s0 i P h0 hs t)
+
+/-- The states of two machines on the same input stay related, if they
+start related and every cycle keeps them so. -/
+theorem mealy_related {d : Domain} {σ τ ι ο : Type} (f : σ → ι → σ × ο) (g : τ → ι → τ × ο)
+    (s0 : σ) (u0 : τ) (i : Signal d ι) (R : σ → τ → Prop) (h0 : R s0 u0)
+    (hs : ∀ s u x, R s u → R (f s x).1 (g u x).1) :
+    (t : Nat) → R (mealyState f s0 i t) (mealyState g u0 i t)
+  | 0 => by rw [mealyState_zero, mealyState_zero]; exact h0
+  | t + 1 => by
+      rw [mealyState_succ, mealyState_succ]
+      exact hs _ _ _ (mealy_related f g s0 u0 i R h0 hs t)
+
+/-- Equivalence checking by a relation between the states: two Mealy
+machines whose related states give the same outputs and step to related
+states produce the same signal (a different encoding of the state, a
+retimed or optimized circuit). -/
+theorem mealy_equiv {d : Domain} {σ τ ι ο : Type} (f : σ → ι → σ × ο) (g : τ → ι → τ × ο)
+    (s0 : σ) (u0 : τ) (i : Signal d ι) (R : σ → τ → Prop) (h0 : R s0 u0)
+    (hs : ∀ s u x, R s u → R (f s x).1 (g u x).1)
+    (ho : ∀ s u x, R s u → (f s x).2 = (g u x).2) :
+    mealy f s0 i = mealy g u0 i := by
+  apply Signal.ext
+  intro t
+  rw [mealy_at, mealy_at]
+  exact ho _ _ _ (mealy_related f g s0 u0 i R h0 hs t)
+
 namespace Hw
 
 /-- The default clock domain. -/
@@ -76,9 +149,76 @@ theorem counter_spec {d : Domain} (t : Nat) : (counter (Signal.pure (d := d) tru
   unfold counterStep
   rfl
 
+/-- The step of the 8-bit counter. -/
+def counter8Step (s : Bits 8) (e : Bool) : Bits 8 × Bits 8 :=
+  (if e then Bits.add s (Bits.ofNat 8 1) else s, s)
+
 /-- An 8-bit counter on bit vectors: a register and a ripple-carry adder. -/
 def counter8 {d : Domain} (en : Signal d Bool) : Signal d (Bits 8) :=
-  mealy (fun (s : Bits 8) (e : Bool) =>
-    (if e then Bits.add s (Bits.ofNat 8 1) else s, s)) (Bits.zero 8) en
+  mealy counter8Step (Bits.zero 8) en
+
+theorem counter8Step_next (s : Bits 8) :
+    (counter8Step s true).1 = Bits.add s (Bits.ofNat 8 1) unfolding counter8Step := rfl
+
+theorem counter8Step_out (s : Bits 8) (e : Bool) : (counter8Step s e).2 = s
+    unfolding counter8Step := rfl
+
+theorem pow_two_8 : 2 ^ 8 = 256 := by decide
+
+theorem mod256_succ (k : Nat) : (k % 256 + 1) % 256 = (k + 1) % 256 := by
+  -- Each inequality between the quotients is refuted over the rationals;
+  -- `omega` does not find the integer argument for `=` by itself.
+  by_cases h : k % 256 = 255
+  · have e1 : (k + 1) / 256 ≤ k / 256 + 1 := by omega
+    have e2 : k / 256 + 1 ≤ (k + 1) / 256 := by omega
+    omega
+  · have h' : k % 256 < 255 := by
+      have lt : k % 256 < 256 := by omega
+      by_cases h2 : k % 256 < 255
+      · exact h2
+      · exfalso
+        apply h
+        omega
+    have e1 : (k + 1) / 256 ≤ k / 256 := by omega
+    have e2 : k / 256 ≤ (k + 1) / 256 := by omega
+    have e3 : (k % 256 + 1) / 256 = 0 := by omega
+    omega
+
+/-- Adding one to an 8-bit value wraps at 256. -/
+theorem add_one_8 (s : Bits 8) : Bits.toNat (Bits.add s (Bits.ofNat 8 1)) = (Bits.toNat s + 1) % 256 := by
+  have h := Bits.add_spec s (Bits.ofNat 8 1)
+  have hlt := Bits.toNat_lt (Bits.add s (Bits.ofNat 8 1))
+  have hlts := Bits.toNat_lt s
+  have c := Bits.bit_le_one (Bits.adcCarry s (Bits.ofNat 8 1) false)
+  have one : Bits.toNat (Bits.ofNat 8 1) = 1 := by
+    unfold Bits.toNat Bits.ofNat Bits.bit
+    decide
+  rw [pow_two_8] at h
+  rw [pow_two_8] at hlt
+  rw [pow_two_8] at hlts
+  rw [one] at h
+  by_cases hc : Bits.bit (Bits.adcCarry s (Bits.ofNat 8 1) false) = 0
+  · rw [hc] at h
+    omega
+  · have hc1 : Bits.bit (Bits.adcCarry s (Bits.ofNat 8 1) false) = 1 := by omega
+    rw [hc1] at h
+    omega
+
+/-- Always enabled, the 8-bit counter holds the cycle number modulo 256. -/
+theorem counter8_state {d : Domain} (t : Nat) :
+    Bits.toNat (mealyState counter8Step (Bits.zero 8) (Signal.pure (d := d) true) t) = t % 256 := by
+  induction t with
+  | zero =>
+    rw [mealyState_zero]
+    unfold Bits.toNat Bits.zero Bits.bit
+    decide
+  | succ k ih =>
+    rw [mealyState_succ, Signal.pure_at, counter8Step_next, add_one_8, ih]
+    exact mod256_succ k
+
+theorem counter8_spec {d : Domain} (t : Nat) :
+    Bits.toNat ((counter8 (Signal.pure (d := d) true)).at t) = t % 256 unfolding counter8 := by
+  rw [mealy_at, counter8Step_out]
+  exact counter8_state t
 
 end Hw

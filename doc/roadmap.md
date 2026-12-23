@@ -438,7 +438,7 @@ flowchart LR
 | 版本 | 內容 | 里程碑 |
 |---|---|---|
 | v0.5 ✅ | `Std.Refine`：轉移系統、trace、模擬關係；證明模擬蘊含 trace 包含、精化的遞移與組合 | M8 `lib/logic/refine` |
-| v0.6 | `Std.Hw` 的時間歸納：`Signal` 的不變量原理（`mealy` 的狀態滿足歸納不變量則每個週期都滿足）、`register` 與 `map` 的引理；證明 `counter8` 在每個週期等於 `t mod 256` | M8 `lib/hw/stream` |
+| v0.6 ✅ | `Std.Hw` 的時間歸納：`Signal` 的不變量原理（`mealy` 的狀態滿足歸納不變量則每個週期都滿足）、`register` 與 `map` 的引理；證明 `counter8` 在每個週期等於 `t mod 256` | M8 `lib/hw/stream` |
 | v0.7 | `requires` / `ensures` 合約：`def f … requires P ensures Q := 本體`，產生 `f` 與定理 `f.spec`（證明義務可用 `proof by …` 給出，預設嘗試 `omega`） | M9 合約語法 |
 | v0.8 | `models/riscv`：RV32I 的可執行規格（解碼、執行一條指令、跑到停止），在 VM 上執行小程式並比對結果；證明幾條指令的語意引理 | M10 `models/riscv` |
 | v0.9 | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
@@ -567,7 +567,7 @@ flowchart LR
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [x] `lib/logic/refine`（v0.5，`lib/Std/Refine.rue`）：帶標籤的轉移系統 `Refine.System`、`Run`、`Trace`、`Reachable`、`Refines`；`sim_refines`（前向模擬蘊含 trace 包含）、`sim_trans`、`mapping_refines`（精化映射）、`Inductive` 不變量與 `inductive_reachable`、`sim_with_invariant`、同步積 `prod` 與 `sim_prod`（精化可組合）。範例 `tests/accept/refine.rue`：十進位兩位數計數器精化一般計數器。順帶修正：`induction … with` 的名稱只給明確欄位（與 `cases` 一致）；`show 5 < 10` 中型別未定的數字能與目標的 `Nat` 字面值統一
 - [ ] `lib/logic/sep`：分離邏輯；`requires` / `ensures` 產生的證明義務
-- [ ] `lib/hw/stream`：`Signal` 的串流語意與時間歸納
+- [x] `lib/hw/stream`（v0.6，`lib/Std/Hw.rue`）：`Signal` 的串流語意與時間歸納。`Signal.ext`、`pure_at`、`map_at`、`map2_at`、`register_zero`／`register_succ`、`mealy_at`；`mealy_invariant`（狀態不變量對每個週期成立）、`mealy_related`、`mealy_equiv`（以狀態間的關係證明兩個 Mealy 機產生相同訊號：等價檢查，例如狀態編碼不同或暫存器複製的電路）；`Hw.counter8_spec`：一直致能的 8 位元計數器在第 `t` 個週期是 `t mod 256`。範例 `tests/accept/hw_time.rue`
 - [x] `Quot` 與 opt-in 的古典公理：kernel 指令 `init_quot`（`#init_quot`）宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` 並加入歸約規則；prelude 有公理 `Quot.sound` 與由它證出的 `funext`；`import Std.Classical` 加入公理 `propext`、`Classical.choice`，並證出 `Classical.em`（Diaconescu）、`byContradiction`、`not_not`、`choose_spec`（`tests/run/quot.rue`、`tests/accept/classical.rue`、`tests/core/accept/quot.core`）
 - [ ] 匯入 Lean 證明項：沿用 ruolean（`/Users/Shared/ccc/project/lean/ruolean`，作者自己的專案）讀取 `.olean` 的程式碼，直接解出宣告的 `Expr`（不必經 `lean4export`），翻成 `.core`，由 Rue 的 kernel 與 `rue-check` 重新檢查。Rue 不信任 Lean：翻譯或 Lean 本身有誤都會被 kernel 拒絕。步驟：
   - [x] `crates/rue-lean`：讀 `.olean` 的物件圖（`olean.rs` 取自 ruolean，改為不用 mmap、無外部依賴），解出 `Name`、`Level`、`Expr`（`mdata` 去除）與 `ConstantInfo` 的八種宣告；共享的子項依位址記憶，解出來仍共享。Lean 4.36 起公開的 `X.olean` 只把定理當公理存，證明在 `X.olean.private`，`open_module` 會改讀它。`rue-lean decls|stats <x.olean>`；工具鏈的 `Init` 與 `Std` 共 1180 個模組、122,564 個宣告全部解碼成功。`Init.Prelude` 裡的公理除了 `Classical.choice`、`Quot.sound` 之外都是編譯器用的（`lcProof`、`sorryAx`、`lcCast`…），匯入時必須拒絕依賴它們的宣告

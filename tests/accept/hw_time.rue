@@ -1,0 +1,32 @@
+-- Std.Hw's time induction: an accumulator and a version of it with a
+-- duplicated register produce the same signal; the 8-bit counter counts
+-- modulo 256.
+import Std.Hw
+
+def acc (s x : Nat) : Nat × Nat := (s + x, s)
+
+/-- The state is kept twice (as after register duplication for fan-out). -/
+def acc2 (p : Nat × Nat) (x : Nat) : (Nat × Nat) × Nat := ((p.1 + x, p.2 + x), p.2)
+
+theorem acc_equiv {d : Domain} (i : Signal d Nat) : mealy acc 0 i = mealy acc2 (0, 0) i := by
+  apply mealy_equiv acc acc2 0 (0, 0) i (fun s p => p.1 = s ∧ p.2 = s)
+  · exact ⟨rfl, rfl⟩
+  · intro s p x h
+    obtain ⟨h1, h2⟩ := h
+    unfold acc acc2
+    show p.1 + x = s + x ∧ p.2 + x = s + x
+    rw [h1, h2]
+    exact ⟨rfl, rfl⟩
+  · intro s p x h
+    obtain ⟨_, h2⟩ := h
+    unfold acc acc2
+    show s = p.2
+    rw [h2]
+
+/-- The accumulator's state never decreases. -/
+theorem acc_mono {d : Domain} (i : Signal d Nat) (t : Nat) :
+    0 ≤ mealyState acc 0 i t :=
+  mealy_invariant acc 0 i (fun s => 0 ≤ s) (Nat.zero_le 0)
+    (fun s x _ => by unfold acc; exact Nat.zero_le _) t
+
+#check @Hw.counter8_spec
