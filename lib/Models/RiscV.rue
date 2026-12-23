@@ -167,21 +167,139 @@ def decode (x : Nat) : Option Instr :=
   else if x == 1048691 then some .ebreak
   else none
 
+/-! ## Memory -/
+
+inductive Mem where
+  | leaf (v : Nat)
+  | node (l r : Mem)
+
+namespace Mem
+
+/-- The value at `a`, in a trie of depth `d`. -/
+def get : Mem → Nat → Nat → Nat
+  | leaf v, _, _ => v
+  | node _ _, 0, _ => 0
+  | node l r, d + 1, a => if a % 2 == 0 then get l d (a / 2) else get r d (a / 2)
+
+def left : Mem → Mem
+  | leaf v => leaf v
+  | node l _ => l
+
+def right : Mem → Mem
+  | leaf v => leaf v
+  | node _ r => r
+
+/-- `m` with `v` at `a`. -/
+def set : Mem → Nat → Nat → Nat → Mem
+  | _, 0, _, v => leaf v
+  | m, d + 1, a, v =>
+    if a % 2 == 0 then node (set (left m) d (a / 2) v) (right m)
+    else node (left m) (set (right m) d (a / 2) v)
+
+theorem get_node_even {l r : Mem} {d a : Nat} (h : a % 2 = 0) :
+    get (node l r) (d + 1) a = get l d (a / 2) unfolding get := by
+  show (if a % 2 == 0 then get l d (a / 2) else get r d (a / 2)) = get l d (a / 2)
+  have e : (a % 2 == 0) = true := by rw [h]
+  rw [e]
+
+theorem get_node_odd {l r : Mem} {d a : Nat} (h : a % 2 = 1) :
+    get (node l r) (d + 1) a = get r d (a / 2) unfolding get := by
+  show (if a % 2 == 0 then get l d (a / 2) else get r d (a / 2)) = get r d (a / 2)
+  have e : (a % 2 == 0) = false := by rw [h]
+  rw [e]
+
+theorem get_left (m : Mem) (d a : Nat) (h : a % 2 = 0) : get m (d + 1) a = get (left m) d (a / 2)
+    unfolding left get := by
+  cases m with
+  | leaf v => rfl
+  | node l r => exact get_node_even h
+
+theorem get_right (m : Mem) (d a : Nat) (h : a % 2 = 1) : get m (d + 1) a = get (right m) d (a / 2)
+    unfolding right get := by
+  cases m with
+  | leaf v => rfl
+  | node l r => exact get_node_odd h
+
+theorem set_even {m : Mem} {d a v : Nat} (h : a % 2 = 0) :
+    set m (d + 1) a v = node (set (left m) d (a / 2) v) (right m) unfolding set := by
+  show (if a % 2 == 0 then node (set (left m) d (a / 2) v) (right m) else node (left m) (set (right m) d (a / 2) v)) = _
+  have e : (a % 2 == 0) = true := by rw [h]
+  rw [e]
+
+theorem set_odd {m : Mem} {d a v : Nat} (h : a % 2 = 1) :
+    set m (d + 1) a v = node (left m) (set (right m) d (a / 2) v) unfolding set := by
+  show (if a % 2 == 0 then node (set (left m) d (a / 2) v) (right m) else node (left m) (set (right m) d (a / 2) v)) = _
+  have e : (a % 2 == 0) = false := by rw [h]
+  rw [e]
+
+theorem mod_two (a : Nat) : a % 2 = 0 ∨ a % 2 = 1 := by
+  by_cases h : a % 2 = 0
+  · exact Or.inl h
+  · exact Or.inr (by omega)
+
+/-- Reading where was written gives the value. -/
+theorem get_set_same : (d : Nat) → (m : Mem) → (a v : Nat) → get (set m d a v) d a = v
+    unfolding get set
+  | 0, _, _, _ => rfl
+  | d + 1, m, a, v => by
+    cases mod_two a with
+    | inl h =>
+      rw [set_even h, get_node_even h]
+      exact get_set_same d (left m) (a / 2) v
+    | inr h =>
+      rw [set_odd h, get_node_odd h]
+      exact get_set_same d (right m) (a / 2) v
+
+/-- Writing elsewhere changes nothing (addresses below `2 ^ d`). -/
+theorem get_set_other : (d : Nat) → (m : Mem) → (a b v : Nat) → a < 2 ^ d → b < 2 ^ d → ¬(a = b) →
+    get (set m d a v) d b = get m d b unfolding get set Nat.pow
+  | 0, _, a, b, _, ha, hb, ne => by
+    have ha' : a < 1 := ha
+    have hb' : b < 1 := hb
+    exact False.elim (ne (by omega))
+  | d + 1, m, a, b, v, ha, hb, ne => by
+    have ha' : a < 2 ^ d * 2 := ha
+    have hb' : b < 2 ^ d * 2 := hb
+    have ha2 : a / 2 < 2 ^ d := by omega
+    have hb2 : b / 2 < 2 ^ d := by omega
+    cases mod_two a with
+    | inl h =>
+      rw [set_even h]
+      cases mod_two b with
+      | inl k =>
+        rw [get_node_even k, get_left m d b k]
+        exact get_set_other d (left m) (a / 2) (b / 2) v ha2 hb2 (fun e => ne (by omega))
+      | inr k =>
+        rw [get_node_odd k, get_right m d b k]
+    | inr h =>
+      rw [set_odd h]
+      cases mod_two b with
+      | inl k =>
+        rw [get_node_even k, get_left m d b k]
+      | inr k =>
+        rw [get_node_odd k, get_right m d b k]
+        exact get_set_other d (right m) (a / 2) (b / 2) v ha2 hb2 (fun e => ne (by omega))
+
+end Mem
+
 /-! ## Machine state -/
 
+/-- Registers and memory are tries (`Mem`) of depth 5 and 32: reading
+and writing cost a walk down the address bits, not a walk past every
+earlier write. -/
 structure State where
   pc : Nat
-  regs : Nat → Nat
-  mem : Nat → Nat
+  regs : Mem
+  mem : Mem
 
 /-- Register `r`; `x0` is always zero. -/
-def State.reg (s : State) (r : Nat) : Nat := if r = 0 then 0 else s.regs r
+def State.reg (s : State) (r : Nat) : Nat := if r = 0 then 0 else Mem.get s.regs 5 r
 
-/-- Writing `x0` does nothing. -/
+/-- Writing `x0` does nothing (`reg` ignores what it holds). -/
 def State.setReg (s : State) (r v : Nat) : State :=
-  { s with regs := fun q => if q = r then v else s.regs q }
+  { s with regs := Mem.set s.regs 5 r v }
 
-def State.byte (s : State) (a : Nat) : Nat := s.mem (wrap a) % 256
+def State.byte (s : State) (a : Nat) : Nat := Mem.get s.mem 32 (wrap a) % 256
 
 def bytesOf : Width → Nat
   | .b => 1
@@ -197,7 +315,7 @@ def State.read (s : State) (a : Nat) : Nat → Nat
 def State.write (s : State) (a v : Nat) : Nat → State
   | 0 => s
   | n + 1 =>
-    let s' := { s with mem := fun q => if q == wrap a then v % 256 else s.mem q }
+    let s' := { s with mem := Mem.set s.mem 32 (wrap a) (v % 256) }
     s'.write (a + 1) (v / 256) n
 
 def loadValue (w : Width) (unsigned : Bool) (v : Nat) : Nat :=
@@ -304,14 +422,21 @@ def encode : Instr → Nat
   | .ecall => 115
   | .ebreak => 1048691
 
+/-- `words` as bytes from address `a`, little-endian. -/
+def storeWords (m : Mem) (a : Nat) : List Nat → Mem
+  | [] => m
+  | w :: ws =>
+    let m1 := Mem.set m 32 a (bits w 0 8)
+    let m2 := Mem.set m1 32 (a + 1) (bits w 8 8)
+    let m3 := Mem.set m2 32 (a + 2) (bits w 16 8)
+    let m4 := Mem.set m3 32 (a + 3) (bits w 24 8)
+    storeWords m4 (a + 4) ws
+
+/-- A machine with the words `words` at address 0, registers and data zero. -/
+def boot (words : List Nat) : State := ⟨0, .leaf 0, storeWords (.leaf 0) 0 words⟩
+
 /-- A machine with `prog` at address 0, registers and data zero. -/
-def load (prog : List Instr) : State :=
-  let words := prog.map encode
-  let mem : Nat → Nat := fun a =>
-    match words.get? (a / 4) with
-    | some x => bits x (8 * (a % 4)) 8
-    | none => 0
-  ⟨0, fun _ => 0, mem⟩
+def load (prog : List Instr) : State := boot (prog.map encode)
 
 /-! ## Facts about the specification -/
 
@@ -321,15 +446,20 @@ theorem reg_zero (s : State) : s.reg 0 = 0 unfolding State.reg := rfl
 theorem setReg_zero (s : State) (r v : Nat) : (s.setReg r v).reg 0 = 0
     unfolding State.reg := rfl
 
-theorem setReg_same (s : State) (r v : Nat) (h : ¬r = 0) : (s.setReg r v).reg r = v
-    unfolding State.reg State.setReg := by
-  show (if r = 0 then 0 else if r = r then v else s.regs r) = v
-  rw [if_neg h, if_pos rfl]
+theorem two_pow_5 : 2 ^ 5 = 32 := by decide
 
-theorem setReg_other (s : State) (r q v : Nat) (h : ¬q = r) : (s.setReg r v).reg q = s.reg q
+theorem setReg_same (s : State) (r v : Nat) (h : ¬r = 0) (hr : r < 32) : (s.setReg r v).reg r = v
     unfolding State.reg State.setReg := by
-  show (if q = 0 then 0 else if q = r then v else s.regs q) = (if q = 0 then 0 else s.regs q)
+  show (if r = 0 then 0 else Mem.get (Mem.set s.regs 5 r v) 5 r) = v
   rw [if_neg h]
+  exact Mem.get_set_same 5 s.regs r v
+
+theorem setReg_other (s : State) (r q v : Nat) (h : ¬q = r) (hr : r < 32) (hq : q < 32) :
+    (s.setReg r v).reg q = s.reg q unfolding State.reg State.setReg := by
+  show (if q = 0 then 0 else Mem.get (Mem.set s.regs 5 r v) 5 q) = (if q = 0 then 0 else Mem.get s.regs 5 q)
+  have hr' : r < 2 ^ 5 := by rw [two_pow_5]; exact hr
+  have hq' : q < 2 ^ 5 := by rw [two_pow_5]; exact hq
+  rw [Mem.get_set_other 5 s.regs r q v hr' hq' (fun e => h (Eq.symm e))]
 
 theorem execute_addi (s : State) (rd rs1 i : Nat) :
     execute s (.opimm .add rd rs1 i) = { s.setReg rd (add (s.reg rs1) i) with pc := add s.pc 4 }

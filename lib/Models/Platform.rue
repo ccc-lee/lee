@@ -55,12 +55,7 @@ def run : Nat → Machine → Machine × Bool
     | none => (m, true)
 
 /-- A machine with the words `prog` from address 0. -/
-def boot (prog : List Nat) : Machine :=
-  let mem : Nat → Nat := fun a =>
-    match prog.get? (a / 4) with
-    | some x => bits x (8 * (a % 4)) 8
-    | none => 0
-  ⟨⟨0, fun _ => 0, mem⟩, [], 0⟩
+def boot (prog : List Nat) : Machine := ⟨RiscV.boot prog, [], 0⟩
 
 /-- What the UART sent, as text. -/
 def Machine.output (m : Machine) : String := String.ofList (m.out.reverse.map Char.ofNat)

@@ -454,7 +454,7 @@ flowchart LR
 | v0.19 ✅ | RISC-V 後端：`Models.Ir` 的核心（自然數帶標記、建構子與閉包放在堆積）→ RV32I，在 `Models.RiscV` 上執行，與模型語意 `evalN` 比對結果 | M14 原生後端 |
 | v0.20 ✅ | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心（兩個工作協作式切換） | M10 |
 | v0.21 ✅ | 開發速度：`RUE_TIMINGS` 印出慢的宣告；golden、`ir_semantics`、`hw` 測試平行執行；`omega` 對 `%` 改用線性事實，不再拆減法 | 工具 |
-| v0.22 | `Models.RiscV` 的記憶體改成以位址位元分支的 trie（讀寫 O(32)，證明讀寫引理），取指不再走過所有寫入；RISC-V 後端測試加回 `fib 10` | M10 `models/riscv` |
+| v0.22 ✅ | `Models.RiscV` 的記憶體與暫存器改成以位址位元分支的 trie（讀寫 O(32)，證明讀寫引理），取指不再走過所有寫入；RISC-V 後端測試加回 `fib 10`（6 分鐘 → 17 秒） | M10 `models/riscv` |
 | v0.23 | `Std.Sep`：配置與釋放、串列片段述詞 `lseg`，證明原地串列反轉 | M8 `lib/logic/sep` |
 | v0.24 | Zicsr 與 trap：`mtvec`、`mepc`、`mcause`、`mstatus`、`mret`，CLINT 計時器中斷；小核心改成以計時器中斷搶占式切換 | M10 |
 | v0.25 | `Std.Cpu` 加上 shift 與 load/store（小的資料記憶體），與 `Models.RiscV` 比對 | M11 |
@@ -628,6 +628,7 @@ flowchart LR
 ### M10：驗證作業系統（`examples/os`）
 
 - [x] `models/riscv` 第一步（v0.8，`lib/Models/RiscV.rue`，`import Models.RiscV`）：RV32I 的可執行規格（不含 fence 與 CSR）。`decode`（32 位元字 → `Instr`）、`execute`、`step`（`ecall`／`ebreak` 停止，無法解碼的字回報 `illegal`）、`run fuel`；值是 $< 2^{32}$ 的 `Nat`，記憶體是位元組位址到位元組的函數（little-endian）；`x0` 恆為 0（`setReg_zero`）。另有組譯器 `encode` 與 `load`，供測試用。引理：`setReg_same`、`setReg_other`、`execute_addi`、`execute_branch_taken`／`not_taken`。`tests/run/riscv.rue` 在 VM 與原生執行檔上跑三個程式（迴圈、記憶體與符號延伸、`jal`／`jalr` 函數呼叫），並檢查 `decode (encode i) = some i`
+- [x] 記憶體與暫存器改成 trie（v0.22，`RiscV.Mem`）：`leaf v` 表示底下每個位址都是 `v`，`node l r` 依位址最低位分支；`Mem.get`、`Mem.set` 走過位址的位元（記憶體 32 層、暫存器 5 層）。`get_set_same`、`get_set_other`（位址都小於 `2 ^ d` 且不同）證明讀寫的語意；`setReg_same`、`setReg_other` 改由它們證明（需要暫存器編號小於 32）。原本是一串閉包，每次讀取都要走過之前所有的寫入
 - [ ] `models/riscv`：RV64I + M + A + Zicsr + 特權架構 + Sv39 的可執行規格；與 QEMU、Spike 比對測試
 - [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.rue`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.rue`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進
 - [ ] `models/platform`：中斷（CLINT 計時器中斷、PLIC）、virtio；需要 Zicsr 與 trap
@@ -692,7 +693,7 @@ flowchart LR
 
 把端到端定理中的假設 ② 和 ④ 換成證明（學 Rattle 的 verified backend）：
 
-- [x] RISC-V 後端的第一版（v0.19，`lib/Compiler/Rv.rue`）：把 `Models.Ir` 的核心（變數、全域定義、`lam`、`app`、`let`、建構子、`case`、`add`/`sub`/`mul`/`beq`）編成 RV32I。自然數 `n` 存成 `2n+1`（`case` 用最低位分辨數字與指標，零是 `1`、`succ` 的欄位是 `w-2`），建構子是堆積上的 `[2 tag+1, arity, 欄位…]`，閉包是 `[程式位址, 捕捉的值…]`（閉包轉換時計算自由變數），變數都在 frame pointer 下方的堆疊槽；`mul` 是迴圈。帶標籤的組合語言 `Asm` 由兩趟組譯解析，分支一律寫成反向分支加 `jal`，所以沒有距離限制。`tests/run/rv.rue`：遞迴、串列、閉包、柯里化、`fib`、`map` 七個程式在 `Models.RiscV` 上的結果與 `evalN` 相同。`Models.RiscV` 的記憶體是閉包鏈，每次取指都走過所有寫入，所以測試程式要小（`fib 10` 要 6 分鐘）
+- [x] RISC-V 後端的第一版（v0.19，`lib/Compiler/Rv.rue`）：把 `Models.Ir` 的核心（變數、全域定義、`lam`、`app`、`let`、建構子、`case`、`add`/`sub`/`mul`/`beq`）編成 RV32I。自然數 `n` 存成 `2n+1`（`case` 用最低位分辨數字與指標，零是 `1`、`succ` 的欄位是 `w-2`），建構子是堆積上的 `[2 tag+1, arity, 欄位…]`，閉包是 `[程式位址, 捕捉的值…]`（閉包轉換時計算自由變數），變數都在 frame pointer 下方的堆疊槽；`mul` 是迴圈。帶標籤的組合語言 `Asm` 由兩趟組譯解析，分支一律寫成反向分支加 `jal`，所以沒有距離限制。`tests/run/rv.rue`：遞迴、串列、閉包、柯里化、`fib`、`map` 七個程式在 `Models.RiscV` 上的結果與 `evalN` 相同。`Models.RiscV` 的記憶體是閉包鏈，每次取指都走過所有寫入，所以測試程式要小（`fib 10` 要 6 分鐘；v0.22 改成 trie 之後 17 秒）
 - [ ] 把 `compiler/back/Ir.rue` 解析出的真正 `.ir` 轉成 `Models.Ir`，讓 `tests/run` 的程式走 RISC-V 後端
 - [ ] 證明定理 ②：`Compiler.Rv` 保持 `Models.Ir` 的語意（可以先證一個簡單、不做最佳化的後端，像 Rattle 的 bootstrap backend）
 - [ ] 硬體後端：`.rtl` → Verilog 的子集語意，證明定理 ④（參考 Kôika）

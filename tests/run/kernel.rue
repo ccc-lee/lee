@@ -3,7 +3,7 @@
 -- return address and counter on its own stack, stores its stack pointer in
 -- the task table and resumes the other task. Output goes through the UART;
 -- the timer checks that time passed.
--- sem: runs the RISC-V model, which is too slow for Sem.rue
+-- sem: hundreds of RISC-V steps; Sem.rue interprets far too slowly
 -- expect: ABABAB1
 -- expect: stopped: true
 import Models.Platform

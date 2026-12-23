@@ -1,9 +1,9 @@
 -- The RISC-V backend (Compiler.Rv): programs of the .ir core compiled to
 -- RV32I and run on Models.RiscV give what the model semantics evalN gives.
--- sem: the RISC-V model's memory is a chain of closures; too slow for Sem.rue
+-- sem: thousands of RISC-V steps; Sem.rue interprets far too slowly
 -- expect: double 5: 10 / 10 agree
 -- expect: sum [1,2,3]: 6 / 6 agree
--- expect: fib 6: 8 / 8 agree
+-- expect: fib 10: 55 / 55 agree
 -- expect: closure: 10 / 10 agree
 -- expect: curried: 7 / 7 agree
 -- expect: prims: (c2 42 0 5 (c1) (c0)) / (c2 42 0 5 (c1) (c0)) agree
@@ -29,7 +29,7 @@ def globals : List Ir :=
 def mains : List (String × Ir) :=
   [ ("double 5", .app (.glob 0) (.nat 5)),
     ("sum [1,2,3]", .app (.glob 1) (cons (.nat 1) (cons (.nat 2) (cons (.nat 3) nil)))),
-    ("fib 6", .app (.glob 2) (.nat 6)),
+    ("fib 10", .app (.glob 2) (.nat 10)),
     ("closure", .elet 5 (.nat 7) (.elet 6 (.lam 0 (add (.var 0) (.var 5))) (.app (.var 6) (.nat 3)))),
     ("curried", .app (.app (.glob 4) (.nat 3)) (.nat 4)),
     ("prims", .ctor 2 [.prim .mul [.nat 6, .nat 7], .prim .sub [.nat 3, .nat 5],
