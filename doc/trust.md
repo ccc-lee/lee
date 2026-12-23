@@ -15,7 +15,7 @@
 | 「次數 $0$ 的參數在執行期不需要」 | `usage.rs`；但 VM 與後端的抹除只依型別判斷（型別、證明），不依次數，所以違反次數不會產生錯誤的值 | M7 |
 | 「`ruec run` 的結果符合證明」 | 見下方〈執行〉 | M3 完成 |
 | 「執行檔符合證明」 | 後端、C 編譯器、硬體 | 尚未實作 |
-| 「電路符合證明」 | 硬體後端、Yosys、FPGA 工具鏈 | 尚未實作 |
+| 「電路符合證明」 | `Std.Rtl` 的 `Circuit.verilog`（Rue 寫的 SystemVerilog 印表機，未經證明；`tests/hw/` 以 Icarus Verilog 逐週期比對它的輸出與 `Circuit.run`）、Verilog 模擬器或合成工具、FPGA 工具鏈 | M11 開始 |
 
 ## 執行
 

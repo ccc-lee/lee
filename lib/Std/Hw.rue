@@ -1,0 +1,84 @@
+-- Synchronous circuits as streams. A `Signal d α` is the value a wire of
+-- clock domain `d` carries at each cycle; in proofs it is the function
+-- `Nat → α`. Signals of different domains have different types, so a
+-- circuit cannot mix them by mistake.
+import Std.Bits
+
+inductive Domain where
+  | mk (name : String)
+
+structure Signal (d : Domain) (α : Type) where
+  at : Nat → α
+
+namespace Signal
+
+def pure {d : Domain} {α : Type} (a : α) : Signal d α := ⟨fun _ => a⟩
+
+def map {d : Domain} {α β : Type} (f : α → β) (s : Signal d α) : Signal d β :=
+  ⟨fun t => f (s.at t)⟩
+
+def map2 {d : Domain} {α β γ : Type} (f : α → β → γ) (a : Signal d α) (b : Signal d β) :
+    Signal d γ :=
+  ⟨fun t => f (a.at t) (b.at t)⟩
+
+/-- The first `n` cycles. -/
+def sample {d : Domain} {α : Type} (n : Nat) (s : Signal d α) : List α :=
+  (List.range n).map s.at
+
+end Signal
+
+/-- A register: `init` in cycle 0, then its input one cycle late. -/
+def register {d : Domain} {α : Type} (init : α) (s : Signal d α) : Signal d α :=
+  ⟨fun t => match t with
+    | 0 => init
+    | t + 1 => s.at t⟩
+
+/-- The state of a Mealy machine at each cycle. -/
+def mealyState {d : Domain} {σ ι ο : Type} (f : σ → ι → σ × ο) (s0 : σ) (i : Signal d ι) :
+    Nat → σ
+  | 0 => s0
+  | t + 1 => (f (mealyState f s0 i t) (i.at t)).1
+
+/-- A Mealy machine: state registers and the combinational logic `f`. -/
+def mealy {d : Domain} {σ ι ο : Type} (f : σ → ι → σ × ο) (s0 : σ) (i : Signal d ι) :
+    Signal d ο :=
+  ⟨fun t => (f (mealyState f s0 i t) (i.at t)).2⟩
+
+theorem mealyState_succ {d : Domain} {σ ι ο : Type} (f : σ → ι → σ × ο) (s0 : σ)
+    (i : Signal d ι) (t : Nat) :
+    mealyState f s0 i (t + 1) = (f (mealyState f s0 i t) (i.at t)).1
+    unfolding mealyState := rfl
+
+namespace Hw
+
+/-- The default clock domain. -/
+def sys : Domain := .mk "sys"
+
+/-- A counter: counts the cycles in which `en` is set. -/
+def counterStep (s : Nat) (e : Bool) : Nat × Nat := (if e then s + 1 else s, s)
+
+def counter {d : Domain} (en : Signal d Bool) : Signal d Nat := mealy counterStep 0 en
+
+theorem counter_state {d : Domain} : (t : Nat) →
+    mealyState counterStep 0 (Signal.pure (d := d) true) t = t
+  | 0 => by unfold mealyState; rfl
+  | t + 1 => by
+      rw [mealyState_succ, counter_state t]
+      unfold counterStep Signal.pure
+      rfl
+
+/-- Always enabled, the counter shows the cycle number. -/
+theorem counter_spec {d : Domain} (t : Nat) : (counter (Signal.pure (d := d) true)).at t = t
+    unfolding counter mealy := by
+  show (counterStep (mealyState counterStep 0 (Signal.pure (d := d) true) t)
+    ((Signal.pure (d := d) true).at t)).2 = t
+  rw [counter_state t]
+  unfold counterStep
+  rfl
+
+/-- An 8-bit counter on bit vectors: a register and a ripple-carry adder. -/
+def counter8 {d : Domain} (en : Signal d Bool) : Signal d (Bits 8) :=
+  mealy (fun (s : Bits 8) (e : Bool) =>
+    (if e then Bits.add s (Bits.ofNat 8 1) else s, s)) (Bits.zero 8) en
+
+end Hw

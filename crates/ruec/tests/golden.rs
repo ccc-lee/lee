@@ -9,6 +9,11 @@
 //!   and the executable from `ruec build` must print what `ruec run --no-eval`
 //!   prints (skipped when there is no `cc`).
 //!
+//! - `tests/hw/**/*.rue`: `ruec run` prints SystemVerilog (a module and a
+//!   testbench), a line `// ---`, then Rue's simulation, one line per cycle;
+//!   Icarus Verilog's run of the testbench must print the same lines
+//!   (skipped when there is no `iverilog`).
+//!
 //! Set `RUE_TEST_FILTER=substr` to run a subset.
 
 use std::path::{Path, PathBuf};
@@ -239,4 +244,73 @@ fn backend_fixed_point() {
     let c2 = std::fs::read(&again).unwrap();
     assert!(c1 == c2, "the native backend writes different C");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn has_iverilog() -> bool {
+    Command::new("iverilog").arg("-V").output().is_ok()
+}
+
+/// Circuits: the simulator's run of the printed Verilog equals Rue's.
+#[test]
+fn hw() {
+    let mut failures = Vec::new();
+    let tmp = std::env::temp_dir().join(format!("rue-hw-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for f in files("hw") {
+        let out = ruec(&["run", "--no-eval"], &f);
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        if !out.status.success() {
+            failures.push(format!(
+                "{}: ruec run failed\n{}",
+                f.display(),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+            continue;
+        }
+        let Some((sv, expect)) = stdout.split_once("// ---\n") else {
+            failures.push(format!("{}: no `// ---` line", f.display()));
+            continue;
+        };
+        if !has_iverilog() {
+            eprintln!("no iverilog: {} skipped", f.display());
+            continue;
+        }
+        let stem = f.file_stem().unwrap().to_string_lossy().to_string();
+        let (src, exe) = (
+            tmp.join(format!("{stem}.sv")),
+            tmp.join(format!("{stem}.vvp")),
+        );
+        std::fs::write(&src, sv).unwrap();
+        let c = Command::new("iverilog")
+            .args(["-g2012", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .output()
+            .unwrap();
+        if !c.status.success() {
+            failures.push(format!(
+                "{}: iverilog failed\n{}",
+                f.display(),
+                String::from_utf8_lossy(&c.stderr)
+            ));
+            continue;
+        }
+        let r = Command::new("vvp").arg("-n").arg(&exe).output().unwrap();
+        let got: Vec<String> = String::from_utf8_lossy(&r.stdout)
+            .lines()
+            .filter(|l| !l.contains("$finish"))
+            .map(|l| l.to_string())
+            .collect();
+        let want: Vec<String> = expect.lines().map(|l| l.to_string()).collect();
+        if got != want {
+            failures.push(format!(
+                "{}: the simulator disagrees with Rue\nrue:\n{}\niverilog:\n{}",
+                f.display(),
+                want.join("\n"),
+                got.join("\n")
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

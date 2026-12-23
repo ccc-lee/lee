@@ -1,0 +1,133 @@
+-- Register-transfer netlists: one-bit wires, gates and registers, with a
+-- cycle semantics as `Signal`s and a SystemVerilog printer. The printer is
+-- trusted (see doc/trust.md); tests compare a simulator's run of its output
+-- with `Circuit.run`, cycle by cycle.
+import Std.Hw
+
+namespace Rtl
+
+/-- Combinational logic over the input ports and the register outputs. -/
+inductive Gate where
+  | inp (i : Nat)
+  | reg (i : Nat)
+  | lit (b : Bool)
+  | not (a : Gate)
+  | and (a b : Gate)
+  | or (a b : Gate)
+  | xor (a b : Gate)
+
+def Gate.eval (i : Nat → Bool) (r : List Bool) : Gate → Bool
+  | .inp k => i k
+  | .reg k => r.getD k false
+  | .lit b => b
+  | .not a => !(a.eval i r)
+  | .and a b => a.eval i r && b.eval i r
+  | .or a b => a.eval i r || b.eval i r
+  | .xor a b => a.eval i r != b.eval i r
+
+/-- `nin` input bits, registers (initial value, next value) and outputs. -/
+structure Circuit where
+  nin : Nat
+  regs : List (Bool × Gate)
+  outs : List Gate
+
+/-- The register values at each cycle. -/
+def Circuit.state {d : Domain} (c : Circuit) (i : Signal d (Nat → Bool)) : Nat → List Bool
+  | 0 => c.regs.map (fun r => r.1)
+  | t + 1 =>
+    let s := Circuit.state c i t
+    c.regs.map (fun r => r.2.eval (i.at t) s)
+
+/-- The outputs at each cycle. -/
+def Circuit.run {d : Domain} (c : Circuit) (i : Signal d (Nat → Bool)) : Signal d (List Bool) :=
+  ⟨fun t => c.outs.map (fun g => g.eval (i.at t) (c.state i t))⟩
+
+-- ---- building blocks ----
+
+/-- A ripple-carry adder: sum gates and carry out. -/
+def ripple : List Gate → List Gate → Gate → List Gate × Gate
+  | x :: xs, y :: ys, c =>
+    let s := Gate.xor x (Gate.xor y c)
+    let c' := Gate.or (Gate.and x y) (Gate.and c (Gate.or x y))
+    let r := ripple xs ys c'
+    (s :: r.1, r.2)
+  | _, _, c => ([], c)
+
+def regs (n : Nat) : List Gate := (List.range n).map Gate.reg
+def inps (lo n : Nat) : List Gate := (List.range n).map (fun k => Gate.inp (lo + k))
+
+/-- An `n`-bit counter that counts the cycles in which input 0 is set. -/
+def counter (n : Nat) : Circuit :=
+  { nin := 1,
+    regs := ((ripple (regs n) (List.replicate n (Gate.lit false)) (Gate.inp 0)).1).map
+      (fun g => (false, g)),
+    outs := regs n }
+
+/-- An `n`-bit adder: inputs `a` (bits `0..n`) and `b` (bits `n..2n`);
+outputs the sum and the carry. -/
+def adder (n : Nat) : Circuit :=
+  let r := ripple (inps 0 n) (inps n n) (Gate.lit false)
+  { nin := 2 * n, regs := [], outs := r.1 ++ [r.2] }
+
+-- ---- SystemVerilog ----
+
+def Gate.verilog : Gate → String
+  | .inp k => "in[" ++ toString k ++ "]"
+  | .reg k => "r[" ++ toString k ++ "]"
+  | .lit b => if b then "1'b1" else "1'b0"
+  | .not a => "(~" ++ a.verilog ++ ")"
+  | .and a b => "(" ++ a.verilog ++ " & " ++ b.verilog ++ ")"
+  | .or a b => "(" ++ a.verilog ++ " | " ++ b.verilog ++ ")"
+  | .xor a b => "(" ++ a.verilog ++ " ^ " ++ b.verilog ++ ")"
+
+def bitsLit (bs : List Bool) : String :=
+  toString bs.length ++ "'b" ++ String.join (bs.reverse.map (fun b => if b then "1" else "0"))
+
+def range (n : Nat) : String := "[" ++ toString (n - 1) ++ ":0]"
+
+/-- A module with ports `clk`, `rst` (synchronous, to the initial values),
+`in` and `out`. -/
+def Circuit.verilog (c : Circuit) (name : String) : String :=
+  let nr := c.regs.length
+  let no := c.outs.length
+  let ni := if c.nin == 0 then 1 else c.nin
+  let header := "module " ++ name ++ "(input clk, input rst, input " ++ range ni ++
+    " in, output " ++ range no ++ " out);\n"
+  let unused := "  /* verilator lint_off UNUSEDSIGNAL */\n  wire unused = clk | rst;\n  /* verilator lint_on UNUSEDSIGNAL */\n"
+  let regDecl := if nr == 0 then unused else "  reg " ++ range nr ++ " r;\n"
+  let outs := String.join ((List.enum c.outs).map (fun p =>
+    "  assign out[" ++ toString p.1 ++ "] = " ++ p.2.verilog ++ ";\n"))
+  let nexts := String.join ((List.enum c.regs).map (fun p =>
+    "      r[" ++ toString p.1 ++ "] <= " ++ p.2.2.verilog ++ ";\n"))
+  let always := if nr == 0 then "" else
+    "  always @(posedge clk)\n    if (rst) r <= " ++ bitsLit (c.regs.map (fun r => r.1)) ++
+    ";\n    else begin\n" ++ nexts ++ "    end\n"
+  header ++ regDecl ++ outs ++ always ++ "endmodule\n"
+
+/-- A testbench that resets the circuit, then applies one input vector per
+cycle and prints the outputs (most significant bit first) before each
+clock edge. -/
+def Circuit.testbench (c : Circuit) (name : String) (inputs : List (List Bool)) : String :=
+  let ni := if c.nin == 0 then 1 else c.nin
+  let steps := String.join (inputs.map (fun v =>
+    "    in = " ++ bitsLit (v ++ List.replicate (ni - v.length) false) ++
+    "; #1 $display(\"%b\", out); clk = 1; #1 clk = 0;\n"))
+  "module tb;\n  reg clk = 0; reg rst = 1; reg " ++ range ni ++ " in = 0; wire " ++
+    range c.outs.length ++ " out;\n  " ++ name ++ " dut(clk, rst, in, out);\n" ++
+    "  initial begin\n    #1 clk = 1; #1 clk = 0; rst = 0;\n" ++ steps ++
+    "    $finish;\n  end\nendmodule\n"
+
+/-- Steps the registers once per cycle, printing the outputs. -/
+def Circuit.simGo (c : Circuit) : List Bool → List (List Bool) → List String
+  | s, v :: vs =>
+    let i := fun k => v.getD k false
+    let out := c.outs.map (fun g => g.eval i s)
+    String.join (out.reverse.map (fun b => if b then "1" else "0")) ::
+      Circuit.simGo c (c.regs.map (fun r => r.2.eval i s)) vs
+  | _, [] => []
+
+/-- What `Circuit.run` gives for the same inputs, printed like the testbench. -/
+def Circuit.simulate (c : Circuit) (inputs : List (List Bool)) : List String :=
+  c.simGo (c.regs.map (fun r => r.1)) inputs
+
+end Rtl

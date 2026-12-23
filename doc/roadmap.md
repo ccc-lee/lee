@@ -568,11 +568,14 @@ flowchart LR
 
 ### M11：HLS（`lib/hw`、`compiler/back/hw`）
 
-- [ ] `Bits n`、`Signal d α`、`register`、`mealy`、記憶體區塊；時鐘域型別
+- [x] `Std.Hw`：`Signal d α`（時鐘域 `d` 不同就是不同的型別；證明中就是 `Nat → α`）、`register`、`mealy`、`Signal.pure`/`map`/`map2`/`sample`；`Hw.counter_spec` 證明計數器在致能恆真時輸出週期數；`counter8` 是 `Bits 8` 上的暫存器加漣波進位加法器（`tests/run/hw.rue`）
+- [x] `Std.Rtl`：一位元閘（`inp`、`reg`、`lit`、`not`、`and`、`or`、`xor`）與暫存器組成的 `Circuit`，週期語意 `Circuit.run : Signal d (List Bool)`，SystemVerilog 輸出 `Circuit.verilog` 與測試平台 `Circuit.testbench`；`tests/hw/`：Icarus Verilog 執行輸出的 Verilog，逐週期與 Rue 的模擬相同（計數器、8 位元加法器；Verilator `-Wall` 無警告）
+- [ ] 記憶體區塊；硬體子集的函數自動 lowering 到 `Rtl.Circuit`（目前要手寫 netlist）
 - [ ] 硬體子集檢查與錯誤訊息
-- [ ] `.rtl` 與 SystemVerilog 輸出
+- [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）
 - [ ] HLS：迴圈排程、管線化、展開
-- [ ] VM 與 Verilator 逐週期比對測試；Yosys 合成
+- [x] VM 與 Verilog 模擬器逐週期比對測試（`cargo test` 的 `hw`，用 Icarus Verilog；沒有 `iverilog` 時略過）
+- [ ] Yosys 合成進入測試
 
 **驗收**：UART、FIFO、RV32I 單週期 CPU 合成成功，且通過與軟體模擬的比對；證明 UART 與 FIFO 符合規格。
 

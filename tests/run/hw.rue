@@ -1,0 +1,18 @@
+-- Synchronous circuits as streams.
+import Std.Hw
+
+open Hw
+
+def en : Signal sys Bool := ⟨fun t => t % 3 != 2⟩
+
+-- Proved in `Std.Hw`: always enabled, the counter shows the cycle number.
+theorem counts (t : Nat) : (counter (Signal.pure (d := sys) true)).at t = t := counter_spec t
+
+def main : IO Unit := do
+  IO.println (toString ((counter en).sample 8))
+  IO.println (toString (((counter8 (Signal.pure (d := sys) true)).sample 5).map Bits.toNat))
+  IO.println (toString ((register 7 (Signal.map (fun (t : Nat) => t * 10) ⟨fun t => t⟩ : Signal sys Nat)).sample 4))
+
+-- expect: [0, 1, 2, 2, 3, 4, 4, 5]
+-- expect: [0, 1, 2, 3, 4]
+-- expect: [7, 0, 10, 20]
