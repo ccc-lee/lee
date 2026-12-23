@@ -69,6 +69,57 @@ def adder (n : Nat) : Circuit :=
   let r := ripple (inps 0 n) (inps n n) (Gate.lit false)
   { nin := 2 * n, regs := [], outs := r.1 ++ [r.2] }
 
+-- ---- correctness of the adder netlist ----
+
+theorem cons_inj {α : Type} {a b : α} {as bs : List α} (h : a :: as = b :: bs) :
+    a = b ∧ as = bs unfolding List.headD List.tail :=
+  ⟨congrArg (fun l => List.headD l a) h, congrArg List.tail h⟩
+
+theorem cons_ne_nil {α : Type} {a : α} {as : List α} (h : a :: as = []) : False := by
+  cases h
+
+/-- The gates `ripple` builds compute the ripple-carry adder of `Std.Bits`. -/
+theorem ripple_eval (i : Nat → Bool) (r : List Bool) : {n : Nat} → (a b : Bits n) →
+    (xs ys : List Gate) → (c : Gate) →
+    xs.map (Gate.eval i r) = a.toList → ys.map (Gate.eval i r) = b.toList →
+    (ripple xs ys c).1.map (Gate.eval i r) = (Bits.adcSum a b (c.eval i r)).toList ∧
+      (ripple xs ys c).2.eval i r = Bits.adcCarry a b (c.eval i r)
+    unfolding List.map Bits.toList ripple Bits.adcSum Bits.adcCarry Gate.eval Bits.fsum
+      Bits.fcarry
+  | _, .nil, .nil, [], _, _, _, _ => ⟨rfl, rfl⟩
+  | _, .nil, .nil, _ :: _, _, _, hx, _ => False.elim (cons_ne_nil hx)
+  | _, .cons _ _, .cons _ _, [], _, _, hx, _ => False.elim (cons_ne_nil (Eq.symm hx))
+  | _, .cons _ _, .cons _ _, _ :: _, [], _, _, hy => False.elim (cons_ne_nil (Eq.symm hy))
+  | _, .cons a as, .cons b bs, x :: xs, y :: ys, c, hx, hy => by
+      have hx2 := cons_inj (show x.eval i r :: xs.map (Gate.eval i r) = a :: as.toList from hx)
+      have hy2 := cons_inj (show y.eval i r :: ys.map (Gate.eval i r) = b :: bs.toList from hy)
+      have ih := ripple_eval i r as bs xs ys
+        (Gate.or (Gate.and x y) (Gate.and c (Gate.or x y))) hx2.2 hy2.2
+      have ea := hx2.1
+      have eb := hy2.1
+      subst ea
+      subst eb
+      exact ⟨congrArg (List.cons _) ih.1, ih.2⟩
+
+theorem map_append {α β : Type} (f : α → β) : (xs ys : List α) →
+    (xs ++ ys).map f = xs.map f ++ ys.map f
+    unfolding List.map List.append
+  | [], _ => rfl
+  | x :: xs, ys => congrArg (List.cons (f x)) (map_append f xs ys)
+
+/-- The `adder n` circuit outputs the sum and the carry of its two inputs. -/
+theorem adder_correct (n : Nat) (i : Nat → Bool) (a b : Bits n)
+    (ha : (inps 0 n).map (Gate.eval i []) = a.toList)
+    (hb : (inps n n).map (Gate.eval i []) = b.toList) :
+    (adder n).outs.map (Gate.eval i []) = (Bits.add a b).toList ++ [Bits.adcCarry a b false]
+    unfolding adder Bits.add List.map Gate.eval := by
+  have h := ripple_eval i [] a b (inps 0 n) (inps n n) (Gate.lit false) ha hb
+  show (List.append (ripple (inps 0 n) (inps n n) (Gate.lit false)).1
+      [(ripple (inps 0 n) (inps n n) (Gate.lit false)).2]).map (Gate.eval i []) = _
+  rw [map_append, h.1]
+  exact congrArg (fun (m : List Bool) => Bits.toList (Bits.add a b) ++ m)
+    (congrArg (fun (v : Bool) => [v]) h.2)
+
 -- ---- SystemVerilog ----
 
 def Gate.verilog : Gate → String

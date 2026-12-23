@@ -569,7 +569,7 @@ flowchart LR
 ### M11：HLS（`lib/hw`、`compiler/back/hw`）
 
 - [x] `Std.Hw`：`Signal d α`（時鐘域 `d` 不同就是不同的型別；證明中就是 `Nat → α`）、`register`、`mealy`、`Signal.pure`/`map`/`map2`/`sample`；`Hw.counter_spec` 證明計數器在致能恆真時輸出週期數；`counter8` 是 `Bits 8` 上的暫存器加漣波進位加法器（`tests/run/hw.rue`）
-- [x] `Std.Rtl`：一位元閘（`inp`、`reg`、`lit`、`not`、`and`、`or`、`xor`）與暫存器組成的 `Circuit`，週期語意 `Circuit.run : Signal d (List Bool)`，SystemVerilog 輸出 `Circuit.verilog` 與測試平台 `Circuit.testbench`；`tests/hw/`：Icarus Verilog 執行輸出的 Verilog，逐週期與 Rue 的模擬相同（計數器、8 位元加法器；Verilator `-Wall` 無警告）
+- [x] `Std.Rtl`：一位元閘（`inp`、`reg`、`lit`、`not`、`and`、`or`、`xor`）與暫存器組成的 `Circuit`，週期語意 `Circuit.run : Signal d (List Bool)`，SystemVerilog 輸出 `Circuit.verilog` 與測試平台 `Circuit.testbench`；`tests/hw/`：Icarus Verilog 執行輸出的 Verilog，逐週期與 Rue 的模擬相同（計數器、8 位元加法器；Verilator `-Wall` 無警告）。`Rtl.ripple_eval` 證明 `ripple` 產生的閘計算的正是 `Std.Bits` 的漣波進位加法器，`Rtl.adder_correct` 證明 `adder n` 電路的輸出是和與進位：印成 Verilog 的 netlist 本身有證明，只剩印表機與模擬器被信任
 - [ ] 記憶體區塊；硬體子集的函數自動 lowering 到 `Rtl.Circuit`（目前要手寫 netlist）
 - [ ] 硬體子集檢查與錯誤訊息
 - [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）
