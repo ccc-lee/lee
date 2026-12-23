@@ -20,7 +20,7 @@
 
 - **runtime 版本**：遞迴定義在 kernel 裡是 `brecOn` 展開，VM 執行的是 elaborator 另外產生、遞迴呼叫直接指向自己的版本。兩者由同一段原始碼產生，但沒有人檢查它們相等。`partial def` 與 `opaque` 在 kernel 裡的值是 `Inhabited.default`，只有 runtime 版本才有真正的內容。
 - **`@[extern "prim"]`**：VM 用 Rust 寫的 primitive 取代定義（`bytecode.rs` 的 `Prim::lookup`、`vm.rs` 的 `prim`）。primitive 必須符合定義；`Nat.decEq` 是一例。kernel 內建的 `Nat` 運算也走這條路，與 kernel 的 `bignum.rs` 共用同一份實作。
-- **有 Rue 定義的 `extern`**：`Array` 的 `ofList`、`empty`、`size`、`get!`、`getD`、`get?`、`set!`、`push`、`pop`，`Nat` 的 `land`、`lor`、`xor`、`shiftLeft`、`shiftRight`，以及 `String.hash`：kernel 看到的是 `lib/core` 裡的 Rue 定義，VM 執行的是 primitive。兩者必須一致；`String.hash` 與它的 Rue 定義由 `tests/run` 比對。
+- **有 Rue 定義的 `extern`**：`Array` 的 `ofList`、`empty`、`size`、`get!`、`getD`、`get?`、`set!`、`push`、`pop`，`Nat` 的 `land`、`lor`、`xor`、`shiftLeft`、`shiftRight`，以及 `String` 的 `append`、`length`、`push`、`beq`、`get?`、`take`、`drop`、`extract`、`isPrefixOf`、`toList`、`ofList`、`singleton`、`hash`：kernel 看到的是 `lib/core` 裡的 Rue 定義，VM 執行的是 primitive。兩者必須一致；`String` 的 primitive 由 `tests/run/strings.rue` 與 Rue 定義比對。
 - **`Op::Move`**：變數在一條路徑上最後一次使用時，VM 把值移出 slot 而不複製，讓只被參照一次的陣列能原地更新。這只改變共享，不改變值；錯誤的移動會讓程式讀到 `Erased` 而當掉，不會產生錯誤的值。
 - **`deriving`**：遞迴型別的 `BEq`、`Repr`、`Hashable` 產生為 `partial def`，kernel 只看到 `Inhabited.default`，證明無法展開它們。
 - **`@[macro_inline]`**：erasure 把這些定義代入後再抹除，讓 `cond`、`ite`、`dite`、`and`、`or` 的分支只在需要時才求值。代入本身是 β 化簡，不改變值。

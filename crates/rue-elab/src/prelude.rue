@@ -293,9 +293,11 @@ instance : Inhabited Char := ⟨⟨0⟩⟩
 instance : Inhabited String := ⟨⟨[]⟩⟩
 instance : Inhabited Unit := ⟨Unit.unit⟩
 
+@[extern "String.append"]
 def String.append (a b : String) : String := ⟨a.data ++ b.data⟩
 instance : Append String := ⟨String.append⟩
 
+@[extern "String.length"]
 def String.length (s : String) : Nat := s.data.length
 
 class ToString (α : Type u) where

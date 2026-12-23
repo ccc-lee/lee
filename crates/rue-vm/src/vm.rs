@@ -433,6 +433,82 @@ impl Machine {
                 Rc::make_mut(&mut a).pop();
                 Value::Array(a)
             }
+            Prim::StrAppend => {
+                let a = self.take(base, 0);
+                let b = self.str_arg(base, 1)?;
+                // In place when the left string is not shared.
+                let mut a = match a {
+                    Value::Str(s) => s,
+                    v => Rc::new(
+                        v.to_string_value()
+                            .ok_or("runtime error: expected a string")?,
+                    ),
+                };
+                Rc::make_mut(&mut a).push_str(&b);
+                Value::Str(a)
+            }
+            Prim::StrPush => {
+                let a = self.take(base, 0);
+                let c = self.stack[base + 1]
+                    .to_char()
+                    .ok_or("runtime error: expected a char")?;
+                let mut a = match a {
+                    Value::Str(s) => s,
+                    v => Rc::new(
+                        v.to_string_value()
+                            .ok_or("runtime error: expected a string")?,
+                    ),
+                };
+                Rc::make_mut(&mut a).push(c);
+                Value::Str(a)
+            }
+            Prim::StrLength => Value::Nat(self.str_arg(base, 0)?.chars().count() as u64),
+            Prim::StrToList => Value::char_list(&self.str_arg(base, 0)?),
+            Prim::StrOfList => {
+                let items = self.stack[base]
+                    .list_items()
+                    .ok_or("runtime error: expected a list")?;
+                let mut out = String::new();
+                for c in items {
+                    out.push(c.to_char().ok_or("runtime error: expected a char")?);
+                }
+                Value::string(&out)
+            }
+            Prim::StrSingleton => {
+                let c = self.stack[base]
+                    .to_char()
+                    .ok_or("runtime error: expected a char")?;
+                Value::string(&c.to_string())
+            }
+            Prim::StrBeq => Value::bool(self.str_arg(base, 0)? == self.str_arg(base, 1)?),
+            Prim::StrGetOpt => {
+                let s = self.str_arg(base, 0)?;
+                match self.index_arg(base, 1).and_then(|i| s.chars().nth(i)) {
+                    Some(c) => Value::ctor(1, vec![Value::ctor(0, vec![Value::Nat(c as u64)])]),
+                    None => Value::Tag(0),
+                }
+            }
+            Prim::StrTake | Prim::StrDrop => {
+                let s = self.str_arg(base, 0)?;
+                let n = self.index_arg(base, 1).unwrap_or(usize::MAX);
+                let r: String = if p == Prim::StrTake {
+                    s.chars().take(n).collect()
+                } else {
+                    s.chars().skip(n).collect()
+                };
+                Value::string(&r)
+            }
+            Prim::StrExtract => {
+                let s = self.str_arg(base, 0)?;
+                let b = self.index_arg(base, 1).unwrap_or(usize::MAX);
+                let e = self.index_arg(base, 2).unwrap_or(usize::MAX);
+                let r: String = s.chars().skip(b).take(e.saturating_sub(b)).collect();
+                Value::string(&r)
+            }
+            Prim::StrIsPrefixOf => {
+                let p = self.str_arg(base, 0)?;
+                Value::bool(self.str_arg(base, 1)?.starts_with(p.as_str()))
+            }
             Prim::StringHash => {
                 // The same function as `String.hashAux` in lib/core.
                 let s = self.str_arg(base, 0)?;

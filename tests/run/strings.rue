@@ -1,0 +1,30 @@
+-- Native strings agree with the list of characters the kernel sees.
+-- expect: true
+-- expect: 9
+
+def s1 := "héllo, wörld"
+def s2 := "αβγ"
+
+-- Each line compares a native operation with the same thing on `.data`.
+def checks : List Bool := [
+  (s1 ++ s2).data == s1.data ++ s2.data,
+  s1.length == s1.data.length,
+  String.ofList s1.data == s1,
+  (s1.push 'z').data == s1.data ++ ['z'],
+  s1.get? 1 == s1.data.get? 1,
+  s1.get? 99 == none,
+  (s1.take 4).data == s1.data.take 4,
+  (s1.drop 4).data == s1.data.drop 4,
+  (s1.extract 2 7).data == (s1.data.drop 2).take 5,
+  "hé".isPrefixOf s1 && !("hx".isPrefixOf s1),
+  String.singleton 'q' == "q",
+  s1.hash == String.hashAux s1.data 7,
+  ("a" == "a") && !("a" == "b")]
+
+def main : IO Unit := do
+  IO.println (toString (checks.all id))
+  -- Building a string by pushing stays linear.
+  let mut s := ""
+  for i in List.range 100000 do
+    s := s.push (Char.ofNat (48 + i % 10))
+  IO.println (toString (s.get? 99999 |>.map (·.val - 48) |>.getD 0))

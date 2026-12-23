@@ -924,6 +924,24 @@ impl<'a> Elab<'a> {
             "∘" => ("Function.comp", false),
             ">>=" => ("Bind.bind", false),
             "|>" => {
+                // a |>.f x  =  a.f x
+                let proj = |n: &str| ast::Expr {
+                    pos,
+                    kind: ExprKind::Proj(Box::new(a.clone()), n.to_string()),
+                };
+                match &b.kind {
+                    ExprKind::DotIdent(n) => return self.elab(&proj(n), expected),
+                    ExprKind::App(f, xs) => {
+                        if let ExprKind::DotIdent(n) = &f.kind {
+                            let app = ast::Expr {
+                                pos,
+                                kind: ExprKind::App(Box::new(proj(n)), xs.clone()),
+                            };
+                            return self.elab(&app, expected);
+                        }
+                    }
+                    _ => {}
+                }
                 // a |> f  =  f a
                 let app = ast::Expr {
                     pos,

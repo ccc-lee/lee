@@ -2,22 +2,31 @@
 
 namespace String
 
+@[extern "String.toList"]
 def toList (s : String) : List Char := s.data
+@[extern "String.ofList"]
 def ofList (cs : List Char) : String := ⟨cs⟩
+@[extern "String.singleton"]
 def singleton (c : Char) : String := ⟨[c]⟩
 
+@[extern "String.beq"]
 def beq (a b : String) : Bool := List.beq a.data b.data
-def isEmpty (s : String) : Bool := s.data.isEmpty
+def isEmpty (s : String) : Bool := s.length == 0
 
+@[extern "String.push"]
 def push (s : String) (c : Char) : String := ⟨s.data ++ [c]⟩
 
+@[extern "String.get?"]
 def get? (s : String) (i : Nat) : Option Char := s.data.get? i
 def get (s : String) (i : Nat) : Char := s.data.getD i ⟨0⟩
 
+@[extern "String.take"]
 def take (s : String) (n : Nat) : String := ⟨s.data.take n⟩
+@[extern "String.drop"]
 def drop (s : String) (n : Nat) : String := ⟨s.data.drop n⟩
 
 -- `s.extract b e` is the characters at positions `b` up to `e`.
+@[extern "String.extract"]
 def extract (s : String) (b e : Nat) : String := ⟨(s.data.drop b).take (e - b)⟩
 
 def map (f : Char → Char) (s : String) : String := ⟨s.data.map f⟩
@@ -33,6 +42,7 @@ def isPrefixOfAux : List Char → List Char → Bool
   | _, [] => false
   | a :: as, b :: bs => a == b && isPrefixOfAux as bs
 
+@[extern "String.isPrefixOf"]
 def isPrefixOf (p s : String) : Bool := isPrefixOfAux p.data s.data
 def startsWith (s p : String) : Bool := isPrefixOf p s
 

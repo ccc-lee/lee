@@ -17,6 +17,8 @@ pub enum Value {
     Pap(Rc<Pap>),
     /// `Array.mk xs`, stored as a vector: updated in place when unshared.
     Array(Rc<Vec<Value>>),
+    /// `String.mk cs`, stored as UTF-8.
+    Str(Rc<String>),
 }
 
 pub struct CtorVal {
@@ -85,12 +87,16 @@ impl Value {
             Value::Nat(n) => Some((1, vec![Value::Nat(n - 1)])),
             Value::Big(b) => Some((1, vec![Value::nat(b.sub(&BigNat::from_u64(1)))])),
             Value::Array(a) => Some((0, vec![Value::list(a.to_vec())])),
+            Value::Str(st) => Some((0, vec![Value::char_list(st)])),
             _ => None,
         }
     }
 
     /// `String.mk (data : List Char)` with `Char.mk (val : Nat)`.
     pub fn to_string_value(&self) -> Option<String> {
+        if let Value::Str(s) = self {
+            return Some(s.to_string());
+        }
         let (_, f) = self.view()?;
         let mut out = String::new();
         let mut cur = f.first()?.clone();
@@ -139,12 +145,26 @@ impl Value {
     }
 
     pub fn string(s: &str) -> Value {
+        Value::Str(Rc::new(s.to_string()))
+    }
+
+    /// The characters of `s` as a `List Char` value.
+    pub fn char_list(s: &str) -> Value {
         let mut l = Value::Tag(0);
         for c in s.chars().rev() {
             let ch = Value::ctor(0, vec![Value::Nat(c as u64)]);
             l = Value::ctor(1, vec![ch, l]);
         }
-        Value::ctor(0, vec![l])
+        l
+    }
+
+    /// A `Char` value as a Rust char.
+    pub fn to_char(&self) -> Option<char> {
+        let (_, f) = self.view()?;
+        match f.first()? {
+            Value::Nat(n) => char::from_u32(*n as u32),
+            _ => None,
+        }
     }
 
     pub fn list(items: Vec<Value>) -> Value {
