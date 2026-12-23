@@ -385,6 +385,34 @@ impl Elaborator {
             .map(|(_, g)| g.clone())
     }
 
+    /// The type of the local `name` in the proof at `line` (from 1), as
+    /// `name : T`: read from the goals of the last tactic at or before
+    /// that line (so after an `intro`, the next tactic's goals have it).
+    pub fn local_at(&self, line: u32, name: &str) -> Option<String> {
+        let log = self.st.goal_log.borrow();
+        let log = log.as_ref()?;
+        let find = |g: &str| {
+            let first = g.split("\n\n").next().unwrap_or("");
+            first
+                .lines()
+                .find(|l| l.strip_prefix(name).is_some_and(|r| r.starts_with(" : ")))
+                .map(|l| l.to_string())
+        };
+        // The tactics on this line and up to the next one after it, then
+        // backwards (a hypothesis introduced on this line shows in the
+        // next tactic's goals).
+        let mut after: Vec<&(Pos, String)> = log.iter().filter(|(p, _)| p.line > line).collect();
+        after.sort_by_key(|(p, _)| (p.line, p.col));
+        let mut before: Vec<&(Pos, String)> = log.iter().filter(|(p, _)| p.line <= line).collect();
+        before.sort_by_key(|(p, _)| std::cmp::Reverse((p.line, p.col)));
+        before
+            .iter()
+            .take(1)
+            .chain(after.iter().take(1))
+            .chain(before.iter().skip(1).take(20))
+            .find_map(|(_, g)| find(g))
+    }
+
     /// Where a name in the elaborated file is declared: file and position.
     pub fn locate(&self, word: &str) -> Option<(String, Pos)> {
         let mut w = word.trim_matches('.');

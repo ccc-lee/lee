@@ -538,7 +538,15 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                         // In a proof: the goals before this line's tactic;
                         // and the name under the cursor.
                         let goals = el.goals_at(line as u32 + 1);
-                        let name = w.and_then(|w| el.describe(&w));
+                        let name = w.and_then(|w| {
+                            // A local of the proof first, then a global.
+                            let local = if goals.is_none() {
+                                el.local_at(line as u32 + 1, &w)
+                            } else {
+                                None
+                            };
+                            local.or_else(|| el.describe(&w))
+                        });
                         match (goals, name) {
                             (None, None) => None,
                             (g, n) => Some(

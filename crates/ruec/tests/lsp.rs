@@ -144,6 +144,22 @@ fn lsp_session() {
         );
     }
 
+    // A local of a proof, hovered on a line with no tactic of its own.
+    let proof4 =
+        "theorem y (p q : Prop) (hp : p) (hq : q) : p ∧ q :=\\n  by\\n  exact ⟨hp,\\n    hq⟩\\n";
+    let open4 = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}4","languageId":"rue","version":1,"text":"{proof4}"}}}}}}"#
+    );
+    w.write_all(frame(&open4).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(m.contains(r#""diagnostics":[]"#), "{m}");
+    let hover = format!(
+        r#"{{"jsonrpc":"2.0","id":9,"method":"textDocument/hover","params":{{"textDocument":{{"uri":"{uri}4"}},"position":{{"line":3,"character":5}}}}}}"#
+    );
+    w.write_all(frame(&hover).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(m.contains(r#""id":9"#) && m.contains("hq : q"), "{m}");
+
     // An unknown request gets an error.
     w.write_all(
         frame(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{}}"#).as_bytes(),

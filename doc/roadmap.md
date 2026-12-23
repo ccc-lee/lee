@@ -475,6 +475,7 @@ flowchart LR
 | v0.40 ✅ | LSP 在證明中顯示目標：hover 在 tactic 那一行時顯示執行它之前的目標 | M9 工具 |
 | v0.41 ✅ | 前序運算子：`prefix:max "♯" => f`（`max` 表示運算元是一個引數） | M2 前端 |
 | v0.42 ✅ | `omega` 的整除：等式兩邊對變數係數的 gcd 同餘不同時直接反駁（`3x = 3y + 1`），證明由 `Omega.mod_contra` 反射檢查 | M8 證明工具 |
+| v0.43 ✅ | LSP 顯示證明中區域變數的型別 | M9 工具 |
 
 ### M0：專案骨架
 
@@ -635,7 +636,8 @@ flowchart LR
 - [x] LSP hover（v0.33）：取游標所在的名稱（含點與下標），以目前文字重新 elaborate 後由 `Elaborator::describe` 解析成全名、印出型別；帶點的名稱（`h.symm`、`xs.map`）找不到時逐次去掉前面的部分再試。只認得全域名稱，區域變數與證明目標還沒有
 - [x] LSP 跳到定義（v0.34）：`elab_decl_at` 比較宣告前後的 kernel 宣告群組，把新加入的名稱（含建構子、recursor 等輔助宣告）記到 `State.decl_pos`：檔案與來源宣告的位置；`Elaborator::locate` 解析名稱後查表。kernel 內建的 prelude（如 `Nat.add`）沒有來源位置
 - [x] 證明中的目標（v0.40）：LSP 開啟 `Elaborator::record_goals` 後，`run_tac` 在每個 tactic 執行前記下目標（只記最上層檔案，不記匯入的模組；一般編譯不記錄）；hover 在某一行時顯示該行第一個 tactic 之前的目標，游標下若有名稱也一併顯示其型別
-- [ ] LSP：區域變數的型別、tactic 之後的目標
+- [x] 證明中區域變數的型別（v0.43）：hover 在沒有 tactic 的行上的名稱時，從記錄的目標（該行之前最近的 tactic，或下一個 tactic，例如 `intro` 之後）找出 `名稱 : 型別`；找不到才當作全域名稱
+- [ ] LSP：`def` 本體（非證明）中區域變數的型別、tactic 之後的目標
 - [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中
 
 **驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。
