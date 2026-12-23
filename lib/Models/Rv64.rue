@@ -706,4 +706,65 @@ theorem write_isolated (s : State) (pa v n satp va : Nat) (acc : Access) (user :
   rw [translate_congr s _ satp va acc user P ag hin]
   exact hq
 
+/-- A store step, when no interrupt is taken and both translations
+succeed: memory gets the write at the physical address. -/
+theorem step_store (m : Machine) (ppc pa : Nat) (wd : Width) (rs1 rs2 off : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m.cpu m.satp (add (m.cpu.reg rs1) off) .store m.user = some pa) :
+    m.step = some { m with time := m.time + 1,
+                           cpu := { m.cpu.write pa (m.cpu.reg rs2) (bytesOf wd) with pc := add m.cpu.pc 4 } }
+    unfolding Machine.step Machine.exec memAccess memExec := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  show (match translate m.cpu m.satp (add (m.cpu.reg rs1) off) .store m.user with
+      | none => some (Machine.trap { m with time := m.time + 1 } 15 (add (m.cpu.reg rs1) off))
+      | some pa => some { m with time := m.time + 1,
+          cpu := memExec m.cpu pa (.store wd rs1 rs2 off) }) = _
+  rw [ht]
+
+/-- Isolation for a machine step: a store whose bytes lie in pages `P`
+rejects keeps every address space whose tables lie in pages `P` accepts
+translating as before, and the bytes it reaches unchanged. -/
+theorem step_store_isolated (m : Machine) (ppc pa : Nat) (wd : Width) (rs1 rs2 off : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m.cpu m.satp (add (m.cpu.reg rs1) off) .store m.user = some pa)
+    (P : Nat → Bool) (hw : (k : Nat) → k < bytesOf wd → P (wrap (pa + k) / 4096) = false)
+    (satp va qa : Nat) (acc : Access) (user : Bool)
+    (hin : TablesIn m.cpu P va 2 (satp % 17592186044416 * 4096))
+    (hq : translate m.cpu satp va acc user = some qa) (hqa : P (qa / 4096) = true) :
+    (match m.step with
+     | some m' => translate m'.cpu satp va acc user = some qa ∧ m'.cpu.mem qa = m.cpu.mem qa
+     | none => False) unfolding Agree := by
+  rw [step_store m ppc pa wd rs1 rs2 off hi hf hd ht]
+  have ag : Agree P m.cpu { m.cpu.write pa (m.cpu.reg rs2) (bytesOf wd) with pc := add m.cpu.pc 4 } :=
+    write_agree m.cpu pa (m.cpu.reg rs2) (bytesOf wd) P hw
+  show translate { m.cpu.write pa (m.cpu.reg rs2) (bytesOf wd) with pc := add m.cpu.pc 4 } satp va acc user
+      = some qa ∧
+    State.mem { m.cpu.write pa (m.cpu.reg rs2) (bytesOf wd) with pc := add m.cpu.pc 4 } qa = m.cpu.mem qa
+  refine ⟨?_, ag qa hqa⟩
+  rw [translate_congr m.cpu _ satp va acc user P ag hin]
+  exact hq
+
 end Rv64

@@ -20,3 +20,23 @@ example (s : State) (v satp va qa : Nat) (acc : Access) (user : Bool)
     have w : wrap (1048592 + k) = 1048592 + k := Nat.mod_eq_of_lt _ _ lt
     have pg : (1048592 + k) / 4096 = 256 := by omega
     rw [w, pg]) hin qa hq hqa
+
+-- The same for a whole machine step: a store to process 1's page leaves
+-- process 2's address space as it was.
+example (m : Machine) (ppc v satp va qa : Nat) (wd : Width) (rs1 rs2 off : Nat) (acc : Access)
+    (user : Bool) (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m.cpu m.satp (add (m.cpu.reg rs1) off) .store m.user = some 1048592)
+    (hb : bytesOf wd ≤ 8)
+    (hin : TablesIn m.cpu owns2 va 2 (satp % 17592186044416 * 4096))
+    (hq : translate m.cpu satp va acc user = some qa) (hqa : owns2 (qa / 4096) = true) :
+    (match m.step with
+     | some m' => translate m'.cpu satp va acc user = some qa ∧ m'.cpu.mem qa = m.cpu.mem qa
+     | none => False) unfolding wrap wordMod owns2 :=
+  step_store_isolated m ppc 1048592 wd rs1 rs2 off hi hf hd ht owns2 (fun k hk => by
+    have lt : 1048592 + k < 18446744073709551616 :=
+      Nat.le_trans (show 1048592 + k + 1 ≤ 1048600 by omega) (by decide)
+    have w : wrap (1048592 + k) = 1048592 + k := Nat.mod_eq_of_lt _ _ lt
+    have pg : (1048592 + k) / 4096 = 256 := by omega
+    rw [w, pg]) satp va qa acc user hin hq hqa

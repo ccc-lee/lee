@@ -508,6 +508,7 @@ flowchart LR
 | v0.73 ✅ | RV64 的 A 擴充：`lr`／`sc`／`amo*` 的字與雙字版本，經 Sv39 轉換，保留位址記在 `Machine.resv` | M10 作業系統 |
 | v0.74 ✅ | RV64 的計時器中斷與 `sstatus`：`time`／`stimecmp`（Sstc），SIE／SPIE／SPP，`sret` 依 SPP 回到原本的模式 | M10 作業系統 |
 | v0.75 ✅ | RV64 上的隔離定理：Sv39 查詢只讀路徑上的表項（`walkLevel_congr`），限於別人頁的寫入不改一個位址空間的轉換與它看到的位元組（`write_isolated`） | M10 作業系統 |
+| v0.76 ✅ | RV64 隔離接到 `Machine.step`：`step_store` 算出儲存那一步，`step_store_isolated` 說限於別人頁的儲存不改另一位址空間 | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -712,7 +713,8 @@ flowchart LR
 - [x] RV64 的 A 擴充（v0.73）：`Instr.lr`／`sc`／`amo` 帶 `d`（雙字）旗標，解碼 AMO（47，`funct3` 2 或 3）；`Machine.exec` 經轉換存取，`lr` 記下實體位址（`resv`），`sc` 在保留相符時寫入並回 0、否則回 1，兩者都清除保留；字版本的結果符號延伸（`amoop` 為 64 位元，字版本用 RV32 的運算）。`tests/run/rv64_atomic.rue`
 - [x] 計時器與 `sstatus`（v0.74）：`Machine` 多了 `sie`、`spie`、`spp`、`time`、`stimecmp`（`Machine.boot` 給初值）；每步 `time` 加一，`stimecmp ≤ time` 且（使用者模式或 SIE）時以 $2^{63}+5$ trap；trap 把 SIE 存進 SPIE、清掉 SIE、在 SPP 記下來源模式，`sret` 反向恢復；CSR 0x100（`sstatus`）、0x14D（`stimecmp`）、0xC01（`time`）。`tests/run/rv64_timer.rue`：使用者迴圈被計時器打斷；監督者模式在 SIE 關閉時不被打斷
 - [x] RV64 的隔離（v0.75）：`write_mem_other`、`read_congr`（`Nat.mod_add_mod`、`wrap_add_wrap`）；`walkLevel` 改寫成沒有 `let` 的 `node`；`Agree P s t`（在 `P` 接受的頁上記憶體相同）、`TablesIn s P va level table`（查詢讀到的每個表項都在 `P` 的頁）；`walkLevel_congr` 以對層數歸納證明、`translate_congr`；`write_agree` 與 `write_isolated`：寫入的位元組都在 `P` 拒絕的頁時，表項在 `P` 頁的位址空間轉換不變、它到達的位元組也不變。`tests/accept/rv64_isolation.rue`
-- [ ] RV64：M 模式（目前只有 S／U）、外部中斷；與 QEMU、Spike 比對測試；把隔離定理接到 `Machine.step`
+- [x] 隔離接到一步（v0.76）：`step_store`（沒有中斷、取指與資料轉換都成功時，`Machine.step` 的結果是寫入後 `pc + 4`，`time + 1`）；`step_store_isolated`：這一步的儲存位元組都在 `P` 拒絕的頁時，表項與目標位元組在 `P` 頁的位址空間轉換與內容都不變。`tests/accept/rv64_isolation.rue` 以具體的頁歸屬套用
+- [ ] RV64：其餘的步（載入、原子、trap）的隔離；M 模式、外部中斷；與 QEMU、Spike 比對測試
 - [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.rue`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.rue`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進
 - [x] trap 與計時器中斷（v0.23，`Models.Platform`）：機器模式 CSR（`mstatus` 的 MIE／MPIE、`mie` 的 MTIE、`mtvec`、`mscratch`、`mepc`、`mcause`）與 CLINT 的 `mtimecmp`（MMIO）。`RiscV.decode` 不認得的字由平台處理：`csrrw`／`csrrs`／`csrrc` 與立即數版本、`mret`。每一步先看計時器中斷是否到期且開啟（`pending`），是就 trap：`mepc` 存 pc、關中斷、跳到 `mtvec`（`step_pending`；`step_isa` 多了「沒有待處理的中斷」的前提）。`tests/run/preempt.rue`：兩個從不讓出的工作，各印自己的字母與計數，計時器中斷的 handler 經 `mscratch` 騰出 `t0`，把暫存器與 `mepc` 存進工作的 context、換工作、設下一個期限、`mret`；輸出顯示中斷落在字母與數字之間，而兩個計數都連續。`Rv.assemble` 改為輸出機器字，`Rv.Asm.raw` 放 `Instr` 沒有的指令
 - [x] 使用者模式（v0.29）：`Csr` 加上目前模式 `user` 與 `mstatus.MPP`（`mppUser`，讀寫第 11、12 位元）。trap 一律以 `trapWith m cause` 進入：`mepc` 存 pc、`MPP` 存目前模式、關中斷、切到機器模式；`mret` 回到 `MPP` 的模式並把 `MPP` 設成使用者。使用者模式下 `ecall` 陷入（cause 8，定理 `step_ecall_user`），CSR 指令與 `mret` 是非法指令（2），裝置存取是 access fault（load 5、store 7），機器模式的中斷一律開啟；機器模式的 `ecall` 仍是平台的關機。`tests/run/usermode.rue`：核心經 `mret` 進入使用者程式，使用者以系統呼叫印 `Hi`，試著寫 `mtvec` 與直接寫 UART 都被擋下（印出 `!2!7`），最後以 exit 系統呼叫結束
