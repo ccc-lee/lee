@@ -1,0 +1,28 @@
+-- A nested inductive: the kernel checks `Rose` through an auxiliary
+-- mutual block, and `Rose.rec_1` computes on `List.nil` and `List.cons`.
+
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+inductive List.{u} (α : Sort (u+1)) : Sort (u+1)
+  | nil : List.{u} α
+  | cons : α → List.{u} α → List.{u} α
+
+inductive Rose : Type
+  | node : List.{0} Rose → Rose
+
+-- The number of nodes.
+def Rose.size : Rose → Nat :=
+  fun (t : Rose) =>
+    Rose.rec.{1} (fun (r : Rose) => Nat) (fun (l : List.{0} Rose) => Nat)
+      (fun (kids : List.{0} Rose) (ih : Nat) => Nat.succ ih)
+      0
+      (fun (h : Rose) (tl : List.{0} Rose) (ih1 ih2 : Nat) => Nat.add ih1 ih2)
+      t
+
+theorem Rose.size_ex :
+    Eq.{1} Nat
+      (Rose.size (Rose.node (List.cons.{0} Rose (Rose.node (List.nil.{0} Rose))
+        (List.cons.{0} Rose (Rose.node (List.nil.{0} Rose)) (List.nil.{0} Rose)))))
+      3 unfolding Rose.size :=
+  Eq.refl.{1} Nat 3

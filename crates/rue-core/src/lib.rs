@@ -15,6 +15,7 @@ pub mod env;
 pub mod expr;
 pub mod inductive;
 pub mod level;
+pub mod nested;
 pub mod prelude;
 pub mod print;
 pub mod sha256;

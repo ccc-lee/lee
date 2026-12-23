@@ -9,40 +9,14 @@
 -- expect: sum = 15
 import Std.HashMap
 
--- Rue has no nested inductives yet (`List Json` inside `Json`), so the
--- lists are their own types in a mutual block.
-mutual
 inductive Json where
   | null
   | bool (b : Bool)
   | num (neg : Bool) (n : Nat)
   | str (s : String)
-  | arr (xs : JsonList)
-  | obj (kvs : JsonObj)
+  | arr (xs : List Json)
+  | obj (kvs : List (String × Json))
   deriving Inhabited
-inductive JsonList where
-  | nil
-  | cons (j : Json) (rest : JsonList)
-inductive JsonObj where
-  | nil
-  | cons (k : String) (v : Json) (rest : JsonObj)
-end
-
-partial def JsonList.toList : JsonList → List Json
-  | .nil => []
-  | .cons j r => j :: r.toList
-
-def JsonList.ofList : List Json → JsonList
-  | [] => .nil
-  | j :: js => .cons j (JsonList.ofList js)
-
-partial def JsonObj.toList : JsonObj → List (String × Json)
-  | .nil => []
-  | .cons k v r => (k, v) :: r.toList
-
-def JsonObj.ofList : List (String × Json) → JsonObj
-  | [] => .nil
-  | (k, v) :: kvs => .cons k v (JsonObj.ofList kvs)
 
 namespace Json
 
@@ -51,17 +25,17 @@ partial def render : Json → String
   | bool b => toString b
   | num neg n => (if neg then "-" else "") ++ toString n
   | str s => s.quote
-  | arr xs => "[" ++ ", ".intercalate (xs.toList.map render) ++ "]"
-  | obj kvs => "{" ++ ", ".intercalate (kvs.toList.map (fun p => p.1.quote ++ ": " ++ render p.2)) ++ "}"
+  | arr xs => "[" ++ ", ".intercalate (xs.map render) ++ "]"
+  | obj kvs => "{" ++ ", ".intercalate (kvs.map (fun p => p.1.quote ++ ": " ++ render p.2)) ++ "}"
 
 def get? (j : Json) (k : String) : Option Json :=
   match j with
-  | obj kvs => kvs.toList.lookup k
+  | obj kvs => kvs.lookup k
   | _ => none
 
 def getIdx? (j : Json) (i : Nat) : Option Json :=
   match j with
-  | arr xs => xs.toList.get? i
+  | arr xs => xs.get? i
   | _ => none
 
 end Json
@@ -146,16 +120,16 @@ partial def value (i : Input) : Except (Nat × String) (Json × Input) :=
     else fail i ("unexpected `" ++ toString c ++ "`")
 
 partial def array (i : Input) (acc : List Json) : Except (Nat × String) (Json × Input) :=
-  if i.peek? == some ']' && acc.isEmpty then .ok (.arr .nil, i.next) else do
+  if i.peek? == some ']' && acc.isEmpty then .ok (.arr [], i.next) else do
     let (v, i) ← value i
     let i := skipWs i
     match i.peek? with
     | some ',' => array i.next (v :: acc)
-    | some ']' => pure (.arr (JsonList.ofList (v :: acc).reverse), i.next)
+    | some ']' => pure (.arr (v :: acc).reverse, i.next)
     | _ => fail i "expected `,` or `]`"
 
 partial def object (i : Input) (acc : List (String × Json)) : Except (Nat × String) (Json × Input) :=
-  if i.peek? == some '}' && acc.isEmpty then .ok (.obj .nil, i.next) else do
+  if i.peek? == some '}' && acc.isEmpty then .ok (.obj [], i.next) else do
     let i := skipWs i
     let ((), i) ← expect '"' i
     let (k, i) ← strBody i []
@@ -164,7 +138,7 @@ partial def object (i : Input) (acc : List (String × Json)) : Except (Nat × St
     let i := skipWs i
     match i.peek? with
     | some ',' => object i.next ((k, v) :: acc)
-    | some '}' => pure (.obj (JsonObj.ofList ((k, v) :: acc).reverse), i.next)
+    | some '}' => pure (.obj ((k, v) :: acc).reverse, i.next)
     | _ => fail i "expected `,` or `}`"
 
 end
@@ -185,8 +159,8 @@ def doc := "{ \"name\": \"rue\", \"version\": 4,\n  \"tags\": [\"fp\", \"proofs\
 -- Counts the keys of every object, by name.
 partial def keyCounts (j : Json) (m : HashMap String Nat) : HashMap String Nat :=
   match j with
-  | .obj kvs => kvs.toList.foldl (fun m p => keyCounts p.2 (m.insert p.1 (m.findD p.1 0 + 1))) m
-  | .arr xs => xs.toList.foldl (fun m x => keyCounts x m) m
+  | .obj kvs => kvs.foldl (fun m p => keyCounts p.2 (m.insert p.1 (m.findD p.1 0 + 1))) m
+  | .arr xs => xs.foldl (fun m x => keyCounts x m) m
   | _ => m
 
 def main : IO Unit := do
@@ -196,7 +170,7 @@ def main : IO Unit := do
     match j.get? "name" with
     | some (.str s) => IO.println s
     | _ => IO.println "?"
-    match (j.get? "tags").map (fun t => match t with | .arr xs => xs.toList.length | _ => 0) with
+    match (j.get? "tags").map (fun t => match t with | .arr xs => xs.length | _ => 0) with
     | some n => IO.println (toString n)
     | none => IO.println "?"
   | .error e => IO.println e
@@ -210,7 +184,7 @@ def main : IO Unit := do
   let mut total := 0
   match parse "[1, 2, 3, 4, 5]" with
   | .ok (.arr xs) =>
-    for x in xs.toList do
+    for x in xs do
       match x with
       | .num false n => total := total + n
       | _ => pure ()

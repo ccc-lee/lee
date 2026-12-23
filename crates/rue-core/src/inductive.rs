@@ -23,6 +23,14 @@ pub struct IndBlock {
 /// Checks a block against `env` and returns its declarations: the types,
 /// their constructors and their recursors.
 pub fn check_block(env: &Environment, block: &IndBlock) -> Result<Vec<Decl>> {
+    match crate::nested::eliminate(env, block)? {
+        Some(n) => n.check(env),
+        None => check_plain(env, block),
+    }
+}
+
+/// A block without nested occurrences.
+pub(crate) fn check_plain(env: &Environment, block: &IndBlock) -> Result<Vec<Decl>> {
     let IndBlock {
         lparams,
         nparams,
@@ -514,6 +522,7 @@ pub fn check_block(env: &Environment, block: &IndBlock) -> Result<Vec<Decl>> {
             let rhs = tc.mk_lam(&lam_binders, body);
             rules.push(RecRule {
                 ctor: cname.clone(),
+                ctor_nparams: nparams,
                 nfields: fields.len(),
                 rhs,
             });

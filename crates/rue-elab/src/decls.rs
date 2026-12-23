@@ -1450,6 +1450,20 @@ fn build_inductives_try(
         }
     }
     e.synthesize(true)?;
+    // An inferred sort that still has holes (`Type ?v`, from a recursive
+    // field like `List T`) is `Type`, as in Lean, not a new parameter.
+    for (_, _, _, sm) in &tinfo {
+        if let Some(id) = sm {
+            let l = e.m.inst_level(&Level::MVar(*id));
+            let mut ms = Vec::new();
+            e.m.level_mvars(&Expr::sort(l), &mut ms);
+            for m in ms {
+                if e.m.lmvars[m as usize].is_none() {
+                    e.m.set_level(m, Level::Zero);
+                }
+            }
+        }
+    }
     // Universe holes become parameters.
     let mut to_gen: Vec<Expr> = tinfo.iter().map(|(_, ty, _, _)| ty.clone()).collect();
     for cs in &raw_ctors {

@@ -16,6 +16,9 @@ pub enum Transparency {
 #[derive(Clone, Debug)]
 pub struct RecRule {
     pub ctor: Name,
+    /// Parameters of the constructor's own type: the block's, except for
+    /// the recursor of a nested occurrence (`List.cons` has one).
+    pub ctor_nparams: usize,
     pub nfields: usize,
     /// `λ params motives minors fields, minor fields ihs`
     pub rhs: Expr,

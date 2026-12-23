@@ -80,16 +80,23 @@ fn rec_info(env: &Environment, ind: &Name) -> Option<RecInfo> {
     })
 }
 
-fn ctor_counts(env: &Environment, all: &[Name]) -> Vec<Vec<(Name, usize)>> {
-    all.iter()
-        .map(|t| match &env.get(t).unwrap().kind {
-            DeclKind::Inductive { ctors, .. } => ctors
-                .iter()
-                .map(|c| match env.get(c).unwrap().kind {
-                    DeclKind::Ctor { nfields, .. } => (c.clone(), nfields),
-                    _ => unreachable!(),
-                })
-                .collect(),
+/// The recursor of motive `j`: `T.rec` for the block's types, then
+/// `T₀.rec_k` for the auxiliary types of nested occurrences.
+fn motive_rec(all: &[Name], j: usize) -> Name {
+    if j < all.len() {
+        format!("{}.rec", all[j]).into()
+    } else {
+        format!("{}.rec_{}", all[0], j - all.len() + 1).into()
+    }
+}
+
+/// For each motive, its constructors and their field counts.
+fn ctor_counts(env: &Environment, all: &[Name], nmotives: usize) -> Vec<Vec<(Name, usize)>> {
+    (0..nmotives)
+        .map(|j| match &env.get(&motive_rec(all, j)).unwrap().kind {
+            DeclKind::Rec { rules, .. } => {
+                rules.iter().map(|r| (r.ctor.clone(), r.nfields)).collect()
+            }
             _ => unreachable!(),
         })
         .collect()
@@ -101,12 +108,12 @@ pub fn cases_on(env: &Environment, ind: &Name) -> Result<Vec<Command>, String> {
         return Ok(vec![]);
     };
     let mut out = Vec::new();
-    let counts = ctor_counts(env, &ri.all);
+    let counts = ctor_counts(env, &ri.all, ri.nmotives);
     let large = env
         .get(ind)
         .map(|d| ri.lparams.len() > d.lparams.len())
         .unwrap_or(false);
-    let mutual = ri.all.len() > 1;
+    let mutual = ri.nmotives > 1;
     if mutual && env.get("PUnit").is_none() {
         return Ok(vec![]);
     }
@@ -253,7 +260,7 @@ pub fn brec_on(env: &Environment, ind: &Name) -> Result<Vec<Command>, String> {
     let DeclKind::Inductive { is_rec, .. } = idecl.kind else {
         return Ok(vec![]);
     };
-    if ri.all.len() != 1 || !is_rec || ri.lparams.len() == idecl.lparams.len() {
+    if ri.all.len() != 1 || ri.nmotives != 1 || !is_rec || ri.lparams.len() == idecl.lparams.len() {
         return Ok(vec![]);
     }
     if env.get("PProd").is_none() || env.get("PUnit").is_none() {

@@ -482,13 +482,13 @@ flowchart LR
 - [x] Type class：`Ord`、`Hashable`、`Repr`、`ToString`、`BEq`、`ShiftLeft` 等；`deriving BEq, Repr, Hashable, Inhabited`
 - [x] 前端：互遞迴的 `partial def`、`let mut`、`for`（`break`、`continue`、迴圈內的 `return`，經由 `ForInStep`）、`f do …`、`export`、互遞迴 `inductive`；字元與字串的 pattern；可判定的命題在需要 `Bool` 處變成 `decide p`；期望型別先傳給參數（必要時用一階近似）
 - [x] 結構遞迴：在遞迴呼叫中改變的前置參數（例如 `foldl` 的累加器）放進 motive
-- 延後：nested inductive（`List Json` 出現在 `Json` 的建構子裡；目前要寫成互遞迴的型別，見 `tests/run/json.rue`）移到 M5，後端的 IR 需要它；`extends`、`variable`、`deriving Ord`/`DecidableEq` 移到 M6；`UIntN` 的上界目前由運算維持，`val < 2^n` 放進型別要等 M8 的證明函式庫；`Nat` 字面量 pattern 仍展開成 `succ`，大數字的 pattern 很慢；字串仍是 `List Char`，M5 改成原生字串
+- 延後：nested inductive 移到 M5（已完成，`tests/run/json.rue` 直接用 `List Json`）；`extends`、`variable`、`deriving Ord`/`DecidableEq` 移到 M6；`UIntN` 的上界目前由運算維持，`val < 2^n` 放進型別要等 M8 的證明函式庫；`Nat` 字面量 pattern 仍展開成 `succ`，大數字的 pattern 很慢；字串仍是 `List Char`，M5 改成原生字串
 
 **驗收**：`tests/run/json.rue`，用 Rue 寫的 JSON parser 與 printer（含錯誤位置、跳脫字元、`HashMap` 統計），在 VM 上正確執行。✅
 
 ### M5：Rue 後端（`compiler/back`）
 
-- [ ] Nested inductive（kernel 把它翻成互遞迴型別再檢查，如 Lean）
+- [x] Nested inductive（kernel 把它翻成互遞迴型別再檢查，如 Lean；`T.rec_k` 是輔助型別的遞迴子；結構遞迴仍不支援 nested，用 `partial def`）
 - [ ] 原生字串（取代 `List Char`）
 - [ ] 單態化、unboxing
 - [ ] λ_RC 與 `.ir` 文字格式

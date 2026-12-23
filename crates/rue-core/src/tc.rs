@@ -494,7 +494,6 @@ impl<'a> TypeChecker<'a> {
         let lparams = d.lparams.clone();
         let rules = rules.clone();
         let nprefix = nparams + nmotives + nminors;
-        let nparams = *nparams;
         let mut major = self.whnf(&args[major_idx])?;
         // A literal is a constructor in disguise.
         if let Kind::Nat(n) = major.kind() {
@@ -514,6 +513,7 @@ impl<'a> TypeChecker<'a> {
         let Some(rule) = rules.iter().find(|r| &r.ctor == cn) else {
             return Ok(None);
         };
+        let nparams = rule.ctor_nparams;
         if margs.len() != nparams + rule.nfields {
             return Ok(None);
         }

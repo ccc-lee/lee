@@ -6,7 +6,7 @@
 
 | 宣稱 | 依賴 | 狀態 |
 |---|---|---|
-| 「這個項有這個型別」 | `rue-core`：`tc.rs`、`inductive.rs`、`level.rs`、`expr.rs`、`check.rs`、`env.rs`；`bignum.rs`（`Nat` 的原生運算必須與 `prelude.core` 的定義一致）；rustc、標準函式庫、配置器 | M1 完成 |
+| 「這個項有這個型別」 | `rue-core`：`tc.rs`、`inductive.rs`、`nested.rs`（nested inductive 先翻成互遞迴區塊、檢查後再翻回；翻回的遞迴子型別會在有原型別的環境中重新檢查）、`level.rs`、`expr.rs`、`check.rs`、`env.rs`；`bignum.rs`（`Nat` 的原生運算必須與 `prelude.core` 的定義一致）；rustc、標準函式庫、配置器 | M1 完成 |
 | 「沒有證出 ⊥」 | `rue-check`（無快取，每次從頭檢查）；`--show` 印出的公理清單 | M1 完成 |
 | 「這個定理說的是這段文字」 | `print.rs`（`--show` 的輸出）；`syntax.rs` 不被信任：kernel 檢查的是它讀出的項，`--show` 印出的也是那個項 | M1 完成 |
 | 「這段文字代表這個定理」 | elaborator（`rue-elab`），**不受任何檢查**；請用 `rue-check --show NAME` 閱讀陳述 | M2 完成 |

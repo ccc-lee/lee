@@ -1,0 +1,7 @@
+-- A nested occurrence may not depend on an earlier field.
+-- error: depends on a field
+inductive Box.{u} (α : Sort (u+1)) : Sort (u+1)
+  | mk : α → Box.{u} α
+
+inductive T : Type
+  | mk : (A : Type) → Box.{0} (A → T) → T

@@ -1,8 +1,10 @@
--- Nested occurrences are refused by the kernel (the elaborator will translate them).
+-- A nested occurrence must stay strictly positive once the outer type's
+-- constructors are instantiated: `List (Rose → Rose)` puts `Rose` to the
+-- left of an arrow.
 -- error: not strictly positive
 inductive List.{u} (α : Sort (u+1)) : Sort (u+1)
   | nil : List.{u} α
   | cons : α → List.{u} α → List.{u} α
 
 inductive Rose : Type
-  | node : List.{0} Rose → Rose
+  | node : List.{0} (Rose → Rose) → Rose
