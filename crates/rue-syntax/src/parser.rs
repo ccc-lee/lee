@@ -1618,6 +1618,7 @@ impl Parser {
             "intro" => k(TacticKind::Intro(self.tac_names())),
             "intros" => k(TacticKind::Intros),
             "exact" => k(TacticKind::Exact(self.term()?)),
+            "run_tac" => k(TacticKind::RunTac(self.term()?)),
             "apply" => k(TacticKind::Apply(self.term()?)),
             "refine" => k(TacticKind::Refine(self.term()?)),
             "rfl" => k(TacticKind::Rfl),
@@ -1633,6 +1634,16 @@ impl Parser {
             "omega" => k(TacticKind::Omega),
             "ring" => k(TacticKind::Ring),
             "skip" => k(TacticKind::Skip),
+            "fail" => {
+                let msg = match self.peek().clone() {
+                    Tok::Str(m) if self.visible_at(0) => {
+                        self.next();
+                        m
+                    }
+                    _ => "`fail`".to_string(),
+                };
+                k(TacticKind::Fail(msg))
+            }
             "split" => k(TacticKind::Split),
             "by_cases" => {
                 // `by_cases h : p` or `by_cases p`
@@ -1927,6 +1938,23 @@ impl Parser {
                     col: q.col + shift,
                 }
             };
+            // `"$h"` with `h` an `ident` parameter: the name as a string
+            // (for `run_tac` programs, which take hypotheses by name).
+            if let Tok::Str(lit) = &t.tok {
+                if let Some(x) = lit.strip_prefix('$') {
+                    if let Some(k) = m.params.iter().position(|(p, kd)| p == x && kd == "ident") {
+                        if let [Token {
+                            tok: Tok::Ident(name),
+                            ..
+                        }] = &args[k][..]
+                        {
+                            out.push(tok(Tok::Str(name.clone()), at(t.pos, shift)));
+                            j += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
             if let (Tok::Sym("$"), Some(Tok::Ident(x))) =
                 (&t.tok, m.body.get(j + 1).map(|t| &t.tok))
             {
@@ -3099,6 +3127,16 @@ fn tok_text(t: &Tok) -> Option<String> {
         Tok::Sym(s) => Some(s.to_string()),
         _ => None,
     }
+}
+
+/// A tactic sequence written as text (what `run_tac` evaluates to).
+pub fn parse_tactics(src: &str) -> PResult<Vec<Tactic>> {
+    let mut p = Parser::new(src)?;
+    let t = p.tactic_seq()?;
+    if !p.at_eof() {
+        return p.err("unexpected text after the tactics");
+    }
+    Ok(t)
 }
 
 pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {

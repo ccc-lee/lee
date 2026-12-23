@@ -1,0 +1,103 @@
+-- Tactics written in Rue. `run_tac f` reflects the goal as a `Meta.Goal`,
+-- evaluates `f : Meta.Goal → String` on it (every definition unfolds) and
+-- runs the text it returns as tactics; the proof is still checked by the
+-- kernel, so a wrong program can only fail, never prove a false goal.
+
+namespace Meta
+
+/-- A term as data. Bound variables are de Bruijn indices; locals are named
+by their user names; numerals are `lit`. -/
+inductive Expr where
+  | bvar (i : Nat)
+  | fvar (n : String)
+  | const (n : String)
+  | app (f a : Expr)
+  | lit (n : Nat)
+  | sort
+  | pi (n : String) (t b : Expr)
+  | lam (n : String) (t b : Expr)
+  | other
+
+structure Hyp where
+  name : String
+  type : Expr
+
+/-- The local context (oldest first) and the target. -/
+structure Goal where
+  hyps : List Hyp
+  target : Expr
+
+namespace Expr
+
+/-- The head of an application. -/
+def head : Expr → Expr
+  | .app f _ => head f
+  | e => e
+
+def argsAux : Expr → List Expr → List Expr
+  | .app f a, acc => argsAux f (a :: acc)
+  | _, acc => acc
+
+/-- The arguments of an application, in order. -/
+def args (e : Expr) : List Expr := argsAux e []
+
+/-- Whether `e` is the constant `n` applied to `k` arguments. -/
+def isAppOf (e : Expr) (n : String) (k : Nat) : Bool :=
+  match head e with
+  | .const m => m == n && (args e).length == k
+  | _ => false
+
+/-- Structural equality. -/
+def beq : Expr → Expr → Bool
+  | .bvar i, .bvar j => i == j
+  | .fvar a, .fvar b => a == b
+  | .const a, .const b => a == b
+  | .app f a, .app g b => beq f g && beq a b
+  | .lit a, .lit b => a == b
+  | .sort, .sort => true
+  | .pi _ t b, .pi _ u c => beq t u && beq b c
+  | .lam _ t b, .lam _ u c => beq t u && beq b c
+  | _, _ => false
+
+end Expr
+
+/-- The hypothesis called `n`. -/
+def Goal.hyp? (g : Goal) (n : String) : Option Hyp :=
+  g.hyps.find? (fun h => h.name == n)
+
+/-- `x < k` with `x` a local and `k` a numeral: `(x, k)`. -/
+def ltBound? (e : Expr) : Option (String × Nat) :=
+  if e.isAppOf "LT.lt" 4 then
+    match (e.args.getD 2 .other, e.args.getD 3 .other) with
+    | (.fvar x, .lit k) => some (x, k)
+    | _ => none
+  else none
+
+/-- The cases `x = 0, 1, …, k - 1` of `x < k`, each closed by `close`. -/
+def finCasesAux (h x close : String) : Nat → String
+  | 0 => "(intro " ++ h ++ "; exfalso; omega)"
+  | k + 1 =>
+    "(cases " ++ x ++ " with | zero => (intro " ++ h ++ "; " ++ close ++ ") | succ " ++ x ++
+      " => " ++ finCasesAux h x close k ++ ")"
+
+/-- `run_tac (Meta.finCases "h" "decide")` with `h : x < k`: split into the
+cases `x = 0, …, k - 1` and close each with `decide`. -/
+def finCases (h close : String) (g : Goal) : String :=
+  match g.hyp? h with
+  | none => "fail \"fin_cases: no hypothesis " ++ h ++ "\""
+  | some hy =>
+    match ltBound? hy.type with
+    | some (x, k) => "revert " ++ h ++ "; " ++ finCasesAux h x close k
+    | none => "fail \"fin_cases: " ++ h ++ " is not `x < k` with a numeral k\""
+
+/-- `exact h` for the newest hypothesis `h` whose type is the target. -/
+def assumption' (g : Goal) : String :=
+  match g.hyps.reverse.find? (fun h => Expr.beq h.type g.target) with
+  | some h => "exact " ++ h.name
+  | none => "fail \"assumption': no hypothesis has the target's type\""
+
+end Meta
+
+/-- `fin_cases h` with `h : x < k` (`k` a numeral): one goal per value of
+`x`, each closed by `decide`. Written in Rue: `Meta.finCases`. -/
+macro "fin_cases" h:ident : tactic => `(tactic| run_tac (Meta.finCases "$h" "decide"))

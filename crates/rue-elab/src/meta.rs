@@ -76,6 +76,8 @@ pub struct Meta<'e> {
     trail: Vec<Trail>,
     /// Definitions that unfold here besides abbrevs.
     pub unfold: Vec<Name>,
+    /// Every definition unfolds (evaluating a `run_tac` program).
+    pub unfold_all: bool,
     /// Let-bound locals that weak head normalization must not unfold.
     pub opaque: HashSet<u64>,
     /// Unification problems that were not patterns yet: (lhs, rhs).
@@ -105,6 +107,7 @@ impl<'e> Meta<'e> {
             lmvars: Vec::new(),
             trail: Vec::new(),
             unfold,
+            unfold_all: false,
             opaque: HashSet::new(),
             postponed: Vec::new(),
             lpostponed: Vec::new(),
@@ -624,7 +627,10 @@ impl<'e> Meta<'e> {
                 transparency,
                 ..
             } => {
-                if *transparency == Transparency::Abbrev || self.unfold.contains(n) {
+                if *transparency == Transparency::Abbrev
+                    || self.unfold_all
+                    || self.unfold.contains(n)
+                {
                     Some((value.clone(), d.lparams.clone()))
                 } else {
                     None

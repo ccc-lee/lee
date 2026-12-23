@@ -393,6 +393,9 @@ pub enum TacticKind {
     Intro(Vec<String>),
     Intros,
     Exact(Expr),
+    /// `run_tac f`: `f : Meta.Goal → String` is evaluated on the goal and
+    /// the text it returns runs as tactics.
+    RunTac(Expr),
     Apply(Expr),
     Refine(Expr),
     Rfl,
@@ -440,6 +443,8 @@ pub enum TacticKind {
     /// `(tacs)`
     Paren(Vec<Tactic>),
     Skip,
+    /// `fail "why"`: always fails with the message.
+    Fail(String),
     /// `split`: cases on the first `if` in the goal
     Split,
     /// `by_cases h : p`

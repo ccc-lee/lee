@@ -435,6 +435,7 @@ impl<'a> Elab<'a> {
                 Ok(())
             }
             TacticKind::Skip => Ok(()),
+            TacticKind::Fail(msg) => err(pos, msg.clone()),
             TacticKind::Next(names, ts) => {
                 let mut g = self.main_goal(goals, pos)?;
                 self.rename_inaccessible(&mut g, names);
@@ -508,6 +509,7 @@ impl<'a> Elab<'a> {
                 }
                 Ok(vec![cur])
             }
+            TacticKind::RunTac(e) => self.tac_run(g, e, pos),
             TacticKind::Exact(e) => {
                 let ty = self.goal_ty(g);
                 let v = self.check(e, &ty)?;
@@ -771,6 +773,7 @@ impl<'a> Elab<'a> {
             | TacticKind::Repeat(_)
             | TacticKind::AllGoals(_)
             | TacticKind::Next(..)
+            | TacticKind::Fail(_)
             | TacticKind::Skip => unreachable!(),
         }
     }
@@ -1078,6 +1081,150 @@ impl<'a> Elab<'a> {
             msg: format!("`{ind}` has no constructors"),
             auto: None,
         }))
+    }
+
+    /// `run_tac f`: reflect the goal as a `Meta.Goal`, evaluate `f` on it
+    /// with every definition unfolding, and run the text it returns.
+    fn tac_run(&mut self, g: &Goal, e: &ast::Expr, pos: Pos) -> EResult<Vec<Goal>> {
+        if self.st.env.get("Meta.Goal").is_none() {
+            return err(pos, "`run_tac` needs `import Std.Meta`");
+        }
+        let goal_ty = Expr::cnst("Meta.Goal".into(), vec![]);
+        let string = Expr::cnst("String".into(), vec![]);
+        let fty = Expr::pi(rue_core::expr::Binder::new("g"), goal_ty, string);
+        let f = self.check(e, &fty)?;
+        self.synthesize(true)?;
+        let f = self.m.instantiate(&f);
+        if self.m.first_unassigned(&f).is_some() {
+            return err(pos, "`run_tac`: the program has unsolved holes");
+        }
+        let c = |n: &str| Expr::cnst(n.into(), vec![]);
+        let mut hyps = Expr::app(
+            Expr::cnst("List.nil".into(), vec![Level::Zero]),
+            c("Meta.Hyp"),
+        );
+        for id in g.live.iter().rev() {
+            let name = self.m.locals[id].name.to_string();
+            let ty = self.m.instantiate(&self.m.locals[id].ty.clone());
+            let h = Expr::apps(
+                c("Meta.Hyp.mk"),
+                [crate::elab::string_lit(&name), self.reflect(&ty)],
+            );
+            hyps = Expr::apps(
+                Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                [c("Meta.Hyp"), h, hyps],
+            );
+        }
+        let target = self.goal_ty(g);
+        let goal = Expr::apps(c("Meta.Goal.mk"), [hyps, self.reflect(&target)]);
+        let prog = Expr::app(f, goal);
+        let saved = std::mem::replace(&mut self.m.unfold_all, true);
+        let text = self.eval_string(&prog);
+        self.m.unfold_all = saved;
+        let Some(text) = text else {
+            return err(pos, "`run_tac`: the program did not evaluate to a string");
+        };
+        if text.trim().is_empty() {
+            return err(pos, "`run_tac`: the program returned no tactics");
+        }
+        let tacs = match rue_syntax::parser::parse_tactics(&text) {
+            Ok(t) => t,
+            Err(e) => {
+                return err(
+                    pos,
+                    format!("`run_tac`: in the tactics `{text}`: {}", e.msg),
+                )
+            }
+        };
+        let mut goals = vec![g.clone()];
+        if let Err(e) = self.run_tacs(&tacs, &mut goals) {
+            if let [Tactic {
+                kind: TacticKind::Fail(m),
+                ..
+            }] = &tacs[..]
+            {
+                return err(pos, m.clone());
+            }
+            return err(
+                pos,
+                format!("`run_tac`: in the tactics `{text}`: {}", e.msg),
+            );
+        }
+        Ok(goals)
+    }
+
+    /// A term as a `Meta.Expr` value.
+    fn reflect(&mut self, e: &Expr) -> Expr {
+        let e = self.m.instantiate(e);
+        let c = |n: &str| Expr::cnst(n.into(), vec![]);
+        let s = |x: &str| crate::elab::string_lit(x);
+        let lit = |k: &rue_core::bignum::BigNat| Expr::nat(k.clone());
+        if let Some(k) = nat_lit(&e) {
+            return Expr::app(
+                c("Meta.Expr.lit"),
+                Expr::nat(rue_core::bignum::BigNat::from_u64(k)),
+            );
+        }
+        match e.kind() {
+            Kind::BVar(i) => Expr::app(
+                c("Meta.Expr.bvar"),
+                Expr::nat(rue_core::bignum::BigNat::from_u64(*i as u64)),
+            ),
+            Kind::FVar(id) => {
+                let n = self.m.locals[id].name.to_string();
+                Expr::app(c("Meta.Expr.fvar"), s(&n))
+            }
+            Kind::Const(n, _) => Expr::app(c("Meta.Expr.const"), s(n)),
+            Kind::App(f, a) => {
+                let (f, a) = (f.clone(), a.clone());
+                let (rf, ra) = (self.reflect(&f), self.reflect(&a));
+                Expr::apps(c("Meta.Expr.app"), [rf, ra])
+            }
+            Kind::Nat(k) => Expr::app(c("Meta.Expr.lit"), lit(k)),
+            Kind::Sort(_) => c("Meta.Expr.sort"),
+            Kind::Pi(b, t, body) | Kind::Lam(b, t, body) => {
+                let k = if matches!(e.kind(), Kind::Pi(..)) {
+                    "Meta.Expr.pi"
+                } else {
+                    "Meta.Expr.lam"
+                };
+                let name = b.name.to_string();
+                let (t, body) = (t.clone(), body.clone());
+                let (rt, rb) = (self.reflect(&t), self.reflect(&body));
+                Expr::apps(c(k), [s(&name), rt, rb])
+            }
+            _ => c("Meta.Expr.other"),
+        }
+    }
+
+    /// The text of a closed `String` term, by evaluation.
+    fn eval_string(&mut self, e: &Expr) -> Option<String> {
+        let w = self.m.whnf(e).ok()?;
+        let (h, args) = w.unfold_apps();
+        if h.const_name().map(|n| &**n) != Some("String.mk") || args.len() != 1 {
+            return None;
+        }
+        let mut l = args[0].clone();
+        let mut out = String::new();
+        loop {
+            let w = self.m.whnf(&l).ok()?;
+            let (h, args) = w.unfold_apps();
+            match (h.const_name().map(|n| n.to_string()).as_deref(), args.len()) {
+                (Some("List.nil"), 1) => return Some(out),
+                (Some("List.cons"), 3) => {
+                    let ch = self.m.whnf(&args[1]).ok()?;
+                    let (ch_h, ch_args) = ch.unfold_apps();
+                    if ch_h.const_name().map(|n| &**n) != Some("Char.mk") || ch_args.is_empty() {
+                        return None;
+                    }
+                    let n = self.m.whnf(&ch_args[0]).ok()?;
+                    let Kind::Nat(n) = n.kind() else { return None };
+                    out.push(char::from_u32(n.to_u64()? as u32)?);
+                    l = args[2].clone();
+                }
+                _ => return None,
+            }
+        }
     }
 
     fn tac_decide(&mut self, g: &Goal, pos: Pos) -> EResult<()> {

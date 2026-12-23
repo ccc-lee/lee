@@ -1,0 +1,5 @@
+-- error: is not `x < k` with a numeral k
+import Std.Meta
+
+theorem bad (x y : Nat) (h : y ≤ 4) : x = x := by
+  fin_cases h

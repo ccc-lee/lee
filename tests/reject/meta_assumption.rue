@@ -1,0 +1,5 @@
+-- error: no hypothesis has the target's type
+import Std.Meta
+
+theorem bad (p q : Prop) (hp : p) : q := by
+  run_tac Meta.assumption'

@@ -1,0 +1,24 @@
+-- Tactics written in Rue: `run_tac f` evaluates `f : Meta.Goal → String` on
+-- the reflected goal and runs the text it returns.
+import Std.Meta
+import Std.Arith
+
+-- `fin_cases` (a macro over `Meta.finCases`) splits `x < k` into values.
+theorem cube_mod (x : Nat) (h : x < 4) : x * x * x % 7 ≠ 4 := by
+  fin_cases h
+
+theorem small_square (x : Nat) (h : x < 3) : x * x < 5 := by
+  run_tac (Meta.finCases "h" "decide")
+
+-- the closing tactic is a parameter
+theorem bounded (x : Nat) (h : x < 2) : x + x ≤ 2 := by
+  run_tac (Meta.finCases "h" "omega")
+
+-- a tactic that reads the goal's terms
+theorem pick (p q : Prop) (hp : p) (hq : q) : q := by
+  run_tac Meta.assumption'
+
+-- a program defined in the same file
+def byDecide (_ : Meta.Goal) : String := "decide"
+theorem two_plus (n : Nat) (h : n = n) : 2 + 2 = 4 := by
+  run_tac byDecide
