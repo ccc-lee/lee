@@ -1,0 +1,484 @@
+//! `ruec lsp`: a language server on stdin/stdout.
+//!
+//! It checks a file when it is opened and when it is saved, and publishes
+//! the first error as a diagnostic (an empty list when the file checks).
+//! Edits are only recorded: checking a large file on every keystroke would
+//! be too slow. JSON is parsed here, by hand, to keep `ruec` free of
+//! external dependencies.
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, Write};
+use std::process::ExitCode;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
+}
+
+impl Json {
+    pub fn get(&self, k: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(fs) => fs.iter().find(|(n, _)| n == k).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub fn str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn path(&self, ks: &[&str]) -> Option<&Json> {
+        ks.iter().try_fold(self, |j, k| j.get(k))
+    }
+
+    pub fn write(&self) -> String {
+        match self {
+            Json::Null => "null".into(),
+            Json::Bool(b) => b.to_string(),
+            Json::Num(n) if n.fract() == 0.0 && n.abs() < 1e15 => format!("{}", *n as i64),
+            Json::Num(n) => n.to_string(),
+            Json::Str(s) => quote(s),
+            Json::Arr(xs) => format!(
+                "[{}]",
+                xs.iter().map(Json::write).collect::<Vec<_>>().join(",")
+            ),
+            Json::Obj(fs) => format!(
+                "{{{}}}",
+                fs.iter()
+                    .map(|(k, v)| format!("{}:{}", quote(k), v.write()))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+}
+
+pub fn quote(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+pub fn parse(s: &str) -> Option<Json> {
+    let cs: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let v = value(&cs, &mut i)?;
+    ws(&cs, &mut i);
+    (i == cs.len()).then_some(v)
+}
+
+fn ws(cs: &[char], i: &mut usize) {
+    while *i < cs.len() && cs[*i].is_whitespace() {
+        *i += 1;
+    }
+}
+
+fn lit(cs: &[char], i: &mut usize, w: &str) -> bool {
+    let n = w.chars().count();
+    if cs.len() >= *i + n && cs[*i..*i + n].iter().copied().eq(w.chars()) {
+        *i += n;
+        true
+    } else {
+        false
+    }
+}
+
+fn value(cs: &[char], i: &mut usize) -> Option<Json> {
+    ws(cs, i);
+    match *cs.get(*i)? {
+        'n' => lit(cs, i, "null").then_some(Json::Null),
+        't' => lit(cs, i, "true").then_some(Json::Bool(true)),
+        'f' => lit(cs, i, "false").then_some(Json::Bool(false)),
+        '"' => string(cs, i).map(Json::Str),
+        '[' => {
+            *i += 1;
+            let mut xs = Vec::new();
+            ws(cs, i);
+            if cs.get(*i) == Some(&']') {
+                *i += 1;
+                return Some(Json::Arr(xs));
+            }
+            loop {
+                xs.push(value(cs, i)?);
+                ws(cs, i);
+                match cs.get(*i)? {
+                    ',' => *i += 1,
+                    ']' => {
+                        *i += 1;
+                        return Some(Json::Arr(xs));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        '{' => {
+            *i += 1;
+            let mut fs = Vec::new();
+            ws(cs, i);
+            if cs.get(*i) == Some(&'}') {
+                *i += 1;
+                return Some(Json::Obj(fs));
+            }
+            loop {
+                ws(cs, i);
+                let k = string(cs, i)?;
+                ws(cs, i);
+                if cs.get(*i) != Some(&':') {
+                    return None;
+                }
+                *i += 1;
+                fs.push((k, value(cs, i)?));
+                ws(cs, i);
+                match cs.get(*i)? {
+                    ',' => *i += 1,
+                    '}' => {
+                        *i += 1;
+                        return Some(Json::Obj(fs));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        _ => {
+            let start = *i;
+            while *i < cs.len() && matches!(cs[*i], '-' | '+' | '.' | 'e' | 'E' | '0'..='9') {
+                *i += 1;
+            }
+            cs[start..*i]
+                .iter()
+                .collect::<String>()
+                .parse()
+                .ok()
+                .map(Json::Num)
+        }
+    }
+}
+
+fn string(cs: &[char], i: &mut usize) -> Option<String> {
+    if cs.get(*i) != Some(&'"') {
+        return None;
+    }
+    *i += 1;
+    let mut o = String::new();
+    loop {
+        let c = *cs.get(*i)?;
+        *i += 1;
+        match c {
+            '"' => return Some(o),
+            '\\' => {
+                let e = *cs.get(*i)?;
+                *i += 1;
+                match e {
+                    'n' => o.push('\n'),
+                    't' => o.push('\t'),
+                    'r' => o.push('\r'),
+                    'b' => o.push('\u{8}'),
+                    'f' => o.push('\u{c}'),
+                    'u' => {
+                        let hex: String = cs.get(*i..*i + 4)?.iter().collect();
+                        *i += 4;
+                        let mut u = u32::from_str_radix(&hex, 16).ok()?;
+                        // a surrogate pair
+                        if (0xD800..0xDC00).contains(&u) && cs.get(*i) == Some(&'\\') {
+                            let lo: String = cs.get(*i + 2..*i + 6)?.iter().collect();
+                            let lo = u32::from_str_radix(&lo, 16).ok()?;
+                            *i += 6;
+                            u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+                        }
+                        o.push(char::from_u32(u).unwrap_or('\u{FFFD}'));
+                    }
+                    c => o.push(c),
+                }
+            }
+            c => o.push(c),
+        }
+    }
+}
+
+/// `file:///a%20b/c.rue` → `/a b/c.rue`
+fn uri_path(uri: &str) -> String {
+    let p = uri.strip_prefix("file://").unwrap_or(uri);
+    let b = p.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&p[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Checks `text` as the file at `path`: the first error, if any, as
+/// (line, column) counted from 1 and the message.
+fn check(path: &str, text: &str) -> Option<(u32, u32, String)> {
+    let (path, text) = (path.to_string(), text.to_string());
+    let r = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let mut el = rue_elab::Elaborator::new();
+            el.elab_file(&path, &text)
+                .err()
+                .map(|d| (d.pos.line, d.pos.col, d.msg))
+        })
+        .expect("spawn")
+        .join();
+    match r {
+        Ok(d) => d,
+        Err(_) => Some((1, 1, "internal error: the checker panicked".into())),
+    }
+}
+
+fn diagnostics(uri: &str, text: &str) -> Json {
+    let items = match check(&uri_path(uri), text) {
+        None => vec![],
+        Some((line, col, msg)) => {
+            let l = line.saturating_sub(1);
+            let c = col.saturating_sub(1);
+            let len = text
+                .lines()
+                .nth(l as usize)
+                .map_or(0, |s| s.encode_utf16().count()) as u32;
+            let pos = |c: u32| {
+                Json::Obj(vec![
+                    ("line".into(), Json::Num(l as f64)),
+                    ("character".into(), Json::Num(c as f64)),
+                ])
+            };
+            vec![Json::Obj(vec![
+                (
+                    "range".into(),
+                    Json::Obj(vec![
+                        ("start".into(), pos(c)),
+                        ("end".into(), pos(len.max(c + 1))),
+                    ]),
+                ),
+                ("severity".into(), Json::Num(1.0)),
+                ("source".into(), Json::Str("ruec".into())),
+                ("message".into(), Json::Str(msg)),
+            ])]
+        }
+    };
+    notification(
+        "textDocument/publishDiagnostics",
+        Json::Obj(vec![
+            ("uri".into(), Json::Str(uri.into())),
+            ("diagnostics".into(), Json::Arr(items)),
+        ]),
+    )
+}
+
+fn notification(method: &str, params: Json) -> Json {
+    Json::Obj(vec![
+        ("jsonrpc".into(), Json::Str("2.0".into())),
+        ("method".into(), Json::Str(method.into())),
+        ("params".into(), params),
+    ])
+}
+
+fn response(id: &Json, result: Json) -> Json {
+    Json::Obj(vec![
+        ("jsonrpc".into(), Json::Str("2.0".into())),
+        ("id".into(), id.clone()),
+        ("result".into(), result),
+    ])
+}
+
+fn send(out: &mut impl Write, msg: &Json) -> io::Result<()> {
+    let body = msg.write();
+    write!(out, "Content-Length: {}\r\n\r\n{body}", body.len())?;
+    out.flush()
+}
+
+/// One message: `None` at the end of the input.
+fn receive(r: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut len = None;
+    loop {
+        let mut line = String::new();
+        if r.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(v) = line.strip_prefix("Content-Length:") {
+            len = v.trim().parse::<usize>().ok();
+        }
+    }
+    let Some(n) = len else {
+        return Err(io::Error::other("a message without Content-Length"));
+    };
+    let mut buf = vec![0; n];
+    r.read_exact(&mut buf)?;
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+pub fn serve() -> ExitCode {
+    match serve_io(&mut io::stdin().lock(), &mut io::stdout().lock()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("ruec lsp: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Serves until `exit`; whether `shutdown` came first.
+fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
+    let mut docs: HashMap<String, String> = HashMap::new();
+    let mut shut = false;
+    while let Some(body) = receive(r)? {
+        let Some(msg) = parse(&body) else {
+            eprintln!("ruec lsp: a message that is not JSON");
+            continue;
+        };
+        let method = msg.get("method").and_then(Json::str).unwrap_or("");
+        let id = msg.get("id");
+        let params = msg.get("params").cloned().unwrap_or(Json::Null);
+        let uri = params
+            .path(&["textDocument", "uri"])
+            .and_then(Json::str)
+            .map(str::to_string);
+        match method {
+            "initialize" => {
+                let caps = Json::Obj(vec![(
+                    "textDocumentSync".into(),
+                    Json::Obj(vec![
+                        ("openClose".into(), Json::Bool(true)),
+                        ("change".into(), Json::Num(1.0)),
+                        (
+                            "save".into(),
+                            Json::Obj(vec![("includeText".into(), Json::Bool(false))]),
+                        ),
+                    ]),
+                )]);
+                let info = Json::Obj(vec![
+                    ("name".into(), Json::Str("ruec".into())),
+                    (
+                        "version".into(),
+                        Json::Str(env!("CARGO_PKG_VERSION").into()),
+                    ),
+                ]);
+                let result = Json::Obj(vec![
+                    ("capabilities".into(), caps),
+                    ("serverInfo".into(), info),
+                ]);
+                send(out, &response(id.unwrap_or(&Json::Null), result))?;
+            }
+            "textDocument/didOpen" => {
+                let text = params
+                    .path(&["textDocument", "text"])
+                    .and_then(Json::str)
+                    .unwrap_or("");
+                if let Some(u) = uri {
+                    send(out, &diagnostics(&u, text))?;
+                    docs.insert(u, text.to_string());
+                }
+            }
+            "textDocument/didChange" => {
+                let last = match params.get("contentChanges") {
+                    Some(Json::Arr(cs)) => {
+                        cs.last().and_then(|c| c.get("text")).and_then(Json::str)
+                    }
+                    _ => None,
+                };
+                if let (Some(u), Some(t)) = (uri, last) {
+                    docs.insert(u, t.to_string());
+                }
+            }
+            "textDocument/didSave" => {
+                if let Some(u) = uri {
+                    let text = match docs.get(&u) {
+                        Some(t) => t.clone(),
+                        None => std::fs::read_to_string(uri_path(&u)).unwrap_or_default(),
+                    };
+                    send(out, &diagnostics(&u, &text))?;
+                }
+            }
+            "textDocument/didClose" => {
+                if let Some(u) = uri {
+                    docs.remove(&u);
+                    let p = Json::Obj(vec![
+                        ("uri".into(), Json::Str(u)),
+                        ("diagnostics".into(), Json::Arr(vec![])),
+                    ]);
+                    send(out, &notification("textDocument/publishDiagnostics", p))?;
+                }
+            }
+            "shutdown" => {
+                shut = true;
+                send(out, &response(id.unwrap_or(&Json::Null), Json::Null))?;
+            }
+            "exit" => return Ok(shut),
+            _ => {
+                // An unknown request gets an error; unknown notifications
+                // (`initialized`, `$/…`) are ignored.
+                if let Some(id) = id {
+                    let e = Json::Obj(vec![
+                        ("jsonrpc".into(), Json::Str("2.0".into())),
+                        ("id".into(), id.clone()),
+                        (
+                            "error".into(),
+                            Json::Obj(vec![
+                                ("code".into(), Json::Num(-32601.0)),
+                                (
+                                    "message".into(),
+                                    Json::Str(format!("unsupported method `{method}`")),
+                                ),
+                            ]),
+                        ),
+                    ]);
+                    send(out, &e)?;
+                }
+            }
+        }
+    }
+    Ok(shut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_round_trip() {
+        let s = r#"{"a":[1,2.5,-3],"b":"x\"y\né😀","c":{"d":null,"e":true}}"#;
+        let j = parse(s).unwrap();
+        assert_eq!(j.path(&["c", "e"]), Some(&Json::Bool(true)));
+        assert_eq!(j.get("b").and_then(Json::str), Some("x\"y\né😀"));
+        assert_eq!(parse(&j.write()), Some(j));
+        assert_eq!(parse("{\"a\":}"), None);
+    }
+
+    #[test]
+    fn uri_decoding() {
+        assert_eq!(uri_path("file:///a%20b/c.rue"), "/a b/c.rue");
+    }
+}

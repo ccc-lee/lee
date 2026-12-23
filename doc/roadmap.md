@@ -463,6 +463,7 @@ flowchart LR
 | v0.28 ✅ | `Std.Sep` 的配置與釋放：`alloc`（非決定地挑一個空的非零位址）與 `free`，frame 性質延伸到這兩個指令；`alloc_rule`、`free_rule`，例子證明配置、寫、讀、釋放後堆積為空 | M8 |
 | v0.29 ✅ | 平台的使用者模式：`mstatus.MPP`，`mret` 回到使用者模式；使用者模式下 `ecall`（cause 8）、CSR 指令與 `mret`（2）、裝置存取（5／7）都陷入機器模式；小核心讓使用者程式以系統呼叫印字 | M10 `models/platform` |
 | v0.30 ✅ | 使用者自訂的中序運算子：`infixl`／`infixr`／`infix`（優先順序、符號、函數），在宣告的檔案與匯入它的檔案中都能用；`Std.Sep` 以 `⋆` 表示 `star`。模組快取經量測後取消（見 M2） | M2 前端 |
+| v0.31 ✅ | `ruec lsp`：語言伺服器，開檔與存檔時檢查並回報第一個錯誤（JSON-RPC 與 JSON 自己寫，不加外部依賴） | M9 工具 |
 
 ### M0：專案骨架
 
@@ -612,7 +613,8 @@ flowchart LR
   - [x] `Std.LeanList`（v0.9）：Lean 的遞迴定義以 `brecOn` 編譯，與 Rue 的不是定義相等，所以匯入成 `Lean.List.length`、`Lean.List.append`、`Lean.List.map`、`Lean.List.reverse`。`length_eq`、`append_eq`、`map_eq`、`reverse_eq` 以歸納法（用 Lean 自己的 `length_cons` 等方程式）證明兩者相等，再把 Lean 的定理搬到 Rue 的運算上：`length_append'`、`reverse_reverse'`、`length_reverse'`、`length_map'`、`map_append'`。`tests/lean/list_lemmas.rue`
   - [x] `import Lean.…` 讓 Rue 程式直接使用匯入的定理（`import Lean.Init.Data.Nat.Basic`）：`rue-elab` 依賴 `rue-lean`。檔案提到的每個 `Lean.n` 連同依賴由 kernel 檢查後加入環境（掃描原始碼裡的 `Lean.` 名稱，取最長的宣告名稱前綴；匯入 `.rue` 模組後也掃描，所以 `import Std.LeanNat` 的檔案也能寫 `Lean.n`）。Lean 的宣告若與 Rue 同名者相同（定理：型別相同；定義：型別與值定義相等；inductive：型別與建構子都相同）就是 Rue 的那個，`Lean.n` 是它的別名（`Lean.Eq.symm` 即 `Eq.symm`，`Lean.instAddNat` 即 Rue 的 `instAddNat`）；否則以 `Lean.n` 宣告（`Lean.HAdd`、`Lean.Nat.le`、`Lean.Nat.div`）。因為 `Add`、`instAddNat` 相同，Lean 的 `+` 展開後就是 Rue 的，`Lean.Nat.add_comm a b : a + b = b + a` 直接可用。被拒絕的名稱報出最初被拒絕的宣告與原因（`tests/lean/reject_sorry.rue`）。順帶修正：elaborator 的 `whnf_core` 不歸約套用在引數上的投影 `(proj S i x) a`（kernel 會）。測試 `tests/lean/*.rue`（`golden.rs::lean`，沒有 Lean 工具鏈時略過）。尚未：Lean 的 instance 不登記為 Rue 的 instance、Lean 的 structure 不能用 `.1`／欄位語法、`open Lean`
   - [ ] Rue kernel 尚缺而 Lean 有的功能（structure eta、mutual inductive 的完整支援等）依匯入的需要補上
-- [ ] LSP：顯示目標、型別、跳到定義
+- [x] LSP 第一步（v0.31）：`ruec lsp` 在 stdin/stdout 上說 LSP。開檔（`didOpen`）與存檔（`didSave`）時以新的 elaborator 檢查整個檔案（在 1 GB 堆疊的執行緒中，panic 也回報成診斷），把第一個錯誤以 `publishDiagnostics` 送出，檔案通過時送空清單；`didChange` 只記下文字（大檔案每次按鍵都檢查太慢）；`shutdown`／`exit` 照規範，不支援的 request 回 `-32601`。JSON 與 URI 解碼自己寫，`ruec` 仍不需外部套件。`crates/ruec/tests/lsp.rs` 跑完整的一次對話
+- [ ] LSP：顯示目標、型別、跳到定義；一個檔案回報多個錯誤
 - [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中
 
 **驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。

@@ -1,5 +1,7 @@
 //! `ruec`: the Rue compiler driver.
 
+mod lsp;
+
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -19,6 +21,8 @@ commands:
                              a .c file (compiled for `run`), or for `run` a
                              shared library, for `build` anything cc links
   report --json              list what a run took on trust
+  lsp                        a language server on stdin/stdout: diagnostics
+                             when a file is opened or saved
   version                    print the version
 
 exit codes: 0 ok, 1 the file has errors, 2 usage or unreadable file";
@@ -406,6 +410,7 @@ fn main() -> ExitCode {
             println!("ruec {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        "lsp" => lsp::serve(),
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             ExitCode::SUCCESS

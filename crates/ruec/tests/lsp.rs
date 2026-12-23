@@ -1,0 +1,103 @@
+//! `ruec lsp`: a session that opens a file with an error, fixes it, saves
+//! and shuts down.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+
+fn frame(body: &str) -> String {
+    format!("Content-Length: {}\r\n\r\n{body}", body.len())
+}
+
+fn read_msg(r: &mut impl BufRead) -> String {
+    let mut len = 0;
+    loop {
+        let mut line = String::new();
+        assert!(
+            r.read_line(&mut line).unwrap() > 0,
+            "the server closed its output"
+        );
+        let line = line.trim_end();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(v) = line.strip_prefix("Content-Length:") {
+            len = v.trim().parse().unwrap();
+        }
+    }
+    let mut buf = vec![0; len];
+    r.read_exact(&mut buf).unwrap();
+    String::from_utf8(buf).unwrap()
+}
+
+#[test]
+fn lsp_session() {
+    let dir = std::env::temp_dir().join(format!("rue-lsp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a b.rue");
+    let uri = format!("file://{}", file.display().to_string().replace(' ', "%20"));
+    let mut p = Command::new(env!("CARGO_BIN_EXE_ruec"))
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut w = p.stdin.take().unwrap();
+    let mut r = BufReader::new(p.stdout.take().unwrap());
+
+    w.write_all(frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).as_bytes())
+        .unwrap();
+    let m = read_msg(&mut r);
+    assert!(
+        m.contains(r#""id":1"#) && m.contains("textDocumentSync"),
+        "{m}"
+    );
+    w.write_all(frame(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#).as_bytes())
+        .unwrap();
+
+    // An error on the second line (0-based line 1).
+    let bad = "def x : Nat := 1\\ntheorem t : x = 2 unfolding x := rfl\\n";
+    let open = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"rue","version":1,"text":"{bad}"}}}}}}"#
+    );
+    w.write_all(frame(&open).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(
+        m.contains("publishDiagnostics") && m.contains(r#""line":1"#),
+        "{m}"
+    );
+    assert!(m.contains("type mismatch"), "{m}");
+
+    // Fix it and save: no diagnostics.
+    let good = "def x : Nat := 1\\ntheorem t : x = 1 unfolding x := rfl\\n";
+    let change = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didChange","params":{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"text":"{good}"}}]}}}}"#
+    );
+    w.write_all(frame(&change).as_bytes()).unwrap();
+    let save = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didSave","params":{{"textDocument":{{"uri":"{uri}"}}}}}}"#
+    );
+    w.write_all(frame(&save).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(m.contains(r#""diagnostics":[]"#), "{m}");
+
+    // An unknown request gets an error.
+    w.write_all(
+        frame(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{}}"#).as_bytes(),
+    )
+    .unwrap();
+    let m = read_msg(&mut r);
+    assert!(m.contains(r#""id":2"#) && m.contains("-32601"), "{m}");
+
+    w.write_all(frame(r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#).as_bytes())
+        .unwrap();
+    let m = read_msg(&mut r);
+    assert!(
+        m.contains(r#""id":3"#) && m.contains(r#""result":null"#),
+        "{m}"
+    );
+    w.write_all(frame(r#"{"jsonrpc":"2.0","method":"exit"}"#).as_bytes())
+        .unwrap();
+    drop(w);
+    assert!(p.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
