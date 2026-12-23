@@ -1,0 +1,22 @@
+-- Isolation on the RV64 model with Sv39: a doubleword store into a page of
+-- process 1 leaves process 2's translation, and the byte it reaches,
+-- unchanged, when process 2's page tables and pages lie in its own pages
+-- (here: process `p` owns the pages `256 p` to `256 p + 255`).
+import Models.Rv64
+import Std.Arith
+
+open Rv64
+
+def owns2 (page : Nat) : Bool := page / 256 == 2
+
+example (s : State) (v satp va qa : Nat) (acc : Access) (user : Bool)
+    (hin : TablesIn s owns2 va 2 (satp % 17592186044416 * 4096))
+    (hq : translate s satp va acc user = some qa) (hqa : owns2 (qa / 4096) = true) :
+    translate (s.write 1048592 v 8) satp va acc user = some qa ∧
+      (s.write 1048592 v 8).mem qa = s.mem qa unfolding wrap wordMod owns2 :=
+  write_isolated s 1048592 v 8 satp va acc user owns2 (fun k hk => by
+    have lt : 1048592 + k < 18446744073709551616 :=
+      Nat.le_trans (show 1048592 + k + 1 ≤ 1048600 by omega) (by decide)
+    have w : wrap (1048592 + k) = 1048592 + k := Nat.mod_eq_of_lt _ _ lt
+    have pg : (1048592 + k) / 4096 = 256 := by omega
+    rw [w, pg]) hin qa hq hqa

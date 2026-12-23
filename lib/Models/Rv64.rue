@@ -275,6 +275,47 @@ def State.write (s : State) (a v : Nat) : Nat → State
     let s' := { s with mem := fun b => if b == wrap a then v % 256 else s.mem b }
     s'.write (wrap (a + 1)) (v / 256) n
 
+theorem wrap_add_wrap (a k : Nat) : wrap (wrap a + k) = wrap (a + k) unfolding wrap wordMod :=
+  Nat.mod_add_mod a k wordMod (by decide)
+
+/-- A write of `n` bytes from `a` changes no other byte. -/
+theorem write_mem_other : (n : Nat) → (s : State) → (a v b : Nat) →
+    ((k : Nat) → k < n → ¬(wrap (a + k) = b)) → (s.write a v n).mem b = s.mem b
+    unfolding State.write
+  | 0, _, _, _, _, _ => rfl
+  | n + 1, s, a, v, b, h => by
+    have ih := write_mem_other n { s with mem := fun c => if c == wrap a then v % 256 else s.mem c }
+      (wrap (a + 1)) (v / 256) b (fun k hk e => by
+        rw [wrap_add_wrap] at e
+        have e2 : a + 1 + k = a + (k + 1) := by omega
+        rw [e2] at e
+        exact h (k + 1) (by omega) e)
+    have h0 := h 0 (by omega)
+    rw [Nat.add_zero] at h0
+    have ne : (b == wrap a) = false := Nat.beq_eq_false_of_ne (fun e => h0 e.symm)
+    show (State.write { s with mem := fun c => if c == wrap a then v % 256 else s.mem c }
+      (wrap (a + 1)) (v / 256) n).mem b = s.mem b
+    rw [ih]
+    show (if b == wrap a then v % 256 else s.mem b) = s.mem b
+    rw [ne]
+
+/-- A read of `n` bytes from `a` sees only those bytes. -/
+theorem read_congr : (n : Nat) → (s t : State) → (a : Nat) →
+    ((k : Nat) → k < n → t.mem (wrap (a + k)) = s.mem (wrap (a + k))) → t.read a n = s.read a n
+    unfolding State.read State.byte
+  | 0, _, _, _, _ => rfl
+  | n + 1, s, t, a, h => by
+    have h0 := h 0 (by omega)
+    rw [Nat.add_zero] at h0
+    have ih := read_congr n s t (wrap (a + 1)) (fun k hk => by
+      rw [wrap_add_wrap]
+      have e : a + 1 + k = a + (k + 1) := by omega
+      rw [e]
+      exact h (k + 1) (by omega))
+    show t.mem (wrap a) % 256 + 256 * t.read (wrap (a + 1)) n =
+      s.mem (wrap a) % 256 + 256 * s.read (wrap (a + 1)) n
+    rw [h0, ih]
+
 def loadValue (w : Width) (unsigned : Bool) (v : Nat) : Nat :=
   if unsigned then v
   else match w with
@@ -390,17 +431,64 @@ def leafAddr (pte va level : Nat) (acc : Access) (user : Bool) : Option Nat :=
     some (ptePpn pte * 4096 + va % 2 ^ (12 + 9 * level))
   else none
 
+/-- One entry of the walk: fail, a leaf, or `rest` on the next table. -/
+def node (pte va level : Nat) (acc : Access) (user : Bool) (rest : Nat → Option Nat) : Option Nat :=
+  if badPte pte then none
+  else if leafPte pte then leafAddr pte va level acc user
+  else rest (ptePpn pte * 4096)
+
 /-- The walk at `level` (2 for the root) from the table at physical
 address `table`. -/
 def walkLevel (s : State) (va : Nat) (acc : Access) (user : Bool) : Nat → Nat → Option Nat
-  | 0, table =>
-    let pte := s.read (table + vpn va 0 * 8) 8
-    if badPte pte then none else if leafPte pte then leafAddr pte va 0 acc user else none
+  | 0, table => node (s.read (table + vpn va 0 * 8) 8) va 0 acc user (fun _ => none)
   | l + 1, table =>
-    let pte := s.read (table + vpn va (l + 1) * 8) 8
-    if badPte pte then none
-    else if leafPte pte then leafAddr pte va (l + 1) acc user
-    else walkLevel s va acc user l (ptePpn pte * 4096)
+    node (s.read (table + vpn va (l + 1) * 8) 8) va (l + 1) acc user
+      (fun t => walkLevel s va acc user l t)
+
+/-! ## What a walk reads -/
+
+/-- `t` agrees with `s` on every byte of a page `P` accepts. -/
+def Agree (P : Nat → Bool) (s t : State) : Prop :=
+  (b : Nat) → P (b / 4096) = true → t.mem b = s.mem b
+
+/-- The 8 bytes of the entry at `a` lie in pages `P` accepts. -/
+def EntryIn (P : Nat → Bool) (a : Nat) : Prop := (k : Nat) → k < 8 → P (wrap (a + k) / 4096) = true
+
+/-- Every entry the walk from `table` at `level` reads in `s` lies in pages
+`P` accepts. -/
+def TablesIn (s : State) (P : Nat → Bool) (va : Nat) : Nat → Nat → Prop
+  | 0, table => EntryIn P (table + vpn va 0 * 8)
+  | l + 1, table =>
+    EntryIn P (table + vpn va (l + 1) * 8) ∧
+      TablesIn s P va l (ptePpn (s.read (table + vpn va (l + 1) * 8) 8) * 4096)
+
+theorem entry_congr (P : Nat → Bool) (s t : State) (a : Nat) (h : Agree P s t) (he : EntryIn P a) :
+    t.read a 8 = s.read a 8 unfolding Agree EntryIn :=
+  read_congr 8 s t a (fun k hk => h _ (he k hk))
+
+theorem node_congr (pte va level : Nat) (acc : Access) (user : Bool) (r1 r2 : Nat → Option Nat)
+    (h : r1 (ptePpn pte * 4096) = r2 (ptePpn pte * 4096)) :
+    node pte va level acc user r1 = node pte va level acc user r2 unfolding node := by
+  unfold node
+  rw [h]
+
+/-- A walk reads only its table entries: memory that agrees on their
+pages gives the same translation. -/
+theorem walkLevel_congr (s t : State) (va : Nat) (acc : Access) (user : Bool) (P : Nat → Bool)
+    (h : Agree P s t) : (l table : Nat) → TablesIn s P va l table →
+    walkLevel t va acc user l table = walkLevel s va acc user l table
+    unfolding walkLevel TablesIn
+  | 0, table, hin => by
+    show node (t.read (table + vpn va 0 * 8) 8) va 0 acc user (fun _ => none) =
+      node (s.read (table + vpn va 0 * 8) 8) va 0 acc user (fun _ => none)
+    rw [entry_congr P s t _ h hin]
+  | l + 1, table, hin => by
+    show node (t.read (table + vpn va (l + 1) * 8) 8) va (l + 1) acc user
+        (fun tb => walkLevel t va acc user l tb) =
+      node (s.read (table + vpn va (l + 1) * 8) 8) va (l + 1) acc user
+        (fun tb => walkLevel s va acc user l tb)
+    rw [entry_congr P s t _ h hin.1]
+    exact node_congr _ va (l + 1) acc user _ _ (walkLevel_congr s t va acc user P h l _ hin.2)
 
 /-- Translation under `satp`: mode 8 (bits 60 to 63) is Sv39 with the root
 table at page number `satp % 2^44`; mode 0 is bare (no translation). -/
@@ -583,5 +671,39 @@ def amoaddd (rd rs1 rs2 : Nat) : Nat := RiscV.encR 0 rs2 rs1 3 rd 47
 def amoaddw (rd rs1 rs2 : Nat) : Nat := RiscV.encR 0 rs2 rs1 2 rd 47
 def amoswapd (rd rs1 rs2 : Nat) : Nat := RiscV.encR 4 rs2 rs1 3 rd 47
 def lui (rd imm20 : Nat) : Nat := 55 + rd * 128 + imm20 * 4096
+
+/-! ## Isolation -/
+
+/-- A write whose bytes all lie in pages `P` rejects agrees with the old
+memory on every page `P` accepts. -/
+theorem write_agree (s : State) (pa v n : Nat) (P : Nat → Bool)
+    (h : (k : Nat) → k < n → P (wrap (pa + k) / 4096) = false) :
+    Agree P s (s.write pa v n) unfolding Agree := fun b hb =>
+  write_mem_other n s pa v b (fun k hk e => by
+    have hf := h k hk
+    rw [e, hb] at hf
+    exact Bool.false_ne_true hf.symm)
+
+/-- Translation reads only the table entries on its path. -/
+theorem translate_congr (s t : State) (satp va : Nat) (acc : Access) (user : Bool)
+    (P : Nat → Bool) (h : Agree P s t) (hin : TablesIn s P va 2 (satp % 17592186044416 * 4096)) :
+    translate t satp va acc user = translate s satp va acc user unfolding translate := by
+  unfold translate
+  rw [walkLevel_congr s t va acc user P h 2 _ hin]
+
+/-- Isolation on RV64: a write confined to pages `P` rejects (another
+process's frames, say) leaves an address space whose page tables lie in
+pages `P` accepts translating `va` as before, and the byte it reaches,
+in a page `P` accepts, unchanged. -/
+theorem write_isolated (s : State) (pa v n satp va : Nat) (acc : Access) (user : Bool)
+    (P : Nat → Bool) (hw : (k : Nat) → k < n → P (wrap (pa + k) / 4096) = false)
+    (hin : TablesIn s P va 2 (satp % 17592186044416 * 4096)) (qa : Nat)
+    (hq : translate s satp va acc user = some qa) (hqa : P (qa / 4096) = true) :
+    translate (s.write pa v n) satp va acc user = some qa ∧ (s.write pa v n).mem qa = s.mem qa
+    unfolding Agree := by
+  have ag := write_agree s pa v n P hw
+  refine ⟨?_, ag qa hqa⟩
+  rw [translate_congr s _ satp va acc user P ag hin]
+  exact hq
 
 end Rv64

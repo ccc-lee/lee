@@ -500,6 +500,12 @@ theorem mod_add_mul_left (a n k : Nat) (hk : 1 ≤ k) : (k * n + a) % k = a % k 
   have e := mod_add_div_mul a k hk
   exact mod_unique (k * n + a) k (n + a / k) (a % k) hk (mod_lt a k hk) (by rw [mul_add]; omega)
 
+/-- Reducing before adding does not change the remainder. -/
+theorem mod_add_mod (x k m : Nat) (hm : 1 ≤ m) : (x % m + k) % m = (x + k) % m := by
+  have e := mod_add_div_mul x m hm
+  have h : x + k = m * (x / m) + (x % m + k) := by omega
+  rw [h, mod_add_mul_left (x % m + k) (x / m) m hm]
+
 theorem div_add_mod (x y : Nat) : y * (x / y) + x % y = x := by
   by_cases h : 1 ≤ y
   · have e := mod_add_div_mul x y h
