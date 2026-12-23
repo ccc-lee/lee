@@ -1,0 +1,28 @@
+-- An 8-bit accumulator written once with `Hdl.Bit`: its `Bool` run must
+-- match the simulator's run of the Verilog generated from the same code.
+import Std.Hdl
+
+open Hdl
+
+/-- Inputs: `en` (bit 0), `clr` (bit 1), `data` (bits 2..9).
+Outputs: the accumulator, then whether it equals `data`. -/
+def accum : Design :=
+  { nin := 10,
+    init := List.replicate 8 false,
+    step := fun s i =>
+      let en := i.getD 0 (Bit.lit false)
+      let clr := i.getD 1 (Bit.lit false)
+      let data := i.drop 2
+      let sum := add s data
+      let next := muxN clr (zeros 8) (muxN en sum s)
+      (next, s ++ [eqN s data]) }
+
+def vec (n x : Nat) : List Bool := (List.range n).map (fun k => (x >>> k) % 2 == 1)
+
+def stim : List (Bool × Bool × Nat) :=
+  [(true, false, 5), (true, false, 7), (false, false, 100), (true, false, 200),
+   (true, false, 60), (false, false, 12), (false, true, 0), (true, false, 255),
+   (true, false, 1), (false, false, 0), (true, false, 3), (false, false, 3)]
+
+def main : IO Unit :=
+  accum.check "accum" (stim.map (fun e => [e.1, e.2.1] ++ vec 8 e.2.2))

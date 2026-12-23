@@ -534,7 +534,7 @@ flowchart LR
 - [x] `omega` 處理除以常數與取餘數：`x / k`、`x % k`（`k` 是 ≥ 1 的字面值）自動加入 `k·(x/k) ≤ x < k·(x/k) + k` 與 `x % k = x - k·(x/k)`（`Std.Arith` 的 `Nat.div_mul_le`、`Nat.lt_div_mul_add`，由 kernel 的 `Nat.div` 定義證出）；假設中的 `∧` 會拆開
 - [ ] 完整的 Presburger：單一事實的整數收緊（`2x ≤ 1 ∧ 1 ≤ 2x`、`3x = 3y + 1` 仍證不出，需要在 reflection 證書中加入收緊步驟）、`cc`；`simp` 的 congruence
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
-- [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證
+- [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [ ] `lib/logic/refine`：trace、模擬關係、精化及其組合定理
 - [ ] `lib/logic/sep`：分離邏輯；`requires` / `ensures` 產生的證明義務
 - [ ] `lib/hw/stream`：`Signal` 的串流語意與時間歸納
@@ -573,7 +573,8 @@ flowchart LR
 
 - [x] `Std.Hw`：`Signal d α`（時鐘域 `d` 不同就是不同的型別；證明中就是 `Nat → α`）、`register`、`mealy`、`Signal.pure`/`map`/`map2`/`sample`；`Hw.counter_spec` 證明計數器在致能恆真時輸出週期數；`counter8` 是 `Bits 8` 上的暫存器加漣波進位加法器（`tests/run/hw.rue`）
 - [x] `Std.Rtl`：一位元閘（`inp`、`reg`、`lit`、`not`、`and`、`or`、`xor`）與暫存器組成的 `Circuit`，週期語意 `Circuit.run : Signal d (List Bool)`，SystemVerilog 輸出 `Circuit.verilog` 與測試平台 `Circuit.testbench`；`tests/hw/`：Icarus Verilog 執行輸出的 Verilog，逐週期與 Rue 的模擬相同（計數器、8 位元加法器；Verilator `-Wall` 無警告）。`Rtl.ripple_eval` 證明 `ripple` 產生的閘計算的正是 `Std.Bits` 的漣波進位加法器，`Rtl.adder_correct` 證明 `adder n` 電路的輸出是和與進位：印成 Verilog 的 netlist 本身有證明，只剩印表機與模擬器被信任
-- [ ] 記憶體區塊；硬體子集的函數自動 lowering 到 `Rtl.Circuit`（目前要手寫 netlist）
+- [x] `Std.Hdl`：電路只寫一次，對位元運算的 class `Hdl.Bit β` 泛型（`mux`、`addc`、`add`、`incr`、`muxN`、`eqN`）。在 `Bool` 上執行就是模擬，在 `Rtl.Gate` 上執行就得到 netlist；`Hdl.Design`（輸入寬度、初始狀態、泛型的 `step`）產生 `Rtl.Circuit`。`tests/hw/accum.rue`：8 位元累加器的 `Bool` 執行結果與 Icarus Verilog 執行產生的 Verilog 逐週期相同，Yosys 也能合成
+- [ ] 記憶體區塊；編譯器把一般的 Rue 函數（`Bits`、`Signal`）lowering 到 `Rtl.Circuit`（目前用 `Std.Hdl` 的嵌入式寫法）；證明泛型設計在 `Gate` 上的求值等於在 `Bool` 上的執行
 - [ ] 硬體子集檢查與錯誤訊息
 - [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）
 - [ ] HLS：迴圈排程、管線化、展開

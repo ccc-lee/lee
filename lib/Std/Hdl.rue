@@ -1,0 +1,84 @@
+-- Circuits written once, run two ways: generic over the bit operations
+-- (`Hdl.Bit β`), a design runs on `Bool` (simulation) and on `Rtl.Gate`
+-- (a netlist, then Verilog). Tests compare the two cycle by cycle.
+import Std.Rtl
+
+namespace Hdl
+
+class Bit (β : Type) where
+  lit : Bool → β
+  bnot : β → β
+  band : β → β → β
+  bor : β → β → β
+  bxor : β → β → β
+
+instance : Bit Bool := ⟨fun b => b, fun a => !a, fun a b => a && b, fun a b => a || b,
+  fun a b => a != b⟩
+
+instance : Bit Rtl.Gate := ⟨Rtl.Gate.lit, Rtl.Gate.not, Rtl.Gate.and, Rtl.Gate.or, Rtl.Gate.xor⟩
+
+section Lib
+variable {β : Type} [Bit β]
+
+/-- `s ? a : b` -/
+def mux (s a b : β) : β := Bit.bor (Bit.band s a) (Bit.band (Bit.bnot s) b)
+
+def zeros (n : Nat) : List β := List.replicate n (Bit.lit false)
+
+/-- A ripple-carry adder with carry in; the sum has the width of `xs`. -/
+def addc : List β → List β → β → List β × β
+  | x :: xs, y :: ys, c =>
+    let s := Bit.bxor x (Bit.bxor y c)
+    let c' := Bit.bor (Bit.band x y) (Bit.band c (Bit.bor x y))
+    let r := addc xs ys c'
+    (s :: r.1, r.2)
+  | _, _, c => ([], c)
+
+def add (xs ys : List β) : List β := (addc xs ys (Bit.lit false)).1
+
+/-- `xs + 1` when `en`, else `xs`. -/
+def incr (en : β) (xs : List β) : List β := (addc xs (zeros xs.length) en).1
+
+/-- Bitwise `s ? a : b`. -/
+def muxN (s : β) (a b : List β) : List β := (List.zip a b).map (fun p => mux s p.1 p.2)
+
+/-- `a = b`, bit by bit. -/
+def eqN : List β → List β → β
+  | x :: xs, y :: ys => Bit.band (Bit.bnot (Bit.bxor x y)) (eqN xs ys)
+  | _, _ => Bit.lit true
+
+end Lib
+
+/-- A synchronous design: `nin` input bits, a state of `init.length` bits,
+and the combinational step (next state, outputs). -/
+structure Design where
+  nin : Nat
+  init : List Bool
+  step : {β : Type} → [Bit β] → List β → List β → List β × List β
+
+/-- The netlist: the step on gates, registers for the state. -/
+def Design.circuit (d : Design) : Rtl.Circuit :=
+  let r := d.step (Rtl.regs d.init.length) (Rtl.inps 0 d.nin)
+  { nin := d.nin, regs := List.zip d.init r.1, outs := r.2 }
+
+/-- The design on `Bool`: outputs per cycle, printed like the testbench. -/
+def Design.runAux (d : Design) : List Bool → List (List Bool) → List String
+  | s, i :: is =>
+    let r := d.step s (i ++ List.replicate (d.nin - i.length) false)
+    String.join (r.2.reverse.map (fun b => if b then "1" else "0")) :: Design.runAux d r.1 is
+  | _, [] => []
+
+def Design.run (d : Design) (inputs : List (List Bool)) : List String :=
+  d.runAux d.init inputs
+
+/-- Prints the Verilog module, its testbench, `// ---` and the `Bool` run:
+the format of `tests/hw`. -/
+def Design.check (d : Design) (name : String) (inputs : List (List Bool)) : IO Unit := do
+  let c := d.circuit
+  IO.println (c.verilog name)
+  IO.println (c.testbench name inputs)
+  IO.println "// ---"
+  for l in d.run inputs do
+    IO.println l
+
+end Hdl
