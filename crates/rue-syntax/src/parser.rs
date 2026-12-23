@@ -1929,6 +1929,8 @@ impl Parser {
             private: false,
             protected: false,
             attrs: vec![],
+            termination: None,
+            decreasing: None,
         };
         self.with_frame(
             Frame {
@@ -2327,6 +2329,7 @@ impl Parser {
         } else {
             return self.err(format!("expected `:=` or `|`, found {}", self.describe()));
         };
+        self.termination(&mut mods)?;
         let mut wheres = Vec::new();
         // `where` may sit at column 1, under the declaration.
         let raw_where = matches!(&self.toks[self.i].tok, Tok::Ident(w) if w == "where");
@@ -2372,6 +2375,8 @@ impl Parser {
                             private: false,
                             protected: false,
                             attrs: vec![],
+                            termination: None,
+                            decreasing: None,
                         },
                         pos: wpos,
                     })
@@ -2379,6 +2384,7 @@ impl Parser {
                 wheres.push(d);
             }
         }
+        self.termination(&mut mods)?;
         Ok(Decl::Def {
             kind,
             name,
@@ -2391,6 +2397,48 @@ impl Parser {
             mods,
             pos,
         })
+    }
+
+    /// `termination_by [x y =>] e` and `decreasing_by tactics`, possibly at
+    /// column 1 under the declaration.
+    fn termination(&mut self, mods: &mut Modifiers) -> PResult<()> {
+        loop {
+            let raw = match &self.toks[self.i].tok {
+                Tok::Ident(w) if w == "termination_by" || w == "decreasing_by" => w.clone(),
+                _ => return Ok(()),
+            };
+            let col = self.toks[self.i].pos.col;
+            self.i += 1;
+            let f = Frame {
+                min_col: col + 1,
+                exc_col: None,
+                start: Some(self.i),
+            };
+            if raw == "termination_by" {
+                let r = self.with_frame(f, |p| {
+                    // `x y =>` binds the last arguments.
+                    let mut j = p.i;
+                    let mut names = Vec::new();
+                    while let Tok::Ident(n) = &p.toks[j].tok {
+                        if KEYWORDS.contains(&n.as_str()) {
+                            break;
+                        }
+                        names.push(n.clone());
+                        j += 1;
+                    }
+                    if matches!(p.toks[j].tok, Tok::Sym("=>")) && p.visible_at(j - p.i) {
+                        p.i = j + 1;
+                    } else {
+                        names.clear();
+                    }
+                    Ok((names, p.term()?))
+                })?;
+                mods.termination = Some(r);
+            } else {
+                let t = self.with_frame(f, |p| p.tactic_seq())?;
+                mods.decreasing = Some(t);
+            }
+        }
     }
 }
 

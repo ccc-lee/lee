@@ -1,0 +1,38 @@
+-- Well-founded recursion on a measure.
+import Std.Arith
+
+-- The default termination proof (`n < n + 1` here).
+def countdown : Nat → List Nat
+  | 0 => [0]
+  | n + 1 => (n + 1) :: countdown n
+termination_by n => n
+
+-- Two arguments, a measure on their difference.
+def sumTo (i n : Nat) (acc : Nat) : Nat :=
+  if h : i < n then sumTo (i + 1) n (acc + i) else acc
+termination_by n - i
+decreasing_by omega
+
+-- Not structural: `n - 2`. The default proof uses `omega`.
+def half (n : Nat) : Nat :=
+  if h : 2 ≤ n then half (n - 2) + 1 else 0
+termination_by n
+
+-- `f.eq_def` unfolds a definition whose body is a term.
+theorem sumTo_stop (acc : Nat) : sumTo 3 3 acc = acc := by
+  rw [sumTo.eq_def]
+
+theorem sumTo_step (i n acc : Nat) (h : i < n) : sumTo i n acc = sumTo (i + 1) n (acc + i) := by
+  rw [sumTo.eq_def]
+  exact dif_pos h
+
+theorem half_zero : half 0 = 0 := by
+  rw [half.eq_def]
+
+#eval countdown 3
+#eval sumTo 0 5 0
+#eval half 1001
+
+-- expect: [3, 2, 1, 0]
+-- expect: 10
+-- expect: 500

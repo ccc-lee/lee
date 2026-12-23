@@ -133,6 +133,8 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
                 ty: Some(ty),
                 body: None,
                 unfold: &[],
+                termination: None,
+                decreasing: None,
                 pos: *pos,
             };
             let (lps, ty, _) = elab_defn(st, &spec, Mode::Header)?;
@@ -363,6 +365,8 @@ pub struct DefSpec<'s> {
     pub ty: Option<&'s ast::Expr>,
     pub body: Option<&'s DefBody>,
     pub unfold: &'s [String],
+    pub termination: Option<&'s (Vec<String>, ast::Expr)>,
+    pub decreasing: Option<&'s Vec<ast::Tactic>>,
     pub pos: Pos,
 }
 
@@ -375,6 +379,8 @@ enum Mode {
     /// Structural recursion on argument `p`, with the arguments `vary`
     /// before it moved into the motive.
     Struct(usize, Vec<usize>),
+    /// Well-founded recursion on the `termination_by` measure.
+    Wf,
     Partial,
 }
 
@@ -478,6 +484,8 @@ fn elab_def_main(
         ty,
         body: Some(body),
         unfold,
+        termination: mods.termination.as_ref(),
+        decreasing: mods.decreasing.as_ref(),
         pos,
     };
     let short_last = name.rsplit('.').next().unwrap_or(name).to_string();
@@ -505,6 +513,7 @@ fn elab_def_main(
         return Ok(());
     }
     let recursive = mentions(body, &[name, full, &short_last]);
+    let mut wf = false;
     let (lps, kty, kval, runtime) = if kind == DefKind::Partial || kind == DefKind::Opaque {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Partial)?;
         let rt = if kind == DefKind::Partial && st.phase == 0 {
@@ -516,6 +525,11 @@ fn elab_def_main(
     } else if !recursive {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
         (lps, t, v, None)
+    } else if spec.termination.is_some() {
+        let (lps, t, v) = elab_defn(st, &spec, Mode::Wf)?;
+        let rt = elab_defn(st, &spec, Mode::Runtime)?.2;
+        wf = true;
+        (lps, t, v, Some(rt))
     } else {
         // Structural recursion: try each explicit argument, left to right,
         // then the implicit ones (an index such as a vector's length is a
@@ -598,7 +612,7 @@ fn elab_def_main(
                 });
                 return Err(ElabError {
                     pos: e.pos,
-                    msg: format!("{}\n(`{full}` is recursive: Rue tried structural recursion on each argument; use `partial def` for general recursion)", e.msg),
+                    msg: format!("{}\n(`{full}` is recursive: Rue tried structural recursion on each argument; give a measure with `termination_by`, or use `partial def`)", e.msg),
                     auto: None,
                 });
             }
@@ -663,6 +677,9 @@ fn elab_def_main(
         // Recursive calls name the definition with its final universe list.
         let ls: Vec<Level> = lps.iter().map(|p| Level::Param(p.clone())).collect();
         let rt = fix_self_levels(&rt, &fname, &ls);
+        if wf {
+            wf_eq_def(st, &fname, &lps, &kval, &rt);
+        }
         st.runtime.insert(
             fname.clone(),
             RuntimeDef {
@@ -988,6 +1005,7 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
                 short: spec.short.clone(),
                 lparams: lps_now,
                 kernel: None,
+                wf: None,
             });
             let b = elab_body(&mut e, intro.clone(), &r_ty)?;
             e.m.mk_lam(&all, b)
@@ -1013,6 +1031,7 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
             );
             e.m.mk_lam(&all, d)
         }
+        Mode::Wf => wf_rec(&mut e, spec, &all, &r_ty, &full_ty, lps_now)?,
         Mode::Struct(p, ref vary) => struct_rec(
             &mut e, spec, &all, &xs, &intro, &r_ty, p, vary, &full_ty, lps_now, &elab_body,
         )?,
@@ -1039,6 +1058,231 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
     let value = crate::meta::clean(&value);
     let lps = used_lparams(&e, spec, &[&full_ty, &value]);
     Ok((lps, full_ty, value))
+}
+
+/// `f.eq_def : ∀ xs, f xs = body`, proved from `WellFounded.fix_eq`. Added
+/// when the kernel accepts it: when the body is a term rather than arms,
+/// whose `match` sees the measure equation and so differs from the
+/// run-time body.
+fn wf_eq_def(st: &mut State, fname: &Name, lps: &[Name], kval: &Expr, rt: &Expr) {
+    use rue_core::expr::Binder;
+    let Some(d) = st.env.get(fname) else {
+        return;
+    };
+    let kty = d.ty.clone();
+    let mut tc = rue_core::tc::TypeChecker::new(&st.env, lps.to_vec(), vec![fname.clone()]);
+    let (mut t, mut v, mut r) = (kty, kval.clone(), rt.clone());
+    let mut xs = Vec::new();
+    while let (Kind::Pi(b, dom, tb), Kind::Lam(_, _, vb), Kind::Lam(_, _, rb)) =
+        (t.kind(), v.kind(), r.kind())
+    {
+        let x = tc.push_local(b.clone(), dom.clone(), None);
+        let (tb, vb, rb) = (
+            tb.instantiate1(&x),
+            vb.instantiate1(&x),
+            rb.instantiate1(&x),
+        );
+        t = tb;
+        v = vb;
+        r = rb;
+        xs.push(x);
+    }
+    let (h, args) = v.unfold_apps();
+    let Kind::Const(hn, fls) = h.kind() else {
+        return;
+    };
+    if &**hn != "WellFounded.fix" || args.len() < 6 {
+        return;
+    }
+    let fix_x = Expr::apps(h.clone(), args[..6].iter().cloned());
+    let fix_eq = Expr::apps(
+        Expr::cnst("WellFounded.fix_eq".into(), fls.to_vec()),
+        args[..6].iter().cloned(),
+    );
+    let build = |tc: &mut rue_core::tc::TypeChecker| -> rue_core::tc::Result<(Expr, Expr)> {
+        let cx = tc.infer(&fix_x)?;
+        let lc = tc.ensure_sort_of(&cx)?;
+        let lr = tc.ensure_sort_of(&t)?;
+        let eqty = tc.infer(&fix_eq)?;
+        let (_, eargs) = eqty.unfold_apps();
+        let a2 = eargs[2].clone();
+        let g = tc.push_local(Binder::new("g"), cx.clone(), None);
+        let rest = &args[6..];
+        let app_g = Expr::apps(g.clone(), rest.iter().cloned());
+        let fun_g = tc.mk_lam(std::slice::from_ref(&g), app_g);
+        let proof = Expr::apps(
+            Expr::cnst("congrArg".into(), vec![lc, lr.clone()]),
+            [cx, t.clone(), fix_x.clone(), a2, fun_g, fix_eq.clone()],
+        );
+        let params: Vec<Level> = lps.iter().map(|p| Level::param(p)).collect();
+        let lhs = Expr::apps(Expr::cnst(fname.clone(), params), xs.iter().cloned());
+        let stmt = Expr::apps(
+            Expr::cnst("Eq".into(), vec![lr]),
+            [t.clone(), lhs, r.clone()],
+        );
+        Ok((tc.mk_pi(&xs, stmt), tc.mk_lam(&xs, proof)))
+    };
+    let Ok((ty, value)) = build(&mut tc) else {
+        return;
+    };
+    let cmd = Command::Theorem {
+        name: format!("{fname}.eq_def").into(),
+        lparams: lps.to_vec(),
+        ty,
+        value,
+        unfold: vec![fname.clone()],
+    };
+    if rue_core::check::check_command(&st.env, &cmd).is_ok() {
+        let _ = rue_core::add_command(&mut st.env, &cmd);
+    }
+}
+
+/// `f xs := WellFounded.fix Nat.lt_wf C F (m xs) xs rfl` with
+/// `C k := ∀ xs, m xs = k → R xs`; the body sees the equation as `h✝wf`.
+fn wf_rec(
+    e: &mut Elab,
+    spec: &DefSpec,
+    all: &[Expr],
+    r_ty: &Expr,
+    full_ty: &Expr,
+    lps_now: Vec<Name>,
+) -> EResult<Expr> {
+    let pos = spec.pos;
+    let (names, mast) = spec.termination.unwrap();
+    if names.len() > all.len() {
+        return err(
+            pos,
+            "`termination_by` names more arguments than the definition has",
+        );
+    }
+    let nat = Expr::cnst("Nat".into(), vec![]);
+    let saved = e.scope.clone();
+    for (n, x) in names.iter().zip(&all[all.len() - names.len()..]) {
+        if n != "_" {
+            e.scope.push((n.clone(), x.clone()));
+        }
+    }
+    let m = e.check(mast, &nat);
+    e.scope = saved;
+    let m = m?;
+    e.synthesize(true)?;
+    let m = e.m.instantiate(&m);
+    let mlam = e.m.mk_lam(all, m.clone());
+    let eq = |a: &Expr, b: &Expr| {
+        Expr::apps(
+            Expr::cnst("Eq".into(), vec![Level::succ(Level::Zero)]),
+            [nat.clone(), a.clone(), b.clone()],
+        )
+    };
+    let lt = |a: &Expr, b: &Expr| {
+        Expr::apps(
+            Expr::cnst("LT.lt".into(), vec![Level::Zero]),
+            [
+                nat.clone(),
+                Expr::cnst("instLTNat".into(), vec![]),
+                a.clone(),
+                b.clone(),
+            ],
+        )
+    };
+    let kv = e.m.push_local("k✝", nat.clone(), None, BinderInfo::Default);
+    let h0 =
+        e.m.push_local("h✝wf", eq(&m, &kv), None, BinderInfo::Default);
+    let mut tel = all.to_vec();
+    tel.push(h0.clone());
+    let cbody = e.m.mk_pi(&tel, r_ty.clone());
+    let goal = e.m.mk_pi(std::slice::from_ref(&h0), r_ty.clone());
+    e.m.pop_locals(1);
+    let cfun = e.m.mk_lam(std::slice::from_ref(&kv), cbody.clone());
+    let j = e.m.push_local("j✝", nat.clone(), None, BinderInfo::Default);
+    let hj =
+        e.m.push_local("hj✝", lt(&j, &kv), None, BinderInfo::Default);
+    let cj = crate::meta::beta(&cfun, std::slice::from_ref(&j));
+    let ih_ty = e.m.mk_pi(&[j.clone(), hj.clone()], cj);
+    e.m.pop_locals(2);
+    let ih = e.m.push_local("ih✝", ih_ty, None, BinderInfo::Default);
+    let frec =
+        e.m.push_local(&spec.short, full_ty.clone(), None, BinderInfo::Default);
+    let fid = Meta::fvar_id(&frec);
+    e.rec = Some(RecCtx {
+        frec: fid,
+        full: spec.full.as_str().into(),
+        short: spec.short.clone(),
+        lparams: lps_now,
+        kernel: None,
+        wf: Some(crate::elab::WfRec {
+            ih: ih.clone(),
+            mlam,
+            nargs: all.len(),
+            decreasing: spec.decreasing.cloned(),
+        }),
+    });
+    // The body, under `fun h✝wf => …` (in each arm, so the match refines it).
+    let hb = |b: &ast::Expr| ast::Expr {
+        pos: b.pos,
+        kind: ast::ExprKind::Lam(
+            vec![ast::Binder {
+                name: "h✝wf".into(),
+                ty: None,
+                kind: ast::BinderKind::Explicit,
+                mult: ast::Mult::Many,
+                pos: b.pos,
+            }],
+            Box::new(b.clone()),
+        ),
+    };
+    let n_intro = match spec.body.unwrap() {
+        DefBody::Arms(arms) => arms[0].pats.len(),
+        DefBody::Expr(_) => 0,
+    };
+    let discrs: Vec<Expr> = all[all.len() - n_intro..].to_vec();
+    let body = match spec.body.unwrap() {
+        DefBody::Expr(b) => e.check(&hb(b), &goal)?,
+        DefBody::Arms(arms) => {
+            let arms: Vec<ast::Arm> = arms
+                .iter()
+                .map(|a| ast::Arm {
+                    pats: a.pats.clone(),
+                    rhs: hb(&a.rhs),
+                    pos: a.pos,
+                })
+                .collect();
+            e.elab_match_on(discrs, &arms, &goal, pos)?
+        }
+    };
+    e.synthesize(true)?;
+    let body = e.m.instantiate(&body);
+    e.prove_wf_goals(&body)?;
+    let body = e.m.instantiate(&body);
+    if body.mentions_fvar(fid) {
+        if std::env::var("RUE_DEBUG").is_ok() {
+            eprintln!("wf body: {}", e.m.show(&body));
+        }
+        return err(
+            pos,
+            format!(
+                "`{}` must be applied to all its arguments in a well-founded definition",
+                spec.short
+            ),
+        );
+    }
+    let mut fargs = vec![kv.clone(), ih.clone()];
+    fargs.extend(all.iter().cloned());
+    let fun = e.m.mk_lam(&fargs, body);
+    let a = e.m.push_local("a✝", nat.clone(), None, BinderInfo::Default);
+    let b = e.m.push_local("b✝", nat.clone(), None, BinderInfo::Default);
+    let rel = e.m.mk_lam(&[a.clone(), b.clone()], lt(&a, &b));
+    e.m.pop_locals(2);
+    let (fix, fty) = e.const_term(&"WellFounded.fix".into(), None, pos)?;
+    let wf = Expr::cnst("Nat.lt_wf".into(), vec![]);
+    let (v, _) = e.app_infer(fix, fty, &[nat.clone(), cfun, rel, wf, fun, m.clone()], pos)?;
+    let refl = Expr::apps(
+        Expr::cnst("Eq.refl".into(), vec![Level::succ(Level::Zero)]),
+        [nat, m],
+    );
+    let mut v = Expr::apps(v, all.iter().cloned());
+    v = Expr::app(v, refl);
+    Ok(e.m.mk_lam(all, v))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1249,6 +1493,7 @@ fn struct_rec(
             rec_pos: p,
             vary: vary.to_vec(),
         }),
+        wf: None,
     });
     let r = elab_body(e, discrs, &goal);
     let r = r.and_then(|b| {

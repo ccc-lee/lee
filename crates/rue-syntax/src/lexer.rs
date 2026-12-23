@@ -62,6 +62,8 @@ pub const KEYWORDS: &[&str] = &[
     "instance",
     "where",
     "with",
+    "termination_by",
+    "decreasing_by",
     "match",
     "fun",
     "let",

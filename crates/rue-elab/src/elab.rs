@@ -63,6 +63,18 @@ pub struct RecCtx {
     pub short: String,
     pub lparams: Vec<Name>,
     pub kernel: Option<StructRec>,
+    pub wf: Option<WfRec>,
+}
+
+/// Well-founded recursion on a measure: a call `f ys` becomes
+/// `ih (m ys) (proof of m ys < k) ys rfl`.
+#[derive(Clone)]
+pub struct WfRec {
+    pub ih: Expr,
+    /// `fun xs => m xs`.
+    pub mlam: Expr,
+    pub nargs: usize,
+    pub decreasing: Option<Vec<ast::Tactic>>,
 }
 
 pub struct PendingInst {
@@ -97,6 +109,10 @@ pub struct Elab<'a> {
     pub tac_holes: Option<Vec<(Option<usize>, crate::tactic::Goal)>>,
     /// `cases` on an indexed family: unreachable arms are not errors.
     pub allow_redundant: bool,
+    /// Termination goals of well-founded calls, proved after the body.
+    pub wf_pending: Vec<(crate::tactic::Goal, Option<Vec<ast::Tactic>>, Pos)>,
+    /// `omega`: the disequalities of the context.
+    pub omega_nes: Vec<(Expr, Expr, Expr)>,
 }
 
 pub fn is_auto_bound_name(s: &str) -> bool {
@@ -145,6 +161,8 @@ impl<'a> Elab<'a> {
             absurd_try: false,
             tac_holes: None,
             allow_redundant: false,
+            wf_pending: Vec::new(),
+            omega_nes: Vec::new(),
         }
     }
 
@@ -1539,6 +1557,9 @@ impl<'a> Elab<'a> {
         if self.runtime {
             // The local becomes the constant once the pass is over.
             return Ok(t.clone());
+        }
+        if let Some(w) = &r.wf {
+            return self.wf_call(w, &args, pos);
         }
         let Some(sr) = &r.kernel else {
             return err(

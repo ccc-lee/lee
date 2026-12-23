@@ -10,3 +10,8 @@ theorem o7 (a : Nat) : 2 * a + 3 ≤ 3 * a + 3 := by omega
 theorem o8 (a b : Nat) (h : 2 * a + 1 ≤ b) (h2 : b ≤ a) : False := by omega
 theorem o9 (n m : Nat) : n + m = m + n := by omega
 theorem o10 (a b : Nat) (h : a * 3 ≤ b) : a ≤ b := by omega
+theorem o11 (n i : Nat) (h : i < n) : n - (i + 1) < n - i := by omega
+theorem o12 (n : Nat) (h : n ≠ 0) : n - 1 < n := by omega
+theorem o13 (a b : Nat) (h : a ≠ b) (h2 : a ≤ b) : a < b := by omega
+theorem o14 (a b : Nat) : a - b ≤ a := by omega
+theorem o15 (a b : Nat) (h : b ≤ a) : a - b + b = a := by omega

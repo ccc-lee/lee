@@ -520,7 +520,8 @@ flowchart LR
 - 限制：比對一個線性值得到的欄位不是線性的（Idris 2 讓欄位繼承次數，留到需要線性資源的 M9）
 - [x] 依賴型別的 pattern matching：index 不是相異變數時，先換成新的 index 與等式 `is' = ts`（原本的值變成沿等式的 cast），分完 case 後在每個分支解等式：代換、injection、conflict（不可能的分支不需要寫）、刪除；沒有 arm 剩下時，試著拆一個所有建構子都不可能的變數（`Vec.get` 的 `.nil` 與 `Fin 0`）。kernel 加上 K-like 歸約，讓目標提到被比對的值時 cast 能化簡（`tests/run/dependent.rue`）
 - 限制：等式兩邊的建構子欄位互相依賴時（需要 `HEq`）不支援；index 的型別依賴前面的 index 時不支援
-- [ ] Well-founded 遞迴
+- [x] Well-founded 遞迴：`termination_by m`（或 `termination_by x y => m` 為 pattern 引入的參數命名）給一個 `Nat` 的度量，`decreasing_by` 給證明，省略時依序試 `assumption`、`Nat.lt_succ_self`、`decide`、`omega`。kernel 中的定義是 `WellFounded.fix Nat.lt_wf C F (m xs) xs rfl`，其中 `C k := ∀ xs, m xs = k → R xs`，參數不必打包；遞迴呼叫變成 `ih (m ys) (證明) ys rfl`。`match` 的每個分支透過 motive 拿到度量等式，所以證明目標提到的是 pattern。prelude 有 `Acc`、`WellFounded.fix` 與一般性的 `fix_eq`（由 proof irrelevance 證明）；本體不是 arms 的定義另外得到 `f.eq_def : f xs = body`（`tests/run/wf.rue`）
+- 限制：只有 `Nat` 度量（字典序要自己編碼）；以 arms 寫的定義沒有 `eq_def`；互遞迴的 well-founded 定義不支援
 - [x] `extends`（結構與 class）：每個父結構是一個欄位 `toP`；繼承的欄位有可歸約的存取函式 `S.g := self.toP.g`；結構實例中的繼承欄位組成父結構的值（含 `with` 與預設值）；class 的 `toP` 是 instance，`Monoid'` 的 `*` 找得到（`tests/run/extends.rue`）。限制：菱形繼承時共同的欄位只取第一個父結構的
 - [x] Type class：instance 優先序 `(priority := …)`、`outParam`（搜尋時換成新的洞，找到後再 unify）、區域 instance、預設方法；`Functor` 與 `<$>`、`default`（`tests/run/classes.rue`）
 

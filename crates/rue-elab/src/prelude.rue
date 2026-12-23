@@ -211,6 +211,28 @@ abbrev dite {α : Sort u} (c : Prop) [h : Decidable c] (t : c → α) (e : ¬c �
   | .isTrue p => t p
   | .isFalse p => e p
 
+theorem if_pos {c : Prop} [h : Decidable c] (hc : c) {α : Sort u} {t e : α} : ite c t e = t :=
+  match h with
+  | .isTrue _ => rfl
+  | .isFalse hn => absurd hc hn
+
+theorem if_neg {c : Prop} [h : Decidable c] (hnc : ¬c) {α : Sort u} {t e : α} : ite c t e = e :=
+  match h with
+  | .isTrue hc => absurd hc hnc
+  | .isFalse _ => rfl
+
+theorem dif_pos {c : Prop} [h : Decidable c] (hc : c) {α : Sort u} {t : c → α} {e : ¬c → α} :
+    dite c t e = t hc :=
+  match h with
+  | .isTrue _ => rfl
+  | .isFalse hn => absurd hc hn
+
+theorem dif_neg {c : Prop} [h : Decidable c] (hnc : ¬c) {α : Sort u} {t : c → α} {e : ¬c → α} :
+    dite c t e = e hnc :=
+  match h with
+  | .isTrue hc => absurd hc hnc
+  | .isFalse _ => rfl
+
 abbrev Bool.toProp (b : Bool) : Prop :=
   match b with
   | true => True
@@ -283,6 +305,56 @@ theorem Nat.add_succ (n m : Nat) : n + (m + 1) = (n + m) + 1 := rfl
 
 theorem Nat.succ.inj {n m : Nat} (h : n + 1 = m + 1) : n = m :=
   congrArg Nat.pred h
+
+theorem Nat.le_refl : (n : Nat) → n ≤ n
+  | 0 => rfl
+  | n + 1 => Nat.le_refl n
+
+theorem Nat.lt_succ_self (n : Nat) : n < n + 1 := Nat.le_refl (n + 1)
+
+theorem Nat.le_trans : {a b c : Nat} → a ≤ b → b ≤ c → a ≤ c
+  | 0, _, _, _, _ => rfl
+  | _ + 1, 0, _, h, _ => False.elim (Bool.false_ne_true h)
+  | _ + 1, _ + 1, 0, _, h => False.elim (Bool.false_ne_true h)
+  | a + 1, b + 1, c + 1, h1, h2 => @Nat.le_trans a b c h1 h2
+
+-- Well-founded recursion: `termination_by m` defines `f` by `WellFounded.fix`
+-- on the measure `m`, and `WellFounded.fix_eq` unfolds it.
+
+inductive Acc {α : Sort u} (r : α → α → Prop) : α → Prop where
+  | intro (x : α) (h : (y : α) → r y x → Acc r y) : Acc r x
+
+abbrev WellFounded {α : Sort u} (r : α → α → Prop) : Prop := (x : α) → Acc r x
+
+theorem Acc.inv {α : Sort u} {r : α → α → Prop} {x y : α} (a : Acc r x) (h : r y x) : Acc r y :=
+  match a with
+  | .intro _ f => f y h
+
+def Acc.fixF {α : Sort u} {r : α → α → Prop} {C : α → Sort v}
+    (F : (x : α) → ((y : α) → r y x → C y) → C x) (x : α) (a : Acc r x) : C x :=
+  @Acc.rec α r (fun x _ => C x) (fun x _ ih => F x ih) x a
+
+theorem Acc.fixF_eq {α : Sort u} {r : α → α → Prop} {C : α → Sort v}
+    (F : (x : α) → ((y : α) → r y x → C y) → C x) (x : α) (a : Acc r x) :
+    Acc.fixF F x a = F x (fun y h => Acc.fixF F y (Acc.inv a h)) unfolding Acc.fixF :=
+  match a with
+  | .intro _ _ => rfl
+
+def WellFounded.fix {α : Sort u} {C : α → Sort v} {r : α → α → Prop} (hwf : WellFounded r)
+    (F : (x : α) → ((y : α) → r y x → C y) → C x) (x : α) : C x :=
+  Acc.fixF F x (hwf x)
+
+theorem WellFounded.fix_eq {α : Sort u} {C : α → Sort v} {r : α → α → Prop} (hwf : WellFounded r)
+    (F : (x : α) → ((y : α) → r y x → C y) → C x) (x : α) :
+    WellFounded.fix hwf F x = F x (fun y _ => WellFounded.fix hwf F y) unfolding WellFounded.fix :=
+  Acc.fixF_eq F x (hwf x)
+
+theorem Nat.lt_acc : (n : Nat) → (x : Nat) → x < n → Acc (fun (a b : Nat) => a < b) x
+  | 0, _, h => False.elim (Bool.false_ne_true h)
+  | n + 1, x, h => Acc.intro x (fun y hy => Nat.lt_acc n y (@Nat.le_trans (y + 1) x n hy h))
+
+theorem Nat.lt_wf : WellFounded (fun (a b : Nat) => a < b) :=
+  fun x => Nat.lt_acc (x + 1) x (Nat.lt_succ_self x)
 
 @[extern "Nat.decEq"]
 instance Nat.decEq (n m : Nat) : Decidable (n = m) :=

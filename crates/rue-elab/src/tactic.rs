@@ -26,6 +26,167 @@ fn ident(n: &str, pos: Pos) -> ast::Expr {
 }
 
 impl<'a> Elab<'a> {
+    /// `f a₁ … aₙ`, solving universe levels by unifying each argument's type.
+    pub fn app_infer(
+        &mut self,
+        f: Expr,
+        fty: Expr,
+        args: &[Expr],
+        pos: Pos,
+    ) -> EResult<(Expr, Expr)> {
+        let mut v = f;
+        let mut t = fty;
+        for a in args {
+            let w = self.whnf(&t, pos)?;
+            let Kind::Pi(_, d, body) = w.kind() else {
+                return err(pos, "internal: too many arguments");
+            };
+            let at = self.infer(a, pos)?;
+            if !self.defeq(d, &at, pos)? {
+                return err(
+                    pos,
+                    format!("internal: `{}` is not `{}`", self.show(&at), self.show(d)),
+                );
+            }
+            v = Expr::app(v, a.clone());
+            t = body.instantiate1(a);
+        }
+        Ok((v, t))
+    }
+
+    /// A recursive call in a well-founded definition.
+    pub fn wf_call(&mut self, w: &crate::elab::WfRec, args: &[Expr], pos: Pos) -> EResult<Expr> {
+        if args.len() != w.nargs {
+            return err(
+                pos,
+                "a well-founded recursive call must give all the arguments",
+            );
+        }
+        let nat = Expr::cnst("Nat".into(), vec![]);
+        let m2 = crate::meta::beta(&w.mlam, args);
+        let Some(h) = self.lookup_local("h✝wf") else {
+            return err(pos, "internal: no measure equation in scope");
+        };
+        let hty = self
+            .m
+            .instantiate(&self.m.locals[&Meta::fvar_id(&h)].ty.clone());
+        let (_, hargs) = hty.unfold_apps();
+        let (cur, kv) = (hargs[1].clone(), hargs[2].clone());
+        let lt = |a: &Expr, b: &Expr| {
+            Expr::apps(
+                Expr::cnst("LT.lt".into(), vec![Level::Zero]),
+                [
+                    nat.clone(),
+                    Expr::cnst("instLTNat".into(), vec![]),
+                    a.clone(),
+                    b.clone(),
+                ],
+            )
+        };
+        let goal_ty = lt(&m2, &cur);
+        // The goal's context leaves out the machinery: `k`, `ih`, `f` and the equation.
+        let mut hidden = vec![Meta::fvar_id(&h), Meta::fvar_id(&w.ih)];
+        if let Kind::FVar(k) = kv.kind() {
+            hidden.push(*k);
+        }
+        if let Some(r) = &self.rec {
+            hidden.push(r.frec);
+        }
+        let saved_live = self.m.live.clone();
+        self.m.live.retain(|i| !hidden.contains(i));
+        let g = self.new_goal(goal_ty);
+        self.m.live = saved_live;
+        self.wf_pending.push((g.clone(), w.decreasing.clone(), pos));
+        let x = self
+            .m
+            .push_local("x✝", nat.clone(), None, BinderInfo::Default);
+        let motive = self.m.mk_lam(std::slice::from_ref(&x), lt(&m2, &x));
+        self.m.pop_locals(1);
+        let pf = Expr::apps(
+            Expr::cnst("Eq.subst".into(), vec![Level::succ(Level::Zero)]),
+            [nat.clone(), motive, cur, kv, h, g.hole],
+        );
+        let refl = Expr::apps(
+            Expr::cnst("Eq.refl".into(), vec![Level::succ(Level::Zero)]),
+            [nat, m2.clone()],
+        );
+        let mut v = Expr::apps(w.ih.clone(), [m2, pf]);
+        v = Expr::apps(v, args.iter().cloned());
+        Ok(Expr::app(v, refl))
+    }
+
+    /// Proves the termination goals that `body` still contains.
+    pub fn prove_wf_goals(&mut self, body: &Expr) -> EResult<()> {
+        let pending = std::mem::take(&mut self.wf_pending);
+        let saved = (self.m.live.clone(), self.scope.clone());
+        for (g, tacs, pos) in pending {
+            let hole = self.m.instantiate(&g.hole);
+            let Kind::MVar(id) = hole.head().kind() else {
+                continue;
+            };
+            if !mentions_mvar(body, *id) {
+                continue;
+            }
+            let default = || {
+                let t = |kind| Tactic { kind, pos };
+                let lt_succ = ast::Expr {
+                    pos,
+                    kind: ast::ExprKind::App(
+                        Box::new(ident("Nat.lt_succ_self", pos)),
+                        vec![ast::Arg::Pos(ast::Expr {
+                            pos,
+                            kind: ast::ExprKind::Hole,
+                        })],
+                    ),
+                };
+                vec![t(TacticKind::First(vec![
+                    vec![t(TacticKind::Assumption)],
+                    vec![t(TacticKind::Exact(lt_succ))],
+                    vec![t(TacticKind::Decide)],
+                    vec![t(TacticKind::Omega)],
+                ]))]
+            };
+            let given = tacs.is_some();
+            let tacs = tacs.unwrap_or_else(default);
+            let mut goals = vec![Goal {
+                ty: self.m.instantiate(&g.ty),
+                ..g.clone()
+            }];
+            let r = self.run_tacs(&tacs, &mut goals);
+            let shown = self.show_goal(&g);
+            match r {
+                Ok(()) if goals.is_empty() => {}
+                Ok(()) => {
+                    self.m.live = saved.0;
+                    self.scope = saved.1;
+                    return err(
+                        pos,
+                        format!(
+                            "failed to prove termination: unsolved goals\n{}",
+                            self.show_goals(&goals)
+                        ),
+                    );
+                }
+                Err(e) => {
+                    self.m.live = saved.0;
+                    self.scope = saved.1;
+                    let hint = if given {
+                        e.msg
+                    } else {
+                        "give a proof with `decreasing_by`".to_string()
+                    };
+                    return err(
+                        pos,
+                        format!("failed to prove termination:\n{shown}\n({hint})"),
+                    );
+                }
+            }
+        }
+        self.m.live = saved.0;
+        self.scope = saved.1;
+        Ok(())
+    }
+
     pub fn elab_by(
         &mut self,
         tacs: &[Tactic],
@@ -119,7 +280,7 @@ impl<'a> Elab<'a> {
     }
 
     /// A new goal of type `ty` in the current context.
-    fn new_goal(&mut self, ty: Expr) -> Goal {
+    pub fn new_goal(&mut self, ty: Expr) -> Goal {
         let hole = self.m.new_mvar(ty.clone(), MOrigin::Natural);
         Goal {
             hole,
@@ -1647,7 +1808,7 @@ impl<'a> Elab<'a> {
     }
 }
 
-fn mentions_mvar(e: &Expr, id: u64) -> bool {
+pub fn mentions_mvar(e: &Expr, id: u64) -> bool {
     if !e.has_mvar() {
         return false;
     }
@@ -1892,10 +2053,14 @@ impl<'a> Elab<'a> {
         }
         self.enter(&cur);
         let mut facts = Vec::new();
+        let mut nes = Vec::new();
         for id in cur.live.clone() {
             let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
-            facts.extend(self.omega_facts(&ty, Expr::fvar(id), pos)?);
+            let (f, n) = self.omega_facts(&ty, Expr::fvar(id));
+            facts.extend(f);
+            nes.extend(n);
         }
+        self.omega_nes = nes;
         let ty = self.goal_ty(&cur);
         let (h, args) = ty.unfold_apps();
         let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
@@ -1977,11 +2142,17 @@ impl<'a> Elab<'a> {
         ))
     }
 
-    /// The facts `lhs ≤ rhs` a hypothesis of type `ty` gives, with proofs.
-    fn omega_facts(&mut self, ty: &Expr, h: Expr, pos: Pos) -> EResult<Vec<(Expr, Expr, Expr)>> {
+    /// The facts `lhs ≤ rhs` a hypothesis of type `ty` gives, with proofs,
+    /// and the disequalities `a ≠ b`.
+    #[allow(clippy::type_complexity)]
+    fn omega_facts(
+        &mut self,
+        ty: &Expr,
+        h: Expr,
+    ) -> (Vec<(Expr, Expr, Expr)>, Vec<(Expr, Expr, Expr)>) {
         let (hd, args) = ty.unfold_apps();
         let name = hd.const_name().map(|n| n.to_string()).unwrap_or_default();
-        Ok(match (name.as_str(), args.len()) {
+        let le = match (name.as_str(), args.len()) {
             ("LE.le", 4) if self.is_nat(&args[0]) => vec![(args[2].clone(), args[3].clone(), h)],
             ("LT.lt", 4) if self.is_nat(&args[0]) => {
                 vec![(self.nat_add1(&args[2]), args[3].clone(), h)]
@@ -2006,25 +2177,31 @@ impl<'a> Elab<'a> {
                     ),
                 ]
             }
-            ("Not", 1) => self.omega_not(&args[0], h)?,
+            ("Ne", 3) if self.is_nat(&args[0]) => {
+                return (vec![], vec![(args[1].clone(), args[2].clone(), h)]);
+            }
+            ("Not", 1) => return self.omega_not(&args[0], h),
             _ => match ty.kind() {
                 Kind::Pi(_, p, body)
                     if body.const_name().map(|n| &**n) == Some("False") && body.is_closed() =>
                 {
-                    self.omega_not(p, h)?
+                    return self.omega_not(p, h);
                 }
-                _ => {
-                    let _ = pos;
-                    vec![]
-                }
+                _ => vec![],
             },
-        })
+        };
+        (le, vec![])
     }
 
-    fn omega_not(&mut self, p: &Expr, h: Expr) -> EResult<Vec<(Expr, Expr, Expr)>> {
+    #[allow(clippy::type_complexity)]
+    fn omega_not(
+        &mut self,
+        p: &Expr,
+        h: Expr,
+    ) -> (Vec<(Expr, Expr, Expr)>, Vec<(Expr, Expr, Expr)>) {
         let (hd, args) = p.unfold_apps();
         let name = hd.const_name().map(|n| n.to_string()).unwrap_or_default();
-        Ok(match (name.as_str(), args.len()) {
+        match (name.as_str(), args.len()) {
             ("LE.le", 4) if self.is_nat(&args[0]) => {
                 let (a, b) = (args[2].clone(), args[3].clone());
                 let pf = self.mk_app_const(
@@ -2032,21 +2209,156 @@ impl<'a> Elab<'a> {
                     vec![],
                     vec![a.clone(), b.clone(), h],
                 );
-                vec![(self.nat_add1(&b), a, pf)]
+                (vec![(self.nat_add1(&b), a, pf)], vec![])
             }
             ("LT.lt", 4) if self.is_nat(&args[0]) => {
                 let (a, b) = (args[2].clone(), args[3].clone());
                 let pf =
                     self.mk_app_const("Nat.le_of_not_lt", vec![], vec![a.clone(), b.clone(), h]);
-                vec![(b, a, pf)]
+                (vec![(b, a, pf)], vec![])
             }
-            _ => vec![],
-        })
+            ("Eq", 3) if self.is_nat(&args[0]) => {
+                (vec![], vec![(args[1].clone(), args[2].clone(), h)])
+            }
+            _ => (vec![], vec![]),
+        }
+    }
+
+    fn le_ty(&self, a: &Expr, b: &Expr) -> Expr {
+        self.mk_app_const(
+            "LE.le",
+            vec![Level::Zero],
+            vec![
+                Expr::cnst("Nat".into(), vec![]),
+                Expr::cnst("instLENat".into(), vec![]),
+                a.clone(),
+                b.clone(),
+            ],
+        )
+    }
+
+    fn eq_nat(&self, a: &Expr, b: &Expr) -> Expr {
+        self.mk_app_const(
+            "Eq",
+            vec![Level::succ(Level::Zero)],
+            vec![Expr::cnst("Nat".into(), vec![]), a.clone(), b.clone()],
+        )
+    }
+
+    /// Refutes the facts, splitting on `a - b` and on `a ≠ b` when a
+    /// linear combination alone does not do.
+    fn omega_refute(&mut self, facts: &[(Expr, Expr, Expr)], pos: Pos) -> EResult<Expr> {
+        let nes = self.omega_nes.clone();
+        self.omega_search(facts, &nes, &[], 0, pos)
+    }
+
+    fn omega_search(
+        &mut self,
+        facts: &[(Expr, Expr, Expr)],
+        nes: &[(Expr, Expr, Expr)],
+        split: &[Expr],
+        depth: usize,
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let (found, atoms) = self.omega_fm(facts);
+        if let Some(p) = found {
+            return Ok(p);
+        }
+        if depth > 6 {
+            return err(
+                pos,
+                "`omega` could not prove the goal (too many case splits)",
+            );
+        }
+        let fls = Expr::cnst("False".into(), vec![]);
+        let sub = atoms.iter().find(|a| {
+            let (h, args) = a.unfold_apps();
+            h.const_name().map(|n| &**n) == Some("Sub.sub")
+                && args.len() == 4
+                && self.is_nat(&args[0])
+                && !split.contains(a)
+        });
+        if let Some(t) = sub.cloned() {
+            let (_, args) = t.unfold_apps();
+            let (a, b) = (args[2].clone(), args[3].clone());
+            let mut split2 = split.to_vec();
+            split2.push(t.clone());
+            // b ≤ a and a - b + b = a
+            let h1ty = self.le_ty(&b, &a);
+            let h1 = self
+                .m
+                .push_local("h✝", h1ty.clone(), None, BinderInfo::Default);
+            let tb = self.mk_app_const(
+                "Add.add",
+                vec![Level::Zero],
+                vec![
+                    Expr::cnst("Nat".into(), vec![]),
+                    Expr::cnst("instAddNat".into(), vec![]),
+                    t.clone(),
+                    b.clone(),
+                ],
+            );
+            let e1ty = self.eq_nat(&tb, &a);
+            let e1 = self
+                .m
+                .push_local("e✝", e1ty.clone(), None, BinderInfo::Default);
+            let mut f1 = facts.to_vec();
+            f1.extend(self.omega_facts(&h1ty, h1.clone()).0);
+            f1.extend(self.omega_facts(&e1ty, e1.clone()).0);
+            let r1 = self.omega_search(&f1, nes, &split2, depth + 1, pos);
+            let l1 = r1.map(|p| self.m.mk_lam(&[h1.clone(), e1.clone()], p));
+            self.m.pop_locals(2);
+            let l1 = l1?;
+            // a + 1 ≤ b and a - b = 0
+            let a1 = self.nat_add1(&a);
+            let h2ty = self.le_ty(&a1, &b);
+            let h2 = self
+                .m
+                .push_local("h✝", h2ty.clone(), None, BinderInfo::Default);
+            let zero = Expr::nat(rue_core::bignum::BigNat::from_u64(0));
+            let e2ty = self.eq_nat(&t, &zero);
+            let e2 = self
+                .m
+                .push_local("e✝", e2ty.clone(), None, BinderInfo::Default);
+            let mut f2 = facts.to_vec();
+            f2.extend(self.omega_facts(&h2ty, h2.clone()).0);
+            f2.extend(self.omega_facts(&e2ty, e2.clone()).0);
+            let r2 = self.omega_search(&f2, nes, &split2, depth + 1, pos);
+            let l2 = r2.map(|p| self.m.mk_lam(&[h2.clone(), e2.clone()], p));
+            self.m.pop_locals(2);
+            let l2 = l2?;
+            return Ok(self.mk_app_const("Omega.sub_split", vec![], vec![a, b, fls, l1, l2]));
+        }
+        if let Some(((a, b, p), rest)) = nes.split_first() {
+            let branch = |s: &mut Self, l: &Expr, r: &Expr| -> EResult<Expr> {
+                let hty = s.le_ty(l, r);
+                let h = s.m.push_local("h✝", hty, None, BinderInfo::Default);
+                let mut f = facts.to_vec();
+                f.push((l.clone(), r.clone(), h.clone()));
+                let res = s.omega_search(&f, rest, split, depth + 1, pos);
+                let lam = res.map(|p| s.m.mk_lam(std::slice::from_ref(&h), p));
+                s.m.pop_locals(1);
+                lam
+            };
+            let a1 = self.nat_add1(a);
+            let b1 = self.nat_add1(b);
+            let l1 = branch(self, &a1, b)?;
+            let l2 = branch(self, &b1, a)?;
+            return Ok(self.mk_app_const(
+                "Omega.ne_split",
+                vec![],
+                vec![a.clone(), b.clone(), p.clone(), fls, l1, l2],
+            ));
+        }
+        err(
+            pos,
+            "`omega` could not prove the goal from the linear facts in the context",
+        )
     }
 
     /// A proof of `False` from the facts, by a nonnegative combination
     /// whose two sides differ coefficientwise (Fourier–Motzkin search).
-    fn omega_refute(&mut self, facts: &[(Expr, Expr, Expr)], pos: Pos) -> EResult<Expr> {
+    fn omega_fm(&mut self, facts: &[(Expr, Expr, Expr)]) -> (Option<Expr>, Vec<Expr>) {
         let mut atoms: Vec<Expr> = Vec::new();
         let mut rows: Vec<(Expr, Expr, Vec<i128>, Vec<i128>)> = Vec::new();
         for (l, r, _) in facts {
@@ -2069,10 +2381,7 @@ impl<'a> Elab<'a> {
             cons.push((d, lam));
         }
         let Some(lam) = fourier_motzkin(cons, n) else {
-            return err(
-                pos,
-                "`omega` could not prove the goal from the linear facts in the context",
-            );
+            return (None, atoms);
         };
         // The combination, as a proof and as reflected terms.
         let mut acc: Option<(Expr, Expr, Expr, Expr, Expr)> = None; // L, R, tL, tR, proof
@@ -2166,7 +2475,10 @@ impl<'a> Elab<'a> {
             vec![Level::succ(Level::Zero)],
             vec![bool_, Expr::cnst("Bool.true".into(), vec![])],
         );
-        Ok(self.mk_app_const("Omega.contra", vec![], vec![ctx, tl, tr, refl, pf]))
+        (
+            Some(self.mk_app_const("Omega.contra", vec![], vec![ctx, tl, tr, refl, pf])),
+            atoms,
+        )
     }
 }
 

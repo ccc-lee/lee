@@ -1,0 +1,5 @@
+-- error: failed to prove termination
+import Std.Arith
+
+def up (n : Nat) : Nat := up (n + 1)
+termination_by n

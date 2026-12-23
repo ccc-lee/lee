@@ -68,11 +68,6 @@ theorem mul_assoc (a b c : Nat) : a * b * c = a * (b * c) := by
 
 -- Order: `a ≤ b` is `Nat.ble a b = true`.
 
-theorem le_refl (n : Nat) : n ≤ n := by
-  induction n with
-  | zero => rfl
-  | succ k ih => exact ih
-
 theorem zero_le (n : Nat) : 0 ≤ n := rfl
 
 theorem succ_le_succ {n m : Nat} (h : n ≤ m) : n + 1 ≤ m + 1 := h
@@ -80,12 +75,6 @@ theorem succ_le_succ {n m : Nat} (h : n ≤ m) : n + 1 ≤ m + 1 := h
 theorem le_of_succ_le_succ {n m : Nat} (h : n + 1 ≤ m + 1) : n ≤ m := h
 
 theorem not_succ_le_zero (n : Nat) (h : n + 1 ≤ 0) : False := Bool.false_ne_true h
-
-theorem le_trans : {a b c : Nat} → a ≤ b → b ≤ c → a ≤ c
-  | 0, _, _, _, _ => rfl
-  | _ + 1, 0, _, h, _ => False.elim (Bool.false_ne_true h)
-  | _ + 1, _ + 1, 0, _, h => False.elim (Bool.false_ne_true h)
-  | a + 1, b + 1, c + 1, h1, h2 => @le_trans a b c h1 h2
 
 theorem le_succ (n : Nat) : n ≤ n + 1 := by
   induction n with
@@ -145,6 +134,40 @@ theorem le_of_not_lt {a b : Nat} (h : ¬a < b) : b ≤ a := by
   cases le_or_succ_le b a with
   | inl h1 => exact h1
   | inr h2 => exact absurd h2 h
+
+theorem zero_sub (n : Nat) : 0 - n = 0 := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    show Nat.pred (0 - k) = 0
+    rw [ih]
+
+theorem succ_sub_succ (a b : Nat) : (a + 1) - (b + 1) = a - b := by
+  induction b with
+  | zero => rfl
+  | succ k ih =>
+    show Nat.pred ((a + 1) - (k + 1)) = Nat.pred (a - k)
+    rw [ih]
+
+theorem sub_add_cancel : {a b : Nat} → b ≤ a → a - b + b = a
+  | _, 0, _ => rfl
+  | 0, _ + 1, h => False.elim (Bool.false_ne_true h)
+  | a + 1, b + 1, h => by
+    rw [succ_sub_succ, add_succ, @sub_add_cancel a b h]
+
+theorem sub_eq_zero_of_le : {a b : Nat} → a ≤ b → a - b = 0
+  | 0, b, _ => zero_sub b
+  | _ + 1, 0, h => False.elim (Bool.false_ne_true h)
+  | a + 1, b + 1, h => by
+    rw [succ_sub_succ, @sub_eq_zero_of_le a b h]
+
+theorem lt_or_gt_of_ne {a b : Nat} (h : a ≠ b) : Or (a + 1 ≤ b) (b + 1 ≤ a) := by
+  cases le_or_succ_le a b with
+  | inr h2 => exact Or.inr h2
+  | inl h1 =>
+    cases le_or_succ_le b a with
+    | inl h3 => exact absurd (le_antisymm h1 h3) h
+    | inr h4 => exact Or.inl h4
 
 end Nat
 
@@ -283,5 +306,16 @@ theorem by_contra_le {a b : Nat} (h : b + 1 ≤ a → False) : a ≤ b := by
   cases Nat.le_or_succ_le a b with
   | inl h1 => exact h1
   | inr h2 => exact False.elim (h h2)
+
+theorem sub_split (a b : Nat) {P : Prop} (h1 : b ≤ a → a - b + b = a → P)
+    (h2 : a + 1 ≤ b → a - b = 0 → P) : P := by
+  cases Nat.le_or_succ_le b a with
+  | inl h => exact h1 h (Nat.sub_add_cancel h)
+  | inr h => exact h2 h (Nat.sub_eq_zero_of_le (Nat.le_trans (Nat.le_succ a) h))
+
+theorem ne_split {a b : Nat} (h : a ≠ b) {P : Prop} (h1 : a + 1 ≤ b → P) (h2 : b + 1 ≤ a → P) : P := by
+  cases Nat.lt_or_gt_of_ne h with
+  | inl h3 => exact h1 h3
+  | inr h4 => exact h2 h4
 
 end Omega

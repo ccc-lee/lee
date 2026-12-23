@@ -247,6 +247,11 @@ pub struct Modifiers {
     pub private: bool,
     pub protected: bool,
     pub attrs: Vec<String>,
+    /// `termination_by x y => e`: the names bound to the last arguments,
+    /// and the measure.
+    pub termination: Option<(Vec<String>, Expr)>,
+    /// `decreasing_by tactics`.
+    pub decreasing: Option<Vec<Tactic>>,
 }
 
 #[derive(Clone, Debug)]

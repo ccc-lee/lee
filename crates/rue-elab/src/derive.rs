@@ -251,6 +251,8 @@ fn no_mods() -> Modifiers {
         private: false,
         protected: false,
         attrs: vec![],
+        termination: None,
+        decreasing: None,
     }
 }
 
