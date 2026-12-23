@@ -1,0 +1,5 @@
+-- A macro keyword must be there.
+-- error: expected `than`
+macro "bigger" a:term "than" b:term : term => `(decide ($b < $a))
+
+example : bigger 3 below 2 = true := rfl

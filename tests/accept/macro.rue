@@ -52,3 +52,15 @@ macro "ifz" c:term a:term b:term : term => `(if $c = 0 then $a else $b)
 def sign (n : Nat) : Nat := ifz n 0 1
 
 example : sign 0 = 0 ∧ sign 5 = 1 unfolding sign := by decide
+
+-- Keywords between parameters (mixfix). A parameter before a keyword takes
+-- everything up to it, so `bigger x + 1 than y` compares `x + 1`; the last
+-- one, after a keyword, is still a single argument.
+macro "bigger" a:term "than" b:term : term => `(decide ($b < $a))
+
+example : bigger 3 + 1 than 2 = true := rfl
+example : bigger 1 than (2 * 2) = false := rfl
+
+macro "from" h:term "get" "left" : tactic => `(tactic| exact $h.1)
+
+example (p q : Prop) (h : p ∧ q) : p := by from h get left

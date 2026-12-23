@@ -1740,6 +1740,30 @@ impl Parser {
         }
     }
 
+    /// The next token at bracket depth 0 that reads `w`, on or after the
+    /// current one.
+    fn find_word(&self, w: &str) -> Option<usize> {
+        let mut depth = 0i32;
+        for (k, t) in self.toks.iter().enumerate().skip(self.i) {
+            let t = &t.tok;
+            match t {
+                Tok::Eof => return None,
+                Tok::Sym("(") | Tok::Sym("[") | Tok::Sym("{") | Tok::Sym("⟨") | Tok::Sym("`(") => {
+                    depth += 1
+                }
+                Tok::Sym(")") | Tok::Sym("]") | Tok::Sym("}") | Tok::Sym("⟩") => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1
+                }
+                _ if depth == 0 && tok_text(t).as_deref() == Some(w) => return Some(k),
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// The macro `m`, whose name was just read at `pos`: reads its
     /// arguments and puts `( body )` with them substituted in place of the
     /// call, to be parsed next. A term macro's arguments are single
@@ -1750,8 +1774,44 @@ impl Parser {
         }
         let call = self.i - 1;
         let mut args: Vec<Vec<Token>> = Vec::new();
-        for (_, kind) in &m.params {
+        for (n, (lit, kind)) in m.params.iter().enumerate() {
+            if kind == "lit" {
+                if tok_text(&self.raw().tok).as_deref() != Some(lit.as_str()) {
+                    return self.err(format!(
+                        "expected `{lit}` (macro `{}`), found {}",
+                        m.name,
+                        self.describe()
+                    ));
+                }
+                self.next();
+                args.push(Vec::new());
+                continue;
+            }
+            // Before a keyword of the macro: everything up to it, at
+            // bracket depth 0 (the keyword is hidden while parsing).
+            let stop = match m.params.get(n + 1) {
+                Some((l, k)) if k == "lit" => self.find_word(l),
+                _ => None,
+            };
             let start = self.i;
+            if let Some(k) = stop {
+                let saved = std::mem::replace(&mut self.toks[k].tok, Tok::Eof);
+                let r = match kind.as_str() {
+                    "tactic" => self.tactic().map(|_| ()),
+                    _ => self.term().map(|_| ()),
+                };
+                self.toks[k].tok = saved;
+                r?;
+                if self.i != k {
+                    return self.err(format!(
+                        "expected `{}` (macro `{}`)",
+                        m.params[n + 1].0,
+                        m.name
+                    ));
+                }
+                args.push(self.toks[start..self.i].to_vec());
+                continue;
+            }
             match kind.as_str() {
                 "term" if m.cat == "term" => {
                     self.postfix()?;
@@ -1791,7 +1851,7 @@ impl Parser {
             if let (Tok::Sym("$"), Some(Tok::Ident(x))) =
                 (&t.tok, m.body.get(j + 1).map(|t| &t.tok))
             {
-                if let Some(k) = m.params.iter().position(|(p, _)| p == x) {
+                if let Some(k) = m.params.iter().position(|(p, kd)| p == x && kd != "lit") {
                     let wrap = m.params[k].1 == "term" || m.params[k].1 == "tactic";
                     if wrap {
                         out.push(tok(Tok::Sym("("), moved(t.pos)));
@@ -2184,12 +2244,27 @@ impl Parser {
                     }
                 };
                 let mut params = Vec::new();
-                while matches!(self.raw().tok, Tok::Ident(_))
-                    && matches!(
-                        self.toks.get(self.i + 1).map(|t| &t.tok),
-                        Some(Tok::Sym(":"))
-                    )
-                {
+                loop {
+                    // A keyword between parameters: `"and"`.
+                    if let Tok::Str(w) = self.raw().tok.clone() {
+                        let ok = matches!(lex(&w).as_deref(), Ok([t, e]) if tok_text(&t.tok).as_deref() == Some(w.as_str()) && e.tok == Tok::Eof);
+                        if !ok {
+                            return self.err(format!(
+                                "a macro keyword must be one name or symbol, not \"{w}\""
+                            ));
+                        }
+                        self.next();
+                        params.push((w, "lit".to_string()));
+                        continue;
+                    }
+                    if !(matches!(self.raw().tok, Tok::Ident(_))
+                        && matches!(
+                            self.toks.get(self.i + 1).map(|t| &t.tok),
+                            Some(Tok::Sym(":"))
+                        ))
+                    {
+                        break;
+                    }
                     let x = self.ident_any()?;
                     self.expect_sym(":")?;
                     let kind = self.ident_any()?;
@@ -2873,6 +2948,15 @@ fn cdot_to_lambda(e: Expr) -> Expr {
 }
 
 /// Parses a whole file.
+/// The text of a name or symbol token.
+fn tok_text(t: &Tok) -> Option<String> {
+    match t {
+        Tok::Ident(s) => Some(s.clone()),
+        Tok::Sym(s) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
 pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
     // Operators declared in this file, before lexing it.
     for line in src.lines() {
