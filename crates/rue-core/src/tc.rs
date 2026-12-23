@@ -447,12 +447,27 @@ impl<'a> TypeChecker<'a> {
         if !self.env.get(n).is_some_and(|d| d.builtin) {
             return Ok(None);
         }
-        let Some(a) = self.as_nat_lit(&args[0])? else {
-            return Ok(None);
+        // Arithmetic arguments last: if the other is no literal, they need
+        // not be normalized (`x * k + a` would evaluate `x * k` one
+        // addition at a time, as deep as `k`).
+        let arith = |e: &Expr| {
+            e.head()
+                .const_name()
+                .is_some_and(|n| names::NAT_BINOPS.contains(&&**n) || &**n == "Nat.rec")
         };
-        let Some(b) = self.as_nat_lit(&args[1])? else {
-            return Ok(None);
+        let order = if arith(&args[0]) && !arith(&args[1]) {
+            [1, 0]
+        } else {
+            [0, 1]
         };
+        let mut lits = [BigNat::zero(), BigNat::zero()];
+        for i in order {
+            let Some(v) = self.as_nat_lit(&args[i])? else {
+                return Ok(None);
+            };
+            lits[i] = v;
+        }
+        let [a, b] = lits;
         let bool_ = |v: bool| {
             Expr::cnst(
                 if v {
@@ -631,6 +646,12 @@ impl<'a> TypeChecker<'a> {
         if let Some(r) = self.offset_def_eq(a, b)? {
             return Ok(r);
         }
+        // `Nat.rec m z s k` on both sides with the same literal `k` (as in
+        // `x * k` unfolded): equal arguments make them equal, without the
+        // `k` iota steps.
+        if self.same_nat_rec(a, b)? {
+            return Ok(true);
+        }
         // Proof irrelevance: two proofs of the same proposition are equal.
         let ta = self.infer(a)?;
         if self.is_prop(&ta)? {
@@ -754,6 +775,22 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Both are `Nat.rec` applications with the same literal major premise
+    /// and pairwise equal arguments.
+    fn same_nat_rec(&mut self, a: &Expr, b: &Expr) -> Result<bool> {
+        let (fa, xs) = a.unfold_apps();
+        let (fb, ys) = b.unfold_apps();
+        let is_rec = |f: &Expr| f.const_name().is_some_and(|n| &**n == "Nat.rec");
+        if !is_rec(&fa) || !is_rec(&fb) || xs.len() != 4 || ys.len() != 4 {
+            return Ok(false);
+        }
+        match (xs[3].kind(), ys[3].kind()) {
+            (Kind::Nat(j), Kind::Nat(k)) if j == k => {}
+            _ => return Ok(false),
+        }
+        self.same_head_args(a, b)
+    }
+
     /// `f us as` and `f vs bs` with equal levels and equal arguments.
     fn same_head_args(&mut self, a: &Expr, b: &Expr) -> Result<bool> {
         let (fa, xs) = a.unfold_apps();
@@ -764,6 +801,14 @@ impl<'a> TypeChecker<'a> {
         if xs.len() != ys.len()
             || la.len() != lb.len()
             || !la.iter().zip(lb.iter()).all(|(x, y)| x.equiv(y))
+        {
+            return Ok(false);
+        }
+        // two different literals: no need to compare the costly arguments
+        if xs
+            .iter()
+            .zip(&ys)
+            .any(|(x, y)| matches!((x.kind(), y.kind()), (Kind::Nat(a), Kind::Nat(b)) if a != b))
         {
             return Ok(false);
         }

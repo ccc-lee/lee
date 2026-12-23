@@ -2330,14 +2330,14 @@ impl<'a> Elab<'a> {
             facts.extend(f);
             nes.extend(n);
         }
-        self.omega_nes = nes;
         let ty = self.goal_ty(&cur);
         // `x / k`, `x % k` with a literal `k ≥ 1`: bound them.
         let mut terms: Vec<Expr> = vec![ty.clone()];
-        for (l, r, _) in &facts {
+        for (l, r, _) in facts.iter().chain(&nes) {
             terms.push(self.m.instantiate(l));
             terms.push(self.m.instantiate(r));
         }
+        self.omega_nes = nes;
         let extra = self.omega_div_facts(&terms, pos)?;
         facts.extend(extra);
         let (h, args) = ty.unfold_apps();

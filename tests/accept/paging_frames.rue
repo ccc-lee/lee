@@ -1,0 +1,29 @@
+-- Frames on the Sv32 platform: translation keeps the page offset, and a
+-- store inside its physical frame changes no byte of another frame.
+import Models.Platform
+
+open Platform
+
+/-- The physical address of a translated access has the virtual
+address's page offset. -/
+theorem offset_of_translate (m : Machine) (va pa : Nat) (acc : Access)
+    (ht : translate m va acc = some pa) : pa % 4096 = va % 4096 unfolding keepsOffset := by
+  have h := translate_offset m va acc
+  rw [ht] at h
+  exact h
+
+/-- A word store at a word-aligned offset below 4093 stays in its frame,
+so the byte `b` of another frame is kept. -/
+theorem word_store_frame (m : Machine) (ppc pa : Nat) (rs1 rs2 off b : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store .w rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hpa : pa < 4294967296) (hb : b < 4294967296)
+    (hoff : RiscV.add (m.cpu.reg rs1) off % 4096 ≤ 4092) (hframe : ¬(pa / 4096 = b / 4096)) :
+    (match step m with
+     | some m' => m'.cpu.byte b = m.cpu.byte b
+     | none => False) unfolding RiscV.bytesOf := by
+  have e := offset_of_translate m _ pa .store ht
+  exact step_store_frame m ppc pa .w rs1 rs2 off b hp hv hf hd ht hdev hpa hb
+    (by show pa % 4096 + 4 ≤ 4096; omega) hframe

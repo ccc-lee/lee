@@ -434,6 +434,54 @@ theorem quot_zero_of_lt (x y : Nat) : (q : Nat) → y * q ≤ x → x < y → q 
 theorem mod_eq_of_lt (x y : Nat) (h : x < y) : x % y = x := by
   rw [mod_eq_sub, quot_zero_of_lt x y (x / y) (div_mul_le x y (by omega)) h]
 
+/-- The quotient is the one `q` with `y * q ≤ x < y * q + y`. -/
+theorem div_unique (x y q : Nat) (hy : 1 ≤ y) (h1 : y * q ≤ x) (h2 : x < y * q + y) :
+    x / y = q := by
+  have hp1 := div_mul_le x y hy
+  have hp2 := lt_div_mul_add x y hy
+  apply le_antisymm
+  · by_cases h : q + 1 ≤ x / y
+    · have m := mul_le_mul_left y h
+      rw [mul_succ] at m
+      exact absurd h2 (by omega)
+    · omega
+  · by_cases h : x / y + 1 ≤ q
+    · have m := mul_le_mul_left y h
+      rw [mul_succ] at m
+      exact absurd hp2 (by omega)
+    · omega
+
+theorem mod_lt (x y : Nat) (hy : 1 ≤ y) : x % y < y := by
+  have e := mod_add_div_mul x y hy
+  have h := lt_div_mul_add x y hy
+  omega
+
+/-- The remainder is the one `r < y` with `y * q + r = x` for some `q`. -/
+theorem mod_unique (x y q r : Nat) (hy : 1 ≤ y) (hr : r < y) (h : y * q + r = x) :
+    x % y = r := by
+  have hq := div_unique x y q hy (by omega) (by omega)
+  rw [mod_eq_sub, hq]
+  omega
+
+/-- Reducing modulo `k * m` first keeps the remainder modulo `k`. -/
+theorem mod_mod_of_mul (x k m : Nat) (hk : 1 ≤ k) (hm : 1 ≤ m) :
+    x % (k * m) % k = x % k := by
+  have hkm : 1 ≤ k * m := by
+    have h := mul_le_mul_left k hm
+    rw [mul_one] at h
+    omega
+  have e1 := mod_add_div_mul x (k * m) hkm
+  have e2 := mod_add_div_mul (x % (k * m)) k hk
+  rw [mul_assoc] at e1
+  have h := mod_unique x k (m * (x / (k * m)) + x % (k * m) / k) (x % (k * m) % k) hk
+    (mod_lt (x % (k * m)) k hk) (by rw [mul_add]; omega)
+  exact h.symm
+
+/-- Adding a multiple of `k` keeps the remainder modulo `k`. -/
+theorem mod_add_mul_left (a n k : Nat) (hk : 1 ≤ k) : (k * n + a) % k = a % k := by
+  have e := mod_add_div_mul a k hk
+  exact mod_unique (k * n + a) k (n + a / k) (a % k) hk (mod_lt a k hk) (by rw [mul_add]; omega)
+
 theorem div_add_mod (x y : Nat) : y * (x / y) + x % y = x := by
   by_cases h : 1 ≤ y
   · have e := mod_add_div_mul x y h

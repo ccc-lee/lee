@@ -875,11 +875,28 @@ impl<'e> Meta<'e> {
         if !self.env.get(n).map(|d| d.builtin).unwrap_or(false) {
             return Ok(None);
         }
-        let a = self.whnf(&args[0])?;
-        let b = self.whnf(&args[1])?;
-        let (Some(a), Some(b)) = (lit_of(&a), lit_of(&b)) else {
-            return Ok(None);
+        // Arithmetic arguments last: if the other is no literal, they need
+        // not be normalized (`x * k + a` would evaluate `x * k` one
+        // addition at a time, as deep as `k`).
+        let arith = |e: &Expr| {
+            e.head()
+                .const_name()
+                .is_some_and(|n| names::NAT_BINOPS.contains(&&**n) || &**n == "Nat.rec")
         };
+        let order = if arith(&args[0]) && !arith(&args[1]) {
+            [1, 0]
+        } else {
+            [0, 1]
+        };
+        let mut lits = [BigNat::zero(), BigNat::zero()];
+        for i in order {
+            let w = self.whnf(&args[i])?;
+            let Some(v) = lit_of(&w) else {
+                return Ok(None);
+            };
+            lits[i] = v;
+        }
+        let [a, b] = lits;
         let r = match &**n {
             "Nat.add" => Expr::nat(a.add(&b)),
             "Nat.sub" => Expr::nat(a.sub(&b)),
@@ -1186,7 +1203,29 @@ impl<'e> Meta<'e> {
         Ok(None)
     }
 
+    /// `x` and `y` are certainly different: two different literals, or a
+    /// literal and a local with no value.
+    fn clearly_ne(&self, x: &Expr, y: &Expr) -> bool {
+        let x = self.instantiate(x);
+        let y = self.instantiate(y);
+        let opaque = |e: &Expr| match e.kind() {
+            Kind::FVar(id) => self.locals.get(id).is_some_and(|l| l.val.is_none()),
+            _ => false,
+        };
+        match (x.kind(), y.kind()) {
+            (Kind::Nat(a), Kind::Nat(b)) => a != b,
+            (Kind::Nat(_), _) => opaque(&y),
+            (_, Kind::Nat(_)) => opaque(&x),
+            _ => false,
+        }
+    }
+
     fn args_eq(&mut self, xs: &[Expr], ys: &[Expr]) -> MResult<bool> {
+        // A cheap mismatch first, so as not to compare costly arguments
+        // (`a * k + a` against `a * k + 0`).
+        if xs.iter().zip(ys).any(|(x, y)| self.clearly_ne(x, y)) {
+            return Ok(false);
+        }
         for (x, y) in xs.iter().zip(ys) {
             if !self.is_def_eq(x, y)? {
                 return Ok(false);

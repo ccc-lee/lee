@@ -1,0 +1,9 @@
+-- `x * k` with a large literal `k`: definitional checks and `omega`
+-- certificates no longer unfold the product one addition at a time
+-- (they overflowed the stack or met the kernel's step limit).
+import Std.Arith
+
+example (a : Nat) : a * 65536 = a * 65536 + 0 := rfl
+example (a : Nat) : a * 65536 = a * 65535 + a := rfl
+theorem mul_split (a : Nat) : a * 4194304 = 4096 * (a * 1024) := by omega
+theorem mul_double (a : Nat) : a * 1048576 = 2 * (a * 524288) := by omega

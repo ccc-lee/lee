@@ -1,0 +1,9 @@
+-- `x * k` against its one-step unfolding with a large literal `k`: equal
+-- recursor applications compare argument by argument, not by `k` iota
+-- steps.
+
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+theorem mul_step : (x : Nat) → Eq.{1} Nat (Nat.mul x 70000) (Nat.add (Nat.mul x 69999) x) :=
+  fun (x : Nat) => Eq.refl.{1} Nat (Nat.mul x 70000)

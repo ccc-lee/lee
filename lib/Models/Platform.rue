@@ -525,4 +525,85 @@ theorem step_store_other (m : Machine) (ppc pa : Nat) (wd : Width) (rs1 rs2 off 
   rw [step_paged_mem m ppc (add (m.cpu.reg rs1) off) pa .store (.store wd rs1 rs2 off) hp hv hf hd rfl ht hdev]
   exact store_byte_other m.cpu pa wd rs1 rs2 off b h
 
+/-! ## Pages and frames -/
+
+theorem pow32_split : (4294967296 : Nat) = 4096 * 1048576 := rfl
+
+theorem mega_split : (4194304 : Nat) = 4096 * 1024 := rfl
+
+theorem wrap_mod4096 (x : Nat) : RiscV.wrap x % 4096 = x % 4096 unfolding RiscV.wrap RiscV.wordMod := by
+  show x % 4294967296 % 4096 = x % 4096
+  rw [pow32_split]
+  exact Nat.mod_mod_of_mul x 4096 1048576 (by omega) (by omega)
+
+/-- `o`, if some, has the page offset of `va`. -/
+def keepsOffset (va : Nat) : Option Nat → Prop
+  | some pa => pa % 4096 = va % 4096
+  | none => True
+
+theorem keepsOffset_none (va : Nat) : keepsOffset va none unfolding keepsOffset := True.intro
+
+theorem keepsOffset_cond (va : Nat) (b : Bool) (o1 o2 : Option Nat)
+    (h1 : keepsOffset va o1) (h2 : keepsOffset va o2) : keepsOffset va (cond b o1 o2) := by
+  cases b
+  · exact h2
+  · exact h1
+
+theorem keepsOffset_leaf (va pte : Nat) (acc : Access) (x : Nat) (h : x % 4096 = va % 4096) :
+    keepsOffset va (leaf pte acc x) unfolding leaf keepsOffset := by
+  unfold leaf
+  apply keepsOffset_cond
+  · show RiscV.wrap x % 4096 = va % 4096
+    rw [wrap_mod4096]
+    exact h
+  · exact keepsOffset_none va
+
+theorem super_offset (a va : Nat) : (a * 4194304 + va % 4194304) % 4096 = va % 4096 := by
+  have e : a * 4194304 = 4096 * (a * 1024) := by omega
+  rw [e, Nat.mod_add_mul_left (va % 4194304) (a * 1024) 4096 (by omega), mega_split]
+  exact Nat.mod_mod_of_mul va 4096 1024 (by omega) (by omega)
+
+theorem page_offset (a va : Nat) : (a * 4096 + va % 4096) % 4096 = va % 4096 := by
+  rw [Nat.mul_comm a 4096, Nat.mod_add_mul_left (va % 4096) a 4096 (by omega)]
+  exact Nat.mod_eq_of_lt (va % 4096) 4096 (Nat.mod_lt va 4096 (by omega))
+
+/-- Translation keeps the offset within the 4 KiB page. -/
+theorem translate_offset (m : Machine) (va : Nat) (acc : Access) :
+    keepsOffset va (translate m va acc) unfolding translate := by
+  unfold translate
+  apply keepsOffset_cond
+  · exact keepsOffset_none va
+  · apply keepsOffset_cond
+    · apply keepsOffset_cond
+      · apply keepsOffset_leaf
+        exact super_offset _ va
+      · exact keepsOffset_none va
+    · apply keepsOffset_cond
+      · apply keepsOffset_leaf
+        exact page_offset _ va
+      · exact keepsOffset_none va
+
+/-- Two addresses in different 4 KiB frames: bytes written from `pa`
+within its frame are not `b`. -/
+theorem frame_ne (pa b k : Nat) (hpa : pa < 4294967296) (hb : b < 4294967296)
+    (hk : pa % 4096 + k < 4096) (hf : ¬(pa / 4096 = b / 4096)) : ¬(RiscV.wrap (pa + k) = RiscV.wrap b) := by
+  have h1 : pa + k < 4294967296 := by omega
+  rw [RiscV.wrap_of_lt (pa + k) h1, RiscV.wrap_of_lt b hb]
+  omega
+
+/-- A store that stays inside its physical frame changes no byte of
+another frame. -/
+theorem step_store_frame (m : Machine) (ppc pa : Nat) (wd : Width) (rs1 rs2 off b : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hpa : pa < 4294967296) (hb : b < 4294967296)
+    (hin : pa % 4096 + bytesOf wd ≤ 4096) (hframe : ¬(pa / 4096 = b / 4096)) :
+    (match step m with
+     | some m' => m'.cpu.byte b = m.cpu.byte b
+     | none => False) :=
+  step_store_other m ppc pa wd rs1 rs2 off b hp hv hf hd ht hdev
+    (fun k hk => frame_ne pa b k hpa hb (by omega) hframe)
+
 end Platform
