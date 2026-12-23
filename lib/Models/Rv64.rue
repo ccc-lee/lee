@@ -97,6 +97,18 @@ theorem divu_remu (a b : Nat) (hb : b ≠ 0) : b * mulop .divu a b + mulop .remu
   show b * (a / b) + a % b = a
   exact Nat.div_add_mod a b
 
+/-- The A extension's operations on 64-bit words. -/
+def amoop : RiscV.AmoOp → Nat → Nat → Nat
+  | .swap, _, b => b
+  | .add, a, b => add a b
+  | .xor, a, b => Nat.xor a b
+  | .and, a, b => Nat.land a b
+  | .or, a, b => Nat.lor a b
+  | .min, a, b => if slt b a then b else a
+  | .max, a, b => if slt a b then b else a
+  | .minu, a, b => if b < a then b else a
+  | .maxu, a, b => if a < b then b else a
+
 def taken : RiscV.BranchOp → Nat → Nat → Bool
   | .beq, a, b => a == b
   | .bne, a, b => a != b
@@ -134,6 +146,10 @@ inductive Instr where
   | mulop (op : RiscV.MulOp) (rd rs1 rs2 : Nat)
   /-- `mulw`, `divw`, `divuw`, `remw`, `remuw`. -/
   | mulopw (op : RiscV.MulOp) (rd rs1 rs2 : Nat)
+  /-- `lr.w`/`lr.d` (`d` for the doubleword), `sc.w`/`sc.d`, `amo*.w`/`amo*.d`. -/
+  | lr (d : Bool) (rd rs1 : Nat)
+  | sc (d : Bool) (rd rs1 rs2 : Nat)
+  | amo (op : RiscV.AmoOp) (d : Bool) (rd rs1 rs2 : Nat)
   /-- `csrrw rd, csr, rs1` and `csrrs rd, csr, rs1`. -/
   | csrrw (rd csr rs1 : Nat)
   | csrrs (rd csr rs1 : Nat)
@@ -219,6 +235,12 @@ def decode (x : Nat) : Option Instr :=
      else if f7 == 1 then (RiscV.decodeMul f3).map (fun o => .mulop o rd rs1 rs2)
      else none)
   else if opc == 59 then decodeOpW f7 f3 rd rs1 rs2
+  else if opc == 47 && (f3 == 2 || f3 == 3) then
+    (RiscV.decodeAmo (RiscV.bits x 27 5) rd rs1 rs2).map (fun i => match i with
+      | .lr rd rs1 => .lr (f3 == 3) rd rs1
+      | .sc rd rs1 rs2 => .sc (f3 == 3) rd rs1 rs2
+      | .amo op rd rs1 rs2 => .amo op (f3 == 3) rd rs1 rs2
+      | _ => .ebreak)
   else if x == 115 then some .ecall
   else if x == 1048691 then some .ebreak
   else if x == 270532723 then some .sret
@@ -405,6 +427,8 @@ structure Machine where
   stval : Nat
   satp : Nat
   user : Bool
+  /-- The physical address reserved by `lr`, if any. -/
+  resv : Option Nat
 
 /-- A trap to the supervisor: cause and value saved, `pc` at `stvec`. -/
 def Machine.trap (m : Machine) (cause tval : Nat) : Machine :=
@@ -460,6 +484,30 @@ def Machine.exec (m : Machine) (i : Instr) : Option Machine :=
   | .sret =>
     if m.user then some (m.trap 2 0)
     else some { m with cpu := { m.cpu with pc := m.sepc }, user := true }
+  | .lr d rd rs1 =>
+    match translate m.cpu m.satp (m.cpu.reg rs1) .load m.user with
+    | none => some (m.trap 13 (m.cpu.reg rs1))
+    | some pa =>
+      let v := m.cpu.read pa (if d then 8 else 4)
+      some { m with cpu := { m.cpu.setReg rd (if d then v else sext 32 v) with pc := add m.cpu.pc 4 },
+                    resv := some pa }
+  | .sc d rd rs1 rs2 =>
+    match translate m.cpu m.satp (m.cpu.reg rs1) .store m.user with
+    | none => some (m.trap 15 (m.cpu.reg rs1))
+    | some pa =>
+      if m.resv == some pa then
+        some { m with cpu := { (m.cpu.write pa (m.cpu.reg rs2) (if d then 8 else 4)).setReg rd 0 with
+                                pc := add m.cpu.pc 4 }, resv := none }
+      else some { m with cpu := { m.cpu.setReg rd 1 with pc := add m.cpu.pc 4 }, resv := none }
+  | .amo op d rd rs1 rs2 =>
+    match translate m.cpu m.satp (m.cpu.reg rs1) .store m.user with
+    | none => some (m.trap 15 (m.cpu.reg rs1))
+    | some pa =>
+      let old := m.cpu.read pa (if d then 8 else 4)
+      let new :=
+        if d then amoop op old (m.cpu.reg rs2) else RiscV.amoop op old (m.cpu.reg rs2 % 4294967296)
+      some { m with cpu := { (m.cpu.write pa new (if d then 8 else 4)).setReg rd
+                               (if d then old else sext 32 old) with pc := add m.cpu.pc 4 } }
   | .csrrw rd csr rs1 =>
     if m.user then some (m.trap 2 0) else some (m.csrOp rd csr (fun _ => m.cpu.reg rs1))
   | .csrrs rd csr rs1 =>
@@ -497,6 +545,12 @@ def csrrw (rd csr rs1 : Nat) : Nat := RiscV.encI csr rs1 1 rd 115
 def csrrs (rd csr rs1 : Nat) : Nat := RiscV.encI csr rs1 2 rd 115
 def sret : Nat := 270532723
 def ebreak : Nat := 1048691
+/-- `lr.d`, `sc.d`, `amoadd.d`, `amoadd.w`, `amoswap.d`. -/
+def lrd (rd rs1 : Nat) : Nat := RiscV.encR 8 0 rs1 3 rd 47
+def scd (rd rs1 rs2 : Nat) : Nat := RiscV.encR 12 rs2 rs1 3 rd 47
+def amoaddd (rd rs1 rs2 : Nat) : Nat := RiscV.encR 0 rs2 rs1 3 rd 47
+def amoaddw (rd rs1 rs2 : Nat) : Nat := RiscV.encR 0 rs2 rs1 2 rd 47
+def amoswapd (rd rs1 rs2 : Nat) : Nat := RiscV.encR 4 rs2 rs1 3 rd 47
 def lui (rd imm20 : Nat) : Nat := 55 + rd * 128 + imm20 * 4096
 
 end Rv64

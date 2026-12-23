@@ -1,0 +1,25 @@
+-- The A extension on the RV64 machine (bare mode, supervisor): amoadd on
+-- doublewords and words (sign-extended results), lr/sc with a reservation
+-- that a successful or failed sc clears.
+-- expect: 5 11 0 1 11 11 10
+import Models.Rv64
+
+open Rv64
+
+def prog : List Nat :=
+  [ addi 1 0 256, addi 2 0 5, sd 2 1 0
+  , amoaddd 3 1 2          -- x3 = 5, mem = 10
+  , lrd 4 1                -- x4 = 10, reserved
+  , addi 4 4 1              -- x4 = 11
+  , scd 5 1 4              -- stores 11, x5 = 0
+  , scd 6 1 4              -- no reservation: x6 = 1
+  , ld 7 1 0               -- x7 = 11
+  , addi 8 0 4095          -- x8 = -1
+  , amoaddw 9 1 8          -- x9 = sext 11 = 11, low word = 10
+  , ld 10 1 0              -- x10 = 10
+  , ebreak ]
+
+def main : IO Unit := do
+  let s := loadAt prog 0 ⟨0, fun _ => 0, fun _ => 0⟩
+  let m := Machine.run 100 ⟨s, 0, 0, 0, 0, 0, false, none⟩
+  IO.println s!"{m.cpu.reg 3} {m.cpu.reg 4} {m.cpu.reg 5} {m.cpu.reg 6} {m.cpu.reg 7} {m.cpu.reg 9} {m.cpu.reg 10}"
