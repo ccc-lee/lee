@@ -530,7 +530,8 @@ flowchart LR
 - [x] Tactics 是項：`by` 區塊跑以目標為單位的引擎，每個 tactic 產生一般的證明項，由 kernel 照常檢查（tactic 不在信任基底內）。已有：`intro`/`intros`、`exact`、`apply`、`refine`（`?_` 成為新目標）、`rfl`、`assumption`、`constructor`/`left`/`right`/`exists`、`exfalso`、`contradiction`、`trivial`、`decide`、`cases`/`rcases`/`obtain`（走 matcher，含依賴型別的 index）、`induction`（`T.rec`，自動 revert 依賴的假設）、`rw [h, ← h']`（`Eq.mpr` + `congrArg`，`at h`）、`unfold`（把定義加到該宣告的 `unfolding`）、`simp [rules]`（`@[simp]` 定理與給定的規則重寫到不動點）、`have`、`show`、`subst`、`specialize`、`revert`、`clear`、`calc`、`split`（第一個 `if`／`dite`，以 `if_pos`/`if_neg` 改寫兩邊）、`by_cases h : p`，以及 `·`、`<;>`、`first`、`try`、`repeat`、`all_goals`、`next`。目標以表層語法顯示（`0 + (k + 1) = k + 1`）
 - [x] `omega`（`import Std.Arith`）：收集脈絡中 `Nat` 的 `≤`、`<`、`=`、`¬≤`、`¬<`，用 Fourier–Motzkin 找非負整數係數的組合（Farkas 證書，搜尋不受信任），再以 reflection 證明：`Omega.Term` 正規化成係數串列，`Omega.contra` 由 `ple … = true`（`rfl`，kernel 計算）與加總後的不等式推出 `False`。`lib/Std/Arith.rue` 同時提供 `Nat` 的交換、結合、分配律與序的引理。限制：實數鬆弛（`2x ≤ 1 ∧ 1 ≤ 2x` 證不出）、`-`、`/`、`%` 與 `≠` 當作原子
 - [x] 條件重寫：有前提的規則（`h : b ≤ a → a - b + b = a`），`simp` 用 `assumption`、`rfl`、`decide`、`omega` 證明前提，證不出就不用這條規則；`rw` 把前提留成新的目標
-- [ ] 完整的 Presburger（整數收緊）、`cc`；`simp` 的 congruence
+- [x] `omega` 處理除以常數與取餘數：`x / k`、`x % k`（`k` 是 ≥ 1 的字面值）自動加入 `k·(x/k) ≤ x < k·(x/k) + k` 與 `x % k = x - k·(x/k)`（`Std.Arith` 的 `Nat.div_mul_le`、`Nat.lt_div_mul_add`，由 kernel 的 `Nat.div` 定義證出）；假設中的 `∧` 會拆開
+- [ ] 完整的 Presburger：單一事實的整數收緊（`2x ≤ 1 ∧ 1 ≤ 2x`、`3x = 3y + 1` 仍證不出，需要在 reflection 證書中加入收緊步驟）、`cc`；`simp` 的 congruence
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證
 - [ ] `lib/logic/refine`：trace、模擬關係、精化及其組合定理

@@ -15,3 +15,13 @@ theorem o12 (n : Nat) (h : n ≠ 0) : n - 1 < n := by omega
 theorem o13 (a b : Nat) (h : a ≠ b) (h2 : a ≤ b) : a < b := by omega
 theorem o14 (a b : Nat) : a - b ≤ a := by omega
 theorem o15 (a b : Nat) (h : b ≤ a) : a - b + b = a := by omega
+
+-- Division and remainder by constants.
+theorem d1 (x : Nat) : x / 2 * 2 ≤ x := by omega
+theorem d2 (x : Nat) : x % 3 < 3 := by omega
+theorem d3 (x : Nat) : x / 2 + x / 2 ≤ x := by omega
+theorem d4 (x : Nat) (h : x % 2 = 1) : 1 ≤ x := by omega
+theorem d5 (x : Nat) : x = 2 * (x / 2) + x % 2 := by omega
+theorem d6 (x y : Nat) (h : x ≤ y) : x / 4 ≤ y / 4 + 1 := by omega
+theorem d7 (x y : Nat) (h : x ≤ y) : x / 4 ≤ y / 4 := by omega
+theorem d8 (x : Nat) : (x + 2) / 2 = x / 2 + 1 := by omega

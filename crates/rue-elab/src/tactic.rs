@@ -2232,6 +2232,14 @@ impl<'a> Elab<'a> {
         }
         self.omega_nes = nes;
         let ty = self.goal_ty(&cur);
+        // `x / k`, `x % k` with a literal `k ≥ 1`: bound them.
+        let mut terms: Vec<Expr> = vec![ty.clone()];
+        for (l, r, _) in &facts {
+            terms.push(self.m.instantiate(l));
+            terms.push(self.m.instantiate(r));
+        }
+        let extra = self.omega_div_facts(&terms, pos)?;
+        facts.extend(extra);
         let (h, args) = ty.unfold_apps();
         let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
         let one = |s: &Self, a: &Expr| s.nat_add1(a);
@@ -2261,6 +2269,74 @@ impl<'a> Elab<'a> {
             }
         };
         self.close(&cur, &proof, pos)
+    }
+
+    /// Facts about the divisions and remainders by literals in `terms`:
+    /// `x % k = x - k * (x / k)`, `k * (x / k) ≤ x`, `x < k * (x / k) + k`.
+    fn omega_div_facts(&mut self, terms: &[Expr], pos: Pos) -> EResult<Vec<(Expr, Expr, Expr)>> {
+        if self.st.env.get("Nat.div_mul_le").is_none() {
+            return Ok(vec![]);
+        }
+        let mut found: Vec<(bool, Expr, u64)> = Vec::new();
+        let mut stack: Vec<Expr> = terms.to_vec();
+        while let Some(t) = stack.pop() {
+            if !t.is_closed() {
+                continue;
+            }
+            let (h, args) = t.unfold_apps();
+            let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+            let op = match (name.as_str(), args.len()) {
+                ("Div.div", 4) | ("HDiv.hDiv", 6) if self.is_nat(&args[0]) => Some(false),
+                ("Mod.mod", 4) | ("HMod.hMod", 6) if self.is_nat(&args[0]) => Some(true),
+                _ => None,
+            };
+            if let Some(is_mod) = op {
+                let n = args.len();
+                if let Some(k) = nat_lit(&args[n - 1]).filter(|k| *k >= 1) {
+                    let x = args[n - 2].clone();
+                    if !found
+                        .iter()
+                        .any(|(m, y, j)| *m == is_mod && *y == x && *j == k)
+                    {
+                        found.push((is_mod, x.clone(), k));
+                        if is_mod && !found.iter().any(|(m, y, j)| !*m && *y == x && *j == k) {
+                            found.push((false, x, k));
+                        }
+                    }
+                }
+            }
+            if let Kind::App(..) = t.kind() {
+                stack.push(h);
+                stack.extend(args);
+            }
+        }
+        let mut out = Vec::new();
+        for (is_mod, x, k) in found {
+            let kl = Expr::nat(rue_core::bignum::BigNat::from_u64(k));
+            let proofs = if is_mod {
+                vec![self.mk_app_const("Nat.mod_eq_sub", vec![], vec![x, kl])]
+            } else {
+                let bool_ty = Expr::cnst("Bool".into(), vec![]);
+                let tt = Expr::cnst("Bool.true".into(), vec![]);
+                let hk =
+                    self.mk_app_const("Eq.refl", vec![Level::succ(Level::Zero)], vec![bool_ty, tt]);
+                vec![
+                    self.mk_app_const(
+                        "Nat.div_mul_le",
+                        vec![],
+                        vec![x.clone(), kl.clone(), hk.clone()],
+                    ),
+                    self.mk_app_const("Nat.lt_div_mul_add", vec![], vec![x, kl, hk]),
+                ]
+            };
+            for p in proofs {
+                let ty = self.infer(&p, pos)?;
+                let ty = self.m.instantiate(&ty);
+                let (f, _) = self.omega_facts(&ty, p);
+                out.extend(f);
+            }
+        }
+        Ok(out)
     }
 
     fn is_nat(&self, e: &Expr) -> bool {
@@ -2322,6 +2398,17 @@ impl<'a> Elab<'a> {
     ) -> (Vec<(Expr, Expr, Expr)>, Vec<(Expr, Expr, Expr)>) {
         let (hd, args) = ty.unfold_apps();
         let name = hd.const_name().map(|n| n.to_string()).unwrap_or_default();
+        // `a ∧ b`: both.
+        if name == "And" && args.len() == 2 {
+            let (a, b) = (args[0].clone(), args[1].clone());
+            let l = self.mk_app_const("And.left", vec![], vec![a.clone(), b.clone(), h.clone()]);
+            let r = self.mk_app_const("And.right", vec![], vec![a.clone(), b.clone(), h]);
+            let (mut f1, mut n1) = self.omega_facts(&a, l);
+            let (f2, n2) = self.omega_facts(&b, r);
+            f1.extend(f2);
+            n1.extend(n2);
+            return (f1, n1);
+        }
         let le = match (name.as_str(), args.len()) {
             ("LE.le", 4) if self.is_nat(&args[0]) => vec![(args[2].clone(), args[3].clone(), h)],
             ("LT.lt", 4) if self.is_nat(&args[0]) => {

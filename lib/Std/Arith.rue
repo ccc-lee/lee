@@ -319,3 +319,53 @@ theorem ne_split {a b : Nat} (h : a ≠ b) {P : Prop} (h1 : a + 1 ≤ b → P) (
   | inr h4 => exact h2 h4
 
 end Omega
+
+-- ---- division by a positive constant (used by `omega`) ----
+
+namespace Nat
+
+/-- The kernel's `Nat.div x y` is `divF y x x`: `x` is the fuel. -/
+abbrev divStep (y : Nat) (f : Nat) (ih : Nat → Nat) (r : Nat) : Nat :=
+  Nat.cond (Bool.and (Nat.ble 1 y) (Nat.ble y r)) (Nat.succ (ih (Nat.sub r y))) 0
+
+abbrev divF (y f : Nat) : Nat → Nat :=
+  Nat.rec (motive := fun _ => Nat → Nat) (fun _ => 0) (divStep y) f
+
+theorem div_eq_divF (x y : Nat) : x / y = divF y x x := rfl
+
+theorem bool_eq_false : (b : Bool) → ¬(b = true) → b = false
+  | true, h => False.elim (h rfl)
+  | false, _ => rfl
+
+theorem divF_spec (y : Nat) (hy : 1 ≤ y) : (f r : Nat) → r ≤ f →
+    y * divF y f r ≤ r ∧ r < y * divF y f r + y
+  | 0, r, h => by
+      show y * 0 ≤ r ∧ r < y * 0 + y
+      exact ⟨by omega, by omega⟩
+  | f + 1, r, h => by
+      have h1 : Nat.ble 1 y = true := hy
+      by_cases hr : y ≤ r
+      · have h2 : Nat.ble y r = true := hr
+        have ih := divF_spec y hy f (r - y) (by omega)
+        show y * Nat.cond (Bool.and (Nat.ble 1 y) (Nat.ble y r)) (Nat.succ (divF y f (r - y))) 0 ≤ r ∧
+          r < y * Nat.cond (Bool.and (Nat.ble 1 y) (Nat.ble y r)) (Nat.succ (divF y f (r - y))) 0 + y
+        rw [h1, h2]
+        show y * (divF y f (r - y) + 1) ≤ r ∧ r < y * (divF y f (r - y) + 1) + y
+        rw [mul_succ]
+        exact ⟨by omega, by omega⟩
+      · have h2 : Nat.ble y r = false := bool_eq_false (Nat.ble y r) hr
+        show y * Nat.cond (Bool.and (Nat.ble 1 y) (Nat.ble y r)) (Nat.succ (divF y f (r - y))) 0 ≤ r ∧
+          r < y * Nat.cond (Bool.and (Nat.ble 1 y) (Nat.ble y r)) (Nat.succ (divF y f (r - y))) 0 + y
+        rw [h1, h2]
+        show y * 0 ≤ r ∧ r < y * 0 + y
+        exact ⟨by omega, by omega⟩
+
+theorem div_mul_le (x y : Nat) (hy : 1 ≤ y) : y * (x / y) ≤ x :=
+  (divF_spec y hy x x (Nat.le_refl x)).1
+
+theorem lt_div_mul_add (x y : Nat) (hy : 1 ≤ y) : x < y * (x / y) + y :=
+  (divF_spec y hy x x (Nat.le_refl x)).2
+
+theorem mod_eq_sub (x y : Nat) : x % y = x - y * (x / y) := rfl
+
+end Nat
