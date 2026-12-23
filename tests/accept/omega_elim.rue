@@ -1,0 +1,12 @@
+-- Equality elimination: omega combines equations with integer multipliers,
+-- substituting variables with coefficient ±1, until the gcd of a combined
+-- equation's coefficients does not divide its constant.
+import Std.Arith
+
+theorem elim_mod (x y : Nat) (h1 : x = 3 * y) (h2 : x % 3 = 1) : False := by omega
+theorem elim_two (x y z : Nat) (h1 : x = y + z) (h2 : y = 2 * z) (h3 : x = 3 * z + 1) :
+    False := by omega
+theorem elim_or (x y : Nat) (h : 3 * x + 2 = 5 * y) : x % 5 ≠ 0 ∨ y % 3 ≠ 0 := by omega
+theorem elim_chain (a b c : Nat) (h1 : a = b + 1) (h2 : b = c + 1) (h3 : a = c) : False := by
+  omega
+theorem mul_mod (n : Nat) : (4 * n) % 4 = 0 := by omega

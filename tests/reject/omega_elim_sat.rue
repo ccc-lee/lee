@@ -1,0 +1,4 @@
+-- error: could not prove
+
+import Std.Arith
+theorem bad (x y : Nat) (h1 : x = 3 * y) (h2 : x % 3 = 0) : False := by omega

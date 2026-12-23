@@ -500,6 +500,10 @@ theorem mod_add_mul_left (a n k : Nat) (hk : 1 ≤ k) : (k * n + a) % k = a % k 
   have e := mod_add_div_mul a k hk
   exact mod_unique (k * n + a) k (n + a / k) (a % k) hk (mod_lt a k hk) (by rw [mul_add]; omega)
 
+/-- A multiple of `k` leaves no remainder. -/
+theorem mul_mod_self (n k : Nat) (hk : 1 ≤ k) : (k * n) % k = 0 :=
+  mod_unique (k * n) k n 0 hk (by omega) (by omega)
+
 /-- Reducing before adding does not change the remainder. -/
 theorem mod_add_mod (x k m : Nat) (hm : 1 ≤ m) : (x % m + k) % m = (x + k) % m := by
   have e := mod_add_div_mul x m hm
@@ -563,5 +567,23 @@ theorem mod_contra (ctx : List Nat) (a b : Term) (g ra rb : Nat) (P Q : List Nat
   have e : Term.denote ctx a = Term.denote ctx b := Nat.le_antisymm h1 h2
   rw [ea, eb] at e
   exact mod_core g ra rb _ _ ha hb (Nat.ne_of_beq_eq_false hne) e
+
+/-- `mod_contra` after cancelling a common part `C` of the two sides: the
+certificate for a combination of several equations (`x = 3 * y` and
+`x % 3 = 1`). -/
+theorem mod_contra_common (ctx : List Nat) (a b : Term) (g ra rb : Nat) (C P Q : List Nat)
+    (hp : peq (toPoly a) (padd C (padd [ra] (scale g P))) = true)
+    (hq : peq (toPoly b) (padd C (padd [rb] (scale g Q))) = true)
+    (ha : ra + 1 ≤ g) (hb : rb + 1 ≤ g) (hne : (ra == rb) = false)
+    (h1 : Term.denote ctx a ≤ Term.denote ctx b) (h2 : Term.denote ctx b ≤ Term.denote ctx a) :
+    False := by
+  have ea := peq_sound (1 :: ctx) _ _ hp
+  have eb := peq_sound (1 :: ctx) _ _ hq
+  rw [eval_toPoly, eval_padd, eval_padd, eval_scale, eval_const] at ea
+  rw [eval_toPoly, eval_padd, eval_padd, eval_scale, eval_const] at eb
+  have e : Term.denote ctx a = Term.denote ctx b := Nat.le_antisymm h1 h2
+  rw [ea, eb] at e
+  have e2 : ra + g * eval (1 :: ctx) P = rb + g * eval (1 :: ctx) Q := by omega
+  exact mod_core g ra rb _ _ ha hb (Nat.ne_of_beq_eq_false hne) e2
 
 end Omega

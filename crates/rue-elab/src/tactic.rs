@@ -2593,6 +2593,27 @@ impl<'a> Elab<'a> {
         let (h, args) = x.unfold_apps();
         let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
         let n = args.len();
+        // `(k * t) % k = 0` (`Nat.mul_mod_self`).
+        if matches!((name.as_str(), n), ("Mul.mul", 4) | ("HMul.hMul", 6))
+            && self.is_nat(&args[0])
+            && nat_lit(&args[n - 2]) == Some(k)
+            && self.st.env.get("Nat.mul_mod_self").is_some()
+        {
+            let lit = |v: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(v));
+            let bool_ty = Expr::cnst("Bool".into(), vec![]);
+            let tt = Expr::cnst("Bool.true".into(), vec![]);
+            let hk =
+                self.mk_app_const("Eq.refl", vec![Level::succ(Level::Zero)], vec![bool_ty, tt]);
+            let p = self.mk_app_const(
+                "Nat.mul_mod_self",
+                vec![],
+                vec![args[n - 1].clone(), lit(k), hk],
+            );
+            let ty = self.infer(&p, pos)?;
+            let ty = self.m.instantiate(&ty);
+            let (_, a) = ty.unfold_apps();
+            return Ok((a.len() == 3).then(|| (a[1].clone(), a[2].clone(), p)));
+        }
         if !matches!((name.as_str(), n), ("Add.add", 4) | ("HAdd.hAdd", 6))
             || !self.is_nat(&args[0])
         {
@@ -2827,6 +2848,9 @@ impl<'a> Elab<'a> {
         if let Some(p) = self.omega_mod(facts) {
             return Ok(p);
         }
+        if let Some(p) = self.omega_elim(facts) {
+            return Ok(p);
+        }
         let nes = self.omega_nes.clone();
         self.omega_search(facts, &nes, &[], 0, pos)
     }
@@ -2929,6 +2953,202 @@ impl<'a> Elab<'a> {
             ));
         }
         None
+    }
+
+    /// Equality elimination: combine the equations among the facts (pairs
+    /// `l ≤ r`, `r ≤ l`) with integer multipliers, substituting variables
+    /// with coefficient ±1, until one has no solution because the gcd `g`
+    /// of its variables' coefficients does not divide its constant
+    /// (`x = 3 * y` and `x % 3 = 1`). The certificate is the two sums and
+    /// `Omega.mod_contra_common`.
+    fn omega_elim(&mut self, facts: &[(Expr, Expr, Expr)]) -> Option<Expr> {
+        self.st.env.get("Omega.mod_contra_common")?;
+        let facts: Vec<(Expr, Expr, Expr)> = facts
+            .iter()
+            .map(|(l, r, p)| (self.m.instantiate(l), self.m.instantiate(r), p.clone()))
+            .collect();
+        let mut eqs: Vec<(usize, usize)> = Vec::new();
+        for (i, (l, r, _)) in facts.iter().enumerate() {
+            if eqs.iter().any(|(a, b)| *a == i || *b == i) {
+                continue;
+            }
+            if let Some(j) = (i + 1..facts.len()).find(|&j| {
+                &facts[j].0 == r && &facts[j].1 == l && !eqs.iter().any(|(_, b)| *b == j)
+            }) {
+                eqs.push((i, j));
+            }
+        }
+        if eqs.len() < 2 {
+            return None;
+        }
+        let mut atoms: Vec<Expr> = Vec::new();
+        let mut same = |a: &Expr, b: &Expr| a == b;
+        let mut reified: Vec<(Expr, Vec<i128>)> = Vec::new();
+        for (l, r, _) in &facts {
+            reified.push(omega_reify(l, &mut atoms, &mut same));
+            reified.push(omega_reify(r, &mut atoms, &mut same));
+        }
+        let n = atoms.len();
+        let pad = |v: &[i128]| {
+            let mut w = vec![0i128; n + 1];
+            w[..v.len()].copy_from_slice(v);
+            w
+        };
+        // rows: coefficients of l - r, and the multipliers of the equations
+        let m = eqs.len();
+        let mut rows: Vec<(Vec<i128>, Vec<i128>)> = eqs
+            .iter()
+            .enumerate()
+            .map(|(e, (i, _))| {
+                let (a, b) = (pad(&reified[2 * i].1), pad(&reified[2 * i + 1].1));
+                let d: Vec<i128> = a.iter().zip(&b).map(|(x, y)| x - y).collect();
+                let mut mu = vec![0i128; m];
+                mu[e] = 1;
+                (d, mu)
+            })
+            .collect();
+        let bad = |d: &[i128]| -> Option<i128> {
+            let g = d[1..].iter().fold(0i128, |g, &c| gcd(g, c.abs()));
+            if d[0] == 0 {
+                return None;
+            }
+            if g == 0 {
+                return Some(d[0].abs() + 1);
+            }
+            (g >= 2 && d[0] % g != 0).then_some(g)
+        };
+        let found = loop {
+            if let Some((d, mu, g)) = rows
+                .iter()
+                .find_map(|(d, mu)| bad(d).map(|g| (d.clone(), mu.clone(), g)))
+            {
+                break Some((d, mu, g));
+            }
+            let Some((ri, v)) = rows
+                .iter()
+                .enumerate()
+                .find_map(|(ri, (d, _))| (1..=n).find(|&v| d[v].abs() == 1).map(|v| (ri, v)))
+            else {
+                break None;
+            };
+            let (pd, pm) = rows.remove(ri);
+            let sgn = pd[v];
+            let mut ok = true;
+            for (d, mu) in rows.iter_mut() {
+                let c = d[v] * sgn;
+                if c == 0 {
+                    continue;
+                }
+                for (x, y) in d.iter_mut().zip(&pd).chain(mu.iter_mut().zip(&pm)) {
+                    match c.checked_mul(*y).and_then(|t| x.checked_sub(t)) {
+                        Some(z) if z.abs() < (1i128 << 60) => *x = z,
+                        _ => ok = false,
+                    }
+                }
+            }
+            if !ok || rows.is_empty() {
+                break None;
+            }
+        };
+        let (_, mu, g) = found?;
+        // The sums: `Σ μ·l ≤ Σ μ·r` and back, a negative μ swapping sides.
+        let mut items1 = Vec::new();
+        let mut items2 = Vec::new();
+        let mut cl = vec![0i128; n + 1];
+        let mut cr = vec![0i128; n + 1];
+        for (e, &k) in mu.iter().enumerate() {
+            if k == 0 {
+                continue;
+            }
+            let (i, j) = eqs[e];
+            let (fw, bw) = if k > 0 { (i, j) } else { (j, i) };
+            let k = k.abs();
+            let (l, r, p) = facts[fw].clone();
+            items1.push((
+                l,
+                r,
+                reified[2 * fw].0.clone(),
+                reified[2 * fw + 1].0.clone(),
+                p,
+                k,
+            ));
+            let (l, r, p) = facts[bw].clone();
+            items2.push((
+                l,
+                r,
+                reified[2 * bw].0.clone(),
+                reified[2 * bw + 1].0.clone(),
+                p,
+                k,
+            ));
+            for (t, c) in pad(&reified[2 * fw].1).iter().enumerate() {
+                cl[t] += k * c;
+            }
+            for (t, c) in pad(&reified[2 * fw + 1].1).iter().enumerate() {
+                cr[t] += k * c;
+            }
+        }
+        let (_, _, ta, tb, p1) = self.omega_sum(items1);
+        let (_, _, _, _, p2) = self.omega_sum(items2);
+        let common: Vec<i128> = cl.iter().zip(&cr).map(|(a, b)| *a.min(b)).collect();
+        let split = |c: &[i128]| {
+            let rest: Vec<i128> = c.iter().zip(&common).map(|(a, b)| a - b).collect();
+            let q: Vec<i128> = rest.iter().map(|x| x / g).collect();
+            (rest[0] % g, q, rest[1..].iter().all(|x| x % g == 0))
+        };
+        let (ra, pa, oka) = split(&cl);
+        let (rb, qb, okb) = split(&cr);
+        if !oka || !okb || ra == rb {
+            return None;
+        }
+        let lit = |k: i128| Expr::nat(rue_core::bignum::BigNat::from_u64(k as u64));
+        let nat = Expr::cnst("Nat".into(), vec![]);
+        let cons = |h: Expr, t: Expr| {
+            Expr::apps(
+                Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                [nat.clone(), h, t],
+            )
+        };
+        let nil = Expr::app(
+            Expr::cnst("List.nil".into(), vec![Level::Zero]),
+            nat.clone(),
+        );
+        let list = |xs: &[i128]| xs.iter().rev().fold(nil.clone(), |t, x| cons(lit(*x), t));
+        let ctx = atoms
+            .iter()
+            .rev()
+            .fold(nil.clone(), |t, a| cons(a.clone(), t));
+        let bool_ = Expr::cnst("Bool".into(), vec![]);
+        let refl = |s: &Self, b: &str| {
+            s.mk_app_const(
+                "Eq.refl",
+                vec![Level::succ(Level::Zero)],
+                vec![bool_.clone(), Expr::cnst(b.into(), vec![])],
+            )
+        };
+        let (t, f) = (refl(self, "Bool.true"), refl(self, "Bool.false"));
+        Some(self.mk_app_const(
+            "Omega.mod_contra_common",
+            vec![],
+            vec![
+                ctx,
+                ta,
+                tb,
+                lit(g),
+                lit(ra),
+                lit(rb),
+                list(&common),
+                list(&pa),
+                list(&qb),
+                t.clone(),
+                t.clone(),
+                t.clone(),
+                t,
+                f,
+                p1,
+                p2,
+            ],
+        ))
     }
 
     fn omega_search(
@@ -3077,50 +3297,20 @@ impl<'a> Elab<'a> {
         )
     }
 
-    /// A proof of `False` from the facts, by a nonnegative combination
-    /// whose two sides differ coefficientwise (Fourier–Motzkin search).
-    fn omega_fm(&mut self, facts: &[(Expr, Expr, Expr)], pos: Pos) -> (Option<Expr>, Vec<Expr>) {
-        let mut atoms: Vec<Expr> = Vec::new();
-        let mut rows: Vec<(Expr, Expr, Vec<i128>, Vec<i128>)> = Vec::new();
-        for (l, r, _) in facts {
-            let (l, r) = (self.m.instantiate(l), self.m.instantiate(r));
-            // Atoms are the same when definitionally equal (`2 ^ n` and
-            // `2 ^ (n + 0)`); only terms with the same head are compared.
-            let mut same = |a: &Expr, b: &Expr| self.omega_same(a, b, pos);
-            let (tl, pl) = omega_reify(&l, &mut atoms, &mut same);
-            let (tr, pr) = omega_reify(&r, &mut atoms, &mut same);
-            rows.push((tl, tr, pl, pr));
-        }
-        let n = atoms.len();
-        let mut cons: Vec<(Vec<i128>, Vec<i128>)> = Vec::new();
-        for (i, (_, _, pl, pr)) in rows.iter().enumerate() {
-            let mut d = vec![0i128; n + 1];
-            for (k, v) in pl.iter().enumerate() {
-                d[k] += v;
-            }
-            for (k, v) in pr.iter().enumerate() {
-                d[k] -= v;
-            }
-            let mut lam = vec![0i128; rows.len()];
-            lam[i] = 1;
-            cons.push((d, lam));
-        }
-        self.omega_rows = cons.iter().map(|c| c.0.clone()).collect();
-        let Some(lam) = fourier_motzkin(cons, n) else {
-            return (None, atoms);
-        };
+    /// The sum of `k ×` each fact `l ≤ r`: its two sides, their reflected
+    /// terms and the proof.
+    #[allow(clippy::type_complexity)]
+    fn omega_sum(
+        &mut self,
+        items: Vec<(Expr, Expr, Expr, Expr, Expr, i128)>,
+    ) -> (Expr, Expr, Expr, Expr, Expr) {
         // The combination, as a proof and as reflected terms.
         let mut acc: Option<(Expr, Expr, Expr, Expr, Expr)> = None; // L, R, tL, tR, proof
-        for (i, k) in lam.iter().enumerate() {
-            if *k == 0 {
-                continue;
-            }
-            let (l, r, p) = facts[i].clone();
-            let (tl, tr) = (rows[i].0.clone(), rows[i].1.clone());
-            let item = if *k == 1 {
+        for (l, r, tl, tr, p, k) in items {
+            let item = if k == 1 {
                 (l, r, tl, tr, p)
             } else {
-                let kk = Expr::nat(rue_core::bignum::BigNat::from_u64(*k as u64));
+                let kk = Expr::nat(rue_core::bignum::BigNat::from_u64(k as u64));
                 let mul = |s: &Self, x: &Expr| {
                     s.mk_app_const(
                         "Mul.mul",
@@ -3183,7 +3373,51 @@ impl<'a> Elab<'a> {
                 }
             });
         }
-        let (_, _, tl, tr, pf) = acc.expect("a certificate uses some fact");
+        acc.expect("a certificate uses some fact")
+    }
+
+    /// A proof of `False` from the facts, by a nonnegative combination
+    /// whose two sides differ coefficientwise (Fourier–Motzkin search).
+    fn omega_fm(&mut self, facts: &[(Expr, Expr, Expr)], pos: Pos) -> (Option<Expr>, Vec<Expr>) {
+        let mut atoms: Vec<Expr> = Vec::new();
+        let mut rows: Vec<(Expr, Expr, Vec<i128>, Vec<i128>)> = Vec::new();
+        for (l, r, _) in facts {
+            let (l, r) = (self.m.instantiate(l), self.m.instantiate(r));
+            // Atoms are the same when definitionally equal (`2 ^ n` and
+            // `2 ^ (n + 0)`); only terms with the same head are compared.
+            let mut same = |a: &Expr, b: &Expr| self.omega_same(a, b, pos);
+            let (tl, pl) = omega_reify(&l, &mut atoms, &mut same);
+            let (tr, pr) = omega_reify(&r, &mut atoms, &mut same);
+            rows.push((tl, tr, pl, pr));
+        }
+        let n = atoms.len();
+        let mut cons: Vec<(Vec<i128>, Vec<i128>)> = Vec::new();
+        for (i, (_, _, pl, pr)) in rows.iter().enumerate() {
+            let mut d = vec![0i128; n + 1];
+            for (k, v) in pl.iter().enumerate() {
+                d[k] += v;
+            }
+            for (k, v) in pr.iter().enumerate() {
+                d[k] -= v;
+            }
+            let mut lam = vec![0i128; rows.len()];
+            lam[i] = 1;
+            cons.push((d, lam));
+        }
+        self.omega_rows = cons.iter().map(|c| c.0.clone()).collect();
+        let Some(lam) = fourier_motzkin(cons, n) else {
+            return (None, atoms);
+        };
+        let items: Vec<_> = lam
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| **k != 0)
+            .map(|(i, k)| {
+                let (l, r, p) = facts[i].clone();
+                (l, r, rows[i].0.clone(), rows[i].1.clone(), p, *k)
+            })
+            .collect();
+        let (_, _, tl, tr, pf) = self.omega_sum(items);
         let nat = Expr::cnst("Nat".into(), vec![]);
         let mut ctx = Expr::app(
             Expr::cnst("List.nil".into(), vec![Level::Zero]),
