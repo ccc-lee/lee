@@ -1,0 +1,52 @@
+-- The RISC-V backend (Compiler.Rv): programs of the .ir core compiled to
+-- RV32I and run on Models.RiscV give what the model semantics evalN gives.
+-- sem: the RISC-V model's memory is a chain of closures; too slow for Sem.rue
+-- expect: double 5: 10 / 10 agree
+-- expect: sum [1,2,3]: 6 / 6 agree
+-- expect: fib 6: 8 / 8 agree
+-- expect: closure: 10 / 10 agree
+-- expect: curried: 7 / 7 agree
+-- expect: prims: (c2 42 0 5 (c1) (c0)) / (c2 42 0 5 (c1) (c0)) agree
+-- expect: map square: (c1 1 (c1 4 (c1 9 (c0)))) / (c1 1 (c1 4 (c1 9 (c0)))) agree
+import Compiler.Rv
+
+open IrSem
+
+def nil : Ir := .ctor 0 []
+def cons (h t : Ir) : Ir := .ctor 1 [h, t]
+def add (a b : Ir) : Ir := .prim .add [a, b]
+
+/-- 0 double, 1 sum, 2 fib, 3 map, 4 add2 -/
+def globals : List Ir :=
+  [ .lam 0 (.cas (.var 0) [([], .nat 0), ([1], add (.app (.glob 0) (.var 1)) (.nat 2))]),
+    .lam 0 (.cas (.var 0) [([], .nat 0), ([1, 2], add (.var 1) (.app (.glob 1) (.var 2)))]),
+    .lam 0 (.cas (.var 0) [([], .nat 0), ([1], .cas (.var 1) [([], .nat 1),
+      ([2], add (.app (.glob 2) (.var 1)) (.app (.glob 2) (.var 2)))])]),
+    .lam 0 (.lam 1 (.cas (.var 1) [([], nil),
+      ([2, 3], cons (.app (.var 0) (.var 2)) (.app (.app (.glob 3) (.var 0)) (.var 3)))])),
+    .lam 0 (.lam 1 (add (.var 0) (.var 1))) ]
+
+def mains : List (String × Ir) :=
+  [ ("double 5", .app (.glob 0) (.nat 5)),
+    ("sum [1,2,3]", .app (.glob 1) (cons (.nat 1) (cons (.nat 2) (cons (.nat 3) nil)))),
+    ("fib 6", .app (.glob 2) (.nat 6)),
+    ("closure", .elet 5 (.nat 7) (.elet 6 (.lam 0 (add (.var 0) (.var 5))) (.app (.var 6) (.nat 3)))),
+    ("curried", .app (.app (.glob 4) (.nat 3)) (.nat 4)),
+    ("prims", .ctor 2 [.prim .mul [.nat 6, .nat 7], .prim .sub [.nat 3, .nat 5],
+      .prim .sub [.nat 9, .nat 4], .prim .beq [.nat 3, .nat 3], .prim .beq [.nat 3, .nat 4]]),
+    ("map square", .app (.app (.glob 3) (.lam 0 (.prim .mul [.var 0, .var 0])))
+      (cons (.nat 1) (cons (.nat 2) (cons (.nat 3) nil)))) ]
+
+def check (p : String × Ir) : String :=
+  -- the main expression is the last definition
+  let g := globals ++ [p.2]
+  let model := evalN 400 g [] (.glob globals.length)
+  let machine := Rv.exec g globals.length 20000
+  let ok : Bool := match model, machine with
+    | some a, some b => Rv.sameVal a b
+    | _, _ => false
+  p.1 ++ ": " ++ Rv.showOpt model ++ " / " ++ Rv.showOpt machine ++ (if ok then " agree" else " DIFFER")
+
+def main : IO Unit := do
+  for p in mains do
+    IO.println (check p)

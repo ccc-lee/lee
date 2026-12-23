@@ -451,7 +451,7 @@ flowchart LR
 | v0.16 ✅ | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
 | v0.17 ✅ | `.ir` 核心的模型語意：以燃料遞迴的全函式 `evalN`，證明多給燃料不改變結果，因此大步關係 `Eval` 是決定性的；在 Rue 中證明小程式的求值 | M9 `.ir` 語意 |
 | v0.18 ✅ | RV32 多週期 CPU：用 `Std.Hdl` 寫（無 shift 與 load/store），與 `Models.RiscV` 比對停機時的暫存器與 pc，輸出 Verilog 並以 Icarus 驗證、Yosys 合成 | M11 |
-| v0.19 | RISC-V 後端：`.ir` 的子集（自然數用 32 位元、建構子放在堆積）→ RV32I 組合語言，在 `Models.RiscV` 上執行，與 VM 比對輸出 | M14 原生後端 |
+| v0.19 ✅ | RISC-V 後端：`Models.Ir` 的核心（自然數帶標記、建構子與閉包放在堆積）→ RV32I，在 `Models.RiscV` 上執行，與模型語意 `evalN` 比對結果 | M14 原生後端 |
 | v0.20 | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心 | M10 |
 
 ### M0：專案骨架
@@ -684,7 +684,9 @@ flowchart LR
 
 把端到端定理中的假設 ② 和 ④ 換成證明（學 Rattle 的 verified backend）：
 
-- [ ] 原生 RISC-V 後端：`.ir` → RISC-V 機器碼，證明定理 ②（可以先證一個簡單、不做最佳化的後端，像 Rattle 的 bootstrap backend）
+- [x] RISC-V 後端的第一版（v0.19，`lib/Compiler/Rv.rue`）：把 `Models.Ir` 的核心（變數、全域定義、`lam`、`app`、`let`、建構子、`case`、`add`/`sub`/`mul`/`beq`）編成 RV32I。自然數 `n` 存成 `2n+1`（`case` 用最低位分辨數字與指標，零是 `1`、`succ` 的欄位是 `w-2`），建構子是堆積上的 `[2 tag+1, arity, 欄位…]`，閉包是 `[程式位址, 捕捉的值…]`（閉包轉換時計算自由變數），變數都在 frame pointer 下方的堆疊槽；`mul` 是迴圈。帶標籤的組合語言 `Asm` 由兩趟組譯解析，分支一律寫成反向分支加 `jal`，所以沒有距離限制。`tests/run/rv.rue`：遞迴、串列、閉包、柯里化、`fib`、`map` 七個程式在 `Models.RiscV` 上的結果與 `evalN` 相同。`Models.RiscV` 的記憶體是閉包鏈，每次取指都走過所有寫入，所以測試程式要小（`fib 10` 要 6 分鐘）
+- [ ] 把 `compiler/back/Ir.rue` 解析出的真正 `.ir` 轉成 `Models.Ir`，讓 `tests/run` 的程式走 RISC-V 後端
+- [ ] 證明定理 ②：`Compiler.Rv` 保持 `Models.Ir` 的語意（可以先證一個簡單、不做最佳化的後端，像 Rattle 的 bootstrap backend）
 - [ ] 硬體後端：`.rtl` → Verilog 的子集語意，證明定理 ④（參考 Kôika）
 - [ ] HLS 排程保持語意
 

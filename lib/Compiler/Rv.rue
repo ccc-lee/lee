@@ -1,0 +1,308 @@
+-- A RISC-V backend for the .ir core of Models.Ir: `compile` turns the
+-- top-level definitions into RV32I code, which runs on the specification
+-- Models.RiscV. Tests compare the result with the model semantics `evalN`.
+--
+-- Values: a natural number `n` is the word `2n + 1`; a constructor is a
+-- pointer to `[2 tag + 1, arity, fields…]` on the heap; a closure is a
+-- pointer to `[code address, captured values…]`. Every variable lives in a
+-- stack slot below the frame pointer. Numbers wrap at 2^31.
+import Models.Ir
+import Models.RiscV
+
+namespace Rv
+
+open RiscV
+
+/-! ## Assembly with labels -/
+
+inductive Asm where
+  | ins (i : Instr)
+  | lab (l : Nat)
+  /-- `jal rd, l` -/
+  | jl (rd l : Nat)
+  /-- Branch to `l` when `op rs1 rs2` holds (any distance). -/
+  | br (op : BranchOp) (rs1 rs2 l : Nat)
+  /-- `rd := address of l` -/
+  | la (rd l : Nat)
+
+def Asm.size : Asm → Nat
+  | .ins _ => 1
+  | .lab _ => 0
+  | .jl _ _ => 1
+  | .br _ _ _ _ => 2
+  | .la _ _ => 2
+
+def labels : Nat → List Asm → List (Nat × Nat)
+  | _, [] => []
+  | pc, .lab l :: rest => (l, pc) :: labels pc rest
+  | pc, a :: rest => labels (pc + 4 * a.size) rest
+
+def addrOf (ls : List (Nat × Nat)) (l : Nat) : Nat := (ls.lookup l).getD 0
+
+/-- The word for `t - pc`. -/
+def rel (pc t : Nat) : Nat := if pc ≤ t then t - pc else minus (pc - t)
+
+def inverse : BranchOp → BranchOp
+  | .beq => .bne
+  | .bne => .beq
+  | .blt => .bge
+  | .bge => .blt
+  | .bltu => .bgeu
+  | .bgeu => .bltu
+
+/-- The address `a` as `lui` and `addi` immediates. -/
+def hiLo (a : Nat) : Nat × Nat :=
+  if a % 4096 < 2048 then (a / 4096 * 4096, a % 4096)
+  else ((a / 4096 + 1) * 4096, minus (4096 - a % 4096))
+
+def emit (ls : List (Nat × Nat)) : Nat → List Asm → List Instr
+  | _, [] => []
+  | pc, .ins i :: rest => i :: emit ls (pc + 4) rest
+  | pc, .lab _ :: rest => emit ls pc rest
+  | pc, .jl rd l :: rest => .jal rd (rel pc (addrOf ls l)) :: emit ls (pc + 4) rest
+  | pc, .br op a b l :: rest =>
+    .branch (inverse op) a b 8 :: .jal 0 (rel (pc + 4) (addrOf ls l)) :: emit ls (pc + 8) rest
+  | pc, .la rd l :: rest =>
+    let p := hiLo (addrOf ls l)
+    .lui rd p.1 :: .opimm .add rd rd p.2 :: emit ls (pc + 8) rest
+
+def assemble (code : List Asm) : List Instr := emit (labels 0 code) 0 code
+
+/-! ## Registers and small sequences -/
+
+def ra : Nat := 1
+def sp : Nat := 2
+def t0 : Nat := 5
+def t1 : Nat := 6
+def fp : Nat := 8
+def hp : Nat := 9
+def a0 : Nat := 10
+def a1 : Nat := 11
+
+/-- `rd := v` for any 32-bit `v`. -/
+def li (rd v : Nat) : List Asm :=
+  if v < 2048 then [.ins (.opimm .add rd 0 v)]
+  else let p := hiLo v; [.ins (.lui rd p.1), .ins (.opimm .add rd rd p.2)]
+
+def addi (rd rs k : Nat) : Asm := .ins (.opimm .add rd rs k)
+def subi (rd rs k : Nat) : Asm := .ins (.opimm .add rd rs (minus k))
+def lw (rd base off : Nat) : Asm := .ins (.load .w false rd base off)
+def sw (v base off : Nat) : Asm := .ins (.store .w base v off)
+
+def push (r : Nat) : List Asm := [subi sp sp 4, sw r sp 0]
+def pop (r : Nat) : List Asm := [lw r sp 0, addi sp sp 4]
+def drop (n : Nat) : List Asm := if n == 0 then [] else [addi sp sp (4 * n)]
+
+/-- Slot `k` is the word at `fp - 4 (k + 1)`. -/
+def slotOff (k : Nat) : Nat := minus (4 * (k + 1))
+
+def prologue : List Asm := [subi sp sp 8, sw ra sp 4, sw fp sp 0, addi fp sp 0]
+def epilogue : List Asm :=
+  [addi sp fp 0, lw fp sp 0, lw ra sp 4, addi sp sp 8, .ins (.jalr 0 ra 0)]
+
+def stuck : List Asm := [.ins .ebreak]
+
+/-! ## Compiling -/
+
+open IrSem
+
+/-- Labels `0 … globals - 1` are the top-level definitions. -/
+structure St where
+  next : Nat
+  funs : List Asm
+
+instance : Inhabited St := ⟨{ next := 0, funs := [] }⟩
+
+def St.fresh (s : St) : Nat × St := (s.next, { s with next := s.next + 1 })
+
+def dedup : List Nat → List Nat
+  | [] => []
+  | x :: xs => if (dedup xs).contains x then dedup xs else x :: dedup xs
+
+def remove (xs : List Nat) (ys : List Nat) : List Nat := ys.filter (fun y => !xs.contains y)
+
+partial def freeVars : Ir → List Nat
+  | .var x => [x]
+  | .glob _ => []
+  | .nat _ => []
+  | .lam x b => remove [x] (freeVars b)
+  | .app f a => freeVars f ++ freeVars a
+  | .elet x v b => freeVars v ++ remove [x] (freeVars b)
+  | .ctor _ fs => List.join (fs.map freeVars)
+  | .cas s arms => freeVars s ++ List.join (arms.map (fun arm => remove arm.1 (freeVars arm.2)))
+  | .prim _ args => List.join (args.map freeVars)
+
+def indexed {α : Type} : Nat → List α → List (Nat × α)
+  | _, [] => []
+  | i, x :: xs => (i, x) :: indexed (i + 1) xs
+
+/-- Binds `xs` to the slots from `d` on (later names shadow earlier ones). -/
+def bindSlots (env : List (Nat × Nat)) (d : Nat) : List Nat → List (Nat × Nat)
+  | [] => env
+  | x :: xs => bindSlots ((x, d) :: env) (d + 1) xs
+
+def loadVar (env : List (Nat × Nat)) (x : Nat) (r : Nat) : List Asm :=
+  match env.lookup x with
+  | some k => [lw r fp (slotOff k)]
+  | none => stuck
+
+/-- `op t0 a0` for two tagged numbers, the result in `a0`. -/
+def binop (s : St) : Op → List Asm × St
+  | .add => ([.ins (.op .add a0 t0 a0), subi a0 a0 1], s)
+  | .sub =>
+    let p := s.fresh
+    let q := p.2.fresh
+    ([.ins (.op .sltu t1 t0 a0), .br .bne t1 0 p.1, .ins (.op .sub a0 t0 a0), addi a0 a0 1,
+      .jl 0 q.1, .lab p.1] ++ li a0 1 ++ [.lab q.1], q.2)
+  | .mul =>
+    let p := s.fresh
+    let q := p.2.fresh
+    ([subi t0 t0 1, .ins (.opimm .srl a0 a0 1), addi t1 0 0, .lab p.1, .br .beq a0 0 q.1,
+      .ins (.op .add t1 t1 t0), subi a0 a0 1, .jl 0 p.1, .lab q.1, addi a0 t1 1], q.2)
+  | .beq =>
+    ([.ins (.op .sub t1 t0 a0), .ins (.opimm .sltu t1 t1 1), .ins (.op .add t1 t1 t1), addi t1 t1 1,
+      sw t1 hp 0, sw 0 hp 4, addi a0 hp 0, addi hp hp 8], s)
+
+/-- Code leaving the value of `e` in `a0`, with `d` slots in use; the stack
+is as before afterwards. -/
+partial def comp (env : List (Nat × Nat)) (d : Nat) (e : Ir) (s : St) : List Asm × St :=
+  match e with
+  | .var x => (loadVar env x a0, s)
+  | .glob i => ([.jl ra i], s)
+  | .nat k => (li a0 (2 * k + 1), s)
+  | .lam x b =>
+    let fvs := dedup (remove [x] (freeVars b))
+    let p := s.fresh
+    let inner := bindSlots [(x, 0)] 1 fvs
+    let body := comp inner (1 + fvs.length) b p.2
+    let fn := [.lab p.1] ++ prologue ++ push a1 ++
+      List.join ((indexed 0 fvs).map (fun iv => [lw t0 a0 (4 * (iv.1 + 1))] ++ push t0)) ++
+      body.1 ++ epilogue
+    let st := { body.2 with funs := body.2.funs ++ fn }
+    (List.join ((indexed 0 fvs).map (fun iv => loadVar env iv.2 t0 ++ [sw t0 hp (4 * (iv.1 + 1))])) ++
+      [.la t0 p.1, sw t0 hp 0, addi a0 hp 0, addi hp hp (4 * (fvs.length + 1))], st)
+  | .app f a =>
+    let cf := comp env d f s
+    let ca := comp env (d + 1) a cf.2
+    (cf.1 ++ push a0 ++ ca.1 ++ [addi a1 a0 0] ++ pop a0 ++ [lw t0 a0 0, .ins (.jalr ra t0 0)], ca.2)
+  | .elet x v b =>
+    let cv := comp env d v s
+    let cb := comp ((x, d) :: env) (d + 1) b cv.2
+    (cv.1 ++ push a0 ++ cb.1 ++ drop 1, cb.2)
+  | .ctor t fs =>
+    let cs := compArgs env d fs s
+    let n := fs.length
+    (cs.1 ++ li t0 (2 * t + 1) ++ [sw t0 hp 0] ++ li t0 n ++ [sw t0 hp 4] ++
+      List.join ((List.range n).map (fun j => [lw t0 sp (4 * (n - 1 - j)), sw t0 hp (4 * (j + 2))])) ++
+      [addi a0 hp 0, addi hp hp (4 * (n + 2))] ++ drop n, cs.2)
+  | .cas sc arms =>
+    let c0 := comp env d sc s
+    let pe := c0.2.fresh
+    let pc := pe.2.fresh
+    let ps := pc.2.fresh
+    let bodies := compArms env d (indexed 0 arms) pe.1 ps.2
+    let entry := fun (i : Nat) => bodies.1.getD i 0
+    let k := fun (i : Nat) => ((arms.getD i ([], .nat 0)).1).length
+    let zeros := fun (n : Nat) => List.join ((List.range n).map (fun _ => push 0))
+    let natPath :=
+      [.ins (.opimm .and t0 a0 1), .br .beq t0 0 pc.1] ++ li t1 1 ++ [.br .bne a0 t1 ps.1] ++
+      (if arms.length ≥ 1 then zeros (k 0) ++ [.jl 0 (entry 0)] else stuck) ++
+      [.lab ps.1] ++
+      (if arms.length ≥ 2 then
+        (if k 1 ≥ 1 then [subi t1 a0 2] ++ push t1 ++ zeros (k 1 - 1) else []) ++ [.jl 0 (entry 1)]
+       else stuck)
+    let disp := compDispatch (indexed 0 arms) entry bodies.2.2
+    ((c0.1 ++ natPath ++ [.lab pc.1, lw t0 a0 0] ++ disp.1 ++ stuck ++ bodies.2.1 ++ [.lab pe.1]), disp.2)
+  | .prim op args =>
+    match args with
+    | [x, y] =>
+      let cx := comp env d x s
+      let cy := comp env (d + 1) y cx.2
+      let r := binop cy.2 op
+      (cx.1 ++ push a0 ++ cy.1 ++ pop t0 ++ r.1, r.2)
+    | _ => (stuck, s)
+where
+  /-- Each argument pushed, in order. -/
+  compArgs (env : List (Nat × Nat)) (d : Nat) (xs : List Ir) (s : St) : List Asm × St :=
+    match xs with
+    | [] => ([], s)
+    | x :: rest =>
+      let c := comp env d x s
+      let r := compArgs env (d + 1) rest c.2
+      (c.1 ++ push a0 ++ r.1, r.2)
+  /-- The arm bodies: their entry labels, then the code. Fields are pushed
+  before the jump to an entry. -/
+  compArms (env : List (Nat × Nat)) (d : Nat) (arms : List (Nat × (List Nat × Ir))) (done : Nat)
+      (s : St) : List Nat × (List Asm × St) :=
+    match arms with
+    | [] => ([], ([], s))
+    | (_, arm) :: rest =>
+      let p := s.fresh
+      let n := arm.1.length
+      let c := comp (bindSlots env d arm.1) (d + n) arm.2 p.2
+      let r := compArms env d rest done c.2
+      (p.1 :: r.1, ([.lab p.1] ++ c.1 ++ drop n ++ [.jl 0 done] ++ r.2.1, r.2.2))
+  /-- Header in `t0`, pointer in `a0`: the arm with that tag. -/
+  compDispatch (arms : List (Nat × (List Nat × Ir))) (entry : Nat → Nat) (s : St) : List Asm × St :=
+    match arms with
+    | [] => ([], s)
+    | (i, arm) :: rest =>
+      let p := s.fresh
+      let r := compDispatch rest entry p.2
+      (li t1 (2 * i + 1) ++ [.br .bne t0 t1 p.1] ++
+        List.join ((List.range arm.1.length).map (fun j => [lw t1 a0 (4 * (j + 2))] ++ push t1)) ++
+        [.jl 0 (entry i), .lab p.1] ++ r.1, r.2)
+
+def stackTop : Nat := 262144
+def heapStart : Nat := 131072
+
+partial def compGlobals (g : List Ir) : List (Nat × Ir) → St → List Asm × St
+  | [], s => ([], s)
+  | (i, e) :: rest, s =>
+    let c := comp [] 0 e s
+    let r := compGlobals g rest c.2
+    ([.lab i] ++ prologue ++ c.1 ++ epilogue ++ r.1, r.2)
+
+/-- The program: set up, call definition `main`, stop. -/
+def compile (g : List Ir) (main : Nat) : List Instr :=
+  let start := li sp stackTop ++ li hp heapStart ++ [addi fp sp 0, .jl ra main, .ins .ecall]
+  let c := compGlobals g (indexed 0 g) { next := g.length, funs := [] }
+  assemble (start ++ c.1 ++ c.2.funs)
+
+/-! ## Reading the result back -/
+
+def word (s : State) (a : Nat) : Nat := s.read a 4
+
+partial def readVal (s : State) (w : Nat) : Option Val :=
+  if w % 2 == 1 then some (.nat (w / 2))
+  else
+    let h := word s w
+    if h % 2 == 1 then
+      let fs := (List.range (word s (w + 4))).map (fun j => readVal s (word s (w + 8 + 4 * j)))
+      if fs.all (fun o => o.isSome) then some (.ctor (h / 2) (fs.map (fun o => o.getD (.nat 0))))
+      else none
+    else none
+
+/-- Runs definition `main` of `g` for at most `fuel` steps. -/
+def exec (g : List Ir) (main fuel : Nat) : Option Val :=
+  let r := run fuel (load (compile g main))
+  if r.2 then readVal r.1 (r.1.reg a0) else none
+
+/-! ## Comparing with the model -/
+
+partial def sameVal : Val → Val → Bool
+  | .nat a, .nat b => a == b
+  | .ctor t fs, .ctor u gs => t == u && fs.length == gs.length &&
+      (List.zip fs gs).all (fun p => sameVal p.1 p.2)
+  | _, _ => false
+
+partial def showVal : Val → String
+  | .nat n => toString n
+  | .ctor t fs => "(c" ++ toString t ++ String.join (fs.map (fun v => " " ++ showVal v)) ++ ")"
+  | .clo _ _ _ => "<closure>"
+
+def showOpt : Option Val → String
+  | some v => showVal v
+  | none => "none"
+
+end Rv
