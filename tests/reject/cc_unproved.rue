@@ -1,0 +1,2 @@
+-- error: `cc`: the hypotheses do not make the two sides equal
+example (a b : Nat) (f : Nat → Nat) : f a = f b := by cc

@@ -522,6 +522,7 @@ flowchart LR
 | v0.87 ✅ | RISC-V 64 交叉編譯：`ruec build --target riscv64` 以 `riscv64-unknown-elf-gcc`（newlib）編出 RISC-V 執行檔，在 `spike pk` 上執行；`cargo test` 的 `riscv64_programs_run` 比對輸出 | M7 系統程式 |
 | v0.88 ✅ | Rue 程式在 QEMU `virt` 上裸機執行：`ruec build --target riscv64-virt`（自己的啟動程式、newlib 的系統呼叫走 UART 與 test 裝置），不經 `pk` | M7 系統程式 |
 | v0.89 ✅ | `notation:65 a " ⊞ " b => body`：以運算元的式子定義的中序運算子，運算元代入本體、不被捕捉 | M8 Meta |
+| v0.90 ✅ | `cc`：等式假設的同餘閉包，證明以 `congr`、`Eq.trans`、`Eq.symm` 重建，交給核心檢查 | M8 自動化 |
 
 ### M0：專案骨架
 
@@ -658,7 +659,8 @@ flowchart LR
 - [x] 大字面量（v0.53）：`x + k`（`Nat.succ`、`Nat.add x k`，以及 `Nat.add` 展開後的 `Nat.rec`；`k` 本身也可以是位移，`x + (y + n) ≡ (x + y) + n`）在 kernel 與 elaborator 都先剝掉所有字面量再比較，`x + j ≡ y + k` 在 `j ≠ k` 且兩邊的底都不是 `succ` 時直接不等。以前逐一展開 `succ`，`k ≥ 32768` 就堆疊溢位（`omega` 證 `x % 4294967296 < 4294967296` 會當掉）。`tests/accept/omega_large.rue`、`tests/core/accept/nat_offset.core`、`tests/core/reject/nat_offset_*.core`、`tests/reject/nat_offset_ne.rue`
 - [x] `omega` 的大係數（v0.55）：`k * x` 在 `k < 2^62` 時是線性項（以前 `k ≥ 2^31` 就成了原子，`x < 2^32 → x % 2^32 = x` 證不出來）；係數超過 $2^{100}$ 時退回原子。`fourier_motzkin` 與 `fm_witness` 的乘加一律檢查溢位，溢位的組合丟棄而不是 panic，乘數上限由 $2^{40}$ 放寬到 $2^{100}$。`tests/accept/omega_large.rue`
 - [x] 巢狀餘數（v0.62）：`omega` 看到 `x % a % b`（`a`、`b` 是字面值且 `b` 整除 `a`）時自動加入 `Nat.mod_mod_of_dvd` 給的 `x % a % b = x % b`，所以 `x % 2^32 % 4096 = x % 4096` 對無界的 `x` 也證得出來。順便修正一個舊錯：`omega`／`ring` 以定義相等比較同一個 head 的原子，`x % 16 % 8` 與 `x % 8` 的比較會展開 `Nat.mod` 而超過步數限制（連目標就是假設時都失敗）；`/`、`%` 的原子改成逐一比較參數（`omega_same`）。`tests/accept/omega_modmod.rue`
-- [ ] 完整的 Presburger：等式消去後與其他不等式結合的整除（`(r+k) % 4 = (r+j) % 4` 而 `r` 無界）需要 Omega test 的等式消去與 dark shadow；`cc`；`simp` 的 congruence
+- [x] `cc`（v0.90）：目標的兩邊與等式假設的兩邊的子項登記成節點（函數型別不相依的應用才拆成函數與引數，否則當作原子），union-find 合併假設，再反覆加上同餘的合併直到不動；解釋時在合併的邊上找路徑，同餘邊以更早的邊遞迴解釋（保證終止），證明以 `Eq.refl`、`Eq.symm`、`Eq.trans`、`congr` 組成。`tests/accept/cc.rue`、`tests/reject/cc_unproved.rue`
+- [ ] 完整的 Presburger：等式消去後與其他不等式結合的整除（`(r+k) % 4 = (r+j) % 4` 而 `r` 無界）需要 Omega test 的等式消去與 dark shadow；`simp` 的 congruence
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [x] `lib/logic/refine`（v0.5，`lib/Std/Refine.rue`）：帶標籤的轉移系統 `Refine.System`、`Run`、`Trace`、`Reachable`、`Refines`；`sim_refines`（前向模擬蘊含 trace 包含）、`sim_trans`、`mapping_refines`（精化映射）、`Inductive` 不變量與 `inductive_reachable`、`sim_with_invariant`、同步積 `prod` 與 `sim_prod`（精化可組合）。範例 `tests/accept/refine.rue`：十進位兩位數計數器精化一般計數器。順帶修正：`induction … with` 的名稱只給明確欄位（與 `cases` 一致）；`show 5 < 10` 中型別未定的數字能與目標的 `Nat` 字面值統一

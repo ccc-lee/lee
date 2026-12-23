@@ -1,0 +1,11 @@
+-- `cc`: congruence closure over the equality hypotheses.
+theorem cc_arg (a b : Nat) (f : Nat → Nat) (h : a = b) : f a = f b := by cc
+theorem cc_nested (a b c : Nat) (f g : Nat → Nat) (h1 : a = b) (h2 : c = b) :
+    g (f a) = g (f c) := by cc
+theorem cc_two (a b : Nat) (f : Nat → Nat → Nat) (h : a = b) (h2 : f b b = 3) : f a b = 3 := by cc
+theorem cc_add (x y : Nat) (h : x = y) : x + 1 = y + 1 := by cc
+theorem cc_fun (f g : Nat → Nat) (a : Nat) (h : f = g) : f a = g a := by cc
+theorem cc_refl (a : Nat) : a = a := by cc
+theorem cc_chain (a b c : Nat) (f : Nat → Nat) (h1 : f a = b) (h2 : f b = c) (h3 : a = b) :
+    f (f a) = c := by cc
+theorem cc_list (xs ys : List Nat) (h : xs = ys) : (xs ++ [1]).length = (ys ++ [1]).length := by cc

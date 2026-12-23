@@ -397,6 +397,8 @@ pub enum TacticKind {
     Refine(Expr),
     Rfl,
     Assumption,
+    /// `cc`: congruence closure over the equality hypotheses.
+    Cc,
     Constructor,
     Trivial,
     Contradiction,

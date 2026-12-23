@@ -536,6 +536,7 @@ impl<'a> Elab<'a> {
             }
             TacticKind::Rfl => self.tac_rfl(g, pos).map(|_| vec![]),
             TacticKind::Assumption => self.tac_assumption(g, pos).map(|_| vec![]),
+            TacticKind::Cc => self.tac_cc(g, pos).map(|_| vec![]),
             TacticKind::Constructor => self.tac_constructor(g, None, pos),
             TacticKind::Left => self.tac_constructor(g, Some(0), pos),
             TacticKind::Right => self.tac_constructor(g, Some(1), pos),
@@ -3504,5 +3505,238 @@ fn find_ite(e: &Expr) -> Option<(bool, Expr)> {
             args.iter().find_map(find_ite)
         }
         _ => None,
+    }
+}
+
+/// Why two terms of `cc` are equal: a hypothesis (its proof of
+/// `terms[a] = terms[b]`), or congruence of two applications.
+enum CcWhy {
+    Hyp(Expr),
+    Congr,
+}
+
+/// The state of `cc`: the terms, the applications among them (function
+/// and argument), a union-find, and the merges in order.
+#[derive(Default)]
+struct Cc {
+    terms: Vec<Expr>,
+    app: Vec<Option<(usize, usize)>>,
+    parent: Vec<usize>,
+    edges: Vec<(usize, usize, CcWhy)>,
+}
+
+impl Cc {
+    fn find(&mut self, i: usize) -> usize {
+        let mut r = i;
+        while self.parent[r] != r {
+            r = self.parent[r];
+        }
+        self.parent[i] = r;
+        r
+    }
+
+    fn merge(&mut self, a: usize, b: usize, why: CcWhy) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            self.parent[ra] = rb;
+            self.edges.push((a, b, why));
+        }
+    }
+
+    /// A path from `a` to `b` over the first `limit` merges: the edges,
+    /// each with whether it is used from its first term to its second.
+    fn path(&self, a: usize, b: usize, limit: usize) -> Option<Vec<(usize, bool)>> {
+        let mut prev: Vec<Option<(usize, usize, bool)>> = vec![None; self.terms.len()];
+        let mut seen = vec![false; self.terms.len()];
+        let mut queue = std::collections::VecDeque::from([a]);
+        seen[a] = true;
+        while let Some(u) = queue.pop_front() {
+            if u == b {
+                let mut out = Vec::new();
+                let mut v = b;
+                while let Some((p, k, fwd)) = prev[v] {
+                    out.push((k, fwd));
+                    v = p;
+                }
+                out.reverse();
+                return Some(out);
+            }
+            for (k, (x, y, _)) in self.edges[..limit].iter().enumerate() {
+                for (from, to, fwd) in [(*x, *y, true), (*y, *x, false)] {
+                    if from == u && !seen[to] {
+                        seen[to] = true;
+                        prev[to] = Some((u, k, fwd));
+                        queue.push_back(to);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+impl<'a> Elab<'a> {
+    /// `cc`: proves `l = r` from the equality hypotheses, closing them under
+    /// application of functions with non-dependent types (`congr`).
+    fn tac_cc(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        let gty = self.m.instantiate(&self.goal_ty(g));
+        let (h, args) = gty.unfold_apps();
+        if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 {
+            return err(pos, "`cc` proves an equality");
+        }
+        let (l, r) = (args[1].clone(), args[2].clone());
+        let mut cc = Cc::default();
+        let mut hyps = Vec::new();
+        for id in &g.live {
+            let t = self.m.instantiate(&self.m.locals[id].ty.clone());
+            let (h, a) = t.unfold_apps();
+            if h.const_name().map(|n| &**n) == Some("Eq") && a.len() == 3 {
+                hyps.push((a[1].clone(), a[2].clone(), Expr::fvar(*id)));
+            }
+        }
+        let il = self.cc_add(&mut cc, &l, pos)?;
+        let ir = self.cc_add(&mut cc, &r, pos)?;
+        let mut hyp_idx = Vec::new();
+        for (a, b, p) in &hyps {
+            let ia = self.cc_add(&mut cc, a, pos)?;
+            let ib = self.cc_add(&mut cc, b, pos)?;
+            hyp_idx.push((ia, ib, p.clone()));
+        }
+        for (ia, ib, p) in hyp_idx {
+            cc.merge(ia, ib, CcWhy::Hyp(p));
+        }
+        let apps: Vec<(usize, usize, usize)> = (0..cc.terms.len())
+            .filter_map(|i| cc.app[i].map(|(f, x)| (i, f, x)))
+            .collect();
+        loop {
+            let mut changed = false;
+            for (n, &(i, fi, xi)) in apps.iter().enumerate() {
+                for &(j, fj, xj) in &apps[n + 1..] {
+                    if cc.find(i) != cc.find(j)
+                        && cc.find(fi) == cc.find(fj)
+                        && cc.find(xi) == cc.find(xj)
+                    {
+                        cc.merge(i, j, CcWhy::Congr);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if cc.find(il) != cc.find(ir) {
+            return err(pos, "`cc`: the hypotheses do not make the two sides equal");
+        }
+        let limit = cc.edges.len();
+        let p = self.cc_explain(&cc, il, ir, limit, pos)?;
+        self.close(g, &p, pos)
+    }
+
+    /// Registers `e` and, for an application of a function with a
+    /// non-dependent type, its function and argument.
+    fn cc_add(&mut self, cc: &mut Cc, e: &Expr, pos: Pos) -> EResult<usize> {
+        if let Some(i) = cc.terms.iter().position(|t| t == e) {
+            return Ok(i);
+        }
+        let mut app = None;
+        if let Kind::App(f, x) = e.kind() {
+            let fty = self.infer(f, pos)?;
+            let fty = self.whnf(&fty, pos)?;
+            if let Kind::Pi(_, _, body) = fty.kind() {
+                if body.bvar_range() == 0 {
+                    let fi = self.cc_add(cc, f, pos)?;
+                    let xi = self.cc_add(cc, x, pos)?;
+                    app = Some((fi, xi));
+                }
+            }
+        }
+        cc.terms.push(e.clone());
+        cc.app.push(app);
+        cc.parent.push(cc.terms.len() - 1);
+        Ok(cc.terms.len() - 1)
+    }
+
+    /// The type of `e` and its universe level.
+    fn cc_type(&mut self, e: &Expr, pos: Pos) -> EResult<(Expr, Level)> {
+        let t = self.infer(e, pos)?;
+        let t = self.m.instantiate(&t);
+        let l = merr(pos, self.m.sort_level(&t))?;
+        Ok((t, l))
+    }
+
+    /// A proof of `terms[a] = terms[b]` from the first `limit` merges.
+    fn cc_explain(&mut self, cc: &Cc, a: usize, b: usize, limit: usize, pos: Pos) -> EResult<Expr> {
+        let (ty, l) = self.cc_type(&cc.terms[a], pos)?;
+        if a == b {
+            return Ok(Expr::apps(
+                Expr::cnst("Eq.refl".into(), vec![l]),
+                [ty, cc.terms[a].clone()],
+            ));
+        }
+        let Some(path) = cc.path(a, b, limit) else {
+            return err(pos, "`cc`: internal error, no explanation");
+        };
+        let mut acc: Option<(usize, Expr)> = None;
+        let mut cur = a;
+        for (k, fwd) in path {
+            let (x, y, _) = &cc.edges[k];
+            let (from, to) = if fwd { (*x, *y) } else { (*y, *x) };
+            debug_assert_eq!(from, cur);
+            let mut p = self.cc_edge(cc, k, pos)?;
+            if !fwd {
+                p = Expr::apps(
+                    Expr::cnst("Eq.symm".into(), vec![l.clone()]),
+                    [ty.clone(), cc.terms[*x].clone(), cc.terms[*y].clone(), p],
+                );
+            }
+            acc = Some(match acc {
+                None => (to, p),
+                Some((_, q)) => (
+                    to,
+                    Expr::apps(
+                        Expr::cnst("Eq.trans".into(), vec![l.clone()]),
+                        [
+                            ty.clone(),
+                            cc.terms[a].clone(),
+                            cc.terms[from].clone(),
+                            cc.terms[to].clone(),
+                            q,
+                            p,
+                        ],
+                    ),
+                ),
+            });
+            cur = to;
+        }
+        Ok(acc.map(|(_, p)| p).expect("a non-empty path"))
+    }
+
+    /// A proof of `terms[x] = terms[y]` for the merge `k`.
+    fn cc_edge(&mut self, cc: &Cc, k: usize, pos: Pos) -> EResult<Expr> {
+        let (x, y, why) = &cc.edges[k];
+        match why {
+            CcWhy::Hyp(p) => Ok(p.clone()),
+            CcWhy::Congr => {
+                let ((f1, a1), (f2, a2)) = (cc.app[*x].unwrap(), cc.app[*y].unwrap());
+                let pf = self.cc_explain(cc, f1, f2, k, pos)?;
+                let pa = self.cc_explain(cc, a1, a2, k, pos)?;
+                let (al, la) = self.cc_type(&cc.terms[a1], pos)?;
+                let (be, lb) = self.cc_type(&cc.terms[*x], pos)?;
+                Ok(Expr::apps(
+                    Expr::cnst("congr".into(), vec![la, lb]),
+                    [
+                        al,
+                        be,
+                        cc.terms[f1].clone(),
+                        cc.terms[f2].clone(),
+                        cc.terms[a1].clone(),
+                        cc.terms[a2].clone(),
+                        pf,
+                        pa,
+                    ],
+                ))
+            }
+        }
     }
 }

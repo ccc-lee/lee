@@ -1622,6 +1622,7 @@ impl Parser {
             "refine" => k(TacticKind::Refine(self.term()?)),
             "rfl" => k(TacticKind::Rfl),
             "assumption" => k(TacticKind::Assumption),
+            "cc" => k(TacticKind::Cc),
             "constructor" => k(TacticKind::Constructor),
             "trivial" => k(TacticKind::Trivial),
             "contradiction" => k(TacticKind::Contradiction),
