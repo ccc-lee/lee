@@ -3,7 +3,8 @@
 //! ```text
 //! rue-lean decls <file.olean> [prefix]   declarations, with their types
 //! rue-lean stats <file.olean>            counts by kind
-//! rue-lean import <Module> <name>... [-o out.core]
+//! rue-lean value <file.olean> <name>     the value of a definition or theorem
+//! rue-lean import <Module> [--all] <name>... [-o out.core]
 //!     translates the named declarations and all they need into Rue's
 //!     kernel, which checks each; prints what became of each one and
 //!     writes the checked ones as `.core`
@@ -23,6 +24,7 @@ fn import(args: &[String]) -> ExitCode {
     };
     let mut out: Option<String> = None;
     let mut names = Vec::new();
+    let mut all = false;
     let mut it = args.iter();
     let Some(module) = it.next() else {
         eprintln!("usage: rue-lean import <Module> <name>... [-o out.core]");
@@ -31,6 +33,8 @@ fn import(args: &[String]) -> ExitCode {
     while let Some(a) = it.next() {
         if a == "-o" {
             out = it.next().cloned();
+        } else if a == "--all" {
+            all = true;
         } else {
             names.push(a.clone());
         }
@@ -39,6 +43,9 @@ fn import(args: &[String]) -> ExitCode {
     if let Err(e) = im.load(module) {
         eprintln!("rue-lean: {module}: {e}");
         return ExitCode::FAILURE;
+    }
+    if all {
+        names.extend(im.names());
     }
     let base = im.env.groups().len();
     let mut ok = true;
@@ -113,6 +120,20 @@ fn main() -> ExitCode {
                 let mut s = String::new();
                 show(&d.ty, &mut Vec::new(), &mut s);
                 println!("{} {n} : {s}", d.kind_word());
+            }
+        }
+        "value" => {
+            let want = args.get(2).map(String::as_str).unwrap_or("");
+            for d in decls.iter().filter(|d| d.name.to_string() == want) {
+                let v = match &d.kind {
+                    rue_lean::Kind::Def { value, .. }
+                    | rue_lean::Kind::Thm { value }
+                    | rue_lean::Kind::Opaque { value, .. } => value,
+                    _ => continue,
+                };
+                let mut s = String::new();
+                show(v, &mut Vec::new(), &mut s);
+                println!("{s}");
             }
         }
         "stats" => {

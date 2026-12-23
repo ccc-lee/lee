@@ -124,7 +124,7 @@ fn nat_of_limbs(ls: &[u64]) -> BigNat {
 }
 
 /// The constants a Lean term mentions, and whether it has a string
-/// literal (which needs `String.mk`, `Char.ofNat`, `List`).
+/// literal (which needs `String.ofList`, `Char.ofNat`, `List`).
 fn consts(e: &decl::Expr, out: &mut Vec<decl::Name>, seen: &mut HashSet<*const decl::Expr>) {
     if !seen.insert(e as *const _) {
         return;
@@ -149,7 +149,13 @@ fn consts(e: &decl::Expr, out: &mut Vec<decl::Name>, seen: &mut HashSet<*const d
             consts(x, out, seen);
         }
         decl::Expr::Lit(Lit::Str(_)) => {
-            for n in ["String.mk", "Char.ofNat", "List.cons", "List.nil", "Char"] {
+            for n in [
+                "String.ofList",
+                "Char.ofNat",
+                "List.cons",
+                "List.nil",
+                "Char",
+            ] {
                 out.push(parse_name(n));
             }
         }
@@ -198,7 +204,7 @@ impl Tr {
             }
             decl::Expr::Lit(Lit::Nat(ls)) => Expr::nat(nat_of_limbs(ls)),
             decl::Expr::Lit(Lit::Str(s)) => {
-                // As Lean's kernel reads it: `String.mk [Char.ofNat c, …]`.
+                // As Lean's kernel (4.37) reads it: `String.ofList [Char.ofNat c, …]`.
                 let ch = Expr::cnst("Char".into(), vec![]);
                 let mut list =
                     Expr::app(Expr::cnst("List.nil".into(), vec![Level::Zero]), ch.clone());
@@ -212,13 +218,13 @@ impl Tr {
                         [ch.clone(), k, list],
                     );
                 }
-                Expr::app(Expr::cnst("String.mk".into(), vec![]), list)
+                Expr::app(Expr::cnst("String.ofList".into(), vec![]), list)
             }
-            decl::Expr::Proj(s, i, _) => {
-                return Err(format!(
-                    "uses a projection `{s}.{i}`, which Rue's kernel does not have yet"
-                ))
-            }
+            decl::Expr::Proj(s, i, x) => Expr::proj(
+                rue_name(s),
+                u32::try_from(*i).map_err(|_| "projection index")?,
+                self.expr(x)?,
+            ),
         };
         self.memo.insert(key, r.clone());
         Ok(r)
@@ -277,6 +283,13 @@ impl Importer {
             self.decls.insert(d.name.to_string(), d);
         }
         Ok(())
+    }
+
+    /// The names of all loaded declarations, sorted.
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.decls.keys().cloned().collect();
+        v.sort();
+        v
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -409,6 +422,9 @@ impl Importer {
 
     /// Translates and adds one declaration whose dependencies are in.
     fn add_one(&mut self, name: &str) -> Outcome {
+        if std::env::var_os("RUE_LEAN_TRACE").is_some() {
+            eprintln!("checking {name}");
+        }
         match self.add_one_inner(name) {
             Ok(o) => o,
             Err(e) => Outcome::Refused(e),
@@ -584,6 +600,7 @@ fn plain(e: &Expr) -> Expr {
                 }
             }
             RKind::Let(n, t, v, x) => Expr::let_(n.clone(), go(t, memo), go(v, memo), go(x, memo)),
+            RKind::Proj(s, i, x) => Expr::proj(s.clone(), *i, go(x, memo)),
             _ => e.clone(),
         };
         memo.insert(e.clone(), r.clone());

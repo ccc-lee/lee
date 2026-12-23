@@ -1689,6 +1689,7 @@ impl<'a> Elab<'a> {
                     kids.push(v.clone());
                     kids.push(b.clone());
                 }
+                Kind::Proj(_, _, x) => kids.push(x.clone()),
                 _ => {}
             }
             for k in kids.into_iter().rev() {
@@ -1950,6 +1951,7 @@ pub fn mentions_mvar(e: &Expr, id: u64) -> bool {
         Kind::Let(_, t, v, b) => {
             mentions_mvar(t, id) || mentions_mvar(v, id) || mentions_mvar(b, id)
         }
+        Kind::Proj(_, _, x) => mentions_mvar(x, id),
         _ => false,
     }
 }

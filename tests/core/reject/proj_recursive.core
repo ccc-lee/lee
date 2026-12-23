@@ -1,0 +1,6 @@
+-- error: which is not a structure
+-- A recursive type with one constructor is not a structure (Lean agrees).
+inductive Stream : Type
+  | cons : Nat → (Nat → Stream) → Stream
+
+def head : Stream → Nat := fun (s : Stream) => proj Stream 0 s

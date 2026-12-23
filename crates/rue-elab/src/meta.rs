@@ -394,6 +394,7 @@ impl<'e> Meta<'e> {
                 self.instantiate(v),
                 self.instantiate(body),
             ),
+            Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, self.instantiate(x)),
             _ => e.clone(),
         }
     }
@@ -423,6 +424,7 @@ impl<'e> Meta<'e> {
                     go(m, v, out);
                     go(m, b, out)
                 }
+                Kind::Proj(_, _, x) => go(m, x, out),
                 _ => {}
             }
         }
@@ -470,6 +472,7 @@ impl<'e> Meta<'e> {
                 self.level_mvars(v, out);
                 self.level_mvars(b, out)
             }
+            Kind::Proj(_, _, x) => self.level_mvars(x, out),
             _ => {}
         }
     }
@@ -565,6 +568,7 @@ impl<'e> Meta<'e> {
                 let b = body.instantiate1(v);
                 self.infer(&b)?
             }
+            Kind::Proj(s, i, x) => self.infer_proj(s, *i, x)?,
         })
     }
 
@@ -658,6 +662,10 @@ impl<'e> Meta<'e> {
                     _ => return Ok(e),
                 },
                 Kind::Let(_, _, v, b) => e = b.instantiate1(v),
+                Kind::Proj(s, i, x) => match self.reduce_proj(s, *i, x)? {
+                    Some(r) => e = r,
+                    None => return Ok(e),
+                },
                 Kind::App(..) => {
                     let (h, args) = e.unfold_apps();
                     match h.kind() {
@@ -689,6 +697,71 @@ impl<'e> Meta<'e> {
     }
 
     /// `Quot.lift f h (Quot.mk r a) ↦ f a` and `Quot.ind p (Quot.mk r a) ↦ p a`.
+    /// The structure-like type `s`: (parameters, constructor).
+    fn structure_like(&self, s: &str) -> Option<(usize, Name)> {
+        match &self.env.get(s)?.kind {
+            DeclKind::Inductive {
+                all,
+                nparams,
+                nindices,
+                ctors,
+                is_rec,
+            } if all.len() == 1 && *nindices == 0 && ctors.len() == 1 && !*is_rec => {
+                Some((*nparams, ctors[0].clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The type of `proj s i x` (as the kernel computes it, unchecked).
+    fn infer_proj(&mut self, s: &Name, i: u32, x: &Expr) -> MResult<Expr> {
+        let Some((nparams, ctor)) = self.structure_like(s) else {
+            return Err(format!("projection from `{s}`, which is not a structure"));
+        };
+        let xt = self.infer(x)?;
+        let xt = self.whnf(&xt)?;
+        let (h, params) = xt.unfold_apps();
+        let Kind::Const(_, ls) = h.kind() else {
+            return Err("projection of a term whose type is not a structure".into());
+        };
+        let ls = ls.clone();
+        let mut ty = self.const_type(&ctor, &ls)?;
+        for p in params.iter().take(nparams) {
+            ty = self.whnf(&ty)?;
+            let Kind::Pi(_, _, b) = ty.kind() else {
+                return Err("constructor type has too few parameters".into());
+            };
+            ty = b.instantiate1(p);
+        }
+        for j in 0..i {
+            ty = self.whnf(&ty)?;
+            let Kind::Pi(_, _, b) = ty.kind() else {
+                return Err(format!("`{s}` has no field {i}"));
+            };
+            ty = b.instantiate1(&Expr::proj(s.clone(), j, x.clone()));
+        }
+        ty = self.whnf(&ty)?;
+        match ty.kind() {
+            Kind::Pi(_, d, _) => Ok(d.clone()),
+            _ => Err(format!("`{s}` has no field {i}")),
+        }
+    }
+
+    /// `proj s i (S.mk ps fs) ↦ fs[i]`.
+    fn reduce_proj(&mut self, s: &Name, i: u32, x: &Expr) -> MResult<Option<Expr>> {
+        let Some((nparams, ctor)) = self.structure_like(s) else {
+            return Ok(None);
+        };
+        let xw = self.whnf(x)?;
+        let (h, args) = xw.unfold_apps();
+        match h.const_name() {
+            Some(n) if *n == ctor && args.len() > nparams + i as usize => {
+                Ok(Some(args[nparams + i as usize].clone()))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn reduce_quot(&mut self, n: &Name, args: &[Expr]) -> MResult<Option<Expr>> {
         let (major, fun) = match &**n {
             "Quot.lift" => (5, 3),
@@ -1340,6 +1413,7 @@ fn strip_spines(e: &Expr) -> Expr {
             strip_spines(v),
             strip_spines(body),
         ),
+        Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, strip_spines(x)),
         _ => e.clone(),
     }
 }
@@ -1375,6 +1449,7 @@ pub fn mentions_mvar(e: &Expr, id: u64) -> bool {
         Kind::Let(_, t, v, b) => {
             mentions_mvar(t, id) || mentions_mvar(v, id) || mentions_mvar(b, id)
         }
+        Kind::Proj(_, _, x) => mentions_mvar(x, id),
         _ => false,
     }
 }
@@ -1402,6 +1477,7 @@ pub fn collect_fvars(e: &Expr, out: &mut Vec<u64>) {
             collect_fvars(v, out);
             collect_fvars(b, out)
         }
+        Kind::Proj(_, _, x) => collect_fvars(x, out),
         _ => {}
     }
 }
@@ -1507,6 +1583,7 @@ pub fn inst_open(e: &Expr, vals: &[Expr]) -> Expr {
                 go(v, k, vals),
                 go(body, k + 1, vals),
             ),
+            Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, go(x, k, vals)),
             _ => e.clone(),
         }
     }
@@ -1562,6 +1639,7 @@ pub fn clean(e: &Expr) -> Expr {
         Kind::Lam(b, t, body) => Expr::lam(b.clone(), clean(t), clean(body)),
         Kind::Pi(b, t, body) => Expr::pi(b.clone(), clean(t), clean(body)),
         Kind::Let(n, t, v, body) => Expr::let_(n.clone(), clean(t), clean(v), clean(body)),
+        Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, clean(x)),
         _ => e.clone(),
     }
 }
@@ -1585,6 +1663,7 @@ fn collect_mvars(e: &Expr, out: &mut Vec<u64>) {
             collect_mvars(v, out);
             collect_mvars(b, out);
         }
+        Kind::Proj(_, _, x) => collect_mvars(x, out),
         _ => {}
     }
 }

@@ -137,7 +137,7 @@ impl Printer<'_> {
                 self.term(e, 0);
                 self.out.push(')');
             }
-            Kind::App(..) if prec > 1 => {
+            Kind::App(..) | Kind::Proj(..) if prec > 1 => {
                 self.out.push('(');
                 self.term(e, 1);
                 self.out.push(')');
@@ -179,6 +179,10 @@ impl Printer<'_> {
             }
             Kind::Nat(n) => self.out.push_str(&n.to_string()),
             Kind::MVar(m) => self.out.push_str(&format!("?m{m}")),
+            Kind::Proj(sn, i, x) => {
+                self.out.push_str(&format!("proj {sn} {i} "));
+                self.term(x, 2);
+            }
             Kind::App(f, a) => {
                 self.term(f, 1);
                 self.out.push(' ');

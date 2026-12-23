@@ -80,6 +80,7 @@ fn rewrite(e: &Expr, f: &mut dyn FnMut(&Expr) -> Result<Option<Expr>>) -> Result
         Kind::Let(n, t, v, b) => {
             Expr::let_(n.clone(), rewrite(t, f)?, rewrite(v, f)?, rewrite(b, f)?)
         }
+        Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, rewrite(x, f)?),
         _ => e.clone(),
     })
 }

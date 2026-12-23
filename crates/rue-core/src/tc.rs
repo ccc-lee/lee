@@ -283,6 +283,7 @@ impl<'a> TypeChecker<'a> {
                 let bt = self.infer(&body.instantiate1(&fv))?;
                 bt.abstract_fvars(&[Self::fvar_id(&fv)]).instantiate1(v)
             }
+            Kind::Proj(sn, i, x) => self.infer_proj(sn, *i, x)?,
             Kind::Nat(_) => {
                 if !self.env.get(names::NAT).is_some_and(|d| d.builtin) {
                     return refuse("a Nat literal needs the built-in `Nat`");
@@ -357,6 +358,10 @@ impl<'a> TypeChecker<'a> {
                     None => return Ok(cur),
                 },
                 Kind::Let(_, _, v, body) => cur = body.instantiate1(v),
+                Kind::Proj(sn, i, x) => match self.reduce_proj(sn, *i, x)? {
+                    Some(r) => cur = r,
+                    None => return Ok(cur),
+                },
                 Kind::App(..) => {
                     let (head, args) = cur.unfold_apps();
                     let head_w = self.whnf_core(&head)?;
@@ -538,6 +543,20 @@ impl<'a> TypeChecker<'a> {
                 && major.head().const_name() != Some(&rules[0].ctor)
             {
                 if let Some(c) = self.k_ctor(&major, &all[0], &rules[0].ctor, *nparams)? {
+                    major = c;
+                }
+            }
+        }
+        // Structure eta: a value of a structure type that is not a
+        // constructor application is `S.mk ps (proj 0 x) … (proj n x)`, so
+        // `S.rec` reduces on it (as in Lean; not for propositions, where
+        // the projections may not exist).
+        if let DeclKind::Rec { all, .. } = &d.kind {
+            if all.len() == 1
+                && rules.len() == 1
+                && major.head().const_name() != Some(&rules[0].ctor)
+            {
+                if let Some(c) = self.eta_expand_struct(&major, &all[0])? {
                     major = c;
                 }
             }
@@ -760,6 +779,11 @@ impl<'a> TypeChecker<'a> {
                     return Ok(true);
                 }
             }
+            (Kind::Proj(s1, i1, x), Kind::Proj(s2, i2, y)) if s1 == s2 && i1 == i2 => {
+                if self.is_def_eq(x, y)? {
+                    return Ok(true);
+                }
+            }
             (Kind::App(..), Kind::App(..)) => {
                 let (fa, xs) = a.unfold_apps();
                 let (fb, ys) = b.unfold_apps();
@@ -778,6 +802,10 @@ impl<'a> TypeChecker<'a> {
             }
             _ => {}
         }
+        // Eta for structures: e = S.mk ps (proj 0 e) … (proj n e)
+        if self.def_eq_eta_struct(a, b)? || self.def_eq_eta_struct(b, a)? {
+            return Ok(true);
+        }
         // Eta: (λ x, f x) = f
         if let (Kind::Lam(..), false) = (a.kind(), matches!(b.kind(), Kind::Lam(..))) {
             return self.def_eq_eta(a, b);
@@ -786,6 +814,151 @@ impl<'a> TypeChecker<'a> {
             return self.def_eq_eta(b, a);
         }
         Ok(false)
+    }
+
+    /// The structure-like inductive type `s`: one constructor, no indices,
+    /// not recursive, alone in its block. Returns (parameters, constructor).
+    pub fn structure_like(&self, s: &str) -> Option<(usize, Name)> {
+        match &self.env.get(s)?.kind {
+            DeclKind::Inductive {
+                all,
+                nparams,
+                nindices,
+                ctors,
+                is_rec,
+            } if all.len() == 1 && *nindices == 0 && ctors.len() == 1 && !*is_rec => {
+                Some((*nparams, ctors[0].clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The type of `proj s i x`: field `i` of the constructor's type, at
+    /// the parameters of `x`'s type, with the earlier fields replaced by
+    /// their projections from `x`.
+    fn infer_proj(&mut self, s: &Name, i: u32, x: &Expr) -> Result<Expr> {
+        let Some((nparams, ctor)) = self.structure_like(s) else {
+            return refuse(format!(
+                "projection from `{s}`, which is not a structure (one constructor, no indices, not recursive)"
+            ));
+        };
+        let xt = self.infer(x)?;
+        let xt = self.whnf(&xt)?;
+        let (h, params) = xt.unfold_apps();
+        let ls = match h.kind() {
+            Kind::Const(n, ls) if n == s && params.len() == nparams => ls.clone(),
+            _ => {
+                return refuse(format!(
+                    "projection `{s}.{i}` of a term of type {}",
+                    self.show(&xt)
+                ))
+            }
+        };
+        let cd = self
+            .env
+            .get(&ctor)
+            .expect("the constructor of a declared type");
+        let mut ty = cd.ty.instantiate_levels(&cd.lparams, &ls);
+        for p in &params {
+            ty = self.whnf(&ty)?;
+            let Kind::Pi(_, _, body) = ty.kind() else {
+                return refuse("constructor type has too few parameters");
+            };
+            ty = body.instantiate1(p);
+        }
+        for j in 0..i {
+            ty = self.whnf(&ty)?;
+            let Kind::Pi(_, _, body) = ty.kind() else {
+                return refuse(format!("`{s}` has no field {i}"));
+            };
+            ty = body.instantiate1(&Expr::proj(s.clone(), j, x.clone()));
+        }
+        ty = self.whnf(&ty)?;
+        let Kind::Pi(_, field, _) = ty.kind() else {
+            return refuse(format!("`{s}` has no field {i}"));
+        };
+        let field = field.clone();
+        // A proof of a proposition yields only proofs: data cannot be
+        // taken out of a proof.
+        if self.is_prop(&xt)? && !self.is_prop(&field)? {
+            return refuse(format!("projection `{s}.{i}` takes data out of a proof"));
+        }
+        Ok(field)
+    }
+
+    /// `proj s i (S.mk ps fs) ↦ fs[i]`.
+    fn reduce_proj(&mut self, s: &Name, i: u32, x: &Expr) -> Result<Option<Expr>> {
+        let Some((nparams, ctor)) = self.structure_like(s) else {
+            return Ok(None);
+        };
+        let xw = self.whnf(x)?;
+        let (h, args) = xw.unfold_apps();
+        match h.kind() {
+            Kind::Const(n, _) if *n == ctor && args.len() > nparams + i as usize => {
+                Ok(Some(args[nparams + i as usize].clone()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `S.mk ps (proj S 0 x) … (proj S (n-1) x)` for `x` of the structure
+    /// type `S ps`, when `S` is not a proposition.
+    fn eta_expand_struct(&mut self, x: &Expr, s: &Name) -> Result<Option<Expr>> {
+        let Some((nparams, ctor)) = self.structure_like(s) else {
+            return Ok(None);
+        };
+        let Some(DeclKind::Ctor { nfields, .. }) = self.env.get(&ctor).map(|d| &d.kind) else {
+            return Ok(None);
+        };
+        let nfields = *nfields;
+        let xt = self.infer(x)?;
+        let xt = self.whnf(&xt)?;
+        let (h, params) = xt.unfold_apps();
+        let Kind::Const(n, ls) = h.kind() else {
+            return Ok(None);
+        };
+        if n != s || params.len() != nparams || self.is_prop(&xt)? {
+            return Ok(None);
+        }
+        let mut args = params.clone();
+        for k in 0..nfields {
+            args.push(Expr::proj(s.clone(), k as u32, x.clone()));
+        }
+        Ok(Some(Expr::apps(Expr::cnst(ctor, ls.to_vec()), args)))
+    }
+
+    /// `e` against a constructor application `c` of a structure: equal
+    /// when their types are and each field of `c` equals the projection of
+    /// `e`.
+    fn def_eq_eta_struct(&mut self, e: &Expr, c: &Expr) -> Result<bool> {
+        let (h, args) = c.unfold_apps();
+        let Kind::Const(cn, _) = h.kind() else {
+            return Ok(false);
+        };
+        let Some(DeclKind::Ctor {
+            induct,
+            nparams,
+            nfields,
+            ..
+        }) = self.env.get(cn).map(|d| &d.kind)
+        else {
+            return Ok(false);
+        };
+        let (induct, nparams, nfields) = (induct.clone(), *nparams, *nfields);
+        if self.structure_like(&induct).is_none() || args.len() != nparams + nfields {
+            return Ok(false);
+        }
+        let (te, tc) = (self.infer(e)?, self.infer(c)?);
+        if !self.is_def_eq(&te, &tc)? {
+            return Ok(false);
+        }
+        for k in 0..nfields {
+            let p = Expr::proj(induct.clone(), k as u32, e.clone());
+            if !self.is_def_eq(&p, &args[nparams + k])? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// `lam` against `other`, by expanding `other` to `λ x, other x`.

@@ -156,6 +156,10 @@ impl<'m, 'e> Pretty<'m, 'e> {
                 self.bound.pop();
                 Self::paren(format!("let {n} : {ts} := {vs}; {r}"), prec, 1)
             }
+            Kind::Proj(s, i, x) => {
+                let xs = self.go(x, 3);
+                Self::paren(format!("{xs}.{s}.{i}"), prec, 2)
+            }
             Kind::App(..) => self.app(e, prec),
         }
     }
@@ -230,6 +234,7 @@ fn uses_bvar0(e: &Expr) -> bool {
             Kind::App(f, a) => go(f, k) || go(a, k),
             Kind::Lam(_, d, b) | Kind::Pi(_, d, b) => go(d, k) || go(b, k + 1),
             Kind::Let(_, t, v, b) => go(t, k) || go(v, k) || go(b, k + 1),
+            Kind::Proj(_, _, x) => go(x, k),
             _ => false,
         }
     }

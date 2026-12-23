@@ -1,0 +1,5 @@
+-- error: projection `Prod.0` of a term of type
+inductive Prod (α β : Type) : Type
+  | mk : α → β → Prod α β
+
+def bad : Nat → Nat := fun (n : Nat) => proj Prod 0 n

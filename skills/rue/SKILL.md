@@ -42,4 +42,8 @@ Exit status: 0 accepted, 1 refused, 2 wrong call or unreadable file, 3 a limit w
 
 - `tests/accept/*.rue` must check; `tests/reject/*.rue` must fail, with the first line `-- error: <part of the message>`.
 - `tests/run/*.rue` list their output as `-- expect: TEXT` lines, one per line; the native build must print the same as the VM.
-- Kernel tests in `tests/core/{accept,reject}/*.core` use the same `-- error:` convention.
+- Kernel tests in `tests/core/{accept,reject}/*.core` use the same `-- error:` convention. In `.core`, `proj S i e` is field `i` (from 0) of `e : S ps`, for a structure `S` (one constructor, no indices, not recursive); the kernel has structure eta (`e ≡ S.mk ps (proj S 0 e) …`, also when a recursor meets a variable). The elaborator never makes `proj`; Lean imports do.
+
+## Importing from Lean
+
+`rue-lean import Init.Prelude NAME... -o out.core` translates Lean declarations (read from the toolchain's `.olean` files, with their proofs) and everything they need into Rue's kernel, which checks each; `rue-check out.core` rechecks the result. `--all` imports a whole module. Lean definitions become `abbrev`s; `unsafe`/`partial` code and axioms other than `propext`, `Classical.choice`, `Quot.sound` are refused with whatever rests on them. Not yet: theorems that unfold Lean's `Nat.div`/`Nat.mod` (Rue's built-ins are defined differently), and `import Lean.…` from `.rue` files.

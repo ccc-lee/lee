@@ -41,7 +41,8 @@ impl fmt::Display for ParseError {
 const SYMS: [&str; 17] = [
     ":=", "=>", "->", "→", "(", ")", "{", "}", "[", "]", ":", ",", "|", ";", "+", "λ", "∀",
 ];
-pub const KEYWORDS: [&str; 16] = [
+pub const KEYWORDS: [&str; 17] = [
+    "proj",
     "fun",
     "let",
     "Sort",
@@ -483,7 +484,21 @@ impl Parser {
     }
 
     fn app(&mut self) -> PResult<Expr> {
-        let mut f = self.atom()?;
+        let mut f = if matches!(self.peek(), Tok::Ident(s) if s == "proj") {
+            // proj S i x
+            self.next();
+            let s = self.ident()?;
+            let Tok::Num(i) = self.next() else {
+                return self.err("`proj` needs a field index");
+            };
+            let Ok(i) = i.parse::<u32>() else {
+                return self.err("`proj` field index too large");
+            };
+            let x = self.atom()?;
+            Expr::proj(s.into(), i, x)
+        } else {
+            self.atom()?
+        };
         while self.starts_atom() {
             let a = self.atom()?;
             f = Expr::app(f, a);
@@ -497,6 +512,7 @@ impl Parser {
                 s.as_str(),
                 "fun"
                     | "let"
+                    | "proj"
                     | "init_quot"
                     | "axiom"
                     | "def"
@@ -734,6 +750,7 @@ fn lift_at(e: &Expr, depth: u32, k: u32) -> Expr {
             lift_at(v, depth, k),
             lift_at(x, depth + 1, k),
         ),
+        Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, lift_at(x, depth, k)),
         _ => e.clone(),
     }
 }

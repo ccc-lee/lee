@@ -1,0 +1,7 @@
+-- error: takes data out of a proof
+-- A proof of `∃ n, …` must not yield its witness.
+inductive Ex (P : Nat → Prop) : Prop
+  | intro : (n : Nat) → P n → Ex P
+
+def witness : (P : Nat → Prop) → Ex P → Nat :=
+  fun (P : Nat → Prop) (h : Ex P) => proj Ex 0 h

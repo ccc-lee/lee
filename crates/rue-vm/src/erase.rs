@@ -144,6 +144,9 @@ impl<'a> Eraser<'a> {
             Kind::App(..) | Kind::Const(..) => self.erase_app(e),
             Kind::BVar(_) => Err("erasure: a loose bound variable".into()),
             Kind::MVar(_) => Err("erasure: a metavariable".into()),
+            Kind::Proj(s, i, _) => Err(format!(
+                "erasure: the projection `{s}.{i}` (from imported Lean code) cannot run yet"
+            )),
         }
     }
 

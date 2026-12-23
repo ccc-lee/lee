@@ -1,0 +1,5 @@
+-- error: has no field 2
+inductive Prod (α β : Type) : Type
+  | mk : α → β → Prod α β
+
+def bad : Prod Nat Nat → Nat := fun (p : Prod Nat Nat) => proj Prod 2 p

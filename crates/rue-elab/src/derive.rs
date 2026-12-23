@@ -175,6 +175,7 @@ fn mentions_const(e: &Expr, n: &str) -> bool {
         Kind::Let(_, t, v, b) => {
             mentions_const(t, n) || mentions_const(v, n) || mentions_const(b, n)
         }
+        Kind::Proj(s, _, x) => &**s == n || mentions_const(x, n),
         _ => false,
     }
 }

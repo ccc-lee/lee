@@ -155,27 +155,90 @@ fn leq_split(a: &Level, b: &Level, depth: u32) -> bool {
 /// Removes `imax` nodes whose second argument is known to be zero or nonzero
 /// without parameters in doubt, and distributes `imax` over `max`.
 fn simp_imax(l: &Level) -> Level {
+    let items = simp_list(l);
+    let mut it = items.into_iter();
+    match it.next() {
+        None => Level::Zero,
+        Some(first) => it.fold(first, Level::max),
+    }
+}
+
+fn push_new(out: &mut Vec<Level>, l: Level) {
+    if !out.contains(&l) {
+        out.push(l);
+    }
+}
+
+/// `l` as a `max` of terms (none `Zero`, none a `Max`), without repeats:
+/// the distributions below copy subterms, and merging the copies keeps a
+/// chain of `n` nested `imax`es at `n` terms instead of `2ⁿ`. The laws:
+/// `max` is associative, commutative and idempotent; `succ (max a b) =
+/// max (succ a) (succ b)`; `imax a 0 = 0`; `imax a (succ b) = max a (succ
+/// b)`; `imax a (max b c) = max (imax a b) (imax a c)`; `imax a (imax b c)
+/// = max (imax a c) (imax b c)`.
+fn simp_list(l: &Level) -> Vec<Level> {
     match l {
-        Level::Zero | Level::Param(_) | Level::MVar(_) => l.clone(),
-        Level::Succ(a) => Level::succ(simp_imax(a)),
-        Level::Max(a, b) => Level::max(simp_imax(a), simp_imax(b)),
-        Level::IMax(a, b) => {
-            let (a, b) = (simp_imax(a), simp_imax(b));
-            match &b {
-                Level::Zero => Level::Zero,
-                Level::Succ(_) => Level::max(a, b),
-                // imax a (max b c) = max (imax a b) (imax a c)
-                Level::Max(x, y) => Level::max(
-                    simp_imax(&Level::imax(a.clone(), (**x).clone())),
-                    simp_imax(&Level::imax(a, (**y).clone())),
-                ),
-                // imax a (imax b c) = max (imax a c) (imax b c)
-                Level::IMax(x, y) => Level::max(
-                    simp_imax(&Level::imax(a, (**y).clone())),
-                    simp_imax(&Level::imax((**x).clone(), (**y).clone())),
-                ),
-                Level::Param(_) | Level::MVar(_) => Level::imax(a, b),
+        Level::Zero => Vec::new(),
+        Level::Param(_) | Level::MVar(_) => vec![l.clone()],
+        Level::Succ(a) => {
+            let xs = simp_list(a);
+            if xs.is_empty() {
+                return vec![Level::succ(Level::Zero)];
             }
+            let mut out = Vec::new();
+            for x in xs {
+                push_new(&mut out, Level::succ(x));
+            }
+            out
+        }
+        Level::Max(a, b) => {
+            let mut out = simp_list(a);
+            for y in simp_list(b) {
+                push_new(&mut out, y);
+            }
+            out
+        }
+        Level::IMax(a, b) => {
+            let xs = simp_list(a);
+            let ys = simp_list(b);
+            let a_level = || {
+                let mut it = xs.iter().cloned();
+                match it.next() {
+                    None => Level::Zero,
+                    Some(f) => it.fold(f, Level::max),
+                }
+            };
+            let mut out = Vec::new();
+            for y in ys {
+                match &y {
+                    // imax a (succ _) = max a (succ _)
+                    Level::Succ(_) => {
+                        for x in &xs {
+                            push_new(&mut out, x.clone());
+                        }
+                        push_new(&mut out, y.clone());
+                    }
+                    Level::Param(_) | Level::MVar(_) => {
+                        if xs.is_empty() {
+                            // imax 0 p = p
+                            push_new(&mut out, y.clone());
+                        } else {
+                            push_new(&mut out, Level::imax(a_level(), y.clone()));
+                        }
+                    }
+                    // imax a (imax x z) = max (imax a z) (imax x z)
+                    Level::IMax(x, z) => {
+                        if xs.is_empty() {
+                            push_new(&mut out, y.clone());
+                        } else {
+                            push_new(&mut out, Level::imax(a_level(), (**z).clone()));
+                            push_new(&mut out, Level::imax((**x).clone(), (**z).clone()));
+                        }
+                    }
+                    Level::Zero | Level::Max(..) => unreachable!("simp_list never returns these"),
+                }
+            }
+            out
         }
     }
 }

@@ -2427,6 +2427,7 @@ fn fix_self_levels(e: &Expr, name: &Name, ls: &[Level]) -> Expr {
             fix_self_levels(v, name, ls),
             fix_self_levels(x, name, ls),
         ),
+        Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, fix_self_levels(x, name, ls)),
         _ => e.clone(),
     }
 }

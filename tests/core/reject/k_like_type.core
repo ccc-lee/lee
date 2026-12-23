@@ -1,6 +1,7 @@
 -- error: the value has type
--- K-like reduction is for propositions only: a one-constructor type in
--- `Type` does not reduce on a variable.
+-- K-like reduction is for propositions only: `EqT`, an equality in `Type`
+-- (it has indices, so it is not a structure either), does not reduce its
+-- recursor on a variable proof of `a = a`.
 inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
   | refl : Eq.{u} α a a
 
@@ -8,8 +9,8 @@ inductive N : Type
   | z : N
   | s : N → N
 
-inductive U : Type
-  | mk : U
+inductive EqT (a : N) : N → Type
+  | refl : EqT a a
 
-def bad : (u : U) → Eq.{1} N (U.rec.{1} (fun (x : U) => N) N.z u) N.z :=
-  fun (u : U) => Eq.refl.{1} N N.z
+def bad : (h : EqT N.z N.z) → Eq.{1} N (EqT.rec.{1} N.z (fun (b : N) (x : EqT N.z b) => N) N.z N.z h) N.z :=
+  fun (h : EqT N.z N.z) => Eq.refl.{1} N N.z

@@ -1,0 +1,28 @@
+-- Projections from structures: typing (later fields see earlier ones
+-- projected), reduction on the constructor, and structure eta.
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+inductive Prod.{u, v} (α : Sort (u+1)) (β : Sort (v+1)) : Sort (max (u+1) (v+1))
+  | mk : α → β → Prod.{u, v} α β
+
+-- A dependent pair: the second field's type mentions the first.
+inductive Sig (P : Nat → Prop) : Type
+  | mk : (n : Nat) → P n → Sig P
+
+def fst : Prod.{0, 0} Nat Bool → Nat := fun (p : Prod.{0, 0} Nat Bool) => proj Prod 0 p
+
+theorem fst_mk : Eq.{1} Nat (fst (Prod.mk.{0, 0} Nat Bool 3 Bool.true)) 3
+    unfolding fst :=
+  Eq.refl.{1} Nat 3
+
+theorem eta : (p : Prod.{0, 0} Nat Bool) → Eq.{1} (Prod.{0, 0} Nat Bool) p (Prod.mk.{0, 0} Nat Bool (proj Prod 0 p) (proj Prod 1 p)) :=
+  fun (p : Prod.{0, 0} Nat Bool) => Eq.refl.{1} (Prod.{0, 0} Nat Bool) p
+
+theorem sig_prop : (P : Nat → Prop) → (s : Sig P) → P (proj Sig 0 s) :=
+  fun (P : Nat → Prop) (s : Sig P) => proj Sig 1 s
+
+-- Structure eta in reduction: the recursor of a structure reduces on a
+-- variable, as on `Prod.mk (proj Prod 0 p) (proj Prod 1 p)`.
+theorem rec_eta : (p : Prod.{0, 0} Nat Bool) → Eq.{1} Nat (Prod.rec.{1, 0, 0} Nat Bool (fun (q : Prod.{0, 0} Nat Bool) => Nat) (fun (a : Nat) (b : Bool) => a) p) (proj Prod 0 p) :=
+  fun (p : Prod.{0, 0} Nat Bool) => Eq.refl.{1} Nat (proj Prod 0 p)

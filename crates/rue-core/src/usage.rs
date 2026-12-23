@@ -196,6 +196,8 @@ impl<'t, 'a> UsageChecker<'t, 'a> {
                 Ok(u)
             }
             Kind::App(..) => self.app(e),
+            // A projection uses the structure it reads.
+            Kind::Proj(_, _, x) => self.uses(x),
             _ => Ok(Uses::new()),
         }
     }

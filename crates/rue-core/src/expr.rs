@@ -64,6 +64,10 @@ pub enum Kind {
     Pi(Binder, Expr, Expr),
     Let(Name, Expr, Expr, Expr),
     Nat(Rc<BigNat>),
+    /// `proj S i e`: field `i` (from 0) of `e`, a value of the
+    /// structure-like inductive type `S` (one constructor, no indices, not
+    /// recursive). Lean's kernel has it; Rue's elaborator does not make it.
+    Proj(Name, u32, Expr),
     /// A metavariable: only the elaborator makes these, and the kernel refuses them.
     MVar(u64),
 }
@@ -110,6 +114,7 @@ fn kind_hash(kind: &Kind) -> u64 {
         Kind::Pi(b, t, e) => (6u8, b, t.0.hash, e.0.hash).hash(&mut h),
         Kind::Let(n, t, v, e) => (7u8, n, t.0.hash, v.0.hash, e.0.hash).hash(&mut h),
         Kind::Nat(n) => (8u8, n).hash(&mut h),
+        Kind::Proj(s, i, e) => (10u8, s, i, e.0.hash).hash(&mut h),
         Kind::MVar(i) => (9u8, i).hash(&mut h),
     }
     h.finish()
@@ -164,6 +169,12 @@ impl Expr {
                 t.0.has_mvar || v.0.has_mvar || b.0.has_mvar,
             ),
             Kind::Nat(_) => (0, false, false, false),
+            Kind::Proj(_, _, e) => (
+                e.bvar_range(),
+                e.has_fvar(),
+                e.0.has_level_param,
+                e.0.has_mvar,
+            ),
         };
         let hash = kind_hash(&kind);
         Expr(Rc::new(Node {
@@ -228,6 +239,9 @@ impl Expr {
     }
     pub fn let_(n: Name, t: Expr, v: Expr, body: Expr) -> Expr {
         Expr::mk(Kind::Let(n, t, v, body))
+    }
+    pub fn proj(s: Name, i: u32, e: Expr) -> Expr {
+        Expr::mk(Kind::Proj(s, i, e))
     }
     pub fn nat(n: BigNat) -> Expr {
         Expr::mk(Kind::Nat(Rc::new(n)))
@@ -304,6 +318,7 @@ impl Expr {
                 v.inst_at(k, vals),
                 body.inst_at(k + 1, vals),
             ),
+            Kind::Proj(s, i, e) => Expr::proj(s.clone(), *i, e.inst_at(k, vals)),
             Kind::FVar(_) | Kind::MVar(_) | Kind::Sort(_) | Kind::Const(..) | Kind::Nat(_) => {
                 self.clone()
             }
@@ -347,6 +362,7 @@ impl Expr {
                 v.abs_at(k, fvars),
                 body.abs_at(k + 1, fvars),
             ),
+            Kind::Proj(s, i, e) => Expr::proj(s.clone(), *i, e.abs_at(k, fvars)),
             _ => self.clone(),
         }
     }
@@ -380,6 +396,7 @@ impl Expr {
                 v.instantiate_levels(ps, ls),
                 body.instantiate_levels(ps, ls),
             ),
+            Kind::Proj(s, i, e) => Expr::proj(s.clone(), *i, e.instantiate_levels(ps, ls)),
             _ => self.clone(),
         }
     }
@@ -388,6 +405,7 @@ impl Expr {
     pub fn mentions_const(&self, n: &Name) -> bool {
         match self.kind() {
             Kind::Const(m, _) => m == n,
+            Kind::Proj(s, _, e) => s == n || e.mentions_const(n),
             Kind::App(f, a) => f.mentions_const(n) || a.mentions_const(n),
             Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => t.mentions_const(n) || b.mentions_const(n),
             Kind::Let(_, t, v, b) => {
@@ -406,6 +424,10 @@ impl Expr {
     pub fn for_each_const(&self, f: &mut dyn FnMut(&Name)) {
         match self.kind() {
             Kind::Const(m, _) => f(m),
+            Kind::Proj(s, _, e) => {
+                f(s);
+                e.for_each_const(f)
+            }
             Kind::App(a, b) => {
                 a.for_each_const(f);
                 b.for_each_const(f)
@@ -430,6 +452,7 @@ impl Expr {
         }
         match self.kind() {
             Kind::FVar(i) => *i == id,
+            Kind::Proj(_, _, e) => e.mentions_fvar(id),
             Kind::App(f, a) => f.mentions_fvar(id) || a.mentions_fvar(id),
             Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => t.mentions_fvar(id) || b.mentions_fvar(id),
             Kind::Let(_, t, v, b) => {
@@ -447,6 +470,7 @@ impl Expr {
         match self.kind() {
             Kind::Sort(l) => l.params(out),
             Kind::Const(_, ls) => ls.iter().for_each(|l| l.params(out)),
+            Kind::Proj(_, _, e) => e.level_params(out),
             Kind::App(f, a) => {
                 f.level_params(out);
                 a.level_params(out)
@@ -470,6 +494,7 @@ impl Expr {
             Kind::App(f, a) => 1 + f.size() + a.size(),
             Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => 1 + t.size() + b.size(),
             Kind::Let(_, t, v, b) => 1 + t.size() + v.size() + b.size(),
+            Kind::Proj(_, _, e) => 1 + e.size(),
             _ => 1,
         }
     }
