@@ -1293,4 +1293,188 @@ theorem step_plain_mem (m : Machine) (ppc : Nat) (i : Instr)
   rw [step_plain m ppc i hi hf hd hp]
   exact execute_plain_mem m.cpu i hp
 
+/-! ## Isolation for every step -/
+
+/-- A step's result agrees with `s` on the pages `P` accepts (a stopped
+machine keeps everything). -/
+def OptAgree (P : Nat → Bool) (s : State) : Option Machine → Prop
+  | some m' => Agree P s m'.cpu
+  | none => True
+
+/-- The running address space maps no page `P` accepts writably. -/
+def SafeWrites (P : Nat → Bool) (m : Machine) : Prop :=
+  (va pa : Nat) → translate m.cpu m.satp va .store m.user = some pa →
+    (k : Nat) → k < 8 → P (wrap (pa + k) / 4096) = false
+
+theorem agree_of_mem (P : Nat → Bool) (s t : State) (h : t.mem = s.mem) : Agree P s t
+    unfolding Agree := fun b _ => by rw [h]
+
+theorem ok_cond (P : Nat → Bool) (s : State) (b : Bool) (x y : Option Machine)
+    (hx : OptAgree P s x) (hy : OptAgree P s y) : OptAgree P s (cond b x y) := by
+  cases b
+  · exact hy
+  · exact hx
+
+/-- A match on an option, as a function (so that lemmas about it keep
+their equations). -/
+def optCase {α : Type} (o : Option α) (f : Option Machine) (g : α → Option Machine) : Option Machine :=
+  match o with
+  | none => f
+  | some x => g x
+
+theorem ok_opt {α : Type} (P : Nat → Bool) (s : State) (o : Option α) (f : Option Machine)
+    (g : α → Option Machine) (hf : OptAgree P s f) (hg : (x : α) → o = some x → OptAgree P s (g x)) :
+    OptAgree P s (optCase o f g) unfolding optCase := by
+  cases o
+  · exact hf
+  · exact hg _ rfl
+
+theorem ok_some (P : Nat → Bool) (s : State) (m' : Machine) (h : Agree P s m'.cpu) :
+    OptAgree P s (some m') unfolding OptAgree := h
+
+theorem ok_mem (P : Nat → Bool) (s : State) (m' : Machine) (h : m'.cpu.mem = s.mem) :
+    OptAgree P s (some m') unfolding OptAgree := agree_of_mem P _ _ h
+
+theorem ok_trap (P : Nat → Bool) (m : Machine) (c t : Nat) : OptAgree P m.cpu (some (m.trap c t))
+    unfolding OptAgree := agree_of_mem P _ _ (trap_mem m c t)
+
+theorem bytesOf_le (wd : Width) : bytesOf wd ≤ 8 unfolding bytesOf := by
+  cases wd <;> decide
+
+theorem width_le (d : Bool) : (if d then 8 else 4) ≤ 8 := by
+  cases d <;> decide
+
+theorem safe_write (P : Nat → Bool) (m : Machine) (hw : SafeWrites P m) (va pa v n : Nat)
+    (hn : n ≤ 8) (ht : translate m.cpu m.satp va .store m.user = some pa) :
+    Agree P m.cpu (m.cpu.write pa v n) unfolding SafeWrites :=
+  write_agree m.cpu pa v n P (fun k hk => hw va pa ht k (by omega))
+
+theorem agree_pc (P : Nat → Bool) (s t : State) (p : Nat) (h : Agree P s t) :
+    Agree P s { t with pc := p } unfolding Agree := h
+
+theorem agree_reg (P : Nat → Bool) (s t : State) (r v : Nat) (h : Agree P s t) :
+    Agree P s (t.setReg r v) unfolding Agree State.setReg := h
+
+theorem ok_plain (P : Nat → Bool) (m : Machine) (i : Instr) (h : i.plain = true) :
+    OptAgree P m.cpu (m.exec i) unfolding OptAgree := by
+  rw [exec_plain m i h]
+  exact agree_of_mem P _ _ (execute_plain_mem m.cpu i h)
+
+theorem exec_ok (P : Nat → Bool) (m : Machine) (hw : SafeWrites P m) (i : Instr) :
+    OptAgree P m.cpu (m.exec i) unfolding OptAgree Instr.plain memExec State.setReg Machine.exec memAccess optCase amoNew := by
+  cases i with
+  | lui rd imm => exact ok_plain P m (.lui rd imm) rfl
+  | auipc rd imm => exact ok_plain P m (.auipc rd imm) rfl
+  | jal rd off => exact ok_plain P m (.jal rd off) rfl
+  | jalr rd rs1 off => exact ok_plain P m (.jalr rd rs1 off) rfl
+  | branch op rs1 rs2 off => exact ok_plain P m (.branch op rs1 rs2 off) rfl
+  | opimm op rd rs1 imm => exact ok_plain P m (.opimm op rd rs1 imm) rfl
+  | op op rd rs1 rs2 => exact ok_plain P m (.op op rd rs1 rs2) rfl
+  | opimmw op rd rs1 imm => exact ok_plain P m (.opimmw op rd rs1 imm) rfl
+  | opw op rd rs1 rs2 => exact ok_plain P m (.opw op rd rs1 rs2) rfl
+  | mulop op rd rs1 rs2 => exact ok_plain P m (.mulop op rd rs1 rs2) rfl
+  | mulopw op rd rs1 rs2 => exact ok_plain P m (.mulopw op rd rs1 rs2) rfl
+  | load wd u rd rs1 off =>
+    show OptAgree P m.cpu (optCase (translate m.cpu m.satp (add (m.cpu.reg rs1) off) .load m.user)
+      (some (m.trap 13 (add (m.cpu.reg rs1) off)))
+      (fun pa => some { m with cpu := memExec m.cpu pa (.load wd u rd rs1 off) }))
+    refine ok_opt P m.cpu _ _ _ (ok_trap P m _ _) ?_
+    exact fun pa _ => ok_mem P m.cpu _ (by rfl)
+  | store wd rs1 rs2 off =>
+    show OptAgree P m.cpu (optCase (translate m.cpu m.satp (add (m.cpu.reg rs1) off) .store m.user)
+      (some (m.trap 15 (add (m.cpu.reg rs1) off)))
+      (fun pa => some { m with cpu := memExec m.cpu pa (.store wd rs1 rs2 off) }))
+    refine ok_opt P m.cpu _ _ _ (ok_trap P m _ _) ?_
+    exact fun pa ht =>
+      ok_some P m.cpu _ (by exact agree_pc P _ _ _ (safe_write P m hw _ pa _ _ (bytesOf_le wd) ht))
+  | lr d rd rs1 =>
+    show OptAgree P m.cpu (optCase (translate m.cpu m.satp (m.cpu.reg rs1) .load m.user)
+      (some (m.trap 13 (m.cpu.reg rs1)))
+      (fun pa =>
+        some { m with cpu := { m.cpu.setReg rd (if d then m.cpu.read pa (if d then 8 else 4)
+                                 else sext 32 (m.cpu.read pa (if d then 8 else 4))) with
+                               pc := add m.cpu.pc 4 }, resv := some pa }))
+    refine ok_opt P m.cpu _ _ _ (ok_trap P m _ _) ?_
+    exact fun pa _ => ok_mem P m.cpu _ (by rfl)
+  | sc d rd rs1 rs2 =>
+    show OptAgree P m.cpu (optCase (translate m.cpu m.satp (m.cpu.reg rs1) .store m.user)
+      (some (m.trap 15 (m.cpu.reg rs1)))
+      (fun pa =>
+        if m.resv == some pa then
+          some { m with cpu := { (m.cpu.write pa (m.cpu.reg rs2) (if d then 8 else 4)).setReg rd 0 with
+                                 pc := add m.cpu.pc 4 }, resv := none }
+        else some { m with cpu := { m.cpu.setReg rd 1 with pc := add m.cpu.pc 4 }, resv := none }))
+    refine ok_opt P m.cpu _ _ _ (ok_trap P m _ _) ?_
+    intro pa ht
+    apply ok_cond
+    · exact ok_some P m.cpu _ (by exact agree_pc P _ _ _ (agree_reg P _ _ _ _ (safe_write P m hw _ pa _ _ (width_le d) ht)))
+    · exact ok_mem P m.cpu _ (by rfl)
+  | amo op d rd rs1 rs2 =>
+    show OptAgree P m.cpu (optCase (translate m.cpu m.satp (m.cpu.reg rs1) .store m.user)
+      (some (m.trap 15 (m.cpu.reg rs1)))
+      (fun pa =>
+        some { m with cpu := { (m.cpu.write pa (amoNew op d (m.cpu.read pa (if d then 8 else 4)) (m.cpu.reg rs2))
+                                  (if d then 8 else 4)).setReg rd
+                                 (if d then m.cpu.read pa (if d then 8 else 4)
+                                  else sext 32 (m.cpu.read pa (if d then 8 else 4))) with
+                               pc := add m.cpu.pc 4 } }))
+    refine ok_opt P m.cpu _ _ _ (ok_trap P m _ _) ?_
+    exact fun pa ht =>
+      agree_pc P _ _ _ (agree_reg P _ _ _ _ (safe_write P m hw _ pa _ _ (width_le d) ht))
+  | csrrw rd csr rs1 =>
+    show OptAgree P m.cpu (if m.user then some (m.trap 2 0)
+      else some (m.csrOp rd csr (fun _ => m.cpu.reg rs1)))
+    refine ok_cond P m.cpu _ _ _ (ok_trap P m _ _) ?_
+    exact ok_mem P m.cpu _ (csrOp_mem m rd csr _)
+  | csrrs rd csr rs1 =>
+    show OptAgree P m.cpu (if m.user then some (m.trap 2 0)
+      else some (m.csrOp rd csr (fun old => Nat.lor old (m.cpu.reg rs1))))
+    refine ok_cond P m.cpu _ _ _ (ok_trap P m _ _) ?_
+    exact ok_mem P m.cpu _ (csrOp_mem m rd csr _)
+  | sret =>
+    show OptAgree P m.cpu (if m.user then some (m.trap 2 0)
+      else some { m with cpu := { m.cpu with pc := m.sepc }, user := !m.spp, sie := m.spie,
+                         spie := true, spp := false })
+    refine ok_cond P m.cpu _ _ _ (ok_trap P m _ _) ?_
+    exact ok_mem P m.cpu _ (by rfl)
+  | ecall => exact ok_trap P m _ _
+  | ebreak => trivial
+
+/-- Every step keeps the pages `P` accepts, when the running address
+space has no writable mapping onto them. -/
+theorem step_ok (P : Nat → Bool) (m : Machine) (hw : SafeWrites P m) : OptAgree P m.cpu m.step
+    unfolding Machine.step optCase SafeWrites := by
+  show OptAgree P m.cpu (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    optCase (translate m.cpu m.satp m.cpu.pc .fetch m.user)
+      (some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc))
+      (fun ppc => optCase (decode (m.cpu.read ppc 4))
+        (some (Machine.trap { m with time := m.time + 1 } 2 0))
+        (fun i => Machine.exec { m with time := m.time + 1 } i)))
+  apply ok_cond
+  · exact ok_trap P { m with time := m.time + 1 } _ _
+  · apply ok_opt
+    · exact ok_trap P { m with time := m.time + 1 } _ _
+    · intro ppc _
+      apply ok_opt
+      · exact ok_trap P { m with time := m.time + 1 } _ _
+      · intro i _
+        exact exec_ok P { m with time := m.time + 1 } hw i
+
+theorem step_agree (P : Nat → Bool) (m m' : Machine) (hw : SafeWrites P m) (st : m.step = some m') :
+    Agree P m.cpu m'.cpu unfolding OptAgree := by
+  have h := step_ok P m hw
+  rw [st] at h
+  exact h
+
+/-- Isolation for whole runs: if every machine a `Good` machine steps to
+is `Good`, and a `Good` machine's address space maps none of the pages
+`P` accepts writably, a run from a `Good` machine leaves those pages as
+they were. -/
+theorem run_isolated (Good : Machine → Prop) (P : Nat → Bool)
+    (hg : (m m' : Machine) → Good m → m.step = some m' → Good m')
+    (hsafe : (m : Machine) → Good m → SafeWrites P m)
+    (n : Nat) (m0 : Machine) (h0 : Good m0) : Agree P m0.cpu (Machine.run n m0).cpu :=
+  run_agree Good P (fun m m' hm st => ⟨hg m m' hm st, step_agree P m m' (hsafe m hm) st⟩) n m0 h0
+
 end Rv64

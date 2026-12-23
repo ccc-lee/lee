@@ -102,3 +102,12 @@ example (m : Machine) (ppc rd rs1 rs2 : Nat)
      | some m' => m'.cpu.mem = m.cpu.mem
      | none => False) unfolding Instr.plain :=
   step_plain_mem m ppc _ hi hf hd rfl
+
+-- Every step and every run: when the kernel only runs address spaces that
+-- map none of process 2's pages writably, process 2's bytes never change.
+example (Good : Machine → Prop)
+    (hg : (m m' : Machine) → Good m → m.step = some m' → Good m')
+    (hsafe : (m : Machine) → Good m → SafeWrites owns2 m)
+    (m0 : Machine) (h0 : Good m0) (n b : Nat) (hb : owns2 (b / 4096) = true) :
+    (Machine.run n m0).cpu.mem b = m0.cpu.mem b unfolding Agree :=
+  run_isolated Good owns2 hg hsafe n m0 h0 b hb
