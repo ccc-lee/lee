@@ -518,6 +518,7 @@ flowchart LR
 | v0.83 ✅ | RV64 每一步、每段執行的隔離：位址空間沒有可寫映射到 `P` 的頁時，任何一步都不改那些頁（`step_ok`），整段執行也不改（`run_isolated`） | M10 作業系統 |
 | v0.84 ✅ | RV64 模型與 Spike 比對：同一支程式（I、M、A、字運算、載入儲存、跳躍）在兩邊寫到的 31 個暫存器全部相同 | M10 作業系統 |
 | v0.85 ✅ | 監督者模式與 Sv39 分頁的 Spike 比對（`smode.S`：建頁表、`sret` 到使用者、`ecall` 回 handler），並以 `cargo test` 的 `spike_agrees` 自動執行 | M10 作業系統 |
+| v0.86 ✅ | 在 QEMU `virt` 開機：機器模式程式經 UART 印字、接三次 CLINT 計時器中斷與一次 `ecall` trap，經 test 裝置關機；`cargo test` 的 `qemu_boots` 自動執行 | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -738,7 +739,8 @@ flowchart LR
 - [x] 使用者模式（v0.29）：`Csr` 加上目前模式 `user` 與 `mstatus.MPP`（`mppUser`，讀寫第 11、12 位元）。trap 一律以 `trapWith m cause` 進入：`mepc` 存 pc、`MPP` 存目前模式、關中斷、切到機器模式；`mret` 回到 `MPP` 的模式並把 `MPP` 設成使用者。使用者模式下 `ecall` 陷入（cause 8，定理 `step_ecall_user`），CSR 指令與 `mret` 是非法指令（2），裝置存取是 access fault（load 5、store 7），機器模式的中斷一律開啟；機器模式的 `ecall` 仍是平台的關機。`tests/run/usermode.rue`：核心經 `mret` 進入使用者程式，使用者以系統呼叫印 `Hi`，試著寫 `mtvec` 與直接寫 UART 都被擋下（印出 `!2!7`），最後以 exit 系統呼叫結束
 - [x] UART 接收與外部中斷（v0.39）：`Machine.inp` 是 UART 已收到的位元組；`lw` 讀 `uartAddr` 取出一個（定理 `device_uart_read`），讀 LSR（`uartLsrAddr`）得到資料就緒與傳送端空的位元；簡化的 PLIC 只有 hart 0 機器模式的 claim／complete 暫存器（`plicClaimAddr`，UART 是來源 10）。`mie.MEIE` 開啟外部中斷，有輸入時以 cause 0x8000000B 陷入，優先於計時器。`Platform.bootWith prog input`。`tests/run/uart_irq.rue`：核心在迴圈中空轉，每個位元組觸發一次中斷，handler claim、讀取、以大寫回顯、complete
 - [ ] `models/platform`：virtio、多個中斷來源與優先權
-- [ ] 在 QEMU `virt` 開機：UART、trap、計時器中斷
+- [x] 在 QEMU `virt` 開機（v0.86，`tests/qemu/boot.S`）：`-bios none` 從 `0x80000000` 以機器模式開始，16550 UART（`0x10000000`）印字，`mtvec` 的 trap 處理同時處理 CLINT 計時器中斷（`mtimecmp` = `mtime` + 週期，`mie.MTIE`、`mstatus.MIE`）與同步 trap（印 `mcause`，`mepc` + 4），三次中斷後 `ecall`，最後寫 `0x5555` 到 test 裝置（`0x100000`）關機。`crates/ruec/tests/qemu.rs` 在有 QEMU 與 GCC 時組譯、開機、比對 `# expect:` 行
+- [ ] 在 QEMU 上執行 Rue 編譯出的程式（RISC-V 64 後端）與 RV64 的監督者模式核心
 - [x] Sv32 分頁（v0.50，RV32 版的 Sv39，在 `Models.Platform`）：`satp`（0x180，bit 31 開啟分頁，低 22 位元是根頁表的頁號）與 `mtval`（0x343）；user 模式且分頁開啟時 `pagedStep` 先轉換 pc 再取指，load／store／`lr`／`sc`／AMO 的位址也經 `translate`（兩層，第一層可以是 4 MiB 的 superpage；葉節點要有 U 位元與對應的 R／W／X）。轉換失敗以 cause 12（取指）、13（load）、15（store、AMO）陷入，`mtval` 是虛擬位址；轉換到裝置位址仍是 access fault。A／D 位元不模擬，跨頁的存取只轉換第一個位元組。定理 `step_fetch_fault`。`tests/run/paging.rue`：核心建頁表、開分頁、以虛擬位址進入使用者程式，使用者程式讀寫自己的資料頁，再碰未映射的頁（13）或寫自己的程式碼頁（15）
 - [x] 行程（v0.51，`tests/run/processes.rue`）：兩個行程執行同一段使用者程式、同一個虛擬位址，各有自己的頁表，資料頁 0x401000 對應到不同的實體頁；`ecall`（a7 = 1）是印字元的系統呼叫；計時器中斷時核心把暫存器存進行程的 context、換 `satp` 與暫存器、重設 `mtimecmp`、`mret`。兩個行程的計數器在同一虛擬位址卻互不干擾
 - [ ] 用 Rue 寫的核心（目前核心是組合語言），行程的建立與結束、等待等系統呼叫；RV64 與 Sv39
