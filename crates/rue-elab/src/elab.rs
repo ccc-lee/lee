@@ -90,6 +90,9 @@ pub struct Elab<'a> {
     /// Elaborate for the back end: recursive calls stay calls.
     pub runtime: bool,
     pub decl_pos: Pos,
+    /// Set while the matcher looks for a variable whose cases are all
+    /// impossible.
+    pub absurd_try: bool,
 }
 
 pub fn is_auto_bound_name(s: &str) -> bool {
@@ -135,6 +138,7 @@ impl<'a> Elab<'a> {
             rec: None,
             runtime: false,
             decl_pos: pos,
+            absurd_try: false,
         }
     }
 

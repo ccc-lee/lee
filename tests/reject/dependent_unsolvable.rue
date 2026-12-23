@@ -1,0 +1,8 @@
+-- error: cannot solve the index equation
+inductive Vec (α : Type) : Nat → Type where
+  | nil : Vec α 0
+  | cons : α → Vec α n → Vec α (n + 1)
+
+def Vec.split {α : Type} {n m : Nat} : Vec α (n + m) → Nat
+  | .nil => 0
+  | .cons _ _ => 1

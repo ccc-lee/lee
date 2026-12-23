@@ -1,12 +1,13 @@
 //! Pattern matching: compiles `match` to a case tree of `T.casesOn`.
 //!
-//! A split on a local `x : T ps is` needs the indices `is` to be distinct
-//! locals. The split generalizes every local that depends on `is` or `x`
-//! (so hypotheses about `x`, and the `below` of structural recursion, are
-//! refined in each branch), and substitutes the constructor's indices.
+//! A split on a local `x : T ps is` whose indices `is` are distinct locals
+//! generalizes every local that depends on `is` or `x` (so hypotheses about
+//! `x`, and the `below` of structural recursion, are refined in each
+//! branch), and substitutes the constructor's indices. Other indices go
+//! through equations first (see `split_indices`).
 
 use crate::elab::{err, merr, EResult, Elab};
-use crate::meta::nat_lit_to_ctor;
+use crate::meta::{nat_lit_to_ctor, Meta};
 use rue_core::env::DeclKind;
 use rue_core::expr::{BinderInfo, Expr, Kind};
 use rue_core::level::{Level, Name};
@@ -402,6 +403,46 @@ impl<'a> Elab<'a> {
         used: &mut [bool],
         pos: Pos,
     ) -> EResult<Expr> {
+        if let Some(hid) = self.pending_eq() {
+            return self.solve_eq(hid, vars, orig, clauses, goal, used, pos);
+        }
+        if clauses.is_empty() && !self.absurd_try {
+            // No arm is left: the case is still covered if some variable
+            // of an indexed family has no possible constructor.
+            for j in 0..vars.len() {
+                let v = self.m.instantiate(&vars[j]);
+                let Kind::FVar(vid) = v.kind() else {
+                    continue;
+                };
+                let ty = self.infer(&v, pos)?;
+                let w = self.whnf(&ty, pos)?;
+                let Some(n) = w.head().const_name() else {
+                    continue;
+                };
+                let indexed = matches!(
+                    self.st.env.get(n).map(|d| &d.kind),
+                    Some(DeclKind::Inductive { nindices, .. }) if *nindices > 0
+                );
+                if !indexed {
+                    continue;
+                }
+                self.absurd_try = true;
+                let r = self.split(
+                    *vid,
+                    j,
+                    vars.clone(),
+                    orig.clone(),
+                    vec![],
+                    goal.clone(),
+                    used,
+                    pos,
+                );
+                self.absurd_try = false;
+                if let Ok(t) = r {
+                    return Ok(t);
+                }
+            }
+        }
         let Some(first) = clauses.first() else {
             let shown: Vec<String> = orig
                 .iter()
@@ -544,28 +585,35 @@ impl<'a> Elab<'a> {
         let ps: Vec<Expr> = args[..nparams].to_vec();
         let is: Vec<Expr> = args[nparams..nparams + nindices].to_vec();
         let mut is_ids = Vec::new();
+        let mut plain = true;
         for i in &is {
             match i.kind() {
-                Kind::FVar(id) if self.m.locals[id].val.is_none() && !is_ids.contains(id) => is_ids.push(*id),
-                _ => {
-                    return err(
-                        pos,
-                        format!(
-                            "dependent elimination failed: the index `{}` of `{}` is not a variable (index unification arrives in M8)",
-                            self.show(i),
-                            self.show(&xty)
-                        ),
-                    )
+                Kind::FVar(id) if self.m.locals[id].val.is_none() && !is_ids.contains(id) => {
+                    is_ids.push(*id)
                 }
+                _ => plain = false,
             }
         }
-        for p in &ps {
-            if is_ids.iter().any(|id| p.mentions_fvar(*id)) {
-                return err(
-                    pos,
-                    "dependent elimination failed: a parameter mentions an index",
-                );
+        if plain
+            && ps
+                .iter()
+                .any(|p| is_ids.iter().any(|id| p.mentions_fvar(*id)))
+        {
+            plain = false;
+        }
+        if plain {
+            // An index declared after the matched value cannot be generalized
+            // with it; go through equations instead.
+            let px = self.m.live.iter().position(|l| *l == xid);
+            if is_ids
+                .iter()
+                .any(|id| self.m.live.iter().position(|l| l == id) > px)
+            {
+                plain = false;
             }
+        }
+        if !plain {
+            return self.split_indices(xid, j, vars, orig, clauses, goal, used, pos);
         }
         let cases_on: Name = format!("{ind}.casesOn").into();
         let Some(cdecl) = self.st.env.get(&cases_on) else {
@@ -607,17 +655,6 @@ impl<'a> Elab<'a> {
                     );
                 }
                 rest.push(id);
-            }
-        }
-        // Locals generalized must come after the matched ones in the context.
-        for id in &is_ids {
-            let pi = self.m.live.iter().position(|l| l == id);
-            let px = self.m.live.iter().position(|l| *l == xid);
-            if pi > px {
-                return err(
-                    pos,
-                    "cannot match: an index is declared after the matched value",
-                );
             }
         }
         let rest_fv: Vec<Expr> = rest.iter().map(|id| Expr::fvar(*id)).collect();
@@ -682,7 +719,12 @@ impl<'a> Elab<'a> {
             for r in &rest {
                 let d = self.m.locals[r].clone();
                 let ty = subst(&self.m.instantiate(&d.ty), &ids, &vals);
-                let nr = self.m.push_local_m(&d.name, ty, None, d.info, d.mult);
+                let name = if &*d.name == EQ_WAIT {
+                    EQ_MARK
+                } else {
+                    &*d.name
+                };
+                let nr = self.m.push_local_m(name, ty, None, d.info, d.mult);
                 ids.push(*r);
                 vals.push(nr.clone());
                 rest_new.push(nr);
@@ -768,5 +810,519 @@ fn collect_var_binds(p: &Pattern, v: &Expr, binds: &mut Vec<(String, Expr)>) {
         }
         Pattern::Var(s, _) => binds.push((s.clone(), v.clone())),
         _ => {}
+    }
+}
+
+/// The name of an index equation still to solve, and of a solved one.
+const EQ_MARK: &str = "h✝idx";
+const EQ_DONE: &str = "h✝";
+/// An equation waiting for the split that makes it pending.
+const EQ_WAIT: &str = "h✝idx0";
+
+/// Index unification. A split on `x : I ps ts` whose indices `ts` are not
+/// distinct variables goes through fresh indices `is'`, a fresh `x' : I ps
+/// is'` and equations `h : is' = ts`; the original `x` becomes the cast of
+/// `x'` along the equations. After the split on `x'`, every branch solves
+/// its equations before matching on: by substitution (one side a
+/// variable), injection (the same constructor on both sides), conflict
+/// (different constructors: the branch is impossible and needs no arm) or
+/// deletion (both sides equal).
+impl<'a> Elab<'a> {
+    fn pending_eq(&self) -> Option<u64> {
+        // The newest first: injection adds equations that must be solved
+        // before the one they came from is looked at again.
+        self.m
+            .live
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| &*self.m.locals[id].name == EQ_MARK)
+    }
+
+    fn mark_done(&mut self, id: u64) {
+        if let Some(d) = self.m.locals.get_mut(&id) {
+            d.name = EQ_DONE.into();
+        }
+    }
+
+    fn eq_ty(&mut self, a: &Expr, b: &Expr, pos: Pos) -> EResult<Expr> {
+        let t = self.infer(a, pos)?;
+        let l = merr(pos, self.m.sort_level(&t))?;
+        Ok(self.mk_app_const("Eq", vec![l], vec![t, a.clone(), b.clone()]))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn split_indices(
+        &mut self,
+        xid: u64,
+        j: usize,
+        vars: Vec<Expr>,
+        orig: Vec<Expr>,
+        clauses: Vec<Clause>,
+        goal: Expr,
+        used: &mut [bool],
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let x = Expr::fvar(xid);
+        let xdecl = self.m.locals[&xid].clone();
+        let xty = self.m.instantiate(&xdecl.ty);
+        let w = self.whnf(&xty, pos)?;
+        let (h, args) = w.unfold_apps();
+        let Kind::Const(ind, ind_ls) = h.kind() else {
+            unreachable!()
+        };
+        let (ind, ind_ls) = (ind.clone(), ind_ls.to_vec());
+        let d = self.st.env.get(&ind).unwrap().clone();
+        let DeclKind::Inductive {
+            nparams, nindices, ..
+        } = d.kind
+        else {
+            unreachable!()
+        };
+        let ps: Vec<Expr> = args[..nparams].to_vec();
+        let ts: Vec<Expr> = args[nparams..nparams + nindices].to_vec();
+        let xlevel = merr(pos, self.m.sort_level(&xty))?;
+        // The locals after `x` that depend on it.
+        let xpos = self.m.live.iter().position(|l| *l == xid).unwrap();
+        let mut rest: Vec<u64> = Vec::new();
+        for id in self.m.live[xpos + 1..].iter().copied() {
+            let dd = &self.m.locals[&id];
+            let ty = self.m.instantiate(&dd.ty);
+            let dep = ty.mentions_fvar(xid) || rest.iter().any(|r| ty.mentions_fvar(*r));
+            let vdep = dd
+                .val
+                .as_ref()
+                .map(|v| v.mentions_fvar(xid) || rest.iter().any(|r| v.mentions_fvar(*r)))
+                .unwrap_or(false);
+            if dep || vdep {
+                if dd.val.is_some() {
+                    return err(
+                        pos,
+                        format!(
+                            "cannot match: the let-bound `{}` depends on the matched value",
+                            dd.name
+                        ),
+                    );
+                }
+                rest.push(id);
+            }
+        }
+        // Fresh indices, x', equations.
+        let mut ity = d.ty.instantiate_levels(&d.lparams, &ind_ls);
+        for p in &ps {
+            let w = self.whnf(&ity, pos)?;
+            let Kind::Pi(_, _, b) = w.kind() else {
+                unreachable!()
+            };
+            ity = b.instantiate1(p);
+        }
+        let mut new_is = Vec::new();
+        let mut doms = Vec::new();
+        for (k, t) in ts.iter().enumerate() {
+            let w = self.whnf(&ity, pos)?;
+            let Kind::Pi(_, dom, body) = w.kind() else {
+                unreachable!()
+            };
+            let tty = self.infer(t, pos)?;
+            if !merr(pos, self.m.is_def_eq(&tty, dom))? {
+                return err(
+                    pos,
+                    format!(
+                        "dependent elimination failed: the type of the index `{}` depends on an earlier index",
+                        self.show(t)
+                    ),
+                );
+            }
+            let i2 = self
+                .m
+                .push_local(&format!("i✝{k}"), dom.clone(), None, BinderInfo::Default);
+            ity = body.instantiate1(&i2);
+            doms.push(dom.clone());
+            new_is.push(i2);
+        }
+        let x2_ty = Expr::apps(
+            Expr::cnst(ind.clone(), ind_ls.clone()),
+            ps.iter().chain(new_is.iter()).cloned(),
+        );
+        let x2 = self
+            .m
+            .push_local_m(&xdecl.name, x2_ty, None, BinderInfo::Default, xdecl.mult);
+        let mut hs = Vec::new();
+        for (i2, t) in new_is.iter().zip(&ts) {
+            let ety = self.eq_ty(i2, t, pos)?;
+            hs.push(self.m.push_local(EQ_MARK, ety, None, BinderInfo::Default));
+        }
+        // cast x' : I ps ts
+        let mut cast = x2.clone();
+        for k in 0..ts.len() {
+            let lk = merr(pos, self.m.sort_level(&doms[k]))?;
+            let y = self
+                .m
+                .push_local("y✝", doms[k].clone(), None, BinderInfo::Default);
+            let ey = self.eq_ty(&new_is[k], &y, pos)?;
+            let e = self.m.push_local("e✝", ey, None, BinderInfo::Default);
+            let idx: Vec<Expr> = ts[..k]
+                .iter()
+                .cloned()
+                .chain(std::iter::once(y.clone()))
+                .chain(new_is[k + 1..].iter().cloned())
+                .collect();
+            let mty = Expr::apps(
+                Expr::cnst(ind.clone(), ind_ls.clone()),
+                ps.iter().cloned().chain(idx),
+            );
+            let motive = self.m.mk_motive(&[y, e], mty);
+            self.m.pop_locals(2);
+            cast = self.mk_app_const(
+                "Eq.rec",
+                vec![xlevel.clone(), lk],
+                vec![
+                    doms[k].clone(),
+                    new_is[k].clone(),
+                    motive,
+                    cast,
+                    ts[k].clone(),
+                    hs[k].clone(),
+                ],
+            );
+        }
+        // The dependents of x, over the cast.
+        let mut from = vec![xid];
+        let mut to = vec![cast.clone()];
+        let mut rest2 = Vec::new();
+        for id in &rest {
+            let dd = self.m.locals[id].clone();
+            let ty = subst(&self.m.instantiate(&dd.ty), &from, &to);
+            let r2 = self.m.push_local_m(&dd.name, ty, None, dd.info, dd.mult);
+            from.push(*id);
+            to.push(r2.clone());
+            rest2.push(r2);
+        }
+        let goal2 = subst(&goal, &from, &to);
+        let mut vars2: Vec<Expr> = vars.iter().map(|v| subst(v, &from, &to)).collect();
+        vars2[j] = x2.clone();
+        let orig2: Vec<Expr> = orig
+            .iter()
+            .map(|v| subst(&subst(v, &[xid], std::slice::from_ref(&x2)), &from, &to))
+            .collect();
+        let saved_scope = self.scope.clone();
+        for (_, v) in self.scope.iter_mut() {
+            *v = subst(v, &from, &to);
+        }
+        let clauses2: Vec<Clause> = clauses
+            .into_iter()
+            .map(|mut c| {
+                for (_, v) in c.binds.iter_mut() {
+                    *v = subst(v, &from, &to);
+                }
+                c
+            })
+            .collect();
+        // The equations mention only `is'`: they are generalized by the
+        // split on x' and solved in each branch. Until then they are not
+        // pending (solving `is' = ts` now would undo the generalization).
+        for hid in hs.iter().map(Meta::fvar_id) {
+            if let Some(d) = self.m.locals.get_mut(&hid) {
+                d.name = EQ_WAIT.into();
+            }
+        }
+        let x2id = Meta::fvar_id(&x2);
+        let r = self.split(x2id, j, vars2, orig2, clauses2, goal2, used, pos);
+        self.scope = saved_scope;
+        let mut lam_xs = new_is.clone();
+        lam_xs.push(x2.clone());
+        lam_xs.extend(hs.iter().cloned());
+        lam_xs.extend(rest2.iter().cloned());
+        let r = r.map(|b| self.m.mk_lam(&lam_xs, b));
+        self.m.pop_locals(lam_xs.len());
+        let body = r?;
+        // Apply to ts, x, rfl..., rest.
+        let mut refls = Vec::new();
+        for t in &ts {
+            let tt = self.infer(t, pos)?;
+            let l = merr(pos, self.m.sort_level(&tt))?;
+            refls.push(self.mk_app_const("Eq.refl", vec![l], vec![tt, t.clone()]));
+        }
+        let mut out = Expr::apps(body, ts.iter().cloned());
+        out = Expr::app(out, x);
+        out = Expr::apps(out, refls);
+        out = Expr::apps(out, rest.iter().map(|id| Expr::fvar(*id)));
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_eq(
+        &mut self,
+        hid: u64,
+        vars: Vec<Expr>,
+        orig: Vec<Expr>,
+        clauses: Vec<Clause>,
+        goal: Expr,
+        used: &mut [bool],
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let h = Expr::fvar(hid);
+        let hty = self.m.instantiate(&self.m.locals[&hid].ty.clone());
+        let hw = self.whnf(&hty, pos)?;
+        let (_, eargs) = hw.unfold_apps();
+        let (a, b) = (self.m.instantiate(&eargs[1]), self.m.instantiate(&eargs[2]));
+        let aw = nat_lit_to_ctor(&self.whnf(&a, pos)?);
+        let bw = nat_lit_to_ctor(&self.whnf(&b, pos)?);
+        let is_var = |e: &Expr, m: &crate::meta::Meta| matches!(e.kind(), Kind::FVar(id) if m.locals[id].val.is_none());
+        // Deletion.
+        if merr(pos, self.m.is_def_eq(&a, &b))? {
+            self.mark_done(hid);
+            return self.compile(vars, orig, clauses, goal, used, pos);
+        }
+        // Restate the equation in weak head normal form.
+        if aw != a || bw != b {
+            self.mark_done(hid);
+            let ety = self.eq_ty(&aw, &bw, pos)?;
+            let h2 = self.m.push_local(EQ_MARK, ety, None, BinderInfo::Default);
+            let r = self.compile(vars, orig, clauses, goal, used, pos);
+            let r = r.map(|t| self.m.mk_lam(std::slice::from_ref(&h2), t));
+            self.m.pop_locals(1);
+            return Ok(Expr::app(r?, h));
+        }
+        // Substitution: `a = y`, split on h.
+        if is_var(&bw, &self.m) && !aw.mentions_fvar(Meta::fvar_id(&bw)) {
+            let yid = Meta::fvar_id(&bw);
+            let ypos = self.m.live.iter().position(|l| *l == yid);
+            let hpos = self.m.live.iter().position(|l| *l == hid);
+            if ypos < hpos {
+                self.mark_done(hid);
+                let mut vars2 = vec![h.clone()];
+                vars2.extend(vars);
+                let mut orig2 = vec![h.clone()];
+                orig2.extend(orig);
+                let clauses2 = clauses
+                    .into_iter()
+                    .map(|mut c| {
+                        c.pats.insert(0, Pattern::Wild(pos));
+                        c
+                    })
+                    .collect();
+                return self.split(hid, 0, vars2, orig2, clauses2, goal, used, pos);
+            }
+        }
+        // `y = b`: the symmetric equation, then substitution.
+        if is_var(&aw, &self.m) && !bw.mentions_fvar(Meta::fvar_id(&aw)) {
+            self.mark_done(hid);
+            let ety = self.eq_ty(&b, &a, pos)?;
+            let h2 = self.m.push_local(EQ_MARK, ety, None, BinderInfo::Default);
+            let r = self.compile(vars, orig, clauses, goal, used, pos);
+            let r = r.map(|t| self.m.mk_lam(std::slice::from_ref(&h2), t));
+            self.m.pop_locals(1);
+            let t = self.infer(&a, pos)?;
+            let l = merr(pos, self.m.sort_level(&t))?;
+            let symm = self.mk_app_const("Eq.symm", vec![l], vec![t, a, b, h]);
+            return Ok(Expr::app(r?, symm));
+        }
+        let (ca, cb) = (self.ctor_app(&aw), self.ctor_app(&bw));
+        let (Some((c1, f1)), Some((c2, f2))) = (ca, cb) else {
+            return err(
+                pos,
+                format!(
+                    "dependent elimination failed: cannot solve the index equation `{} = {}`",
+                    self.show(&a),
+                    self.show(&b)
+                ),
+            );
+        };
+        let ty = self.infer(&aw, pos)?;
+        if c1 != c2 {
+            // Conflict: the branch is impossible.
+            self.mark_done(hid);
+            let f = self.discriminate(&ty, &c1, None, pos)?;
+            let pf = self.transport(&ty, &aw, &bw, &h, f, self.true_intro(), pos)?;
+            let gl = merr(pos, self.m.sort_level(&goal))?;
+            return Ok(self.mk_app_const("False.elim", vec![gl], vec![goal, pf]));
+        }
+        // Injection: the first field that differs.
+        let mut k = None;
+        for (i, (x, y)) in f1.iter().zip(&f2).enumerate() {
+            if !merr(pos, self.m.is_def_eq(x, y))? {
+                k = Some(i);
+                break;
+            }
+        }
+        let Some(k) = k else {
+            self.mark_done(hid);
+            return self.compile(vars, orig, clauses, goal, used, pos);
+        };
+        let fk_ty = self.infer(&f1[k], pos)?;
+        let f = self.discriminate(&ty, &c1, Some((k, f1[k].clone(), fk_ty.clone())), pos)?;
+        let lk = merr(pos, self.m.sort_level(&fk_ty))?;
+        let refl = self.mk_app_const("Eq.refl", vec![lk], vec![fk_ty, f1[k].clone()]);
+        let pf = self.transport(&ty, &aw, &bw, &h, f, refl, pos)?;
+        let ety = self.eq_ty(&f1[k], &f2[k], pos)?;
+        let hk = self.m.push_local(EQ_MARK, ety, None, BinderInfo::Default);
+        let r = self.compile(vars, orig, clauses, goal, used, pos);
+        let r = r.map(|t| self.m.mk_lam(std::slice::from_ref(&hk), t));
+        self.m.pop_locals(1);
+        Ok(Expr::app(r?, pf))
+    }
+
+    fn true_intro(&self) -> Expr {
+        Expr::cnst("True.intro".into(), vec![])
+    }
+
+    /// `fun z => T.casesOn z ...` into `Prop`: for the constructor `c`,
+    /// `True` (conflict) or `a_k = z_k` (injection of field `k`); for the
+    /// others, `False` (conflict) or `True` (injection).
+    fn discriminate(
+        &mut self,
+        ty: &Expr,
+        c: &Name,
+        inj: Option<(usize, Expr, Expr)>,
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let w = self.whnf(ty, pos)?;
+        let (hd, args) = w.unfold_apps();
+        let Kind::Const(ind, ind_ls) = hd.kind() else {
+            return err(pos, "dependent elimination failed: not an inductive type");
+        };
+        let (ind, ind_ls) = (ind.clone(), ind_ls.to_vec());
+        let d = self.st.env.get(&ind).unwrap().clone();
+        let DeclKind::Inductive {
+            nparams,
+            nindices,
+            ctors,
+            ..
+        } = d.kind
+        else {
+            return err(pos, "dependent elimination failed: not an inductive type");
+        };
+        let cases_on: Name = format!("{ind}.casesOn").into();
+        let Some(cdecl) = self.st.env.get(&cases_on).cloned() else {
+            return err(pos, format!("`{cases_on}` does not exist"));
+        };
+        if cdecl.lparams.len() <= ind_ls.len() {
+            return err(
+                pos,
+                format!("dependent elimination failed: `{ind}` does not eliminate into `Type`"),
+            );
+        }
+        let ps: Vec<Expr> = args[..nparams].to_vec();
+        let js: Vec<Expr> = args[nparams..nparams + nindices].to_vec();
+        let prop = Expr::sort(Level::Zero);
+        // motive: fun is z => Prop
+        let mut mty = d.ty.instantiate_levels(&d.lparams, &ind_ls);
+        for p in &ps {
+            let w = self.whnf(&mty, pos)?;
+            let Kind::Pi(_, _, b) = w.kind() else {
+                unreachable!()
+            };
+            mty = b.instantiate1(p);
+        }
+        let mut mxs = Vec::new();
+        for _ in 0..nindices {
+            let w = self.whnf(&mty, pos)?;
+            let Kind::Pi(b, dom, body) = w.kind() else {
+                unreachable!()
+            };
+            let v = self
+                .m
+                .push_local(&b.name, dom.clone(), None, BinderInfo::Default);
+            mty = body.instantiate1(&v);
+            mxs.push(v);
+        }
+        let zt = Expr::apps(
+            Expr::cnst(ind.clone(), ind_ls.clone()),
+            ps.iter().chain(mxs.iter()).cloned(),
+        );
+        let z = self.m.push_local("z✝", zt, None, BinderInfo::Default);
+        mxs.push(z);
+        let motive = self.m.mk_motive(&mxs, prop.clone());
+        self.m.pop_locals(mxs.len());
+        // minors
+        let mut minors = Vec::new();
+        for c2 in &ctors {
+            let cd = self.st.env.get(c2).unwrap().clone();
+            let DeclKind::Ctor { nfields, .. } = cd.kind else {
+                unreachable!()
+            };
+            let mut cty = cd.ty.instantiate_levels(&cd.lparams, &ind_ls);
+            for p in &ps {
+                let w = self.whnf(&cty, pos)?;
+                let Kind::Pi(_, _, b) = w.kind() else {
+                    unreachable!()
+                };
+                cty = b.instantiate1(p);
+            }
+            let mut fs = Vec::new();
+            for _ in 0..nfields {
+                let w = self.whnf(&cty, pos)?;
+                let Kind::Pi(b, dom, body) = w.kind() else {
+                    unreachable!()
+                };
+                let f = self
+                    .m
+                    .push_local(&b.name, dom.clone(), None, BinderInfo::Default);
+                cty = body.instantiate1(&f);
+                fs.push(f);
+            }
+            let same = c2 == c;
+            let body = match &inj {
+                None => Expr::cnst(if same { "True" } else { "False" }.into(), vec![]),
+                Some((k, ak, akty)) if same => {
+                    let zk = fs[*k].clone();
+                    let zty = self.infer(&zk, pos)?;
+                    if !merr(pos, self.m.is_def_eq(&zty, akty))? {
+                        self.m.pop_locals(fs.len());
+                        return err(
+                            pos,
+                            "dependent elimination failed: the constructor's fields depend on each other (heterogeneous equality is not supported)",
+                        );
+                    }
+                    let l = merr(pos, self.m.sort_level(akty))?;
+                    self.mk_app_const("Eq", vec![l], vec![akty.clone(), ak.clone(), zk])
+                }
+                Some(_) => Expr::cnst("True".into(), vec![]),
+            };
+            let mn = self.m.mk_lam(&fs, body);
+            self.m.pop_locals(fs.len());
+            minors.push(mn);
+        }
+        let mut ls = vec![Level::succ(Level::Zero)];
+        ls.extend(ind_ls.iter().cloned());
+        let z = self
+            .m
+            .push_local("z✝", ty.clone(), None, BinderInfo::Default);
+        let mut t = Expr::apps(Expr::cnst(cases_on, ls), ps);
+        t = Expr::app(t, motive);
+        t = Expr::apps(t, js);
+        t = Expr::app(t, z.clone());
+        t = Expr::apps(t, minors);
+        let f = self.m.mk_lam(std::slice::from_ref(&z), t);
+        self.m.pop_locals(1);
+        Ok(f)
+    }
+
+    /// From `h : a = b` and `pa : f a`, a proof of `f b`.
+    #[allow(clippy::too_many_arguments)]
+    fn transport(
+        &mut self,
+        ty: &Expr,
+        a: &Expr,
+        b: &Expr,
+        h: &Expr,
+        f: Expr,
+        pa: Expr,
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let l = merr(pos, self.m.sort_level(ty))?;
+        let y = self
+            .m
+            .push_local("y✝", ty.clone(), None, BinderInfo::Default);
+        let ey = self.eq_ty(a, &y, pos)?;
+        let e = self.m.push_local("e✝", ey, None, BinderInfo::Default);
+        let motive = self.m.mk_motive(&[y.clone(), e], Expr::app(f, y));
+        self.m.pop_locals(2);
+        Ok(self.mk_app_const(
+            "Eq.rec",
+            vec![Level::Zero, l],
+            vec![ty.clone(), a.clone(), motive, pa, b.clone(), h.clone()],
+        ))
     }
 }

@@ -705,7 +705,17 @@ impl<'e> Meta<'e> {
             return Ok(None);
         }
         let major = self.whnf(&args[major_idx])?;
-        let major = nat_lit_to_ctor(&major);
+        let mut major = nat_lit_to_ctor(&major);
+        if let DeclKind::Rec { all, .. } = &d.kind {
+            if rue_core::tc::is_k_like(self.env, all, rules, *nmotives)
+                && major.head().const_name() != Some(&rules[0].ctor)
+            {
+                let (all0, ctor, np) = (all[0].clone(), rules[0].ctor.clone(), *nparams);
+                if let Some(c) = self.k_ctor(&major, &all0, &ctor, np)? {
+                    major = c;
+                }
+            }
+        }
         let (mh, margs) = major.unfold_apps();
         let Kind::Const(cn, _) = mh.kind() else {
             return Ok(None);
@@ -721,6 +731,35 @@ impl<'e> Meta<'e> {
         all.extend_from_slice(&margs[margs.len() - rule.nfields..]);
         let r = beta(&rhs, &all);
         Ok(Some(Expr::apps(r, args[major_idx + 1..].iter().cloned())))
+    }
+
+    /// K-like reduction (see the kernel's `k_ctor`).
+    fn k_ctor(
+        &mut self,
+        major: &Expr,
+        ind: &Name,
+        ctor: &Name,
+        nparams: usize,
+    ) -> MResult<Option<Expr>> {
+        let mty = self.infer(major)?;
+        let mty = self.whnf(&mty)?;
+        let (th, targs) = mty.unfold_apps();
+        let Kind::Const(tn, tls) = th.kind() else {
+            return Ok(None);
+        };
+        if tn != ind || targs.len() < nparams {
+            return Ok(None);
+        }
+        let c = Expr::apps(
+            Expr::cnst(ctor.clone(), tls.to_vec()),
+            targs[..nparams].iter().cloned(),
+        );
+        let cty = self.infer(&c)?;
+        if self.is_def_eq(&cty, &mty)? {
+            Ok(Some(c))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Native arithmetic on literals for the prelude's operations.

@@ -1,0 +1,8 @@
+-- error: missing cases
+-- A real gap is still reported: `cons` is possible for `Vec α (n + 1)`.
+inductive Vec (α : Type) : Nat → Type where
+  | nil : Vec α 0
+  | cons : α → Vec α n → Vec α (n + 1)
+
+def Vec.bad {α : Type} {n : Nat} : Vec α n → Nat
+  | .nil => 0

@@ -506,6 +506,15 @@ impl<'a> TypeChecker<'a> {
                 )
             };
         }
+        if let DeclKind::Rec { all, .. } = &d.kind {
+            if is_k_like(self.env, all, &rules, *nmotives)
+                && major.head().const_name() != Some(&rules[0].ctor)
+            {
+                if let Some(c) = self.k_ctor(&major, &all[0], &rules[0].ctor, *nparams)? {
+                    major = c;
+                }
+            }
+        }
         let (mhead, margs) = major.unfold_apps();
         let Kind::Const(cn, _) = mhead.kind() else {
             return Ok(None);
@@ -526,6 +535,38 @@ impl<'a> TypeChecker<'a> {
             args[major_idx + 1..].iter().cloned(),
         );
         Ok(Some(r))
+    }
+
+    /// K-like reduction: the major premise of a recursor of a `Prop`
+    /// inductive with one constructor without fields (such as `Eq`) is
+    /// replaced by that constructor when the types agree, so `Eq.rec`
+    /// reduces on any proof of `a = a`.
+    fn k_ctor(
+        &mut self,
+        major: &Expr,
+        ind: &Name,
+        ctor: &Name,
+        nparams: usize,
+    ) -> Result<Option<Expr>> {
+        let mty = self.infer(major)?;
+        let mty = self.whnf(&mty)?;
+        let (th, targs) = mty.unfold_apps();
+        let Kind::Const(tn, tls) = th.kind() else {
+            return Ok(None);
+        };
+        if tn != ind || targs.len() < nparams {
+            return Ok(None);
+        }
+        let c = Expr::apps(
+            Expr::cnst(ctor.clone(), tls.to_vec()),
+            targs[..nparams].iter().cloned(),
+        );
+        let cty = self.infer(&c)?;
+        if self.is_def_eq(&cty, &mty)? {
+            Ok(Some(c))
+        } else {
+            Ok(None)
+        }
     }
 
     // ---- definitional equality -------------------------------------------
@@ -756,4 +797,25 @@ impl<'a> TypeChecker<'a> {
 
     /// Multiplicity is ignored by the kernel until M7.
     pub fn _mult_unused(_: Mult) {}
+}
+
+/// A recursor whose inductive is a single `Prop` type with one constructor
+/// without fields.
+pub fn is_k_like(
+    env: &Environment,
+    all: &[Name],
+    rules: &[crate::env::RecRule],
+    nmotives: usize,
+) -> bool {
+    if nmotives != 1 || all.len() != 1 || rules.len() != 1 || rules[0].nfields != 0 {
+        return false;
+    }
+    let Some(d) = env.get(&all[0]) else {
+        return false;
+    };
+    let mut t = d.ty.clone();
+    while let Kind::Pi(_, _, b) = t.kind() {
+        t = b.clone();
+    }
+    matches!(t.kind(), Kind::Sort(l) if l.is_zero())
 }

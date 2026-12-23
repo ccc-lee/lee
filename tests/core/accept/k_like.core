@@ -1,0 +1,11 @@
+-- K-like reduction: `Eq.rec` reduces on any proof of `a = a`, not only on
+-- `Eq.refl`.
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+inductive N : Type
+  | z : N
+  | s : N → N
+
+def k : (h : Eq.{1} N N.z N.z) → Eq.{1} N (Eq.rec.{1, 1} N N.z (fun (b : N) (e : Eq.{1} N N.z b) => N) (N.s N.z) N.z h) (N.s N.z) :=
+  fun (h : Eq.{1} N N.z N.z) => Eq.refl.{1} N (N.s N.z)

@@ -1,0 +1,48 @@
+-- Dependent pattern matching: indices that are not variables are unified.
+-- Impossible cases (`Vec.nil` against `Vec α (n + 1)`) need no arm.
+-- expect: 10
+-- expect: 20
+-- expect: 30
+-- expect: [(1, 4), (2, 5), (3, 6)]
+
+inductive Vec (α : Type) : Nat → Type where
+  | nil : Vec α 0
+  | cons : α → Vec α n → Vec α (n + 1)
+
+inductive Fin' : Nat → Type where
+  | zero : Fin' (n + 1)
+  | succ : Fin' n → Fin' (n + 1)
+
+def Vec.head {α : Type} {n : Nat} : Vec α (n + 1) → α
+  | .cons a _ => a
+
+def Vec.tail {α : Type} {n : Nat} : Vec α (n + 1) → Vec α n
+  | .cons _ v => v
+
+def Vec.get {α : Type} : {n : Nat} → Vec α n → Fin' n → α
+  | _, .cons a _, .zero => a
+  | _, .cons _ v, .succ i => v.get i
+
+def Vec.zip {α β : Type} : {n : Nat} → Vec α n → Vec β n → Vec (α × β) n
+  | _, .nil, .nil => .nil
+  | _, .cons a v, .cons b w => .cons (a, b) (Vec.zip v w)
+
+def Vec.toList {α : Type} {n : Nat} : Vec α n → List α
+  | .nil => []
+  | .cons a v => a :: v.toList
+
+-- The goal mentions the matched value: the cast along the index
+-- equation reduces (K-like reduction of `Eq.rec`).
+theorem Vec.eta {α : Type} {n : Nat} (v : Vec α (n + 1)) :
+    v = Vec.cons v.head v.tail unfolding Vec.head Vec.tail :=
+  match v with
+  | .cons a w => rfl
+
+def v3 : Vec Nat 3 := .cons 10 (.cons 20 (.cons 30 .nil))
+def w3 : Vec Nat 3 := .cons 4 (.cons 5 (.cons 6 .nil))
+
+def main : IO Unit := do
+  IO.println (toString v3.head)
+  IO.println (toString v3.tail.head)
+  IO.println (toString (v3.get (.succ (.succ .zero))))
+  IO.println (toString (Vec.zip (.cons 1 (.cons 2 (.cons 3 .nil))) w3).toList)

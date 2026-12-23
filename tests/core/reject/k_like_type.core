@@ -1,0 +1,15 @@
+-- error: the value has type
+-- K-like reduction is for propositions only: a one-constructor type in
+-- `Type` does not reduce on a variable.
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+inductive N : Type
+  | z : N
+  | s : N → N
+
+inductive U : Type
+  | mk : U
+
+def bad : (u : U) → Eq.{1} N (U.rec.{1} (fun (x : U) => N) N.z u) N.z :=
+  fun (u : U) => Eq.refl.{1} N N.z

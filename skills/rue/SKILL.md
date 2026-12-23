@@ -28,6 +28,7 @@ Exit status: 0 accepted, 1 refused, 2 wrong call or unreadable file, 3 a limit w
 - **No tactics yet.** Write proofs as terms: `match`, `rfl`, `congrArg`, `Eq.trans`, `Eq.symm`, recursion.
 - **Recursion** is structural (Rue tries explicit arguments first, then implicit ones) or `partial def`, which needs an `Inhabited` result type and cannot be unfolded in proofs.
 - **Multiplicities.** `(0 n : Nat)` is erased: it may appear only in types, proofs and other erased positions. `(1 x : T)` is linear: used exactly once on every path (both arms of an `if` or `match` count as one path each). Unannotated binders are unrestricted. An implicit argument the body never uses at run time is given multiplicity 0 automatically. Types, type families and proofs are always erased. The fields of a matched linear value are not themselves linear.
+- **Dependent matching** unifies indices: `def Vec.head : Vec α (n + 1) → α | .cons a _ => a` needs no `.nil` arm. It cannot solve equations between non-constructor terms (`n + m = 0`) or that need heterogeneous equality.
 - **Elaboration never guesses.** An ambiguous numeral, an unsolved implicit or a field on an unknown type is an error; add a type ascription.
 - **Strings** are `⟨List Char⟩` to the kernel and UTF-8 at run time.
 - Not yet: `extends`, `variable`, `deriving Ord`/`DecidableEq`, modules and `import` beyond the prelude.

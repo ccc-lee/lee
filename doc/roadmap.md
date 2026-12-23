@@ -518,7 +518,9 @@ flowchart LR
 - [x] kernel 檢查次數（`crates/rue-core/src/usage.rs`）：次數 $0$ 的變數只能出現在被抹除的位置（型別、證明、次數 $0$ 的參數、消去子的參數、motive 與 index）；次數 $1$ 的變數在每條路徑上恰好用一次（`match` 與 `if` 的分支各算一條路徑；消去子的主要前提算用一次）。Rue 版 kernel 等 M6 再同步
 - [x] 線性型別語法 `(0 x : T)`、`(1 x : T)` 與錯誤訊息；lambda 從期望的型別取得次數；執行時沒用到的隱式參數自動推論為 $0$；結構遞迴先試明確參數（避免在向量長度這類 index 上遞迴，讓長度留在執行期）
 - 限制：比對一個線性值得到的欄位不是線性的（Idris 2 讓欄位繼承次數，留到需要線性資源的 M9）
-- [ ] Well-founded 遞迴；依賴型別的 pattern matching
+- [x] 依賴型別的 pattern matching：index 不是相異變數時，先換成新的 index 與等式 `is' = ts`（原本的值變成沿等式的 cast），分完 case 後在每個分支解等式：代換、injection、conflict（不可能的分支不需要寫）、刪除；沒有 arm 剩下時，試著拆一個所有建構子都不可能的變數（`Vec.get` 的 `.nil` 與 `Fin 0`）。kernel 加上 K-like 歸約，讓目標提到被比對的值時 cast 能化簡（`tests/run/dependent.rue`）
+- 限制：等式兩邊的建構子欄位互相依賴時（需要 `HEq`）不支援；index 的型別依賴前面的 index 時不支援
+- [ ] Well-founded 遞迴
 - [ ] 完整的 type class 與 instance 解析
 
 ### M8：證明工具
