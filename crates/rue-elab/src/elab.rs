@@ -234,7 +234,9 @@ impl<'a> Elab<'a> {
             let w = self.whnf(expected, e.pos)?;
             if let Kind::Pi(b, dom, body) = w.kind() {
                 if b.info != BinderInfo::Default {
-                    let x = self.m.push_local(&b.name, dom.clone(), None, b.info);
+                    let x = self
+                        .m
+                        .push_local_m(&b.name, dom.clone(), None, b.info, b.mult);
                     let r = self.check(e, &body.instantiate1(&x));
                     let r = r.map(|t| self.m.mk_lam(std::slice::from_ref(&x), t));
                     self.m.pop_locals(1);
@@ -377,9 +379,13 @@ impl<'a> Elab<'a> {
                     let Kind::Pi(b, dom, body) = w.kind() else {
                         return err(pos, format!("`fun` with {k} patterns, but the expected type `{}` takes {i} arguments", self.show(exp)));
                     };
-                    let x = self
-                        .m
-                        .push_local(&format!("{}✝", b.name), dom.clone(), None, b.info);
+                    let x = self.m.push_local_m(
+                        &format!("{}✝", b.name),
+                        dom.clone(),
+                        None,
+                        b.info,
+                        b.mult,
+                    );
                     ty = body.instantiate1(&x);
                     xs.push(x);
                 }
@@ -395,7 +401,11 @@ impl<'a> Elab<'a> {
                         Some(t) => self.elab_type(t)?,
                         None => self.m.new_type_mvar(),
                     };
-                    xs.push(self.push_scope_local(&b.name, ty, None, binder_info(b.kind)));
+                    xs.push({
+                        let x = self.push_scope_local(&b.name, ty, None, binder_info(b.kind));
+                        self.m.set_mult(&x, crate::elab::mult_of(b.mult));
+                        x
+                    });
                 }
                 let r = self.elab_type(body);
                 let n = xs.len();
@@ -672,7 +682,7 @@ impl<'a> Elab<'a> {
                 .push_local("x", alpha.clone(), None, BinderInfo::Default);
             let body = replace_term(&exp_i, &self.m.instantiate(&from), &x);
             let changed = body != exp_i;
-            let motive = self.m.mk_lam(std::slice::from_ref(&x), body);
+            let motive = self.m.mk_motive(std::slice::from_ref(&x), body);
             self.m.pop_locals(1);
             if !changed {
                 continue;
@@ -772,11 +782,13 @@ impl<'a> Elab<'a> {
         for b in bs {
             let mut dom_hint = None;
             let mut rest_hint = None;
+            let mut mult_hint = None;
             if let Some(e) = &exp {
                 let w = self.whnf(e, pos)?;
-                if let Kind::Pi(_, d, body) = w.kind() {
+                if let Kind::Pi(pb, d, body) = w.kind() {
                     dom_hint = Some(d.clone());
                     rest_hint = Some(body.clone());
+                    mult_hint = Some(pb.mult);
                 }
             }
             let ty = match (&b.ty, &dom_hint) {
@@ -808,6 +820,12 @@ impl<'a> Elab<'a> {
                 (None, None) => self.m.new_type_mvar(),
             };
             let x = self.push_scope_local(&b.name, ty, None, binder_info(b.kind));
+            // A written multiplicity wins; otherwise the expected type's.
+            let mult = match (mult_of(b.mult), mult_hint) {
+                (rue_core::expr::Mult::Many, Some(m)) => m,
+                (m, _) => m,
+            };
+            self.m.set_mult(&x, mult);
             exp = rest_hint.map(|r| r.instantiate1(&x));
             xs.push(x);
         }
@@ -1939,7 +1957,9 @@ impl<'a> Elab<'a> {
             let w = self.whnf(&goal, pos)?;
             if let Kind::Pi(b, d, body) = w.kind() {
                 // `DecidableEq α` unfolds to `∀ a b, Decidable (a = b)`.
-                let x = self.m.push_local(&b.name, d.clone(), None, b.info);
+                let x = self
+                    .m
+                    .push_local_m(&b.name, d.clone(), None, b.info, b.mult);
                 let mut ctx2 = ctx.to_vec();
                 ctx2.push(Meta::fvar_id(&x));
                 let r = self.synth(&body.instantiate1(&x), &ctx2, depth + 1, pos);
@@ -2004,6 +2024,14 @@ impl<'a> Elab<'a> {
             self.m.rollback(mk);
         }
         Ok(None)
+    }
+}
+
+pub fn mult_of(m: ast::Mult) -> rue_core::expr::Mult {
+    match m {
+        ast::Mult::Zero => rue_core::expr::Mult::Zero,
+        ast::Mult::One => rue_core::expr::Mult::One,
+        ast::Mult::Many => rue_core::expr::Mult::Many,
     }
 }
 

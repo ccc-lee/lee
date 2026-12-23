@@ -1,0 +1,9 @@
+-- error: is used more than once
+inductive N : Type
+  | z : N
+  | s : N → N
+
+inductive P : Type
+  | mk : N → N → P
+
+def dup : (1 n : N) → P := fun (1 n : N) => P.mk n n

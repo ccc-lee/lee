@@ -1,0 +1,2 @@
+-- error: is never used
+def drop1 (1 x : Nat) : Nat := 0

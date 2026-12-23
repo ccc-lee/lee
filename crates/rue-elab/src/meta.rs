@@ -9,6 +9,7 @@
 
 use rue_core::bignum::BigNat;
 use rue_core::env::{DeclKind, Environment, Transparency};
+use rue_core::expr::Mult;
 use rue_core::expr::{Binder, BinderInfo, Expr, Kind};
 use rue_core::level::{Level, Name};
 use rue_core::tc::names;
@@ -23,6 +24,7 @@ pub struct LocalDecl {
     pub ty: Expr,
     pub val: Option<Expr>,
     pub info: BinderInfo,
+    pub mult: Mult,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +132,17 @@ impl<'e> Meta<'e> {
         val: Option<Expr>,
         info: BinderInfo,
     ) -> Expr {
+        self.push_local_m(name, ty, val, info, Mult::Many)
+    }
+
+    pub fn push_local_m(
+        &mut self,
+        name: &str,
+        ty: Expr,
+        val: Option<Expr>,
+        info: BinderInfo,
+        mult: Mult,
+    ) -> Expr {
         let id = self.next_fvar;
         self.next_fvar += 1;
         self.locals.insert(
@@ -139,10 +152,17 @@ impl<'e> Meta<'e> {
                 ty,
                 val,
                 info,
+                mult,
             },
         );
         self.live.push(id);
         Expr::fvar(id)
+    }
+
+    pub fn set_mult(&mut self, fv: &Expr, mult: Mult) {
+        if let Some(d) = self.locals.get_mut(&Self::fvar_id(fv)) {
+            d.mult = mult;
+        }
     }
 
     pub fn fvar_id(e: &Expr) -> u64 {
@@ -159,6 +179,16 @@ impl<'e> Meta<'e> {
     /// `Π xs, body` (or `λ`), abstracting the locals `xs`; let-bound locals
     /// become `let`s.
     pub fn mk_binding(&self, xs: &[Expr], body: Expr, pi: bool) -> Expr {
+        self.mk_binding_m(xs, body, pi, true)
+    }
+
+    /// A motive or other type-level lambda: its binders are unrestricted,
+    /// whatever the multiplicities of the locals.
+    pub fn mk_motive(&self, xs: &[Expr], body: Expr) -> Expr {
+        self.mk_binding_m(xs, body, false, false)
+    }
+
+    fn mk_binding_m(&self, xs: &[Expr], body: Expr, pi: bool, keep_mult: bool) -> Expr {
         let ids: Vec<u64> = xs.iter().map(Self::fvar_id).collect();
         let mut r = body.abstract_fvars(&ids);
         for (i, id) in ids.iter().enumerate().rev() {
@@ -174,7 +204,11 @@ impl<'e> Meta<'e> {
                 None => {
                     let b = Binder {
                         name: d.name.clone(),
-                        mult: rue_core::expr::Mult::Many,
+                        mult: if keep_mult {
+                            d.mult
+                        } else {
+                            rue_core::expr::Mult::Many
+                        },
                         info: d.info,
                     };
                     if pi {
@@ -498,7 +532,7 @@ impl<'e> Meta<'e> {
                 let mut cur = e.clone();
                 while let Kind::Lam(b, t, body) = cur.kind() {
                     let t = t.instantiate(&xs);
-                    let x = self.push_local(&b.name, t, None, b.info);
+                    let x = self.push_local_m(&b.name, t, None, b.info, b.mult);
                     xs.push(x);
                     cur = body.clone();
                 }
@@ -515,7 +549,7 @@ impl<'e> Meta<'e> {
                 while let Kind::Pi(b, t, body) = cur.kind() {
                     let t = t.instantiate(&xs);
                     levels.push(self.sort_level(&t)?);
-                    let x = self.push_local(&b.name, t, None, b.info);
+                    let x = self.push_local_m(&b.name, t, None, b.info, b.mult);
                     xs.push(x);
                     cur = body.clone();
                 }
@@ -1023,7 +1057,7 @@ impl<'e> Meta<'e> {
         let Kind::Lam(bd, t, body) = lam.kind() else {
             unreachable!()
         };
-        let x = self.push_local(&bd.name, t.clone(), None, bd.info);
+        let x = self.push_local_m(&bd.name, t.clone(), None, bd.info, bd.mult);
         let r = self.is_def_eq(&body.instantiate1(&x), &Expr::app(other.clone(), x.clone()));
         self.pop_locals(1);
         r

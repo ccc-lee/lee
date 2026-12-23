@@ -516,12 +516,27 @@ fn elab_def_main(
         let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
         (lps, t, v, None)
     } else {
-        // Structural recursion: try each argument, left to right.
+        // Structural recursion: try each explicit argument, left to right,
+        // then the implicit ones (an index such as a vector's length is a
+        // poor choice: it would be computed at run time).
         let n = 64;
+        let implicit: Vec<usize> = spec
+            .binders
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.kind != ast::BinderKind::Explicit)
+            .map(|(i, _)| i)
+            .collect();
+        let mut order: Vec<usize> = (0..n).filter(|p| !implicit.contains(p)).collect();
+        order.extend(implicit.iter().copied());
         let mut first_err = None;
         let mut first_inapplicable = true;
         let mut found = None;
-        for p in 0..n {
+        let mut exhausted = false;
+        for p in order {
+            if exhausted && !implicit.contains(&p) {
+                continue;
+            }
             let mut vary: Vec<usize> = Vec::new();
             let r = loop {
                 st.vary_hint.set(None);
@@ -541,7 +556,13 @@ fn elab_def_main(
                 }
             };
             match r {
-                Err(e) if e.msg == NO_MORE_ARGS => break,
+                Err(e) if e.msg == NO_MORE_ARGS => {
+                    if implicit.contains(&p) {
+                        break;
+                    }
+                    exhausted = true;
+                    continue;
+                }
                 Ok(r) => {
                     found = Some(r);
                     break;
@@ -588,6 +609,14 @@ fn elab_def_main(
         .map(|u| st.resolve_global(u).unwrap_or_else(|| u.as_str().into()))
         .collect();
     let reducible = mods.attrs.iter().any(|a| a == "reducible" || a == "simp");
+    // Implicit arguments never used at run time get multiplicity 0, so
+    // callers may pass erased values to them.
+    let (kty, kval) = if kind == DefKind::Theorem {
+        (kty, kval)
+    } else {
+        let mut tc = rue_core::tc::TypeChecker::new(&st.env, lps.clone(), vec![]);
+        rue_core::usage::erase_unused_implicits(&mut tc, &kty, &kval)
+    };
     let cmd = match kind {
         DefKind::Theorem => Command::Theorem {
             name: fname.clone(),
@@ -754,7 +783,11 @@ fn header<'a>(
                     Some(t) => e.elab_type(t)?,
                     None => e.m.new_type_mvar(),
                 };
-                xs.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+                xs.push({
+                    let x = e.push_scope_local(&b.name, t, None, binder_info(b.kind));
+                    e.m.set_mult(&x, crate::elab::mult_of(b.mult));
+                    x
+                });
             }
             match spec.ty {
                 Some(t) => Ok(Some(e.elab_type(t)?)),
@@ -901,7 +934,7 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
                 );
             };
             let x =
-                e.m.push_local(&format!("{}✝", b.name), d.clone(), None, b.info);
+                e.m.push_local_m(&format!("{}✝", b.name), d.clone(), None, b.info, b.mult);
             r_ty = bd.instantiate1(&x);
             intro.push(x);
         }
@@ -1122,7 +1155,7 @@ fn struct_rec(
     let level = merr(pos, e.m.sort_level(&mot_body))?;
     let mut mxs: Vec<Expr> = is_ids.iter().map(|i| Expr::fvar(*i)).collect();
     mxs.push(x.clone());
-    let motive_val = e.m.mk_lam(&mxs, mot_body);
+    let motive_val = e.m.mk_motive(&mxs, mot_body);
     let motive_ty = e.infer(&motive_val, pos)?;
     // The frec local is not live.
     let frec =
@@ -1177,7 +1210,7 @@ fn struct_rec(
     for a in &after_ids {
         let d = e.m.locals[a].clone();
         let t = sub(&e.m.instantiate(&d.ty), &ids, &vals);
-        let na = e.m.push_local(&d.name, t, None, d.info);
+        let na = e.m.push_local_m(&d.name, t, None, d.info, d.mult);
         ids.push(*a);
         vals.push(na.clone());
         new_after.push(na);
@@ -1335,7 +1368,11 @@ fn build_inductives_try(
             Some(t) => e.elab_type(t)?,
             None => e.m.new_type_mvar(),
         };
-        ps.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+        ps.push({
+            let x = e.push_scope_local(&b.name, t, None, binder_info(b.kind));
+            e.m.set_mult(&x, crate::elab::mult_of(b.mult));
+            x
+        });
     }
     let mut tys = Vec::new();
     for (name, ty, ctors) in &types {
@@ -1392,7 +1429,11 @@ fn build_inductives_try(
                             Some(t) => e.elab_type(t)?,
                             None => e.m.new_type_mvar(),
                         };
-                        fs.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+                        fs.push({
+                            let x = e.push_scope_local(&b.name, t, None, binder_info(b.kind));
+                            e.m.set_mult(&x, crate::elab::mult_of(b.mult));
+                            x
+                        });
                     }
                     let res = match &c.ty {
                         Some(t) => e.elab_type(t)?,
@@ -1643,7 +1684,11 @@ fn build_structure(
             Some(t) => e.elab_type(t)?,
             None => e.m.new_type_mvar(),
         };
-        ps.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+        ps.push({
+            let x = e.push_scope_local(&b.name, t, None, binder_info(b.kind));
+            e.m.set_mult(&x, crate::elab::mult_of(b.mult));
+            x
+        });
     }
     let sort = match ty {
         Some(t) => Some(e.elab_type(t)?),
@@ -1661,7 +1706,11 @@ fn build_structure(
                 Some(t) => e.elab_type(t)?,
                 None => e.m.new_type_mvar(),
             };
-            bs.push(e.push_scope_local(&b.name, t, None, binder_info(b.kind)));
+            bs.push({
+                let x = e.push_scope_local(&b.name, t, None, binder_info(b.kind));
+                e.m.set_mult(&x, crate::elab::mult_of(b.mult));
+                x
+            });
         }
         let t = e.elab_type(&f.ty)?;
         let t = e.m.mk_pi(&bs, t);

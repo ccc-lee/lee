@@ -21,6 +21,7 @@ pub mod print;
 pub mod sha256;
 pub mod syntax;
 pub mod tc;
+pub mod usage;
 
 pub use check::add_command;
 pub use env::{Decl, DeclKind, Environment};

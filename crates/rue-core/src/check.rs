@@ -70,7 +70,7 @@ fn check_value(
             tc.show(ty)
         ));
     }
-    Ok(())
+    crate::usage::check_usage(&mut tc, name, ty, value)
 }
 
 fn check_type(env: &Environment, name: &Name, lparams: &[Name], ty: &Expr) -> Result<()> {

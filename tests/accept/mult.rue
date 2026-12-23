@@ -1,0 +1,36 @@
+-- Multiplicities: 0 is erased, 1 is linear, the default is unrestricted.
+
+-- An erased argument may appear in types and proofs.
+def len {α : Type} (0 n : Nat) (xs : List α) (_ : xs.length = n) : Nat := xs.length
+
+-- A linear argument used once on every branch.
+def pick (1 x : Nat) (b : Bool) : Nat := if b then x else x
+
+def swap (1 p : Nat × Nat) : Nat × Nat :=
+  match p with
+  | (a, b) => (b, a)
+
+-- A linear argument passed to a linear argument.
+def twice (1 x : Nat) : Nat := pick x true
+
+-- Types are erased: a 0 type parameter is fine.
+def id0 (0 α : Type) (x : α) : α := x
+
+#eval id0 Nat (twice 3)
+
+-- An implicit argument that is never used at run time is inferred to
+-- have multiplicity 0, so an erased value may be passed to it.
+inductive Vec (α : Type) : Nat → Type where
+  | nil : Vec α 0
+  | cons : α → Vec α n → Vec α (n + 1)
+
+def Vec.toList {α : Type} {n : Nat} : Vec α n → List α
+  | .nil => []
+  | .cons a v => a :: v.toList
+
+def firstOf {α : Type} (0 n : Nat) (v : Vec α n) : List α := Vec.toList (n := n) v
+
+-- An implicit used at run time stays unrestricted.
+def Vec.len {α : Type} {n : Nat} (_ : Vec α n) : Nat := n
+
+#eval firstOf 2 (Vec.cons 1 (Vec.cons 2 Vec.nil))

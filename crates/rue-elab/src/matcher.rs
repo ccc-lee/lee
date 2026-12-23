@@ -626,7 +626,7 @@ impl<'a> Elab<'a> {
         let level = merr(pos, self.m.sort_level(&body_ty))?;
         let mut motive_xs = is_fv.clone();
         motive_xs.push(x.clone());
-        let motive = self.m.mk_lam(&motive_xs, body_ty);
+        let motive = self.m.mk_motive(&motive_xs, body_ty);
         let mut cls: Vec<Level> = Vec::new();
         if large {
             cls.push(level);
@@ -682,7 +682,7 @@ impl<'a> Elab<'a> {
             for r in &rest {
                 let d = self.m.locals[r].clone();
                 let ty = subst(&self.m.instantiate(&d.ty), &ids, &vals);
-                let nr = self.m.push_local(&d.name, ty, None, d.info);
+                let nr = self.m.push_local_m(&d.name, ty, None, d.info, d.mult);
                 ids.push(*r);
                 vals.push(nr.clone());
                 rest_new.push(nr);

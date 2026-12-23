@@ -1,0 +1,2 @@
+-- error: is used more than once
+def dup (1 x : Nat) : Nat × Nat := (x, x)

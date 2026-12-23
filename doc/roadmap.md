@@ -515,8 +515,9 @@ flowchart LR
 
 ### M7：QTT 與完整依賴型別
 
-- [ ] kernel 檢查次數（Rust 與 Rue 兩個 kernel 同步）
-- [ ] 線性型別語法與錯誤訊息；隱式參數的次數預設推論為 $0$
+- [x] kernel 檢查次數（`crates/rue-core/src/usage.rs`）：次數 $0$ 的變數只能出現在被抹除的位置（型別、證明、次數 $0$ 的參數、消去子的參數、motive 與 index）；次數 $1$ 的變數在每條路徑上恰好用一次（`match` 與 `if` 的分支各算一條路徑；消去子的主要前提算用一次）。Rue 版 kernel 等 M6 再同步
+- [x] 線性型別語法 `(0 x : T)`、`(1 x : T)` 與錯誤訊息；lambda 從期望的型別取得次數；執行時沒用到的隱式參數自動推論為 $0$；結構遞迴先試明確參數（避免在向量長度這類 index 上遞迴，讓長度留在執行期）
+- 限制：比對一個線性值得到的欄位不是線性的（Idris 2 讓欄位繼承次數，留到需要線性資源的 M9）
 - [ ] Well-founded 遞迴；依賴型別的 pattern matching
 - [ ] 完整的 type class 與 instance 解析
 

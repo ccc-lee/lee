@@ -1,0 +1,6 @@
+-- error: has multiplicity 0 but is used at run time
+inductive N : Type
+  | z : N
+  | s : N → N
+
+def leak : (0 n : N) → N := fun (0 n : N) => N.s n
