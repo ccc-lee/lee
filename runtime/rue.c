@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { rue_obj h; uint32_t n; rv f[]; } ctor_t;
+typedef rue_ctor_t ctor_t;
 typedef struct { rue_obj h; rue_fn fn; uint32_t arity, n; rv a[]; } clos_t;
 /* A natural number of at least 2^62, little-endian, without leading zeros. */
 typedef struct { rue_obj h; uint32_t len; uint32_t d[]; } big_t;
@@ -35,8 +35,39 @@ static void *xrealloc(void *p, size_t n) {
     return p;
 }
 
+/* Small objects come from per-size free lists (8-byte classes): the
+ * program runs on one thread, and most objects are a few words. */
+#ifdef RUE_PLAIN_MALLOC
+/* For memory checkers (Guard Malloc): every object goes back to malloc. */
+static void *obj_alloc(size_t size) { return xmalloc(size); }
+static void obj_release(void *p, size_t size) { (void)size; free(p); }
+#else
+#define NCLASS 32
+static void *free_lists[NCLASS + 1];
+
+static void *obj_alloc(size_t size) {
+    size_t k = (size + 7) / 8;
+    if (k <= NCLASS && free_lists[k]) {
+        void *p = free_lists[k];
+        free_lists[k] = *(void **)p;
+        return p;
+    }
+    return xmalloc(k * 8);
+}
+
+static void obj_release(void *p, size_t size) {
+    size_t k = (size + 7) / 8;
+    if (k <= NCLASS) {
+        *(void **)p = free_lists[k];
+        free_lists[k] = p;
+    } else {
+        free(p);
+    }
+}
+#endif
+
 static void *alloc_obj(size_t size, uint32_t kind, uint32_t tag) {
-    rue_obj *o = xmalloc(size);
+    rue_obj *o = obj_alloc(size);
     o->rc = 1;
     o->kind = kind;
     o->tag = tag;
@@ -47,12 +78,19 @@ static void *alloc_obj(size_t size, uint32_t kind, uint32_t tag) {
  * Reference counting. Freeing walks an explicit stack, so that dropping a
  * long list does not overflow the C stack. */
 
+static size_t obj_size(rv v) {
+    switch (KIND(v)) {
+    case RUE_CTOR: return sizeof(ctor_t) + ((ctor_t *)v)->n * sizeof(rv);
+    case RUE_CLOS: return sizeof(clos_t) + ((clos_t *)v)->n * sizeof(rv);
+    case RUE_BIG: return sizeof(big_t) + ((big_t *)v)->len * sizeof(uint32_t);
+    case RUE_STR: return sizeof(str_t);
+    default: return sizeof(arr_t);
+    }
+}
+
 static rv *free_stack;
 static size_t free_len, free_cap;
 
-void rue_inc(rv v) {
-    if (RUE_IS_PTR(v) && OBJ(v)->rc > 0) OBJ(v)->rc++;
-}
 
 static void release(rv v) {
     if (RUE_IS_PTR(v) && OBJ(v)->rc > 0 && --OBJ(v)->rc == 0) {
@@ -88,12 +126,11 @@ static void free_one(rv v) {
     default:
         break;
     }
-    free((void *)v);
+    obj_release((void *)v, obj_size(v));
 }
 
-void rue_dec(rv v) {
-    if (!RUE_IS_PTR(v) || OBJ(v)->rc == 0) return;
-    if (--OBJ(v)->rc > 0) return;
+/* Frees an object whose count just reached zero. */
+void rue_free(rv v) {
     size_t base = free_len;
     free_one(v);
     while (free_len > base) free_one(free_stack[--free_len]);
@@ -147,7 +184,7 @@ static rv str_to_list(str_t *s);
 static rv arr_to_list(arr_t *a);
 static rv nat_pred(rv v);
 
-uint32_t rue_tag(rv v) {
+uint32_t rue_tag_slow(rv v) {
     if ((v & 3) == 3) return (uint32_t)(v >> 2);
     if (RUE_IS_SMALL(v)) return v == RUE_NAT(0) ? 0 : 1;
     switch (KIND(v)) {
@@ -157,7 +194,7 @@ uint32_t rue_tag(rv v) {
     }
 }
 
-rv rue_proj(rv v, uint32_t i) {
+rv rue_proj_slow(rv v, uint32_t i) {
     if (RUE_IS_SMALL(v)) return RUE_NAT((v >> 2) - 1);
     switch (KIND(v)) {
     case RUE_CTOR: {
@@ -211,7 +248,7 @@ rv rue_apply_arr(rv f, uint32_t n, rv *args) {
                 if (!unique) rue_inc(c->a[i]);
             }
             memcpy(d->a + c->n, args, n * sizeof(rv));
-            if (unique) free(c); else rue_dec(f);
+            if (unique) obj_release(c, obj_size(f)); else rue_dec(f);
             return r;
         }
         rv buf[c->arity];
@@ -221,7 +258,7 @@ rv rue_apply_arr(rv f, uint32_t n, rv *args) {
         }
         memcpy(buf + c->n, args, need * sizeof(rv));
         rue_fn fn = c->fn;
-        if (unique) free(c); else rue_dec(f);
+        if (unique) obj_release(c, obj_size(f)); else rue_dec(f);
         f = fn(buf);
         args += need;
         n -= need;
@@ -448,7 +485,7 @@ static rv nat_slow(rv a, rv b, bn_op op) {
     return r;
 }
 
-rv rue_Nat_add(rv a, rv b) {
+rv rue_Nat_add_big(rv a, rv b) {
     uint64_t x, y;
     if (to_u64(a, &x) && to_u64(b, &y)) {
         rue_dec(a);
@@ -463,7 +500,7 @@ static bn bn_monus(bn a, bn b) {
     return bn_sub(a, b);
 }
 
-rv rue_Nat_sub(rv a, rv b) {
+rv rue_Nat_sub_big(rv a, rv b) {
     uint64_t x, y;
     if (to_u64(a, &x) && to_u64(b, &y)) {
         rue_dec(a);
@@ -473,7 +510,7 @@ rv rue_Nat_sub(rv a, rv b) {
     return nat_slow(a, b, bn_monus);
 }
 
-rv rue_Nat_mul(rv a, rv b) {
+rv rue_Nat_mul_big(rv a, rv b) {
     uint64_t x, y;
     if (to_u64(a, &x) && to_u64(b, &y)) {
         rue_dec(a);
@@ -503,7 +540,7 @@ static bn bn_mod(bn a, bn b) {
     return r;
 }
 
-rv rue_Nat_div(rv a, rv b) {
+rv rue_Nat_div_big(rv a, rv b) {
     uint64_t x, y;
     if (to_u64(a, &x) && to_u64(b, &y)) {
         rue_dec(a);
@@ -513,7 +550,7 @@ rv rue_Nat_div(rv a, rv b) {
     return nat_slow(a, b, bn_div);
 }
 
-rv rue_Nat_mod(rv a, rv b) {
+rv rue_Nat_mod_big(rv a, rv b) {
     uint64_t x, y;
     if (to_u64(a, &x) && to_u64(b, &y)) {
         rue_dec(a);
@@ -567,14 +604,14 @@ static int nat_cmp(rv a, rv b) {
     return c;
 }
 
-rv rue_Nat_beq(rv a, rv b) {
+rv rue_Nat_beq_big(rv a, rv b) {
     int c = nat_cmp(a, b);
     rue_dec(a);
     rue_dec(b);
     return BOOL(c == 0);
 }
 
-rv rue_Nat_ble(rv a, rv b) {
+rv rue_Nat_ble_big(rv a, rv b) {
     int c = nat_cmp(a, b);
     rue_dec(a);
     rue_dec(b);

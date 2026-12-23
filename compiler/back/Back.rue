@@ -139,6 +139,88 @@ def toItem : Sx → Item
 def parseProgram (text : String) : List Item :=
   (parseAll ⟨text.toList.toArray, 0⟩ []).map toItem
 
+/-! ## Instance methods
+
+`Add.add _ instAddNat a b` projects `Nat.add` out of a known constructor:
+the projection is resolved here, so that the call is direct. An instance
+is a definition whose body is a constructor (after its parameters) with
+fields free of binders; a projection is `fun ps => case p_k of (fs) => f_j`. -/
+
+structure Known where
+  ctors : HashMap String (List Nat × List Ir)
+  projs : HashMap String (Nat × Nat × Nat)
+
+partial def simpleIr : Ir → Bool
+  | .lam _ _ => false
+  | .elet _ _ _ => false
+  | .cas _ _ => false
+  | .panic _ => false
+  | .app f as => simpleIr f && as.all simpleIr
+  | .ctor _ fs => fs.all simpleIr
+  | _ => true
+
+partial def substIr (σ : List (Nat × Ir)) : Ir → Ir
+  | .var x => (σ.lookup x).getD (.var x)
+  | .app f as => .app (substIr σ f) (as.map (substIr σ))
+  | .ctor t fs => .ctor t (fs.map (substIr σ))
+  | e => e
+
+def indexOf (x : Nat) : List Nat → Nat → Option Nat
+  | [], _ => none
+  | y :: ys, i => if x == y then some i else indexOf x ys (i + 1)
+
+def knownItem (kn : Known) : Item → Known
+  | .defn n (.ctor _ fs) =>
+    if fs.all simpleIr then { kn with ctors := kn.ctors.insert n ([], fs) } else kn
+  | .defn n (.lam ps (.ctor _ fs)) =>
+    if fs.all simpleIr then { kn with ctors := kn.ctors.insert n (ps, fs) } else kn
+  | .defn n (.lam ps (.cas (.var x) [(fs, .var y)])) =>
+    match indexOf x ps 0, indexOf y fs 0 with
+    | some k, some j => { kn with projs := kn.projs.insert n (ps.length, k, j) }
+    | _, _ => kn
+  | _ => kn
+
+/-- Field `j` of the instance `e`, when `e` is a known constructor. -/
+def instField (kn : Known) (e : Ir) (j : Nat) : Option Ir :=
+  match e with
+  | .glob c =>
+    match kn.ctors.find? c with
+    | some (ps, fs) => if ps.isEmpty then fs.get? j else none
+    | none => none
+  | .app (.glob c) args =>
+    match kn.ctors.find? c with
+    | some (ps, fs) =>
+      if ps.length == args.length then (fs.get? j).map (substIr (ps.zip args)) else none
+    | none => none
+  | _ => none
+
+mutual
+partial def simp (kn : Known) (e : Ir) : Ir :=
+  match e with
+  | .app f as => simpApp kn (simp kn f) (as.map (simp kn))
+  | .lam ps b => .lam ps (simp kn b)
+  | .elet x v b => .elet x (simp kn v) (simp kn b)
+  | .ctor t fs => .ctor t (fs.map (simp kn))
+  | .cas s arms => .cas (simp kn s) (arms.map (fun a => (a.1, simp kn a.2)))
+  | e => e
+
+/-- `f as`, with `f` and `as` simplified. -/
+partial def simpApp (kn : Known) (f : Ir) (as : List Ir) : Ir :=
+  if as.isEmpty then f else
+  match f with
+  | .app g bs => simpApp kn g (bs ++ as)
+  | .glob p =>
+    match kn.projs.find? p with
+    | some (n, k, j) =>
+      if as.length ≥ n then
+        match (as.get? k).bind (fun i => instField kn i j) with
+        | some m => simpApp kn (simp kn m) (as.drop n)
+        | none => .app f as
+      else .app f as
+    | none => .app f as
+  | _ => .app f as
+end
+
 /-! ## A-normal form
 
 Every intermediate value gets a variable; `case` scrutinizes a variable and
@@ -528,7 +610,11 @@ def normItem (g : Globs) (it : Item × Nat) : M Unit :=
     addFn ⟨cName it.2, [], body, true⟩
   | .prim _ _ _ => pure ()
 
-def compile (items : List Item) : String :=
+def compile (items0 : List Item) : String :=
+  let kn := items0.foldl knownItem ⟨HashMap.empty, HashMap.empty⟩
+  let items := items0.map (fun it => match it with
+    | .defn n b => Item.defn n (simp kn b)
+    | p => p)
   let numbered := items.enum.map (fun p => (p.2, p.1))
   let infos := numbered.map (fun p => globInfo p.1 p.2)
   let g : Globs := HashMap.ofList infos

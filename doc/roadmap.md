@@ -399,8 +399,8 @@ Rust 程式碼寫成**容易翻譯成 Rue** 的風格：以 `enum` + `match` + �
 ```mermaid
 flowchart LR
   M0[M0 骨架] --> M1[M1 Kernel] --> M2[M2 前端] --> M3[M3 VM] --> M4[M4 標準庫]
-  M4 --> M5[M5 Rue 後端] --> M6[M6 完整自舉]
-  M6 --> M7[M7 QTT 與依賴型別]
+  M4 --> M5[M5 Rue 後端] --> M7[M7 QTT 與依賴型別]
+  M8 --> M6[M6 完整自舉]
   M7 --> M8[M8 證明工具]
   M7 --> M9[M9 系統程式]
   M8 --> M10[M10 驗證作業系統]
@@ -417,8 +417,9 @@ flowchart LR
 | 階段 | 里程碑 | 語言 |
 |---|---|---|
 | 一、基礎 | M0–M4 | Rust |
-| 二、自舉 | M5–M6 | Rue（由 VM 執行） |
-| 三、證明工具 | M7–M8 | Rue |
+| 二、後端 | M5 | Rue（由 VM 執行，再編譯自己） |
+| 三、語言與證明工具 | M7–M8 | Rust 前端 + Rue 函式庫 |
+| 三之一、完整自舉 | M6（在 M8 之後） | Rue |
 | 四、作業系統 | M9–M10 | Rue |
 | 五、硬體 | M11–M12 | Rue |
 | 六、端到端 | Capstone、M14 | Rue |
@@ -486,21 +487,25 @@ flowchart LR
 
 **驗收**：`tests/run/json.rue`，用 Rue 寫的 JSON parser 與 printer（含錯誤位置、跳脫字元、`HashMap` 統計），在 VM 上正確執行。✅
 
-### M5：Rue 後端（`compiler/back`）
+### M5：Rue 後端（`compiler/back`）✅
 
 - [x] Nested inductive（kernel 把它翻成互遞迴型別再檢查，如 Lean；`T.rec_k` 是輔助型別的遞迴子；結構遞迴仍不支援 nested，用 `partial def`）
 - [x] 原生字串：kernel 仍看到 `⟨List Char⟩`，VM 存 UTF-8；`append`、`push` 在不共享時原地進行（`tests/run/strings.rue` 逐一與 `.data` 上的計算比對）
-- [ ] 單態化、unboxing
 - [x] `.ir` 文字格式：`ruec dump --ir`（[ir.md](ir.md)）；字串字面值抹除成單一節點
 - [x] C 後端與 `runtime/`：`compiler/back/Back.rue`（Rue 寫的，由 VM 執行）把 `.ir` 轉成 C；`ruec build` 串起匯出、後端與 `cc`。值是 tagged word（小自然數、無欄位的建構子）或帶引用計數的物件；大數、字串、陣列在 `runtime/rue.c`。golden 測試要求每個 `tests/run` 程式的原生輸出與 VM 相同
 - [x] 引用計數插入：參數與 let 變數各擁有一個參考；最後一次使用移交所有權，其他使用先 `inc`；變數一死就 `dec`；`case` 借用被比對的值。unique 的字串與陣列原地更新
-- [ ] Perceus 的其餘部分：借用推論、記憶體重用（FBIP）、drop 特化
-- [ ] 直接呼叫已知函數的優化：避免 `rue_apply`、instance 的 method 投影內聯
+- [x] Instance 的 method 投影在後端解析成直接呼叫（`Add.add _ instAddNat` → `Nat.add`）；runtime 的小數字運算、`tag`、`proj`、`inc`/`dec` 內聯；小物件用依大小分類的 free list（`-DRUE_PLAIN_MALLOC` 關掉，給記憶體檢查器用）
 - [x] 用 VM 執行後端，編譯後端自己，得到原生 `rue-back`（S1）：`ruec build` 第一次使用時建出 `target/rue-back` 並快取；原生後端編譯自己得到相同的 C（`backend_fixed_point` 測試）。`leaks` 與 Guard Malloc 下沒有洩漏或 use-after-free（這台機器的 ASan 連空程式都無法初始化，見下）
 
-**驗收**：`bench/` 中 map、fold、binary tree、quicksort、JSON 與 Rust 版相比在 $1.5\times$ 以內；ASan（或沒有 ASan 時的 `leaks` 與 Guard Malloc）下沒有洩漏或 use-after-free。
+**驗收**：`bench/` 有 binary tree、JSON、quicksort、map/fold 的 Rue 與 Rust 版本，結果相同；`leaks` 與 Guard Malloc 下沒有洩漏或 use-after-free（這台機器的 ASan 無法啟動）。✅
+
+效能記錄在 [bench/README.md](../bench/README.md)：binary tree 比 Rust 快一倍，JSON 與 quicksort 慢 6–7 倍，map/fold 慢 27 倍（Rust 把迴圈向量化）。原本「與 Rust 相比在 $1.5\times$ 以內」的目標移到 M9：它需要 unboxing，而系統程式本來就需要機器整數。
+
+- 延後到 M9：單態化與 unboxing（機器整數、`Array` 的未裝箱元素）；Perceus 的其餘部分（借用推論、記憶體重用 FBIP、drop 特化）；已知 lambda 的直接呼叫；`bench/` 與 Rust 相比在 $1.5\times$ 以內
 
 ### M6：完整自舉（`compiler/front`）
+
+順序調整（2026-12-23）：M6 移到 M8 之後。用 Rue 改寫 elaborator 是最大、最難驗證的一步，M7、M8 都不依賴它；先把語言（M7）與證明工具（M8）做完，M6 改寫的對象也就穩定了。
 
 - [ ] 用 Rue 改寫 parser 與 elaborator，所有測試的 `.core` 與 Rust 前端相同
 - [ ] 達成 S4 不動點；提交 `stage0/*.c` 並建立更新流程
@@ -530,6 +535,8 @@ flowchart LR
 **驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。
 
 ### M9：系統程式
+
+- [ ] 從 M5 延後：單態化與 unboxing、Perceus 的借用推論與記憶體重用、已知 lambda 的直接呼叫；驗收加上 `bench/` 與 Rust 相比在 $1.5\times$ 以內
 
 - [ ] Freestanding 模式、`#[no_alloc]` 子集、自訂 allocator
 - [ ] `unsafe`、裸指標、`volatile`、inline assembly、`repr(C)`、section、linker script

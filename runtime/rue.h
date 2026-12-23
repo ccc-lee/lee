@@ -36,13 +36,12 @@ typedef struct rue_obj {
 
 typedef rv (*rue_fn)(rv *args);
 
-void rue_inc(rv v);
-void rue_dec(rv v);
+void rue_free(rv v);
 
 /* Constructors and pattern matching. */
 rv rue_ctor(uint32_t tag, uint32_t n, ...);
-uint32_t rue_tag(rv v);            /* borrows */
-rv rue_proj(rv v, uint32_t i);     /* borrows v, returns an owned field */
+uint32_t rue_tag_slow(rv v);
+rv rue_proj_slow(rv v, uint32_t i);
 
 /* Closures: `fn` takes `arity` owned arguments, the captured ones first. */
 rv rue_pap(rue_fn fn, uint32_t arity, uint32_t n, ...);
@@ -59,14 +58,14 @@ _Noreturn void rue_panic(const char *msg);
 int rue_main(int argc, char **argv, rv (*run)(void));
 
 /* Primitives, by their VM names (`.` and `?`, `!` spelled out). */
-rv rue_Nat_add(rv a, rv b);
-rv rue_Nat_sub(rv a, rv b);
-rv rue_Nat_mul(rv a, rv b);
-rv rue_Nat_div(rv a, rv b);
-rv rue_Nat_mod(rv a, rv b);
+rv rue_Nat_add_big(rv a, rv b);
+rv rue_Nat_sub_big(rv a, rv b);
+rv rue_Nat_mul_big(rv a, rv b);
+rv rue_Nat_div_big(rv a, rv b);
+rv rue_Nat_mod_big(rv a, rv b);
 rv rue_Nat_pow(rv a, rv b);
-rv rue_Nat_beq(rv a, rv b);
-rv rue_Nat_ble(rv a, rv b);
+rv rue_Nat_beq_big(rv a, rv b);
+rv rue_Nat_ble_big(rv a, rv b);
 rv rue_Nat_succ(rv a);
 rv rue_Nat_decEq(rv a, rv b);
 rv rue_Nat_repr(rv a);
@@ -104,5 +103,78 @@ rv rue_IO_getArgs(rv w);
 rv rue_IO_readFile(rv path, rv w);
 rv rue_IO_writeFile(rv path, rv s, rv w);
 rv rue_panic_prim(rv ty, rv inst, rv msg);
+
+/* ---- Fast paths, inline. ---- */
+
+typedef struct { rue_obj h; uint32_t n; rv f[]; } rue_ctor_t;
+
+static inline void rue_inc(rv v) {
+    if (RUE_IS_PTR(v) && ((rue_obj *)v)->rc > 0) ((rue_obj *)v)->rc++;
+}
+
+static inline void rue_dec(rv v) {
+    if (RUE_IS_PTR(v) && ((rue_obj *)v)->rc > 0 && --((rue_obj *)v)->rc == 0) rue_free(v);
+}
+
+/* Borrows. */
+static inline uint32_t rue_tag(rv v) {
+    if ((v & 3) == 3) return (uint32_t)(v >> 2);
+    if (RUE_IS_PTR(v) && ((rue_obj *)v)->kind == RUE_CTOR) return ((rue_obj *)v)->tag;
+    return rue_tag_slow(v);
+}
+
+/* Borrows v, returns an owned field. */
+static inline rv rue_proj(rv v, uint32_t i) {
+    if (RUE_IS_PTR(v) && ((rue_obj *)v)->kind == RUE_CTOR) {
+        rv f = ((rue_ctor_t *)v)->f[i];
+        rue_inc(f);
+        return f;
+    }
+    return rue_proj_slow(v, i);
+}
+
+#define RUE_BOTH_SMALL(a, b) (RUE_IS_SMALL(a) && RUE_IS_SMALL(b))
+#define RUE_V(a) ((uint64_t)((a) >> 2))
+
+static inline rv rue_Nat_add(rv a, rv b) {
+    if (RUE_BOTH_SMALL(a, b)) {
+        uint64_t s = RUE_V(a) + RUE_V(b);
+        if (s <= RUE_SMALL_MAX) return RUE_NAT(s);
+    }
+    return rue_Nat_add_big(a, b);
+}
+
+static inline rv rue_Nat_sub(rv a, rv b) {
+    if (RUE_BOTH_SMALL(a, b)) return RUE_NAT(a > b ? RUE_V(a) - RUE_V(b) : 0);
+    return rue_Nat_sub_big(a, b);
+}
+
+static inline rv rue_Nat_mul(rv a, rv b) {
+    if (RUE_BOTH_SMALL(a, b)) {
+        uint64_t p;
+        if (!__builtin_mul_overflow(RUE_V(a), RUE_V(b), &p) && p <= RUE_SMALL_MAX) return RUE_NAT(p);
+    }
+    return rue_Nat_mul_big(a, b);
+}
+
+static inline rv rue_Nat_div(rv a, rv b) {
+    if (RUE_BOTH_SMALL(a, b)) return RUE_NAT(RUE_V(b) == 0 ? 0 : RUE_V(a) / RUE_V(b));
+    return rue_Nat_div_big(a, b);
+}
+
+static inline rv rue_Nat_mod(rv a, rv b) {
+    if (RUE_BOTH_SMALL(a, b)) return RUE_NAT(RUE_V(b) == 0 ? RUE_V(a) : RUE_V(a) % RUE_V(b));
+    return rue_Nat_mod_big(a, b);
+}
+
+static inline rv rue_Nat_beq(rv a, rv b) {
+    if (RUE_BOTH_SMALL(a, b)) return RUE_TAG(a == b);
+    return rue_Nat_beq_big(a, b);
+}
+
+static inline rv rue_Nat_ble(rv a, rv b) {
+    if (RUE_BOTH_SMALL(a, b)) return RUE_TAG(a <= b);
+    return rue_Nat_ble_big(a, b);
+}
 
 #endif
