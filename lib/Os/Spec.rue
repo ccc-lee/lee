@@ -4,14 +4,18 @@
 -- changes only that process (`step_other`), and what a process computes
 -- depends only on its own state (`step_agree`, noninterference): two
 -- systems that agree on process `p` still agree on it after any step.
+-- Processes are created by `spawn` (a copy of the parent's memory, the
+-- child's id returned in a register) and end with `exit`.
 import Std.Arith
 
 namespace Os
 
-/-- A process: its memory and registers (`Nat → Nat`, all zero at first). -/
+/-- A process: its memory and registers (`Nat → Nat`, all zero at first),
+and whether it has not exited. -/
 structure Proc where
   mem : Nat → Nat
   regs : Nat → Nat
+  alive : Bool
 
 /-- `f` with `v` at `k`. -/
 def upd {α : Type} (f : Nat → α) (k : Nat) (v : α) : Nat → α :=
@@ -26,10 +30,12 @@ theorem upd_other {α : Type} (f : Nat → α) {k q : Nat} (v : α) (h : q ≠ k
   show (if q == k then v else f q) = f q
   rw [Nat.beq_eq_false_of_ne h]
 
-/-- The system: every process, and which one runs. -/
+/-- The system: every process, which one runs, and the id the next
+`spawn` gives (processes from `next` on do not exist yet). -/
 structure Sys where
   procs : Nat → Proc
   cur : Nat
+  next : Nat
 
 /-- What the running process does. -/
 inductive Op where
@@ -43,6 +49,11 @@ inductive Op where
   | store (a r : Nat)
   /-- The scheduler runs process `p` next. -/
   | switch (p : Nat)
+  /-- A new process with a copy of the memory and zero registers; its id
+  goes to register `r`. -/
+  | spawn (r : Nat)
+  /-- The running process ends. -/
+  | exit
 
 /-- One step of a process on its own state. -/
 def Proc.exec (pr : Proc) : Op → Proc
@@ -50,16 +61,26 @@ def Proc.exec (pr : Proc) : Op → Proc
   | .add r a b => { pr with regs := upd pr.regs r (pr.regs a + pr.regs b) }
   | .load r a => { pr with regs := upd pr.regs r (pr.mem (pr.regs a)) }
   | .store a r => { pr with mem := upd pr.mem (pr.regs a) (pr.regs r) }
-  | .switch _ => pr
+  | .exit => { pr with alive := false }
+  | _ => pr
+
+/-- The child `spawn` creates. -/
+def Proc.child (pr : Proc) : Proc := ⟨pr.mem, fun _ => 0, true⟩
 
 /-- One step of the system: the running process runs `op` on its own
-state; `switch` changes only which process runs. -/
+state; `switch` changes only which process runs; `spawn` also fills the
+slot `next`. -/
 def step (s : Sys) : Op → Sys
   | .switch p => { s with cur := p }
+  | .spawn r =>
+    { s with procs := upd (upd s.procs s.cur { s.procs s.cur with regs := upd (s.procs s.cur).regs r s.next })
+                          s.next (s.procs s.cur).child,
+             next := s.next + 1 }
   | op => { s with procs := upd s.procs s.cur ((s.procs s.cur).exec op) }
 
-/-- The steps never change a process other than the running one. -/
-theorem step_other (s : Sys) (op : Op) (q : Nat) (h : q ≠ s.cur) :
+/-- The steps never change an existing process other than the running
+one. -/
+theorem step_other (s : Sys) (op : Op) (q : Nat) (h : q ≠ s.cur) (hn : q < s.next) :
     (step s op).procs q = s.procs q unfolding step := by
   cases op with
   | switch p => rfl
@@ -67,6 +88,43 @@ theorem step_other (s : Sys) (op : Op) (q : Nat) (h : q ≠ s.cur) :
   | add r a b => exact upd_other s.procs _ h
   | load r a => exact upd_other s.procs _ h
   | store a r => exact upd_other s.procs _ h
+  | exit => exact upd_other s.procs _ h
+  | spawn r =>
+    show upd (upd s.procs s.cur _) s.next _ q = s.procs q
+    rw [upd_other _ _ (by omega : q ≠ s.next), upd_other _ _ h]
+
+/-- Process ids are never reused. -/
+theorem step_next (s : Sys) (op : Op) : s.next ≤ (step s op).next unfolding step := by
+  cases op with
+  | switch p => exact Nat.le_refl _
+  | li r k => exact Nat.le_refl _
+  | add r a b => exact Nat.le_refl _
+  | load r a => exact Nat.le_refl _
+  | store a r => exact Nat.le_refl _
+  | exit => exact Nat.le_refl _
+  | spawn r =>
+    show s.next ≤ s.next + 1
+    omega
+
+/-- `spawn r`: the child at `next` has the parent's memory and zero
+registers, and the parent finds the child's id in `r`. -/
+theorem step_spawn (s : Sys) (r : Nat) (h : s.cur ≠ s.next) :
+    (step s (.spawn r)).procs s.next = (s.procs s.cur).child ∧
+    ((step s (.spawn r)).procs s.cur).regs r = s.next ∧
+    (step s (.spawn r)).next = s.next + 1 unfolding step := by
+  refine ⟨?_, ?_, rfl⟩
+  · show upd (upd s.procs s.cur _) s.next (s.procs s.cur).child s.next = _
+    rw [upd_same]
+  · show (upd (upd s.procs s.cur { s.procs s.cur with regs := upd (s.procs s.cur).regs r s.next })
+        s.next (s.procs s.cur).child s.cur).regs r = s.next
+    rw [upd_other _ _ h, upd_same]
+    show upd (s.procs s.cur).regs r s.next r = s.next
+    rw [upd_same]
+
+/-- `exit` ends the running process. -/
+theorem step_exit (s : Sys) : ((step s .exit).procs s.cur).alive = false unfolding step Proc.exec := by
+  show (upd s.procs s.cur ((s.procs s.cur).exec .exit) s.cur).alive = false
+  rw [upd_same]
 
 /-- Running `ops` in order. -/
 def run : Sys → List Op → Sys
@@ -87,6 +145,8 @@ theorem step_cur (s : Sys) (op : Op) (h : noSwitch [op] = true) : (step s op).cu
   | add r a b => rfl
   | load r a => rfl
   | store a r => rfl
+  | spawn r => rfl
+  | exit => rfl
 
 theorem noSwitch_head {op : Op} {ops : List Op} (h : noSwitch (op :: ops) = true) :
     noSwitch [op] = true unfolding noSwitch := by
@@ -96,6 +156,8 @@ theorem noSwitch_head {op : Op} {ops : List Op} (h : noSwitch (op :: ops) = true
   | add r a b => rfl
   | load r a => rfl
   | store a r => rfl
+  | spawn r => rfl
+  | exit => rfl
 
 theorem noSwitch_tail {op : Op} {ops : List Op} (h : noSwitch (op :: ops) = true) :
     noSwitch ops = true unfolding noSwitch := by
@@ -105,27 +167,59 @@ theorem noSwitch_tail {op : Op} {ops : List Op} (h : noSwitch (op :: ops) = true
   | add r a b => exact h
   | load r a => exact h
   | store a r => exact h
+  | spawn r => exact h
+  | exit => exact h
 
 /-- Isolation over a whole time slice: while process `p` runs, every
-other process is left as it was. -/
+other existing process is left as it was. -/
 theorem run_other : (ops : List Op) → (s : Sys) → noSwitch ops = true → (q : Nat) →
-    q ≠ s.cur → (run s ops).procs q = s.procs q unfolding run
-  | [], _, _, _, _ => rfl
-  | op :: ops, s, h, q, hq => by
+    q ≠ s.cur → q < s.next → (run s ops).procs q = s.procs q unfolding run
+  | [], _, _, _, _, _ => rfl
+  | op :: ops, s, h, q, hq, hn => by
     have hc : (step s op).cur = s.cur := step_cur s op (noSwitch_head h)
     have hq' : q ≠ (step s op).cur := by
       rw [hc]
       exact hq
+    have hn' : q < (step s op).next := by
+      have := step_next s op
+      omega
     show (run (step s op) ops).procs q = s.procs q
-    rw [run_other ops (step s op) (noSwitch_tail h) q hq', step_other s op q hq]
+    rw [run_other ops (step s op) (noSwitch_tail h) q hq' hn', step_other s op q hq hn]
 
-/-- Noninterference: if two systems agree on process `p` and both run
-`p`, they agree on `p` after the step, whatever the other processes
-hold. -/
+/-- Both systems give the next process the same id. -/
+theorem step_next_eq (s t : Sys) (op : Op) (h : s.next = t.next) :
+    (step s op).next = (step t op).next unfolding step := by
+  cases op with
+  | switch k => exact h
+  | li r k => exact h
+  | add r a b => exact h
+  | load r a => exact h
+  | store a r => exact h
+  | exit => exact h
+  | spawn r =>
+    show s.next + 1 = t.next + 1
+    rw [h]
+
+/-- Noninterference: if two systems agree on process `p` and on the next
+process id, and both run `p`, they agree on `p` after the step, whatever
+the other processes hold. (The id `spawn` returns is the one piece of
+global state a process sees.) -/
 theorem step_agree (s t : Sys) (op : Op) (p : Nat) (hs : s.cur = p) (ht : t.cur = p)
+    (hn : s.next = t.next) (hp : p < s.next)
     (h : s.procs p = t.procs p) : (step s op).procs p = (step t op).procs p unfolding step := by
   cases op with
   | switch k => exact h
+  | exit =>
+    show upd s.procs s.cur ((s.procs s.cur).exec .exit) p = upd t.procs t.cur ((t.procs t.cur).exec .exit) p
+    rw [hs, ht, upd_same, upd_same, h]
+  | spawn r =>
+    have hp' : p ≠ s.next := by omega
+    have hq' : p ≠ t.next := by omega
+    show upd (upd s.procs s.cur { s.procs s.cur with regs := upd (s.procs s.cur).regs r s.next })
+        s.next (s.procs s.cur).child p =
+      upd (upd t.procs t.cur { t.procs t.cur with regs := upd (t.procs t.cur).regs r t.next })
+        t.next (t.procs t.cur).child p
+    rw [upd_other _ _ hp', upd_other _ _ hq', hs, ht, upd_same, upd_same, h, hn]
   | li r k =>
     show upd s.procs s.cur ((s.procs s.cur).exec (.li r k)) p = upd t.procs t.cur ((t.procs t.cur).exec (.li r k)) p
     rw [hs, ht, upd_same, upd_same, h]
@@ -141,17 +235,21 @@ theorem step_agree (s t : Sys) (op : Op) (p : Nat) (hs : s.cur = p) (ht : t.cur 
 
 /-- Noninterference over a time slice of `p`. -/
 theorem run_agree : (ops : List Op) → (s t : Sys) → noSwitch ops = true → (p : Nat) →
-    s.cur = p → t.cur = p → s.procs p = t.procs p → (run s ops).procs p = (run t ops).procs p
+    s.cur = p → t.cur = p → s.next = t.next → p < s.next → s.procs p = t.procs p →
+    (run s ops).procs p = (run t ops).procs p
     unfolding run
-  | [], _, _, _, _, _, _, h => h
-  | op :: ops, s, t, hn, p, hs, ht, h => by
+  | [], _, _, _, _, _, _, _, _, h => h
+  | op :: ops, s, t, hn, p, hs, ht, hnx, hp, h => by
     have hs' : (step s op).cur = p := by
       rw [step_cur s op (noSwitch_head hn)]
       exact hs
     have ht' : (step t op).cur = p := by
       rw [step_cur t op (noSwitch_head hn)]
       exact ht
+    have hp' : p < (step s op).next := by
+      have := step_next s op
+      omega
     exact run_agree ops (step s op) (step t op) (noSwitch_tail hn) p hs' ht'
-      (step_agree s t op p hs ht h)
+      (step_next_eq s t op hnx) hp' (step_agree s t op p hs ht hnx hp h)
 
 end Os
