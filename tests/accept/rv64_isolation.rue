@@ -60,3 +60,16 @@ example (m : Machine) (ppc : Nat) (wd : Width) (rs1 rs2 off : Nat)
      | none => False) := by
   rw [step_store_fault m ppc wd rs1 rs2 off hi hf hd ht]
   exact trap_mem _ _ _
+
+-- A failed `sc` changes no memory.
+example (m : Machine) (ppc pa : Nat) (d : Bool) (rd rs1 rs2 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.sc d rd rs1 rs2))
+    (ht : translate m.cpu m.satp (m.cpu.reg rs1) .store m.user = some pa)
+    (hr : (m.resv == some pa) = false) :
+    (match m.step with
+     | some m' => m'.cpu.mem = m.cpu.mem
+     | none => False) unfolding State.setReg := by
+  rw [step_sc_fail m ppc pa d rd rs1 rs2 hi hf hd ht hr]
+  rfl

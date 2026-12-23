@@ -1006,4 +1006,125 @@ theorem step_amo_isolated (m : Machine) (ppc pa : Nat) (op : RiscV.AmoOp) (d : B
   rw [translate_congr m.cpu _ satp va acc user P ag hin]
   exact hq
 
+/-- A successful `sc`: the reservation matches and memory gets the write. -/
+theorem step_sc (m : Machine) (ppc pa : Nat) (d : Bool) (rd rs1 rs2 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.sc d rd rs1 rs2))
+    (ht : translate m.cpu m.satp (m.cpu.reg rs1) .store m.user = some pa)
+    (hr : (m.resv == some pa) = true) :
+    m.step = some { m with time := m.time + 1,
+      cpu := { (m.cpu.write pa (m.cpu.reg rs2) (if d then 8 else 4)).setReg rd 0 with
+               pc := add m.cpu.pc 4 }, resv := none }
+    unfolding Machine.step Machine.exec := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  show (match translate m.cpu m.satp (m.cpu.reg rs1) .store m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 15 (m.cpu.reg rs1))
+    | some pa =>
+      if m.resv == some pa then
+        some { m with time := m.time + 1,
+          cpu := { (m.cpu.write pa (m.cpu.reg rs2) (if d then 8 else 4)).setReg rd 0 with
+                   pc := add m.cpu.pc 4 }, resv := none }
+      else some { m with time := m.time + 1, cpu := { m.cpu.setReg rd 1 with pc := add m.cpu.pc 4 },
+                  resv := none }) = _
+  rw [ht]
+  show (if m.resv == some pa then
+        some { m with time := m.time + 1,
+          cpu := { (m.cpu.write pa (m.cpu.reg rs2) (if d then 8 else 4)).setReg rd 0 with
+                   pc := add m.cpu.pc 4 }, resv := none }
+      else some { m with time := m.time + 1, cpu := { m.cpu.setReg rd 1 with pc := add m.cpu.pc 4 },
+                  resv := none }) = _
+  rw [hr]
+
+/-- A failed `sc` writes nothing. -/
+theorem step_sc_fail (m : Machine) (ppc pa : Nat) (d : Bool) (rd rs1 rs2 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.sc d rd rs1 rs2))
+    (ht : translate m.cpu m.satp (m.cpu.reg rs1) .store m.user = some pa)
+    (hr : (m.resv == some pa) = false) :
+    m.step = some { m with time := m.time + 1, cpu := { m.cpu.setReg rd 1 with pc := add m.cpu.pc 4 },
+                    resv := none }
+    unfolding Machine.step Machine.exec := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  show (match translate m.cpu m.satp (m.cpu.reg rs1) .store m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 15 (m.cpu.reg rs1))
+    | some pa =>
+      if m.resv == some pa then
+        some { m with time := m.time + 1,
+          cpu := { (m.cpu.write pa (m.cpu.reg rs2) (if d then 8 else 4)).setReg rd 0 with
+                   pc := add m.cpu.pc 4 }, resv := none }
+      else some { m with time := m.time + 1, cpu := { m.cpu.setReg rd 1 with pc := add m.cpu.pc 4 },
+                  resv := none }) = _
+  rw [ht]
+  show (if m.resv == some pa then
+        some { m with time := m.time + 1,
+          cpu := { (m.cpu.write pa (m.cpu.reg rs2) (if d then 8 else 4)).setReg rd 0 with
+                   pc := add m.cpu.pc 4 }, resv := none }
+      else some { m with time := m.time + 1, cpu := { m.cpu.setReg rd 1 with pc := add m.cpu.pc 4 },
+                  resv := none }) = _
+  rw [hr]
+
+/-- Isolation for a successful `sc` into pages `P` rejects. -/
+theorem step_sc_isolated (m : Machine) (ppc pa : Nat) (d : Bool) (rd rs1 rs2 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.sc d rd rs1 rs2))
+    (ht : translate m.cpu m.satp (m.cpu.reg rs1) .store m.user = some pa)
+    (hr : (m.resv == some pa) = true)
+    (P : Nat → Bool) (hw : (k : Nat) → k < 8 → P (wrap (pa + k) / 4096) = false)
+    (satp va qa : Nat) (acc : Access) (user : Bool)
+    (hin : TablesIn m.cpu P va 2 (satp % 17592186044416 * 4096))
+    (hq : translate m.cpu satp va acc user = some qa) (hqa : P (qa / 4096) = true) :
+    (match m.step with
+     | some m' => translate m'.cpu satp va acc user = some qa ∧ m'.cpu.mem qa = m.cpu.mem qa
+     | none => False) unfolding Agree State.setReg := by
+  rw [step_sc m ppc pa d rd rs1 rs2 hi hf hd ht hr]
+  have hw' : (k : Nat) → k < (if d then 8 else 4) → P (wrap (pa + k) / 4096) = false := fun k hk =>
+    hw k (by cases d <;> first | (show k < 8; exact hk) | (show k < 8; have h4 : k < 4 := hk; omega))
+  have ag : Agree P m.cpu
+      { (m.cpu.write pa (m.cpu.reg rs2) (if d then 8 else 4)).setReg rd 0 with pc := add m.cpu.pc 4 } :=
+    write_agree m.cpu pa _ _ P hw'
+  refine ⟨?_, ag qa hqa⟩
+  rw [translate_congr m.cpu _ satp va acc user P ag hin]
+  exact hq
+
 end Rv64
