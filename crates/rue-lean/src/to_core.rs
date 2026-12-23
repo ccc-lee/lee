@@ -40,9 +40,25 @@ pub enum Outcome {
     /// Already there (Rue's prelude, or the kernel made it with its
     /// inductive type), with an equal type.
     Matched,
+    /// Rue has a declaration of this name whose definition is not
+    /// definitionally equal to Lean's (`Nat.div`): Lean's is declared under
+    /// the given name instead, and every imported use refers to it.
+    Renamed(String),
     /// Not imported, and why.
     Refused(String),
 }
+
+/// The prefix of the name a Lean definition gets when Rue's built-in of
+/// the same name is defined differently: `Nat.div` → `Lean.Builtin.Nat.div`.
+pub const RENAMED_PREFIX: &str = "Lean.Builtin.";
+
+/// Rue built-ins whose Lean definitions Lean's proofs unfold (`Nat.mod_lt`
+/// takes `Nat.mod` apart): when the values differ, Lean's is renamed. The
+/// others (`Nat.add`, …) Lean compiles with `brecOn`, so the values never
+/// match, but Lean's proofs only use how they reduce on constructors, as
+/// Rue's do: those are identified by type, and keep the kernel's native
+/// arithmetic.
+pub const RENAME_BUILTINS: [&str; 2] = ["Nat.div", "Nat.mod"];
 
 /// A Lean name as a Rue name: components that Rue's `.core` syntax would
 /// not read are mangled (`0` → `_0`, `x@y` → `x_x40_y`).
@@ -170,6 +186,8 @@ pub fn parse_name(s: &str) -> decl::Name {
 /// Lean `Expr` → Rue `Expr`, memoized on shared subterms.
 struct Tr {
     memo: HashMap<*const decl::Expr, Expr>,
+    /// Lean definitions declared under another name (see `Outcome::Renamed`).
+    renames: HashMap<Name, Name>,
 }
 
 impl Tr {
@@ -182,7 +200,9 @@ impl Tr {
             decl::Expr::BVar(i) => Expr::bvar(u32::try_from(*i).map_err(|_| "bvar index")?),
             decl::Expr::Sort(l) => Expr::sort(level(l)),
             decl::Expr::Const(n, ls) => {
-                Expr::cnst(rue_name(n), ls.iter().map(|l| level(l)).collect())
+                let n = rue_name(n);
+                let n = self.renames.get(&n).cloned().unwrap_or(n);
+                Expr::cnst(n, ls.iter().map(|l| level(l)).collect())
             }
             decl::Expr::App(f, a) => Expr::app(self.expr(f)?, self.expr(a)?),
             decl::Expr::Lam(n, bi, t, b) | decl::Expr::Pi(n, bi, t, b) => {
@@ -205,20 +225,23 @@ impl Tr {
             decl::Expr::Lit(Lit::Nat(ls)) => Expr::nat(nat_of_limbs(ls)),
             decl::Expr::Lit(Lit::Str(s)) => {
                 // As Lean's kernel (4.37) reads it: `String.ofList [Char.ofNat c, …]`.
-                let ch = Expr::cnst("Char".into(), vec![]);
-                let mut list =
-                    Expr::app(Expr::cnst("List.nil".into(), vec![Level::Zero]), ch.clone());
+                let r = |n: &str| -> Name {
+                    let n: Name = n.into();
+                    self.renames.get(&n).cloned().unwrap_or(n)
+                };
+                let ch = Expr::cnst(r("Char"), vec![]);
+                let mut list = Expr::app(Expr::cnst(r("List.nil"), vec![Level::Zero]), ch.clone());
                 for c in s.chars().rev() {
                     let k = Expr::app(
-                        Expr::cnst("Char.ofNat".into(), vec![]),
+                        Expr::cnst(r("Char.ofNat"), vec![]),
                         Expr::nat(BigNat::from_u64(c as u64)),
                     );
                     list = Expr::apps(
-                        Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                        Expr::cnst(r("List.cons"), vec![Level::Zero]),
                         [ch.clone(), k, list],
                     );
                 }
-                Expr::app(Expr::cnst("String.ofList".into(), vec![]), list)
+                Expr::app(Expr::cnst(r("String.ofList"), vec![]), list)
             }
             decl::Expr::Proj(s, i, x) => Expr::proj(
                 rue_name(s),
@@ -245,9 +268,144 @@ pub struct Importer {
     pub commands: Vec<Command>,
     quot_done: bool,
     tr: Tr,
+    /// Importing into a Rue program (`import Lean.…`): a Lean declaration
+    /// that is not the same as Rue's of the same name is declared with
+    /// this prefix (`Lean.Nat.le`), and so is every one Rue does not have.
+    prefix: Option<String>,
 }
 
 impl Importer {
+    /// Imports into `env` (a Rue program's), naming what is not Rue's own
+    /// `prefix` + its Lean name.
+    pub fn with_env(libdir: PathBuf, env: Environment, prefix: &str) -> Importer {
+        let mut im = Importer::new(libdir);
+        im.env = env;
+        im.prefix = Some(prefix.to_string());
+        im
+    }
+
+    /// The Rue name of an imported Lean declaration: its own, Rue's (when
+    /// they are the same) or the renamed one. `None` if it was refused or
+    /// not imported.
+    pub fn rue_name_of(&self, lean: &str) -> Option<Name> {
+        match self.done.get(lean)? {
+            Outcome::Refused(_) => None,
+            _ => {
+                let n = rue_name(&parse_name(lean));
+                Some(self.tr.renames.get(&n).cloned().unwrap_or(n))
+            }
+        }
+    }
+
+    /// The Rue name `n` is declared under.
+    fn target(&self, n: &decl::Name) -> Name {
+        let r = rue_name(n);
+        self.tr.renames.get(&r).cloned().unwrap_or(r)
+    }
+
+    /// Gives `d` (with its whole block) prefixed names.
+    fn rename_decl(&mut self, d: &Decl) {
+        let p = self.prefix.clone().unwrap_or_default();
+        let mut names = vec![d.name.clone()];
+        if let Kind::Induct { all, .. } = &d.kind {
+            names = all.clone();
+            for t in all {
+                if let Some(Decl {
+                    kind: Kind::Induct { ctors, .. },
+                    ..
+                }) = self.decls.get(&t.to_string())
+                {
+                    names.extend(ctors.iter().cloned());
+                }
+                let mut rec = t.clone();
+                rec.0.push(Component::Str(Rc::from("rec")));
+                names.push(rec);
+            }
+        }
+        for n in names {
+            let r = rue_name(&n);
+            let new: Name = format!("{p}{r}").as_str().into();
+            self.tr.renames.insert(r, new);
+        }
+        // Translations made so far may mention the old names.
+        self.tr.memo.clear();
+    }
+
+    /// Whether Lean's `d` is the same as Rue's `rname` (a declaration of a
+    /// Rue program, not the kernel's prelude): the same type, and for a
+    /// definition a definitionally equal value, for an inductive type the
+    /// same constructors.
+    fn same_decl(&mut self, d: &Decl, rname: &Name, lparams: &[Name], ty: &Expr) -> bool {
+        if self.same_type(rname, lparams, ty).is_err() {
+            return false;
+        }
+        let have = self.env.get(rname).expect("there").clone();
+        let ls: Vec<Level> = lparams.iter().map(|p| Level::Param(p.clone())).collect();
+        match &d.kind {
+            Kind::Thm { .. } | Kind::Axiom { .. } | Kind::Quot(_) => true,
+            Kind::Def { value, .. } | Kind::Opaque { value, .. } => {
+                let Some(hv) = have.value() else {
+                    return false;
+                };
+                let hv = plain(&hv.instantiate_levels(&have.lparams, &ls));
+                let Ok(v) = self.tr.expr(&value.clone()) else {
+                    return false;
+                };
+                let mut tc = TypeChecker::new(&self.env, lparams.to_vec(), vec![]);
+                matches!(tc.is_def_eq(&hv, &plain(&v)), Ok(true))
+            }
+            Kind::Induct { all, nparams, .. } => {
+                for t in all {
+                    let rt = rue_name(t);
+                    let Some(rd) = self.env.get(&rt).cloned() else {
+                        return false;
+                    };
+                    let rue_core::env::DeclKind::Inductive {
+                        nparams: rp,
+                        ctors: rcs,
+                        ..
+                    } = &rd.kind
+                    else {
+                        return false;
+                    };
+                    let Some(Decl {
+                        ty: tty,
+                        kind: Kind::Induct { ctors, .. },
+                        ..
+                    }) = self.decls.get(&t.to_string()).cloned()
+                    else {
+                        return false;
+                    };
+                    if *rp != *nparams as usize || rcs.len() != ctors.len() {
+                        return false;
+                    }
+                    let Ok(tty) = self.tr.expr(&tty) else {
+                        return false;
+                    };
+                    if self.same_type(&rt, lparams, &tty).is_err() {
+                        return false;
+                    }
+                    for (c, rc) in ctors.iter().zip(rcs) {
+                        if rue_name(c) != *rc {
+                            return false;
+                        }
+                        let Some(cty) = self.decls.get(&c.to_string()).map(|x| x.ty.clone()) else {
+                            return false;
+                        };
+                        let Ok(cty) = self.tr.expr(&cty) else {
+                            return false;
+                        };
+                        if self.same_type(rc, lparams, &cty).is_err() {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            Kind::Ctor { .. } | Kind::Rec { .. } => true,
+        }
+    }
+
     pub fn new(libdir: PathBuf) -> Importer {
         Importer {
             env: rue_core::prelude::environment(),
@@ -258,8 +416,10 @@ impl Importer {
             done: HashMap::new(),
             commands: Vec::new(),
             quot_done: false,
+            prefix: None,
             tr: Tr {
                 memo: HashMap::new(),
+                renames: HashMap::new(),
             },
         }
     }
@@ -306,6 +466,32 @@ impl Importer {
         o
     }
 
+    /// A Lean definition whose name Rue's environment already has, as a
+    /// definition: its value is compared with Rue's.
+    fn builtin_def(&self, d: &Decl) -> bool {
+        RENAME_BUILTINS.contains(&d.name.to_string().as_str())
+            && matches!(d.kind, Kind::Def { .. })
+            && self
+                .env
+                .get(&rue_name(&d.name))
+                .is_some_and(|x| x.value().is_some())
+    }
+
+    /// What a built-in definition's value needs: imported first if possible,
+    /// but the built-in is matched by its type alone if one is refused.
+    fn value_deps(&self, d: &Decl) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Kind::Def { value, .. } = &d.kind {
+            consts(value, &mut out, &mut HashSet::new());
+        }
+        let me = d.name.to_string();
+        let mut v: Vec<String> = out.into_iter().map(|n| n.to_string()).collect();
+        v.retain(|n| *n != me);
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// The Lean declarations `name` needs first.
     fn deps(&self, d: &Decl) -> Vec<String> {
         let mut out = Vec::new();
@@ -313,7 +499,12 @@ impl Importer {
         consts(&d.ty, &mut out, &mut seen);
         // Already in the environment (Rue's prelude): only the type is
         // compared, so only the type's constants are needed.
-        let builtin = self.env.get(&rue_name(&d.name)).is_some();
+        // Importing into a Rue program, a declaration of the program with the
+        // same name may differ, and then Lean's is declared too.
+        let builtin = self
+            .env
+            .get(&rue_name(&d.name))
+            .is_some_and(|x| x.builtin || self.prefix.is_none());
         match &d.kind {
             _ if builtin => {}
             Kind::Def { value, .. } | Kind::Thm { value } | Kind::Opaque { value, .. } => {
@@ -382,7 +573,10 @@ impl Importer {
                 if !on_stack.insert(n.clone()) {
                     continue;
                 }
-                let deps = self.deps(d);
+                let mut deps = self.deps(d);
+                if self.builtin_def(d) {
+                    deps.extend(self.value_deps(d));
+                }
                 stack.push((n.clone(), true));
                 for dep in deps {
                     if !self.done.contains_key(&dep) && !on_stack.contains(&dep) {
@@ -432,17 +626,49 @@ impl Importer {
     }
 
     fn add_one_inner(&mut self, name: &str) -> Result<Outcome, String> {
-        let d = self.decls.get(name).expect("loaded");
+        let d = self.decls.get(name).expect("loaded").clone();
         let rname = rue_name(&d.name);
         let lparams: Vec<Name> = d.lparams.iter().map(rue_name).collect();
-        let ty = self.tr.expr(&d.ty.clone())?;
-        // Already there: the prelude, or made with an inductive block.
-        if self.env.get(&rname).is_some() {
-            return self
-                .same_type(&rname, &lparams, &ty)
-                .map(|_| Outcome::Matched);
+        // Declared already, with its inductive block (renamed or not).
+        if let Some(t) = self.tr.renames.get(&rname).cloned() {
+            if self.env.get(&t).is_some() {
+                let ty = self.tr.expr(&d.ty)?;
+                self.same_type(&t, &lparams, &ty)?;
+                return Ok(Outcome::Matched);
+            }
         }
-        let d = self.decls.get(name).expect("loaded");
+        let existing = self.env.get(&rname).map(|x| x.builtin);
+        let is_block_part = matches!(d.kind, Kind::Ctor { .. } | Kind::Rec { .. });
+        match (existing, self.prefix.is_some()) {
+            // The kernel's prelude, a member of a block already declared,
+            // or (importing for `rue-lean import`) any name there.
+            (Some(true), _) | (Some(false), false) => {
+                let ty = self.tr.expr(&d.ty)?;
+                self.same_type(&rname, &lparams, &ty)?;
+                if self.builtin_def(&d) {
+                    return self.compare_builtin(name, rname, lparams, ty);
+                }
+                return Ok(Outcome::Matched);
+            }
+            (Some(false), true) if is_block_part => {
+                let ty = self.tr.expr(&d.ty)?;
+                self.same_type(&rname, &lparams, &ty)?;
+                return Ok(Outcome::Matched);
+            }
+            // A Rue program's declaration of the same name.
+            (Some(false), true) => {
+                let ty = self.tr.expr(&d.ty)?;
+                if self.same_decl(&d, &rname, &lparams, &ty) {
+                    return Ok(Outcome::Matched);
+                }
+                self.rename_decl(&d);
+            }
+            (None, true) if !is_block_part => self.rename_decl(&d),
+            (None, _) => {}
+        }
+        let rname = self.target(&d.name);
+        let ty = self.tr.expr(&d.ty)?;
+        let d = &d;
         let cmd = match &d.kind {
             Kind::Axiom { unsafe_ } => {
                 if *unsafe_ || !ALLOWED_AXIOMS.contains(&name) {
@@ -529,10 +755,10 @@ impl Importer {
                             .get(&c.to_string())
                             .ok_or("a constructor is missing")?;
                         let cty = cd.ty.clone();
-                        cs.push((rue_name(&c), self.tr.expr(&cty)?));
+                        cs.push((self.target(&c), self.tr.expr(&cty)?));
                     }
                     types.push(IndType {
-                        name: rue_name(t),
+                        name: self.target(t),
                         ty: self.tr.expr(&tty)?,
                         ctors: cs,
                     });
@@ -547,8 +773,85 @@ impl Importer {
                 return Err("its inductive type did not declare it".into());
             }
         };
-        self.add(cmd)?;
-        Ok(Outcome::Added)
+        match self.add(cmd.clone()) {
+            Ok(()) => Ok(Outcome::Added),
+            Err(e) => {
+                // Lean's proof may unfold a built-in that Rue defines
+                // differently (`Nat.beq.eq_4` unfolds Lean's `Nat.beq`); an
+                // equation that holds by computation for Rue's still checks
+                // with `rfl`.
+                if let Command::Theorem {
+                    name, lparams, ty, ..
+                } = &cmd
+                {
+                    if let Some(value) = rfl_proof(ty) {
+                        let retry = Command::Theorem {
+                            name: name.clone(),
+                            lparams: lparams.clone(),
+                            ty: ty.clone(),
+                            value,
+                            unfold: vec![],
+                        };
+                        if self.add(retry).is_ok() {
+                            return Ok(Outcome::Added);
+                        }
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// A Lean definition in `RENAME_BUILTINS`: the same as Rue's if the
+    /// values are definitionally equal; otherwise Lean's is declared as
+    /// `Lean.Builtin.<name>`, so that Lean proofs that unfold it still check.
+    fn compare_builtin(
+        &mut self,
+        name: &str,
+        rname: Name,
+        lparams: Vec<Name>,
+        ty: Expr,
+    ) -> Result<Outcome, String> {
+        let d = self.decls.get(name).expect("loaded");
+        let missing = self
+            .value_deps(d)
+            .into_iter()
+            .any(|x| !matches!(self.done.get(&x), Some(o) if !matches!(o, Outcome::Refused(_))));
+        if missing {
+            // Lean's value cannot be translated: identified by type alone.
+            return Ok(Outcome::Matched);
+        }
+        let Kind::Def { value, .. } = &d.kind else {
+            return Ok(Outcome::Matched);
+        };
+        let value = self.tr.expr(&value.clone())?;
+        let have = self.env.get(&rname).expect("there");
+        let ls: Vec<Level> = lparams.iter().map(|p| Level::Param(p.clone())).collect();
+        let have_v = have
+            .value()
+            .expect("a definition")
+            .instantiate_levels(&have.lparams, &ls);
+        let mut tc = TypeChecker::new(&self.env, lparams.clone(), vec![]);
+        if let Ok(true) = tc.is_def_eq(&plain(&have_v), &plain(&value)) {
+            return Ok(Outcome::Matched);
+        }
+        let prefix = self.prefix.clone().unwrap_or(RENAMED_PREFIX.to_string());
+        let new: Name = format!("{prefix}{rname}").as_str().into();
+        if self.env.get(&new).is_some() {
+            return Err(format!("`{new}` is taken"));
+        }
+        self.add(Command::Def {
+            name: new.clone(),
+            lparams,
+            ty,
+            value,
+            transparency: Transparency::Abbrev,
+            unfold: vec![],
+        })?;
+        self.tr.renames.insert(rname, new.clone());
+        // Translations made so far may mention the old name.
+        self.tr.memo.clear();
+        Ok(Outcome::Renamed(new.to_string()))
     }
 
     /// The declaration `name` in the environment has type `ty` (with
@@ -574,6 +877,26 @@ impl Importer {
                 rue_core::print::expr_to_string(ty, &[])
             )),
             Err(e) => Err(format!("comparing the type of `{name}`: {e}")),
+        }
+    }
+}
+
+/// `fun xs => Eq.refl a` for a type `(xs : …) → Eq α a b`.
+fn rfl_proof(ty: &Expr) -> Option<Expr> {
+    match ty.kind() {
+        RKind::Pi(b, t, body) => Some(Expr::lam(b.clone(), t.clone(), rfl_proof(body)?)),
+        _ => {
+            let (h, args) = ty.unfold_apps();
+            let RKind::Const(n, ls) = h.kind() else {
+                return None;
+            };
+            if &**n != "Eq" || args.len() != 3 {
+                return None;
+            }
+            Some(Expr::apps(
+                Expr::cnst("Eq.refl".into(), ls.to_vec()),
+                [args[0].clone(), args[1].clone()],
+            ))
         }
     }
 }

@@ -341,7 +341,10 @@ fn inductive_to_string(env: &Environment, d: &Decl) -> String {
             let body = body.clone();
             cty = body;
         }
-        let short = c.strip_prefix(&format!("{}.", d.name)).unwrap_or(c);
+        let short = match c.strip_prefix(&format!("{}.", d.name)) {
+            Some(s) => s.to_string(),
+            None => format!("_root_.{c}"),
+        };
         out.push_str(&format!(
             "  | {} : {}\n",
             short,

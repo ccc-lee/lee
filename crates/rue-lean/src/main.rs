@@ -50,22 +50,26 @@ fn import(args: &[String]) -> ExitCode {
     let base = im.env.groups().len();
     let mut ok = true;
     for n in &names {
-        if !matches!(im.import(n), Outcome::Added | Outcome::Matched) {
+        if matches!(im.import(n), Outcome::Refused(_)) {
             ok = false;
         }
     }
-    let (mut added, mut matched, mut refused) = (0, 0, 0);
+    let (mut added, mut matched, mut renamed, mut refused) = (0, 0, 0, 0);
     for (n, o) in &im.outcomes {
         match o {
             Outcome::Added => added += 1,
             Outcome::Matched => matched += 1,
+            Outcome::Renamed(new) => {
+                renamed += 1;
+                println!("renamed {n}: Rue's is defined differently; Lean's is `{new}`");
+            }
             Outcome::Refused(why) => {
                 refused += 1;
                 println!("refused {n}: {why}");
             }
         }
     }
-    println!("added {added}, matched {matched}, refused {refused}");
+    println!("added {added}, matched {matched}, renamed {renamed}, refused {refused}");
     if let Some(path) = out {
         let mut text =
             String::from("-- Imported from Lean by rue-lean; recheck with rue-check.\n\n");

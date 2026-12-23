@@ -83,6 +83,14 @@ fn import_into_rue_kernel() {
     assert_eq!(im.import("Nat.rec"), Outcome::Matched);
     assert_eq!(im.outcome("Nat"), Some(&Outcome::Matched));
     assert_eq!(im.outcome("Eq.rec"), Some(&Outcome::Matched));
+    // `Nat.mod_lt` unfolds Lean's `Nat.mod`, which is not Rue's: Lean's
+    // `Nat.div` and `Nat.mod` are renamed, the others identified.
+    assert_eq!(im.import("Nat.mod_lt"), Outcome::Added);
+    assert_eq!(
+        im.outcome("Nat.mod"),
+        Some(&Outcome::Renamed("Lean.Builtin.Nat.mod".into()))
+    );
+    assert_eq!(im.import("Nat.add"), Outcome::Matched);
     // A compiler axiom is refused, and so is what rests on it.
     assert!(matches!(im.import("sorryAx"), Outcome::Refused(_)));
     assert!(matches!(im.import("lcProof"), Outcome::Refused(_)));
@@ -100,4 +108,48 @@ fn import_into_rue_kernel() {
             .unwrap_or_else(|e| panic!("`{}` refused on recheck: {e}", c.name()));
     }
     assert!(env.get("eq_of_heq").is_some());
+}
+
+#[test]
+fn import_all_of_prelude() {
+    use rue_lean::to_core::{Importer, Outcome};
+    let Some(lib) = lean_libdir() else {
+        eprintln!("no Lean toolchain: skipped");
+        return;
+    };
+    if !lib.join("Init/Prelude.olean").exists() {
+        eprintln!("no Init.Prelude: skipped");
+        return;
+    }
+    let mut im = Importer::new(lib);
+    im.load("Init.Prelude").expect("load");
+    let base = im.env.groups().len();
+    for n in im.names() {
+        im.import(&n);
+    }
+    // The kernel refuses nothing: every refusal is an unsafe or partial
+    // definition, an axiom Rue does not accept, or rests on one.
+    for (n, o) in &im.outcomes {
+        if let Outcome::Refused(why) = o {
+            assert!(
+                why.contains("unsafe")
+                    || why.contains("partial")
+                    || why.contains("axiom Rue does not accept")
+                    || why.contains("which was refused"),
+                "{n}: {why}"
+            );
+        }
+    }
+    assert_eq!(im.outcome("Nat.mod_lt"), Some(&Outcome::Added));
+    let mut text = String::new();
+    for g in &im.env.groups()[base..] {
+        text.push_str(&rue_core::print::group_to_string(&im.env, g));
+        text.push('\n');
+    }
+    let cmds = rue_core::syntax::parse_file(&text).expect("parse");
+    let mut env = rue_core::prelude::environment();
+    for c in &cmds {
+        rue_core::add_command(&mut env, c)
+            .unwrap_or_else(|e| panic!("`{}` refused on recheck: {e}", c.name()));
+    }
 }

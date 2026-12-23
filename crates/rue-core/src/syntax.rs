@@ -700,7 +700,13 @@ impl Parser {
             let short = self.ident()?;
             self.expect_sym(":")?;
             let cty = self.term()?;
-            ctors.push((Name::from(format!("{name}.{short}")), cty));
+            // `_root_.c` names a constructor outside the type's namespace
+            // (Lean's private constructors).
+            let full = match short.strip_prefix("_root_.") {
+                Some(n) => n.to_string(),
+                None => format!("{name}.{short}"),
+            };
+            ctors.push((Name::from(full), cty));
         }
         // Wrap the type and constructor types with the parameters.
         for _ in 0..nparams {

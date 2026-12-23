@@ -1,0 +1,9 @@
+-- A constructor outside its type's namespace (Lean's private constructors)
+-- is written `_root_.name`.
+inductive Box : Type
+  | _root_.Hidden.mk : Bool → Box
+
+def unbox : Box → Bool :=
+  fun (b : Box) => Box.rec.{1} (fun (x : Box) => Bool) (fun (v : Bool) => v) b
+
+def boxed : Box := Hidden.mk Bool.true

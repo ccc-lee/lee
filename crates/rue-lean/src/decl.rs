@@ -83,14 +83,14 @@ pub enum QuotKind {
     Ind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RecRule {
     pub ctor: Name,
     pub nfields: u64,
     pub rhs: Rc<Expr>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Kind {
     Axiom {
         unsafe_: bool,
@@ -137,7 +137,7 @@ pub enum Kind {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Decl {
     pub name: Name,
     pub lparams: Vec<Name>,
