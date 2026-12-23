@@ -537,7 +537,12 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                     with_elaborated_goals(&uri_path(u), text, move |el| {
                         // In a proof: the goals before this line's tactic;
                         // and the name under the cursor.
-                        let goals = el.goals_at(line as u32 + 1);
+                        let goals = el.goals_at(line as u32 + 1).map(|g| {
+                            match el.goals_after(line as u32 + 1) {
+                                Some(a) => format!("{g}\n\nafter:\n{a}"),
+                                None => g,
+                            }
+                        });
                         let name = w.and_then(|w| {
                             // A local of the proof first, then a global.
                             let local = if goals.is_none() {

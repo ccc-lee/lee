@@ -492,6 +492,7 @@ flowchart LR
 | v0.57 ✅ | 規格的行程建立與結束：`spawn`（子行程複製記憶體，id 回傳給父行程）、`exit`；隔離與非干擾定理擴充到它們 | M10 作業系統 |
 | v0.58 ✅ | 位址空間的隔離：store 不改另一個位址空間（`satp`）看到的內容，只要它的頁表項與資料頁不在 store 的頁框（`step_view_other`） | M10 作業系統 |
 | v0.59 ✅ | LSP 顯示 `def` 本體中區域變數的型別（`fun`、`let`、`have` 等綁定的名稱） | M9 工具 |
+| v0.60 ✅ | LSP 在 tactic 那一行同時顯示執行後的目標 | M9 工具 |
 
 ### M0：專案骨架
 
@@ -660,7 +661,7 @@ flowchart LR
 - [x] 證明中的目標（v0.40）：LSP 開啟 `Elaborator::record_goals` 後，`run_tac` 在每個 tactic 執行前記下目標（只記最上層檔案，不記匯入的模組；一般編譯不記錄）；hover 在某一行時顯示該行第一個 tactic 之前的目標，游標下若有名稱也一併顯示其型別
 - [x] 證明中區域變數的型別（v0.43）：hover 在沒有 tactic 的行上的名稱時，從記錄的目標（該行之前最近的 tactic，或下一個 tactic，例如 `intro` 之後）找出 `名稱 : 型別`；找不到才當作全域名稱
 - [x] `def` 本體中區域變數的型別（v0.59）：記錄目標時，`push_scope_local` 也記下每個由項綁定的區域變數（行、名稱、型別，`State.local_log`）；`local_at` 在證明的目標中找不到時，取該行或之前最近的同名綁定。`crates/ruec/tests/lsp.rs` 測 `fun` 與 `let` 的變數
-- [ ] LSP：tactic 之後的目標
+- [x] tactic 之後的目標（v0.60）：`run_tac` 在 tactic 成功後把目標記到 `State.after_log`；hover 在 tactic 那一行時，先列執行前的目標，再以 `after:` 列該行最後一個 tactic 執行後的目標
 - [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中
 
 **驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。

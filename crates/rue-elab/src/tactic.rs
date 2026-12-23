@@ -322,17 +322,30 @@ impl<'a> Elab<'a> {
     }
 
     fn run_tac(&mut self, t: &Tactic, goals: &mut Vec<Goal>) -> EResult<()> {
-        let pos = t.pos;
-        if self.st.goal_log.borrow().is_some() && self.st.importing.is_empty() {
-            let shown = if goals.is_empty() {
+        let logging = self.st.goal_log.borrow().is_some() && self.st.importing.is_empty();
+        let shown = |s: &mut Self, goals: &Vec<Goal>| {
+            if goals.is_empty() {
                 "no goals".to_string()
             } else {
-                self.show_goals(goals)
-            };
+                s.show_goals(goals)
+            }
+        };
+        if logging {
+            let g = shown(self, goals);
             if let Some(log) = self.st.goal_log.borrow_mut().as_mut() {
-                log.push((pos, shown));
+                log.push((t.pos, g));
             }
         }
+        let r = self.run_tac_inner(t, goals);
+        if logging && r.is_ok() {
+            let g = shown(self, goals);
+            self.st.after_log.borrow_mut().push((t.pos, g));
+        }
+        r
+    }
+
+    fn run_tac_inner(&mut self, t: &Tactic, goals: &mut Vec<Goal>) -> EResult<()> {
+        let pos = t.pos;
         match &t.kind {
             TacticKind::Focus(ts) => {
                 let g = self.main_goal(goals, pos)?;

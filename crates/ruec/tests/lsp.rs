@@ -132,6 +132,8 @@ fn lsp_session() {
     for (id, line, want) in [
         (7, 1, "⊢ p ∧ p"),
         (8, 2, "h : p\\n⊢ p\\n\\np : Prop\\nh : p\\n⊢ p"),
+        // and the goals after it
+        (12, 3, "after:\\nno goals"),
     ] {
         let hover = format!(
             r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/hover","params":{{"textDocument":{{"uri":"{uri}3"}},"position":{{"line":{line},"character":0}}}}}}"#
