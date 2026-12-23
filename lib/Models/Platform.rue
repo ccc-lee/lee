@@ -48,14 +48,20 @@ structure Csr where
   user : Bool
   /-- `mstatus.MPP` is user mode: `mret` goes to user mode. -/
   mppUser : Bool
+  /-- `satp`: bit 31 turns on Sv32 paging (for user mode), bits 0 to 21
+  are the root page table's page number. -/
+  satp : Nat
+  /-- `mtval`: the virtual address of a page fault. -/
+  mtval : Nat
 
-def Csr.init : Csr := ⟨false, false, false, false, 0, 0, 0, 0, 0, false, false⟩
+def Csr.init : Csr := ⟨false, false, false, false, 0, 0, 0, 0, 0, false, false, 0, 0⟩
 
 def bit (v k : Nat) : Bool := v / 2 ^ k % 2 == 1
 def ofBit (b : Bool) (k : Nat) : Nat := if b then 2 ^ k else 0
 
 /-- CSR numbers: `mstatus` 0x300, `mie` 0x304, `mtvec` 0x305, `mscratch`
-0x340, `mepc` 0x341, `mcause` 0x342; the others read 0. -/
+0x340, `mepc` 0x341, `mcause` 0x342, `mtval` 0x343, `satp` 0x180; the
+others read 0. -/
 def Csr.read (c : Csr) (n : Nat) : Nat :=
   if n == 768 then ofBit c.ie 3 + ofBit c.pie 7 + ofBit (!c.mppUser) 11 + ofBit (!c.mppUser) 12
   else if n == 772 then ofBit c.mtie 7 + ofBit c.meie 11
@@ -63,6 +69,8 @@ def Csr.read (c : Csr) (n : Nat) : Nat :=
   else if n == 832 then c.mscratch
   else if n == 833 then c.mepc
   else if n == 834 then c.mcause
+  else if n == 835 then c.mtval
+  else if n == 384 then c.satp
   else 0
 
 def Csr.write (c : Csr) (n v : Nat) : Csr :=
@@ -72,6 +80,8 @@ def Csr.write (c : Csr) (n v : Nat) : Csr :=
   else if n == 832 then { c with mscratch := v }
   else if n == 833 then { c with mepc := v }
   else if n == 834 then { c with mcause := v }
+  else if n == 835 then { c with mtval := v }
+  else if n == 384 then { c with satp := v }
   else c
 
 structure Machine where
@@ -183,11 +193,115 @@ def privStep (m : Machine) (w : Nat) : Option Machine :=
   | some m' => if m.csr.user then some (trapWith m 2) else some m'
   | none => none
 
+/-! ## Sv32 paging
+
+In user mode with `satp` bit 31 set, addresses are virtual: a two-level
+walk from the root table (`satp`'s page number) gives the physical
+address. A page table entry has V (bit 0), R, W, X, U (bits 1 to 4) and the
+page number from bit 10; an entry with R or X is a leaf (a 4 MiB superpage
+at the first level). The page must be valid and user-accessible and allow
+the access. The A and D bits are not modelled (as if always set), and an
+access that crosses into the next page uses its first byte's translation. -/
+
+inductive Access where
+  | fetch | load | store
+
+/-- `pte` permits `acc` (W without R is reserved). -/
+def permits (pte : Nat) : Access → Bool
+  | .fetch => bit pte 3
+  | .load => bit pte 1
+  | .store => bit pte 1 && bit pte 2
+
+/-- The physical address `pa` if the leaf `pte` allows `acc` to user mode. -/
+def leaf (pte : Nat) (acc : Access) (pa : Nat) : Option Nat :=
+  if bit pte 4 && permits pte acc then some (wrap pa) else none
+
+def isLeaf (pte : Nat) : Bool := bit pte 1 || bit pte 3
+
+/-- The physical address of `va`, or `none` for a page fault. -/
+def translate (m : Machine) (va : Nat) (acc : Access) : Option Nat :=
+  let root := m.csr.satp % 4194304 * 4096
+  let p1 := m.cpu.read (wrap (root + bits va 22 10 * 4)) 4
+  if !bit p1 0 then none
+  else if isLeaf p1 then
+    -- a superpage must be aligned: its low page number bits are 0
+    if bits p1 10 10 == 0 then leaf p1 acc (bits p1 20 12 * 4194304 + va % 4194304) else none
+  else
+    let p0 := m.cpu.read (wrap (p1 / 1024 * 4096 + bits va 12 10 * 4)) 4
+    if bit p0 0 && isLeaf p0 then leaf p0 acc (p0 / 1024 * 4096 + va % 4096) else none
+
+/-- Paging is on: user mode and `satp.MODE`. -/
+def paged (m : Machine) : Bool := m.csr.user && bit m.csr.satp 31
+
+/-- A page fault: cause 12 (fetch), 13 (load) or 15 (store), `mtval` the
+virtual address. -/
+def pageFault (m : Machine) (acc : Access) (va : Nat) : Machine :=
+  let c := match acc with
+    | .fetch => 12
+    | .load => 13
+    | .store => 15
+  let m' := trapWith m c
+  { m' with csr := { m'.csr with mtval := va } }
+
+/-- The virtual address a memory instruction uses, and how. -/
+def memAccess (s : State) : Instr → Option (Nat × Access)
+  | .load _ _ _ rs1 off => some (add (s.reg rs1) off, .load)
+  | .store _ rs1 _ off => some (add (s.reg rs1) off, .store)
+  | .lr _ rs1 => some (s.reg rs1, .load)
+  | .sc _ rs1 _ => some (s.reg rs1, .store)
+  | .amo _ _ rs1 _ => some (s.reg rs1, .store)
+  | _ => none
+
+def isDevice (a : Nat) : Bool :=
+  a == uartAddr || a == uartLsrAddr || a == mtimeAddr || a == mtimecmpAddr || a == plicClaimAddr
+
+/-- A memory instruction at physical address `pa`. -/
+def memExec (s : State) (pa : Nat) : Instr → State
+  | .load wd u rd _ _ =>
+    { s.setReg rd (loadValue wd u (s.read pa (bytesOf wd))) with pc := add s.pc 4 }
+  | .store wd _ rs2 _ => { s.write pa (s.reg rs2) (bytesOf wd) with pc := add s.pc 4 }
+  | .lr rd _ => { s.setReg rd (s.read pa 4) with pc := add s.pc 4, resv := some pa }
+  | .sc rd _ rs2 =>
+    let fail := { s.setReg rd 1 with pc := add s.pc 4, resv := none }
+    match s.resv with
+    | some r =>
+      if r == pa then { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := add s.pc 4, resv := none }
+      else fail
+    | none => fail
+  | .amo op rd _ rs2 =>
+    let old := s.read pa 4
+    { (s.write pa (amoop op old (s.reg rs2)) 4).setReg rd old with pc := add s.pc 4 }
+  | i => execute s i
+
+/-- One step in user mode with paging: fetch through the page table, then
+run the instruction, its memory access translated too. -/
+def pagedStep (m : Machine) : Option Machine :=
+  match translate m m.cpu.pc .fetch with
+  | none => some (pageFault m .fetch m.cpu.pc)
+  | some ppc =>
+    let w := m.cpu.read ppc 4
+    match decode w with
+    | none => privStep m w
+    | some i =>
+      match memAccess m.cpu i with
+      | some (va, acc) =>
+        match translate m va acc with
+        | none => some (pageFault m acc va)
+        | some pa =>
+          if isDevice pa then some (trapWith m (accessCause i))
+          else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+      | none =>
+        match i with
+        | .ecall => some (trapWith m 8)
+        | .ebreak => none
+        | _ => some { m with cpu := execute m.cpu i, time := m.time + 1 }
+
 /-- One step: the timer interrupt if it is due, else the instruction at pc.
 `none` when the machine stops: `ecall` in machine mode (the platform's
 power-off), `ebreak`, or an instruction it does not know. -/
 def step (m : Machine) : Option Machine :=
   if pending m then some (trap m)
+  else if paged m then pagedStep m
   else
     match decode (m.cpu.read m.cpu.pc 4) with
     | some i => isaStep m i
@@ -248,14 +362,15 @@ theorem device_uart_read (m : Machine) (w : Width) (u : Bool) (rd rs1 off : Nat)
 /-- Without a due interrupt, instructions that touch no device run as the
 ISA says. -/
 theorem step_isa (m : Machine) (i : Instr) (s : State) (hp : pending m = false)
+    (hv : paged m = false)
     (hd : decode (m.cpu.read m.cpu.pc 4) = some i) (hn : device m i = none)
     (hs : RiscV.step m.cpu = .next s) :
     step m = some { m with cpu := s, time := m.time + 1 } unfolding step isaStep := by
-  show (if pending m then some (trap m) else
+  show (if pending m then some (trap m) else if paged m then pagedStep m else
     match decode (m.cpu.read m.cpu.pc 4) with
     | some i => isaStep m i
     | none => privStep m (m.cpu.read m.cpu.pc 4)) = _
-  rw [hp, hd]
+  rw [hp, hv, hd]
   show (match device m i with
       | some m' => if m.csr.user then some (trapWith m (accessCause i)) else some m'
       | none =>
@@ -274,14 +389,14 @@ theorem step_pending (m : Machine) (hp : pending m = true) : step m = some (trap
   rw [hp]
 
 /-- In user mode, `ecall` traps to machine mode with cause 8. -/
-theorem step_ecall_user (m : Machine) (hp : pending m = false)
+theorem step_ecall_user (m : Machine) (hp : pending m = false) (hv : paged m = false)
     (hd : decode (m.cpu.read m.cpu.pc 4) = some .ecall) (hu : m.csr.user = true) :
     step m = some (trapWith m 8) unfolding step isaStep device RiscV.step isEcall := by
-  show (if pending m then some (trap m) else
+  show (if pending m then some (trap m) else if paged m then pagedStep m else
     match decode (m.cpu.read m.cpu.pc 4) with
     | some i => isaStep m i
     | none => privStep m (m.cpu.read m.cpu.pc 4)) = _
-  rw [hp, hd]
+  rw [hp, hv, hd]
   show (match RiscV.step m.cpu with
         | .next s => some { m with cpu := s, time := m.time + 1 }
         | _ => if m.csr.user && isEcall .ecall then some (trapWith m 8) else none) = _
@@ -295,5 +410,35 @@ theorem step_ecall_user (m : Machine) (hp : pending m = false)
       | none => Step.illegal (m.cpu.read m.cpu.pc 4)) = _
     rw [hd]
   rw [hs, hu]
+
+/-- With paging on, an instruction whose page does not translate is not
+run: the hart takes a page fault (cause 12) with the pc in `mtval`. -/
+theorem step_fetch_fault (m : Machine) (hp : pending m = false) (hv : paged m = true)
+    (ht : translate m m.cpu.pc .fetch = none) :
+    step m = some (pageFault m .fetch m.cpu.pc) unfolding step pagedStep := by
+  show (if pending m then some (trap m) else if paged m then pagedStep m else
+    match decode (m.cpu.read m.cpu.pc 4) with
+    | some i => isaStep m i
+    | none => privStep m (m.cpu.read m.cpu.pc 4)) = _
+  rw [hp, hv]
+  show (match translate m m.cpu.pc .fetch with
+    | none => some (pageFault m .fetch m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none =>
+          match i with
+          | .ecall => some (trapWith m 8)
+          | .ebreak => none
+          | _ => some { m with cpu := execute m.cpu i, time := m.time + 1 }) = _
+  rw [ht]
 
 end Platform

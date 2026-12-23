@@ -482,6 +482,7 @@ flowchart LR
 | v0.47 ✅ | term 巨集（`macro "dbl" x:term : term => `($x + $x)`）與 tactic 參數（`t:tactic`） | M6 巨集 |
 | v0.48 ✅ | 巨集的關鍵字（mixfix）：`macro "bigger" a:term "than" b:term : term => …` | M6 巨集 |
 | v0.49 ✅ | 後序運算子（`postfix:max "⁺" => succ`）與巨集的 `t:tacticSeq` 參數；代入的引數重新定位，排版不再互相干擾 | M6 巨集 |
+| v0.50 ✅ | 平台的 Sv32 分頁：`satp`、`mtval`，user 模式的取指與記憶體存取經兩層頁表轉換，缺頁以 cause 12／13／15 陷入（定理 `step_fetch_fault`） | M10 `models/platform` |
 
 ### M0：專案骨架
 
@@ -681,7 +682,8 @@ flowchart LR
 - [x] UART 接收與外部中斷（v0.39）：`Machine.inp` 是 UART 已收到的位元組；`lw` 讀 `uartAddr` 取出一個（定理 `device_uart_read`），讀 LSR（`uartLsrAddr`）得到資料就緒與傳送端空的位元；簡化的 PLIC 只有 hart 0 機器模式的 claim／complete 暫存器（`plicClaimAddr`，UART 是來源 10）。`mie.MEIE` 開啟外部中斷，有輸入時以 cause 0x8000000B 陷入，優先於計時器。`Platform.bootWith prog input`。`tests/run/uart_irq.rue`：核心在迴圈中空轉，每個位元組觸發一次中斷，handler claim、讀取、以大寫回顯、complete
 - [ ] `models/platform`：virtio、多個中斷來源與優先權
 - [ ] 在 QEMU `virt` 開機：UART、trap、計時器中斷
-- [ ] Sv39 分頁、行程、排程器、系統呼叫
+- [x] Sv32 分頁（v0.50，RV32 版的 Sv39，在 `Models.Platform`）：`satp`（0x180，bit 31 開啟分頁，低 22 位元是根頁表的頁號）與 `mtval`（0x343）；user 模式且分頁開啟時 `pagedStep` 先轉換 pc 再取指，load／store／`lr`／`sc`／AMO 的位址也經 `translate`（兩層，第一層可以是 4 MiB 的 superpage；葉節點要有 U 位元與對應的 R／W／X）。轉換失敗以 cause 12（取指）、13（load）、15（store、AMO）陷入，`mtval` 是虛擬位址；轉換到裝置位址仍是 access fault。A／D 位元不模擬，跨頁的存取只轉換第一個位元組。定理 `step_fetch_fault`。`tests/run/paging.rue`：核心建頁表、開分頁、以虛擬位址進入使用者程式，使用者程式讀寫自己的資料頁，再碰未映射的頁（13）或寫自己的程式碼頁（15）
+- [ ] 行程、排程器、系統呼叫（建在 Sv32 分頁上）；RV64 與 Sv39
 - [ ] 簡單檔案系統與 shell
 - [ ] 作業系統抽象規格（狀態機），證明安全性質 ⓪：行程隔離
 - [ ] 證明實作精化抽象規格 ①：頁表 `map` / `unmap`、trap 進出、系統呼叫
