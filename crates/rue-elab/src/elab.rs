@@ -93,6 +93,10 @@ pub struct Elab<'a> {
     /// Set while the matcher looks for a variable whose cases are all
     /// impossible.
     pub absurd_try: bool,
+    /// While a tactic elaborates a term: the holes it leaves, as goals.
+    pub tac_holes: Option<Vec<(Option<usize>, crate::tactic::Goal)>>,
+    /// `cases` on an indexed family: unreachable arms are not errors.
+    pub allow_redundant: bool,
 }
 
 pub fn is_auto_bound_name(s: &str) -> bool {
@@ -139,6 +143,8 @@ impl<'a> Elab<'a> {
             runtime: false,
             decl_pos: pos,
             absurd_try: false,
+            tac_holes: None,
+            allow_redundant: false,
         }
     }
 
@@ -368,6 +374,17 @@ impl<'a> Elab<'a> {
                     _ => MOrigin::Hole,
                 };
                 let h = self.m.new_mvar(ty.clone(), origin);
+                if let (Some(v), ExprKind::NamedHole(_)) = (self.tac_holes.as_mut(), &e.kind) {
+                    v.push((
+                        None,
+                        crate::tactic::Goal {
+                            hole: h.clone(),
+                            ty: ty.clone(),
+                            live: self.m.live.clone(),
+                            scope: self.scope.clone(),
+                        },
+                    ));
+                }
                 Ok((h, ty))
             }
             ExprKind::Lam(bs, body) => self.elab_lambda(bs, body, expected, pos),
@@ -613,40 +630,26 @@ impl<'a> Elab<'a> {
                 self.elab(&e2, expected)
             }
             ExprKind::Cdot => err(pos, "`·` is only allowed inside parentheses"),
-            ExprKind::By(tac) => self.elab_by(tac, expected, pos),
-            ExprKind::Subst(h, e2) => self.elab_subst(h, e2, expected, pos),
-        }
-    }
-
-    fn elab_by(
-        &mut self,
-        tac: &ast::Expr,
-        expected: Option<&Expr>,
-        pos: Pos,
-    ) -> EResult<(Expr, Expr)> {
-        let Some(exp) = expected.cloned() else {
-            return err(pos, "`by` needs a known expected type");
-        };
-        // The tactic language arrives in M8; for now `by rfl` and `by exact e`.
-        match &tac.kind {
-            ExprKind::Ident(n, None) if n == "rfl" => {
-                let t = self.check(tac, &exp)?;
-                Ok((t, exp))
-            }
-            ExprKind::App(f, args)
-                if matches!(&f.kind, ExprKind::Ident(n, None) if n == "exact")
-                    && args.len() == 1 =>
-            {
-                let Arg::Pos(e) = &args[0] else {
-                    return err(pos, "`exact e`");
+            ExprKind::By(tacs) => self.elab_by(tacs, expected, pos),
+            ExprKind::TacHole(i) => {
+                let Some(ty) = expected.cloned() else {
+                    return err(pos, "internal: a tactic hole needs a type");
                 };
-                let t = self.check(e, &exp)?;
-                Ok((t, exp))
+                let h = self.m.new_mvar(ty.clone(), MOrigin::Natural);
+                if let Some(v) = self.tac_holes.as_mut() {
+                    v.push((
+                        Some(*i),
+                        crate::tactic::Goal {
+                            hole: h.clone(),
+                            ty: ty.clone(),
+                            live: self.m.live.clone(),
+                            scope: self.scope.clone(),
+                        },
+                    ));
+                }
+                Ok((h, ty))
             }
-            _ => err(
-                pos,
-                "tactics arrive in M8; only `by rfl` and `by exact e` work now",
-            ),
+            ExprKind::Subst(h, e2) => self.elab_subst(h, e2, expected, pos),
         }
     }
 
@@ -1011,7 +1014,7 @@ impl<'a> Elab<'a> {
 
     // ---- names ----------------------------------------------------------------
 
-    fn lookup_local(&self, n: &str) -> Option<Expr> {
+    pub fn lookup_local(&self, n: &str) -> Option<Expr> {
         self.scope
             .iter()
             .rev()
@@ -1026,7 +1029,7 @@ impl<'a> Elab<'a> {
         }
     }
 
-    fn const_term(
+    pub fn const_term(
         &mut self,
         n: &Name,
         ls: Option<&Vec<ast::Level>>,

@@ -193,7 +193,9 @@ pub enum ExprKind {
     /// `·` in `(· + 1)`
     Cdot,
     /// `by tac`
-    By(Box<Expr>),
+    By(Vec<Tactic>),
+    /// A hole left by a tactic (`cases`): elaborated as a new goal.
+    TacHole(usize),
     /// `e ▸ h`
     Subst(Box<Expr>, Box<Expr>),
     /// `$"interp {x}"` is not supported; `s!"…"` is
@@ -325,4 +327,86 @@ impl Decl {
             | Decl::Command(_, _, pos) => *pos,
         }
     }
+}
+
+/// A tactic (M8). Tactics build proof terms; the kernel checks the result.
+#[derive(Clone, Debug)]
+pub struct Tactic {
+    pub kind: TacticKind,
+    pub pos: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub struct TacAlt {
+    pub ctor: String,
+    pub names: Vec<String>,
+    pub tacs: Vec<Tactic>,
+    pub pos: Pos,
+}
+
+/// A rewrite rule: `e` or `← e`.
+#[derive(Clone, Debug)]
+pub struct RwRule {
+    pub rev: bool,
+    pub e: Expr,
+}
+
+#[derive(Clone, Debug)]
+pub enum TacticKind {
+    Intro(Vec<String>),
+    Intros,
+    Exact(Expr),
+    Apply(Expr),
+    Refine(Expr),
+    Rfl,
+    Assumption,
+    Constructor,
+    Trivial,
+    Contradiction,
+    Exfalso,
+    Left,
+    Right,
+    Decide,
+    Omega,
+    Exists(Vec<Expr>),
+    Cases(Expr, Vec<TacAlt>),
+    Induction(String, Vec<TacAlt>),
+    /// `obtain pat := e`, `rcases e with pat`
+    Obtain(RPat, Expr),
+    Rw(Vec<RwRule>, Option<String>),
+    Simp {
+        only: bool,
+        rules: Vec<RwRule>,
+        at: Option<String>,
+    },
+    Unfold(Vec<String>, Option<String>),
+    Have(Option<String>, Option<Expr>, Expr),
+    Show(Expr),
+    Subst(String),
+    Specialize(Expr),
+    Revert(Vec<String>),
+    Clear(Vec<String>),
+    /// `· tacs`
+    Focus(Vec<Tactic>),
+    /// `t <;> u`
+    Then(Box<Tactic>, Box<Tactic>),
+    First(Vec<Vec<Tactic>>),
+    Try(Vec<Tactic>),
+    Repeat(Vec<Tactic>),
+    AllGoals(Vec<Tactic>),
+    /// `next x y => tacs`: names the inaccessible locals of the goal
+    Next(Vec<String>, Vec<Tactic>),
+    /// `(tacs)`
+    Paren(Vec<Tactic>),
+    Skip,
+    /// `calc a = b := p _ = c := q`
+    Calc(Vec<(Expr, Expr)>),
+}
+
+/// rcases patterns: `x`, `_`, `⟨p, q⟩`, `p | q`.
+#[derive(Clone, Debug)]
+pub enum RPat {
+    Name(String),
+    Tuple(Vec<RPat>),
+    Alts(Vec<RPat>),
 }

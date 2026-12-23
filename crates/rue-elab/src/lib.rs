@@ -16,7 +16,9 @@ pub mod derive;
 pub mod elab;
 pub mod matcher;
 pub mod meta;
+pub mod pretty;
 pub mod sugar;
+pub mod tactic;
 
 use rue_core::env::Environment;
 use rue_core::level::Name;
@@ -170,6 +172,10 @@ pub struct State {
     pub instances: HashMap<Name, Vec<Name>>,
     /// `instance (priority := n)`; absent means 1000.
     pub inst_prio: HashMap<Name, u32>,
+    /// Theorems marked `@[simp]`, used by the `simp` tactic.
+    pub simp_lemmas: Vec<String>,
+    /// Definitions a tactic unfolded in the current declaration.
+    pub tac_unfold: std::cell::RefCell<Vec<Name>>,
     /// The parameters of each class marked `outParam`.
     pub out_params: HashMap<Name, Vec<usize>>,
     pub classes: HashSet<Name>,
@@ -278,6 +284,8 @@ impl Elaborator {
             universes: vec![],
             instances: HashMap::new(),
             inst_prio: HashMap::new(),
+            simp_lemmas: Vec::new(),
+            tac_unfold: std::cell::RefCell::new(Vec::new()),
             out_params: HashMap::new(),
             classes: HashSet::new(),
             structs: HashMap::new(),

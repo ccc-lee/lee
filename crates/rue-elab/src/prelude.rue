@@ -71,6 +71,15 @@ theorem congr {α : Sort u} {β : Sort v} {f₁ f₂ : α → β} {a₁ a₂ : �
   match h₁ with
   | .refl => congrArg f₁ h₂
 
+-- Casts along an equality of types (used by `rw`).
+abbrev Eq.mpr {α β : Sort u} (h : α = β) (b : β) : α :=
+  match h with
+  | .refl => b
+
+abbrev Eq.mp {α β : Sort u} (h : α = β) (a : α) : β :=
+  match h with
+  | .refl => a
+
 abbrev Ne {α : Sort u} (a b : α) : Prop := ¬(a = b)
 
 structure And (a b : Prop) : Prop where
@@ -86,6 +95,8 @@ structure Iff (a b : Prop) : Prop where
   intro ::
   mp : a → b
   mpr : b → a
+
+theorem Iff.refl (a : Prop) : a ↔ a := ⟨fun h => h, fun h => h⟩
 
 inductive Exists {α : Sort u} (p : α → Prop) : Prop where
   | intro (w : α) (h : p w) : Exists p
@@ -211,6 +222,19 @@ theorem Bool.false_ne_true (h : false = true) : False :=
 theorem Bool.true_ne_false (h : true = false) : False :=
   Bool.false_ne_true (Eq.symm h)
 
+-- `decide`: evaluate a decidable proposition (used by the tactic).
+abbrev Decidable.decide (p : Prop) [h : Decidable p] : Bool :=
+  match h with
+  | .isTrue _ => true
+  | .isFalse _ => false
+
+abbrev decide (p : Prop) [h : Decidable p] : Bool := Decidable.decide p
+
+theorem of_decide_eq_true {p : Prop} [inst : Decidable p] (h : Decidable.decide p = true) : p :=
+  match inst, h with
+  | .isTrue hp, _ => hp
+  | .isFalse _, h => False.elim (Bool.false_ne_true h)
+
 instance Bool.decEq (a b : Bool) : Decidable (a = b) :=
   match a, b with
   | false, false => .isTrue rfl
@@ -253,6 +277,9 @@ theorem Nat.zero_ne_succ {n : Nat} (h : 0 = n + 1) : False :=
 
 theorem Nat.succ_ne_zero {n : Nat} (h : n + 1 = 0) : False :=
   Nat.zero_ne_succ (Eq.symm h)
+
+theorem Nat.add_zero (n : Nat) : n + 0 = n := rfl
+theorem Nat.add_succ (n m : Nat) : n + (m + 1) = (n + m) + 1 := rfl
 
 theorem Nat.succ.inj {n m : Nat} (h : n + 1 = m + 1) : n = m :=
   congrArg Nat.pred h

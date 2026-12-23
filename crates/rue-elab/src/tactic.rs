@@ -1,0 +1,1870 @@
+//! Tactics (M8). A goal is a hole `?m Γ` with its context; a tactic fills
+//! the hole with a term that may contain new holes, the new goals. The
+//! finished proof is an ordinary term, checked by the kernel like any
+//! other: tactics are not trusted.
+
+use crate::elab::{err, merr, EResult, Elab, ElabError};
+use crate::meta::{nat_lit_to_ctor, MOrigin, Meta};
+use rue_core::env::DeclKind;
+use rue_core::expr::{BinderInfo, Expr, Kind};
+use rue_core::level::{Level, Name};
+use rue_syntax::ast::{self, Pattern, Pos, RPat, TacAlt, Tactic, TacticKind};
+
+#[derive(Clone, Debug)]
+pub struct Goal {
+    pub hole: Expr,
+    pub ty: Expr,
+    pub live: Vec<u64>,
+    pub scope: Vec<(String, Expr)>,
+}
+
+fn ident(n: &str, pos: Pos) -> ast::Expr {
+    ast::Expr {
+        pos,
+        kind: ast::ExprKind::Ident(n.to_string(), None),
+    }
+}
+
+impl<'a> Elab<'a> {
+    pub fn elab_by(
+        &mut self,
+        tacs: &[Tactic],
+        expected: Option<&Expr>,
+        pos: Pos,
+    ) -> EResult<(Expr, Expr)> {
+        let Some(exp) = expected else {
+            return err(pos, "`by` needs a known expected type");
+        };
+        let mut exp = self.m.instantiate(exp);
+        if self.m.first_unassigned(&exp).is_some() {
+            self.synthesize(false)?;
+            exp = self.m.instantiate(&exp);
+        }
+        let saved = (self.m.live.clone(), self.scope.clone());
+        let hole = self.m.new_mvar(exp.clone(), MOrigin::Natural);
+        let mut goals = vec![Goal {
+            hole: hole.clone(),
+            ty: exp.clone(),
+            live: self.m.live.clone(),
+            scope: self.scope.clone(),
+        }];
+        let r = self.run_tacs(tacs, &mut goals);
+        self.m.live = saved.0;
+        self.scope = saved.1;
+        r?;
+        if !goals.is_empty() {
+            return err(pos, format!("unsolved goals\n{}", self.show_goals(&goals)));
+        }
+        Ok((self.m.instantiate(&hole), exp))
+    }
+
+    pub fn show_goals(&mut self, goals: &[Goal]) -> String {
+        let mut out = Vec::new();
+        for g in goals {
+            out.push(self.show_goal(g));
+        }
+        out.join("\n\n")
+    }
+
+    pub fn show_goal(&mut self, g: &Goal) -> String {
+        let mut names: Vec<(u64, String)> = Vec::new();
+        for id in &g.live {
+            let fv = Expr::fvar(*id);
+            let named = g
+                .scope
+                .iter()
+                .rev()
+                .find(|(_, v)| *v == fv)
+                .map(|(n, _)| n.clone());
+            let n = match named {
+                Some(n) => n,
+                None => {
+                    let n = self.m.locals[id].name.to_string();
+                    if n.ends_with('✝') {
+                        n
+                    } else {
+                        format!("{n}✝")
+                    }
+                }
+            };
+            names.push((*id, n));
+        }
+        let mut pp = crate::pretty::Pretty::new(&self.m, &self.st.env);
+        pp.names = names.clone();
+        let mut s = String::new();
+        for (id, n) in &names {
+            let ty = self.m.locals[id].ty.clone();
+            s.push_str(&format!("{n} : {}\n", pp.show(&ty)));
+        }
+        s.push_str(&format!("⊢ {}", pp.show(&g.ty)));
+        s
+    }
+
+    /// A term in surface syntax, for tactic messages.
+    pub fn pp(&self, e: &Expr) -> String {
+        let mut names = Vec::new();
+        for (n, v) in &self.scope {
+            if let Kind::FVar(id) = v.kind() {
+                names.push((*id, n.clone()));
+            }
+        }
+        let mut pp = crate::pretty::Pretty::new(&self.m, &self.st.env);
+        pp.names = names;
+        pp.show(e)
+    }
+
+    fn enter(&mut self, g: &Goal) {
+        self.m.live = g.live.clone();
+        self.scope = g.scope.clone();
+    }
+
+    /// A new goal of type `ty` in the current context.
+    fn new_goal(&mut self, ty: Expr) -> Goal {
+        let hole = self.m.new_mvar(ty.clone(), MOrigin::Natural);
+        Goal {
+            hole,
+            ty,
+            live: self.m.live.clone(),
+            scope: self.scope.clone(),
+        }
+    }
+
+    fn close(&mut self, g: &Goal, v: &Expr, pos: Pos) -> EResult<()> {
+        if !self.defeq(&g.hole, v, pos)? {
+            return err(pos, "internal: the tactic's term does not fit its goal");
+        }
+        Ok(())
+    }
+
+    /// Instantiated, with `(fun x => b) a` reduced at the head.
+    fn clean(&self, e: &Expr) -> Expr {
+        let e = self.m.instantiate(e);
+        head_beta(&e)
+    }
+
+    fn goal_ty(&self, g: &Goal) -> Expr {
+        self.clean(&g.ty)
+    }
+
+    pub fn run_tacs(&mut self, tacs: &[Tactic], goals: &mut Vec<Goal>) -> EResult<()> {
+        for t in tacs {
+            self.run_tac(t, goals)?;
+        }
+        Ok(())
+    }
+
+    fn main_goal(&mut self, goals: &mut Vec<Goal>, pos: Pos) -> EResult<Goal> {
+        if goals.is_empty() {
+            return err(pos, "no goals left");
+        }
+        Ok(goals.remove(0))
+    }
+
+    fn run_tac(&mut self, t: &Tactic, goals: &mut Vec<Goal>) -> EResult<()> {
+        let pos = t.pos;
+        match &t.kind {
+            TacticKind::Focus(ts) => {
+                let g = self.main_goal(goals, pos)?;
+                let mut sub = vec![g];
+                self.run_tacs(ts, &mut sub)?;
+                if !sub.is_empty() {
+                    return err(pos, format!("unsolved goals\n{}", self.show_goals(&sub)));
+                }
+                Ok(())
+            }
+            TacticKind::Paren(ts) => self.run_tacs(ts, goals),
+            TacticKind::Then(a, b) => {
+                let g = self.main_goal(goals, pos)?;
+                let mut sub = vec![g];
+                self.run_tac(a, &mut sub)?;
+                let mut out = Vec::new();
+                for g in sub {
+                    let mut s = vec![g];
+                    self.run_tac(b, &mut s)?;
+                    out.extend(s);
+                }
+                goals.splice(0..0, out);
+                Ok(())
+            }
+            TacticKind::First(alts) => {
+                let mut last = None;
+                for alt in alts {
+                    let mk = self.m.mark();
+                    let saved = goals.clone();
+                    match self.run_tacs(alt, goals) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            self.m.rollback(mk);
+                            *goals = saved;
+                            last = Some(e);
+                        }
+                    }
+                }
+                Err(last.unwrap())
+            }
+            TacticKind::Try(ts) => {
+                let mk = self.m.mark();
+                let saved = goals.clone();
+                if self.run_tacs(ts, goals).is_err() {
+                    self.m.rollback(mk);
+                    *goals = saved;
+                }
+                Ok(())
+            }
+            TacticKind::Repeat(ts) => {
+                // On the main goal, then on each goal it produced.
+                let Some(g) = goals.first().cloned() else {
+                    return Ok(());
+                };
+                goals.remove(0);
+                let mut todo = vec![(g, 0usize)];
+                let mut done = Vec::new();
+                while let Some((g, depth)) = todo.pop() {
+                    if depth > 64 {
+                        done.push(g);
+                        continue;
+                    }
+                    let mk = self.m.mark();
+                    let mut s = vec![g.clone()];
+                    match self.run_tacs(ts, &mut s) {
+                        Ok(()) => {
+                            for h in s.into_iter().rev() {
+                                todo.push((h, depth + 1));
+                            }
+                        }
+                        Err(_) => {
+                            self.m.rollback(mk);
+                            done.push(g);
+                        }
+                    }
+                }
+                goals.splice(0..0, done);
+                Ok(())
+            }
+            TacticKind::AllGoals(ts) => {
+                let gs = std::mem::take(goals);
+                for g in gs {
+                    let mut s = vec![g];
+                    self.run_tacs(ts, &mut s)?;
+                    goals.extend(s);
+                }
+                Ok(())
+            }
+            TacticKind::Skip => Ok(()),
+            TacticKind::Next(names, ts) => {
+                let mut g = self.main_goal(goals, pos)?;
+                self.rename_inaccessible(&mut g, names);
+                let mut sub = vec![g];
+                self.run_tacs(ts, &mut sub)?;
+                if !sub.is_empty() {
+                    return err(pos, format!("unsolved goals\n{}", self.show_goals(&sub)));
+                }
+                Ok(())
+            }
+            _ => {
+                let g = self.main_goal(goals, pos)?;
+                self.enter(&g);
+                match self.run_one(t, &g) {
+                    Ok(new) => {
+                        goals.splice(0..0, new);
+                        Ok(())
+                    }
+                    Err(mut e) => {
+                        if !e.msg.contains("⊢") {
+                            e.msg = format!("{}\n{}", e.msg, self.show_goal(&g));
+                        }
+                        Err(e)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last inaccessible locals of the goal get `names`.
+    fn rename_inaccessible(&mut self, g: &mut Goal, names: &[String]) {
+        let inacc: Vec<u64> = g
+            .live
+            .iter()
+            .copied()
+            .filter(|id| !g.scope.iter().any(|(_, v)| *v == Expr::fvar(*id)))
+            .collect();
+        let k = names.len().min(inacc.len());
+        let start = inacc.len() - k;
+        for (n, id) in names[names.len() - k..].iter().zip(&inacc[start..]) {
+            if n != "_" {
+                g.scope.push((n.clone(), Expr::fvar(*id)));
+            }
+        }
+    }
+
+    fn run_one(&mut self, t: &Tactic, g: &Goal) -> EResult<Vec<Goal>> {
+        let pos = t.pos;
+        match &t.kind {
+            TacticKind::Intro(names) => {
+                let names = if names.is_empty() {
+                    vec![String::new()]
+                } else {
+                    names.clone()
+                };
+                let mut cur = g.clone();
+                for n in &names {
+                    cur = self.intro1(&cur, Some(n), pos)?;
+                }
+                Ok(vec![cur])
+            }
+            TacticKind::Intros => {
+                let mut cur = g.clone();
+                loop {
+                    let ty = self.goal_ty(&cur);
+                    let w = self.whnf(&ty, pos)?;
+                    if !matches!(w.kind(), Kind::Pi(..)) {
+                        break;
+                    }
+                    cur = self.intro1(&cur, None, pos)?;
+                }
+                Ok(vec![cur])
+            }
+            TacticKind::Exact(e) => {
+                let ty = self.goal_ty(g);
+                let v = self.check(e, &ty)?;
+                self.synthesize(false)?;
+                let v = self.m.instantiate(&v);
+                if self.m.first_unassigned(&v).is_some() {
+                    self.synthesize(true)?;
+                }
+                self.close(g, &v, pos)?;
+                Ok(vec![])
+            }
+            TacticKind::Refine(e) => {
+                let ty = self.goal_ty(g);
+                let saved = self.tac_holes.replace(Vec::new());
+                let r = self.check(e, &ty);
+                let holes = std::mem::replace(&mut self.tac_holes, saved).unwrap_or_default();
+                let v = r?;
+                self.synthesize(false)?;
+                self.close(g, &v, pos)?;
+                Ok(self.open_goals(holes.into_iter().map(|(_, g)| g).collect()))
+            }
+            TacticKind::Apply(e) => {
+                let (f, fty) = self.elab(e, None)?;
+                self.synthesize(false)?;
+                self.apply_term(g, f, fty, pos)
+            }
+            TacticKind::Rfl => self.tac_rfl(g, pos).map(|_| vec![]),
+            TacticKind::Assumption => self.tac_assumption(g, pos).map(|_| vec![]),
+            TacticKind::Constructor => self.tac_constructor(g, None, pos),
+            TacticKind::Left => self.tac_constructor(g, Some(0), pos),
+            TacticKind::Right => self.tac_constructor(g, Some(1), pos),
+            TacticKind::Exfalso => {
+                let (f, fty) = self.const_term(&"False.elim".into(), None, pos)?;
+                self.apply_term(g, f, fty, pos)
+            }
+            TacticKind::Trivial => {
+                for k in 0..4 {
+                    let mk = self.m.mark();
+                    let r = match k {
+                        0 => self.tac_rfl(g, pos),
+                        1 => {
+                            let ty = self.goal_ty(g);
+                            let w = self.whnf(&ty, pos)?;
+                            if w.const_name().map(|n| &**n) == Some("True") {
+                                self.close(g, &Expr::cnst("True.intro".into(), vec![]), pos)
+                            } else {
+                                err(pos, "not True")
+                            }
+                        }
+                        2 => self.tac_assumption(g, pos),
+                        _ => self.tac_decide(g, pos),
+                    };
+                    if r.is_ok() {
+                        return Ok(vec![]);
+                    }
+                    self.m.rollback(mk);
+                }
+                err(pos, "trivial failed")
+            }
+            TacticKind::Decide => self.tac_decide(g, pos).map(|_| vec![]),
+            TacticKind::Contradiction => self.tac_contradiction(g, pos).map(|_| vec![]),
+            TacticKind::Exists(es) => {
+                let mut cur = vec![g.clone()];
+                for e in es {
+                    let g = cur.remove(0);
+                    self.enter(&g);
+                    let app = ast::Expr {
+                        pos,
+                        kind: ast::ExprKind::App(
+                            Box::new(ident("Exists.intro", pos)),
+                            vec![ast::Arg::Pos(e.clone())],
+                        ),
+                    };
+                    let (f, fty) = self.elab(&app, None)?;
+                    let mut new = self.apply_term(&g, f, fty, pos)?;
+                    new.extend(cur);
+                    cur = new;
+                }
+                // Close what `rfl` or `True.intro` closes.
+                let mut out = Vec::new();
+                for g in cur {
+                    self.enter(&g);
+                    let mk = self.m.mark();
+                    if self.tac_rfl(&g, pos).is_err() {
+                        self.m.rollback(mk);
+                        out.push(g);
+                    }
+                }
+                Ok(out)
+            }
+            TacticKind::Cases(e, alts) => self.tac_cases(g, e, alts, pos),
+            TacticKind::Obtain(p, e) => self.tac_obtain(g, p, e, pos),
+            TacticKind::Induction(x, alts) => self.tac_induction(g, x, alts, pos),
+            TacticKind::Rw(rules, at) => {
+                let mut cur = g.clone();
+                for r in rules {
+                    self.enter(&cur);
+                    match self.rewrite(&cur, r, at.as_deref(), pos)? {
+                        Some(n) => cur = n,
+                        None => return Ok(vec![]),
+                    }
+                }
+                if at.is_none() {
+                    self.enter(&cur);
+                    let mk = self.m.mark();
+                    if self.tac_rfl(&cur, pos).is_ok() {
+                        return Ok(vec![]);
+                    }
+                    self.m.rollback(mk);
+                }
+                Ok(vec![cur])
+            }
+            TacticKind::Simp { only, rules, at } => {
+                self.tac_simp(g, *only, rules, at.as_deref(), pos)
+            }
+            TacticKind::Unfold(names, at) => {
+                let mut cur = g.clone();
+                for n in names {
+                    self.enter(&cur);
+                    cur = self.unfold_in(&cur, n, at.as_deref(), pos)?;
+                }
+                Ok(vec![cur])
+            }
+            TacticKind::Have(n, ty, e) => {
+                let (v, t) = match ty {
+                    Some(ty) => {
+                        let t = self.elab_type(ty)?;
+                        (self.check(e, &t)?, t)
+                    }
+                    None => self.elab(e, None)?,
+                };
+                self.synthesize(false)?;
+                let t = self.m.instantiate(&t);
+                let name = n.clone().unwrap_or_else(|| "this".into());
+                let x = self.push_scope_local(&name, t, None, BinderInfo::Default);
+                let gty = self.goal_ty(g);
+                let new = self.new_goal(gty);
+                let lam = self.m.mk_lam(std::slice::from_ref(&x), new.hole.clone());
+                self.close(g, &Expr::app(lam, v), pos)?;
+                Ok(vec![new])
+            }
+            TacticKind::Specialize(e) => {
+                let mut h = e;
+                while let ast::ExprKind::App(f, _) = &h.kind {
+                    h = f;
+                }
+                let ast::ExprKind::Ident(n, _) = &h.kind else {
+                    return err(pos, "`specialize` needs a hypothesis applied to arguments");
+                };
+                let t = Tactic {
+                    kind: TacticKind::Have(Some(n.clone()), None, e.clone()),
+                    pos,
+                };
+                self.run_one(&t, g)
+            }
+            TacticKind::Show(ty) => {
+                let t = self.elab_type(ty)?;
+                let gty = self.goal_ty(g);
+                if !self.defeq(&t, &gty, pos)? {
+                    return err(pos, format!("`show`: `{}` is not the goal", self.show(&t)));
+                }
+                let t = self.m.instantiate(&t);
+                let new = self.new_goal(t);
+                self.close(g, &new.hole.clone(), pos)?;
+                Ok(vec![new])
+            }
+            TacticKind::Subst(h) => {
+                let m = ast::Expr {
+                    pos,
+                    kind: ast::ExprKind::Match(
+                        vec![ident(h, pos)],
+                        None,
+                        vec![ast::Arm {
+                            pats: vec![Pattern::Var("rfl".into(), pos)],
+                            rhs: ast::Expr {
+                                pos,
+                                kind: ast::ExprKind::TacHole(0),
+                            },
+                            pos,
+                        }],
+                    ),
+                };
+                self.match_goals(g, &m, pos)
+                    .map(|v| v.into_iter().map(|(_, g)| g).collect())
+            }
+            TacticKind::Revert(names) => {
+                let mut cur = g.clone();
+                for n in names.iter().rev() {
+                    self.enter(&cur);
+                    cur = self.revert1(&cur, n, pos)?;
+                }
+                Ok(vec![cur])
+            }
+            TacticKind::Clear(names) => {
+                let mut cur = g.clone();
+                for n in names {
+                    self.enter(&cur);
+                    let Some(x) = self.lookup_local(n) else {
+                        return err(pos, format!("unknown hypothesis `{n}`"));
+                    };
+                    let id = Meta::fvar_id(&x);
+                    let gty = self.goal_ty(&cur);
+                    let used = gty.mentions_fvar(id)
+                        || cur.live.iter().any(|l| {
+                            *l != id && self.m.instantiate(&self.m.locals[l].ty).mentions_fvar(id)
+                        });
+                    if used {
+                        return err(pos, format!("cannot clear `{n}`: something depends on it"));
+                    }
+                    self.m.live.retain(|l| *l != id);
+                    self.scope.retain(|(_, v)| *v != x);
+                    let new = self.new_goal(gty);
+                    self.close(&cur, &new.hole.clone(), pos)?;
+                    cur = new;
+                }
+                Ok(vec![cur])
+            }
+            TacticKind::Calc(steps) => self.tac_calc(g, steps, pos),
+            TacticKind::Omega => self.tac_omega(g, pos).map(|_| vec![]),
+            TacticKind::Focus(_)
+            | TacticKind::Paren(_)
+            | TacticKind::Then(..)
+            | TacticKind::First(_)
+            | TacticKind::Try(_)
+            | TacticKind::Repeat(_)
+            | TacticKind::AllGoals(_)
+            | TacticKind::Next(..)
+            | TacticKind::Skip => unreachable!(),
+        }
+    }
+
+    /// Holes not yet filled, as goals.
+    fn open_goals(&mut self, gs: Vec<Goal>) -> Vec<Goal> {
+        gs.into_iter()
+            .filter(|g| crate::meta::is_flex(&self.m.instantiate(&g.hole)))
+            .collect()
+    }
+
+    fn intro1(&mut self, g: &Goal, name: Option<&String>, pos: Pos) -> EResult<Goal> {
+        self.enter(g);
+        let ty = self.goal_ty(g);
+        let mut w = ty.clone();
+        if !matches!(w.kind(), Kind::Pi(..) | Kind::Let(..)) {
+            w = self.whnf(&ty, pos)?;
+        }
+        match w.kind() {
+            Kind::Pi(b, d, body) => {
+                let (n, visible) = match name {
+                    Some(n) if n == "_" => (format!("{}✝", b.name), false),
+                    Some(n) if !n.is_empty() => (n.clone(), true),
+                    _ => (b.name.to_string(), name.is_some()),
+                };
+                let x = self
+                    .m
+                    .push_local_m(&n, d.clone(), None, BinderInfo::Default, b.mult);
+                if visible {
+                    self.scope.push((n, x.clone()));
+                }
+                let new = self.new_goal(body.instantiate1(&x));
+                let lam = self.m.mk_lam(std::slice::from_ref(&x), new.hole.clone());
+                self.close(g, &lam, pos)?;
+                Ok(new)
+            }
+            Kind::Let(n, t, v, body) => {
+                let nm = match name {
+                    Some(s) if !s.is_empty() && s != "_" => s.clone(),
+                    _ => n.to_string(),
+                };
+                let x = self.push_scope_local(&nm, t.clone(), Some(v.clone()), BinderInfo::Default);
+                let new = self.new_goal(body.instantiate1(&x));
+                let lam = self.m.mk_lam(std::slice::from_ref(&x), new.hole.clone());
+                self.close(g, &lam, pos)?;
+                Ok(new)
+            }
+            _ => err(pos, "`intro`: the goal is not a function type or `¬p`"),
+        }
+    }
+
+    /// `apply f`: unify the conclusion of `f` with the goal; the remaining
+    /// arguments are new goals.
+    fn apply_term(&mut self, g: &Goal, f: Expr, fty: Expr, pos: Pos) -> EResult<Vec<Goal>> {
+        let gty = self.goal_ty(g);
+        let fty = self.m.instantiate(&fty);
+        // Arity of f and of the goal.
+        let arity = |s: &mut Self, t: &Expr| -> EResult<usize> {
+            let mut t = t.clone();
+            let mut n = 0;
+            loop {
+                let w = s.whnf(&t, pos)?;
+                match w.kind() {
+                    Kind::Pi(b, d, body) => {
+                        let x = s.m.push_local(&b.name, d.clone(), None, b.info);
+                        t = body.instantiate1(&x);
+                        n += 1;
+                        if n > 64 {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            Ok(n)
+        };
+        let live = self.m.live.clone();
+        let nf = arity(self, &fty)?;
+        self.m.live = live.clone();
+        let ng = arity(self, &gty)?;
+        self.m.live = live;
+        let first = nf.saturating_sub(ng);
+        let mut order: Vec<usize> = vec![first];
+        order.extend((0..=nf).filter(|k| *k != first));
+        for n in order {
+            let mk = self.m.mark();
+            let mut t = fty.clone();
+            let mut v = f.clone();
+            let mut holes = Vec::new();
+            let mut ok = true;
+            for _ in 0..n {
+                let w = self.whnf(&t, pos)?;
+                let Kind::Pi(b, d, body) = w.kind() else {
+                    ok = false;
+                    break;
+                };
+                let h = self.m.new_mvar(d.clone(), MOrigin::Natural);
+                holes.push((h.clone(), d.clone(), b.info));
+                v = Expr::app(v, h.clone());
+                t = body.instantiate1(&h);
+            }
+            if ok && self.defeq(&t, &gty, pos)? {
+                self.synthesize(false)?;
+                // Instances first.
+                for (h, d, info) in &holes {
+                    if *info == BinderInfo::Instance && crate::meta::is_flex(&self.m.instantiate(h))
+                    {
+                        let d = self.m.instantiate(d);
+                        let live = self.m.live.clone();
+                        if let Some(i) = self.synth(&d, &live, 0, pos)? {
+                            self.defeq(h, &i, pos)?;
+                        }
+                    }
+                }
+                self.close(g, &v, pos)?;
+                let mut new = Vec::new();
+                let mut dependent = Vec::new();
+                for (k, (h, d, _)) in holes.iter().enumerate() {
+                    if !crate::meta::is_flex(&self.m.instantiate(h)) {
+                        continue;
+                    }
+                    let ng = Goal {
+                        hole: h.clone(),
+                        ty: self.clean(d),
+                        live: self.m.live.clone(),
+                        scope: self.scope.clone(),
+                    };
+                    let id = match h.head().kind() {
+                        Kind::MVar(i) => Some(*i),
+                        _ => None,
+                    };
+                    let dep = holes[k + 1..].iter().any(|(_, d2, _)| {
+                        let d2 = self.m.instantiate(d2);
+                        id.map(|i| mentions_mvar(&d2, i)).unwrap_or(false)
+                    });
+                    if dep {
+                        dependent.push(ng);
+                    } else {
+                        new.push(ng);
+                    }
+                }
+                new.extend(dependent);
+                return Ok(new);
+            }
+            self.m.rollback(mk);
+        }
+        err(
+            pos,
+            format!(
+                "`apply`: cannot unify the conclusion of\n  {}\nwith the goal",
+                self.show(&fty)
+            ),
+        )
+    }
+
+    fn tac_rfl(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        let ty = self.goal_ty(g);
+        let mut w = ty.clone();
+        for _ in 0..2 {
+            let (h, args) = w.unfold_apps();
+            if let Kind::Const(n, ls) = h.kind() {
+                match (&**n, args.len()) {
+                    ("Eq", 3) => {
+                        if !self.defeq(&args[1], &args[2], pos)? {
+                            return err(
+                                pos,
+                                format!(
+                                    "`rfl`: the two sides are not definitionally equal:\n  {}\n  {}",
+                                    self.pp(&args[1]),
+                                    self.pp(&args[2])
+                                ),
+                            );
+                        }
+                        let v = Expr::apps(
+                            Expr::cnst("Eq.refl".into(), ls.to_vec()),
+                            [args[0].clone(), args[1].clone()],
+                        );
+                        return self.close(g, &v, pos);
+                    }
+                    ("Iff", 2) => {
+                        if !self.defeq(&args[0], &args[1], pos)? {
+                            return err(pos, "`rfl`: the two sides are not the same proposition");
+                        }
+                        let v = Expr::app(Expr::cnst("Iff.refl".into(), vec![]), args[0].clone());
+                        return self.close(g, &v, pos);
+                    }
+                    _ => {}
+                }
+            }
+            w = self.whnf(&ty, pos)?;
+        }
+        err(pos, "`rfl`: the goal is not an equality")
+    }
+
+    fn tac_assumption(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        let ty = self.goal_ty(g);
+        for id in g.live.iter().rev() {
+            let hty = self.m.locals[id].ty.clone();
+            let mk = self.m.mark();
+            if self.defeq(&hty, &ty, pos)? {
+                return self.close(g, &Expr::fvar(*id), pos);
+            }
+            self.m.rollback(mk);
+        }
+        err(pos, "`assumption`: no hypothesis has the goal's type")
+    }
+
+    fn tac_constructor(&mut self, g: &Goal, which: Option<usize>, pos: Pos) -> EResult<Vec<Goal>> {
+        let ty = self.goal_ty(g);
+        let w = self.whnf(&ty, pos)?;
+        let Some(ind) = w.head().const_name().cloned() else {
+            return err(pos, "the goal is not an inductive type");
+        };
+        let Some(DeclKind::Inductive { ctors, .. }) = self.st.env.get(&ind).map(|d| d.kind.clone())
+        else {
+            return err(pos, format!("`{ind}` is not an inductive type"));
+        };
+        let cands: Vec<Name> = match which {
+            Some(i) => {
+                if ctors.len() != 2 {
+                    return err(pos, format!("`{ind}` does not have two constructors"));
+                }
+                vec![ctors[i].clone()]
+            }
+            None => ctors,
+        };
+        let mut last = None;
+        for c in cands {
+            let mk = self.m.mark();
+            let (f, fty) = self.const_term(&c, None, pos)?;
+            match self.apply_term(g, f, fty, pos) {
+                Ok(gs) => return Ok(gs),
+                Err(e) => {
+                    self.m.rollback(mk);
+                    last = Some(e);
+                }
+            }
+        }
+        Err(last.unwrap_or(ElabError {
+            pos,
+            msg: format!("`{ind}` has no constructors"),
+            auto: None,
+        }))
+    }
+
+    fn tac_decide(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        let p = self.goal_ty(g);
+        let dty = self.mk_app_const("Decidable", vec![], vec![p.clone()]);
+        let live = self.m.live.clone();
+        let Some(inst) = self.synth(&dty, &live, 0, pos)? else {
+            return err(
+                pos,
+                format!("`decide`: no `Decidable` instance for `{}`", self.show(&p)),
+            );
+        };
+        let d = self.mk_app_const("Decidable.decide", vec![], vec![p.clone(), inst.clone()]);
+        let w = self.whnf(&d, pos)?;
+        match w.const_name().map(|n| n.to_string()).as_deref() {
+            Some("Bool.true") => {}
+            Some("Bool.false") => return err(pos, "`decide`: the proposition is false"),
+            _ => {
+                return err(
+                    pos,
+                    format!(
+                        "`decide`: could not evaluate the instance (got `{}`)",
+                        self.show(&w)
+                    ),
+                )
+            }
+        }
+        let refl = self.mk_app_const(
+            "Eq.refl",
+            vec![Level::succ(Level::Zero)],
+            vec![
+                Expr::cnst("Bool".into(), vec![]),
+                Expr::cnst("Bool.true".into(), vec![]),
+            ],
+        );
+        let v = self.mk_app_const("of_decide_eq_true", vec![], vec![p, inst, refl]);
+        self.close(g, &v, pos)
+    }
+
+    fn tac_contradiction(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        let gty = self.goal_ty(g);
+        let glevel = merr(pos, self.m.sort_level(&gty))?;
+        let hyps: Vec<u64> = g.live.iter().rev().copied().collect();
+        for id in &hyps {
+            let hty = self.m.instantiate(&self.m.locals[id].ty.clone());
+            let w = self.whnf(&hty, pos)?;
+            if w.const_name().map(|n| &**n) == Some("False") {
+                let v = self.mk_app_const("False.elim", vec![glevel], vec![gty, Expr::fvar(*id)]);
+                return self.close(g, &v, pos);
+            }
+            // ¬p with p a hypothesis, or ¬(a = a).
+            if let Kind::Pi(_, p, body) = w.kind() {
+                if !body.is_closed() {
+                    continue;
+                }
+                let bw = self.whnf(body, pos)?;
+                if bw.const_name().map(|n| &**n) != Some("False") {
+                    continue;
+                }
+                for id2 in &hyps {
+                    let t2 = self.m.locals[id2].ty.clone();
+                    let mk = self.m.mark();
+                    if self.defeq(&t2, p, pos)? {
+                        let pf = Expr::app(Expr::fvar(*id), Expr::fvar(*id2));
+                        let v = self.mk_app_const("False.elim", vec![glevel], vec![gty, pf]);
+                        return self.close(g, &v, pos);
+                    }
+                    self.m.rollback(mk);
+                }
+                let pw = self.whnf(p, pos)?;
+                let (ph, pargs) = pw.unfold_apps();
+                if ph.const_name().map(|n| &**n) == Some("Eq") && pargs.len() == 3 {
+                    let mk = self.m.mark();
+                    if self.defeq(&pargs[1], &pargs[2], pos)? {
+                        let Kind::Const(_, ls) = ph.kind() else {
+                            unreachable!()
+                        };
+                        let refl = Expr::apps(
+                            Expr::cnst("Eq.refl".into(), ls.to_vec()),
+                            [pargs[0].clone(), pargs[1].clone()],
+                        );
+                        let pf = Expr::app(Expr::fvar(*id), refl);
+                        let v = self.mk_app_const("False.elim", vec![glevel], vec![gty, pf]);
+                        return self.close(g, &v, pos);
+                    }
+                    self.m.rollback(mk);
+                }
+            }
+            // An equation between different constructors.
+            let (h, args) = w.unfold_apps();
+            if h.const_name().map(|n| &**n) == Some("Eq") && args.len() == 3 {
+                let a = nat_lit_to_ctor(&self.whnf(&args[1], pos)?);
+                let b = nat_lit_to_ctor(&self.whnf(&args[2], pos)?);
+                let ca = a.head().const_name().cloned();
+                let cb = b.head().const_name().cloned();
+                let is_ctor = |s: &Self, n: &Option<Name>| {
+                    n.as_ref()
+                        .and_then(|n| s.st.env.get(n))
+                        .map(|d| matches!(d.kind, DeclKind::Ctor { .. }))
+                        .unwrap_or(false)
+                };
+                if is_ctor(self, &ca) && is_ctor(self, &cb) && ca != cb {
+                    let mk = self.m.mark();
+                    let name = format!("h✝c{id}");
+                    self.scope.push((name.clone(), Expr::fvar(*id)));
+                    let m = ast::Expr {
+                        pos,
+                        kind: ast::ExprKind::Match(vec![ident(&name, pos)], None, vec![]),
+                    };
+                    let r = self.check(&m, &gty);
+                    self.scope.pop();
+                    match r {
+                        Ok(v) => return self.close(g, &v, pos),
+                        Err(_) => self.m.rollback(mk),
+                    }
+                }
+            }
+        }
+        err(pos, "`contradiction`: no contradictory hypotheses")
+    }
+
+    /// Elaborates a `match` whose arms are `TacHole`s against the goal and
+    /// returns the goals of the arms that were reached, with their arm.
+    fn match_goals(&mut self, g: &Goal, m: &ast::Expr, pos: Pos) -> EResult<Vec<(usize, Goal)>> {
+        let gty = self.goal_ty(g);
+        let saved = self.tac_holes.replace(Vec::new());
+        let red = std::mem::replace(&mut self.allow_redundant, true);
+        let r = self.check(m, &gty);
+        self.allow_redundant = red;
+        let holes = std::mem::replace(&mut self.tac_holes, saved).unwrap_or_default();
+        let v = r?;
+        self.synthesize(false)?;
+        self.close(g, &v, pos)?;
+        Ok(holes
+            .into_iter()
+            .filter_map(|(tag, g)| tag.map(|t| (t, g)))
+            .collect())
+    }
+
+    fn ind_of_term(&mut self, e: &ast::Expr, pos: Pos) -> EResult<(Name, Vec<Name>)> {
+        let (_, ty) = self.elab(e, None)?;
+        self.synthesize(false)?;
+        let ty = self.m.instantiate(&ty);
+        let w = self.whnf(&ty, pos)?;
+        let Some(ind) = w.head().const_name().cloned() else {
+            return err(
+                pos,
+                format!("cannot do cases on a value of type `{}`", self.show(&ty)),
+            );
+        };
+        let Some(DeclKind::Inductive { ctors, .. }) = self.st.env.get(&ind).map(|d| d.kind.clone())
+        else {
+            return err(pos, format!("`{ind}` is not an inductive type"));
+        };
+        Ok((ind, ctors))
+    }
+
+    fn tac_cases(
+        &mut self,
+        g: &Goal,
+        e: &ast::Expr,
+        alts: &[TacAlt],
+        pos: Pos,
+    ) -> EResult<Vec<Goal>> {
+        let mk = self.m.mark();
+        let (_, ctors) = self.ind_of_term(e, pos)?;
+        self.m.rollback(mk);
+        self.enter(g);
+        let short = |c: &Name| c.rsplit('.').next().unwrap_or(c).to_string();
+        for a in alts {
+            if !ctors.iter().any(|c| short(c) == a.ctor) {
+                return err(a.pos, format!("unknown constructor `{}`", a.ctor));
+            }
+        }
+        let mut arms = Vec::new();
+        for (i, c) in ctors.iter().enumerate() {
+            let nf = self.explicit_fields(c);
+            let alt = alts.iter().find(|a| a.ctor == short(c));
+            let pats: Vec<Pattern> = (0..nf)
+                .map(|k| match alt.and_then(|a| a.names.get(k)) {
+                    Some(n) if n != "_" => Pattern::Var(n.clone(), pos),
+                    _ => Pattern::Wild(pos),
+                })
+                .collect();
+            arms.push(ast::Arm {
+                pats: vec![Pattern::Ctor(c.to_string(), pats, pos)],
+                rhs: ast::Expr {
+                    pos,
+                    kind: ast::ExprKind::TacHole(i),
+                },
+                pos,
+            });
+        }
+        let m = ast::Expr {
+            pos,
+            kind: ast::ExprKind::Match(vec![e.clone()], None, arms),
+        };
+        let gs = self.match_goals(g, &m, pos)?;
+        let mut out = Vec::new();
+        for (i, ng) in gs {
+            let alt = alts.iter().find(|a| a.ctor == short(&ctors[i]));
+            match alt {
+                Some(a) => {
+                    let mut sub = vec![ng];
+                    self.run_tacs(&a.tacs, &mut sub)?;
+                    if !sub.is_empty() {
+                        return err(a.pos, format!("unsolved goals\n{}", self.show_goals(&sub)));
+                    }
+                }
+                None => out.push(ng),
+            }
+        }
+        Ok(out)
+    }
+
+    /// rcases patterns: alternatives at the top split the constructors;
+    /// nested alternatives are done afterwards on a fresh name.
+    fn tac_obtain(&mut self, g: &Goal, p: &RPat, e: &ast::Expr, pos: Pos) -> EResult<Vec<Goal>> {
+        let mut later: Vec<(String, RPat)> = Vec::new();
+        let mut counter = 0usize;
+        let arms: Vec<ast::Arm> = match p {
+            RPat::Alts(ps) => {
+                let mk = self.m.mark();
+                let (_, ctors) = self.ind_of_term(e, pos)?;
+                self.m.rollback(mk);
+                self.enter(g);
+                if ps.len() != ctors.len() {
+                    return err(
+                        pos,
+                        format!("{} alternatives for {} constructors", ps.len(), ctors.len()),
+                    );
+                }
+                let mut arms = Vec::new();
+                for (i, (c, q)) in ctors.iter().zip(ps).enumerate() {
+                    let nf = self.explicit_fields(c);
+                    let subs = match q {
+                        RPat::Tuple(items) if items.len() == nf && nf != 1 => items
+                            .iter()
+                            .map(|it| lower_rpat(it, &mut later, &mut counter, pos))
+                            .collect(),
+                        _ => vec![lower_rpat(q, &mut later, &mut counter, pos)],
+                    };
+                    arms.push(ast::Arm {
+                        pats: vec![Pattern::Ctor(c.to_string(), subs, pos)],
+                        rhs: ast::Expr {
+                            pos,
+                            kind: ast::ExprKind::TacHole(i),
+                        },
+                        pos,
+                    });
+                }
+                arms
+            }
+            _ => vec![ast::Arm {
+                pats: vec![lower_rpat(p, &mut later, &mut counter, pos)],
+                rhs: ast::Expr {
+                    pos,
+                    kind: ast::ExprKind::TacHole(0),
+                },
+                pos,
+            }],
+        };
+        let m = ast::Expr {
+            pos,
+            kind: ast::ExprKind::Match(vec![e.clone()], None, arms),
+        };
+        let gs = self.match_goals(g, &m, pos)?;
+        let mut out = Vec::new();
+        for (_, ng) in gs {
+            let mut cur = vec![ng];
+            for (n, q) in &later {
+                let mut next = Vec::new();
+                for g2 in cur {
+                    // The name may be absent in this branch (another alternative).
+                    if !g2.scope.iter().any(|(m, _)| m == n) {
+                        next.push(g2);
+                        continue;
+                    }
+                    self.enter(&g2);
+                    next.extend(self.tac_obtain(&g2, q, &ident(n, pos), pos)?);
+                }
+                cur = next;
+            }
+            out.extend(cur);
+        }
+        Ok(out)
+    }
+
+    fn explicit_fields(&self, c: &Name) -> usize {
+        let Some(d) = self.st.env.get(c) else {
+            return 0;
+        };
+        let DeclKind::Ctor { nparams, .. } = d.kind else {
+            return 0;
+        };
+        let mut t = d.ty.clone();
+        let mut i = 0;
+        let mut n = 0;
+        while let Kind::Pi(b, _, body) = t.kind() {
+            if i >= nparams && b.info == BinderInfo::Default {
+                n += 1;
+            }
+            i += 1;
+            t = body.clone();
+        }
+        n
+    }
+
+    fn tac_induction(
+        &mut self,
+        g: &Goal,
+        xname: &str,
+        alts: &[TacAlt],
+        pos: Pos,
+    ) -> EResult<Vec<Goal>> {
+        let Some(x) = self.lookup_local(xname) else {
+            return err(pos, format!("unknown variable `{xname}`"));
+        };
+        let xid = Meta::fvar_id(&x);
+        let xty = self.m.instantiate(&self.m.locals[&xid].ty.clone());
+        let w = self.whnf(&xty, pos)?;
+        let (h, args) = w.unfold_apps();
+        let Kind::Const(ind, ind_ls) = h.kind() else {
+            return err(
+                pos,
+                format!(
+                    "cannot do induction on a value of type `{}`",
+                    self.show(&xty)
+                ),
+            );
+        };
+        let (ind, ind_ls) = (ind.clone(), ind_ls.to_vec());
+        let Some(DeclKind::Inductive {
+            nparams,
+            nindices,
+            ctors,
+            ..
+        }) = self.st.env.get(&ind).map(|d| d.kind.clone())
+        else {
+            return err(pos, format!("`{ind}` is not an inductive type"));
+        };
+        let rec_name: Name = format!("{ind}.rec").into();
+        let Some(rd) = self.st.env.get(&rec_name).cloned() else {
+            return err(pos, format!("`{rec_name}` does not exist"));
+        };
+        let DeclKind::Rec {
+            nmotives, nminors, ..
+        } = rd.kind
+        else {
+            unreachable!()
+        };
+        if nmotives != 1 {
+            return err(
+                pos,
+                "`induction` on a mutual or nested type: use `match` and recursion",
+            );
+        }
+        let short = |c: &Name| c.rsplit('.').next().unwrap_or(c).to_string();
+        for a in alts {
+            if !ctors.iter().any(|c| short(c) == a.ctor) {
+                return err(a.pos, format!("unknown constructor `{}`", a.ctor));
+            }
+        }
+        let ps: Vec<Expr> = args[..nparams].to_vec();
+        let is: Vec<Expr> = args[nparams..nparams + nindices].to_vec();
+        let mut is_ids = Vec::new();
+        for i in &is {
+            match i.kind() {
+                Kind::FVar(id) if !is_ids.contains(id) && self.m.locals[id].val.is_none() => {
+                    is_ids.push(*id)
+                }
+                _ => return err(
+                    pos,
+                    "`induction`: the indices must be distinct variables (use `cases` or `match`)",
+                ),
+            }
+        }
+        // Reverted: the locals after the first generalized one that depend on them.
+        let mut gen: Vec<u64> = is_ids.clone();
+        gen.push(xid);
+        let start = g
+            .live
+            .iter()
+            .position(|id| gen.contains(id))
+            .unwrap_or(g.live.len());
+        let mut deps: Vec<u64> = Vec::new();
+        for id in &g.live[start..] {
+            if gen.contains(id) {
+                continue;
+            }
+            let d = &self.m.locals[id];
+            let ty = self.m.instantiate(&d.ty);
+            if gen.iter().chain(deps.iter()).any(|v| ty.mentions_fvar(*v)) {
+                if d.val.is_some() {
+                    return err(pos, format!("cannot revert the let-bound `{}`", d.name));
+                }
+                deps.push(*id);
+            }
+        }
+        let gty = self.goal_ty(g);
+        let dep_fv: Vec<Expr> = deps.iter().map(|i| Expr::fvar(*i)).collect();
+        let body_ty = self.m.mk_pi(&dep_fv, gty);
+        let level = merr(pos, self.m.sort_level(&body_ty))?;
+        let mut motive_xs: Vec<Expr> = is_ids.iter().map(|i| Expr::fvar(*i)).collect();
+        motive_xs.push(x.clone());
+        let motive = self.m.mk_motive(&motive_xs, body_ty);
+        let mut ls = Vec::new();
+        if rd.lparams.len() > ind_ls.len() {
+            ls.push(level);
+        } else if !self.m.level_eq(&level, &Level::Zero) {
+            return err(pos, format!("`{ind}` only eliminates into `Prop`"));
+        }
+        ls.extend(ind_ls.iter().cloned());
+        let mut rty = rd.ty.instantiate_levels(&rd.lparams, &ls);
+        for v in ps.iter().chain(std::iter::once(&motive)) {
+            let Kind::Pi(_, _, b) = rty.kind() else {
+                unreachable!()
+            };
+            rty = b.instantiate1(v);
+        }
+        // The context of the new goals: without the generalized locals.
+        let base_live: Vec<u64> = g
+            .live
+            .iter()
+            .copied()
+            .filter(|i| !gen.contains(i) && !deps.contains(i))
+            .collect();
+        let base_scope: Vec<(String, Expr)> = g
+            .scope
+            .iter()
+            .filter(|(_, v)| match v.kind() {
+                Kind::FVar(i) => !gen.contains(i) && !deps.contains(i),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let mut minors = Vec::new();
+        let mut new_goals = Vec::new();
+        #[allow(clippy::needless_range_loop)]
+        for k in 0..nminors {
+            let Kind::Pi(_, mty, rest) = rty.kind() else {
+                unreachable!()
+            };
+            let (mty, rest) = (mty.clone(), rest.clone());
+            self.m.live = base_live.clone();
+            self.scope = base_scope.clone();
+            let alt = alts.iter().find(|a| a.ctor == short(&ctors[k]));
+            let mut t = mty;
+            let mut xs = Vec::new();
+            let mut j = 0;
+            while let Kind::Pi(b, d, body) = t.kind() {
+                let d = nat_pretty(&self.clean(d));
+                let user = alt.and_then(|a| a.names.get(j)).filter(|n| *n != "_");
+                let name = match user {
+                    Some(n) => n.clone(),
+                    None => b.name.to_string(),
+                };
+                let v = self.m.push_local(&name, d, None, BinderInfo::Default);
+                if user.is_some() {
+                    self.scope.push((name, v.clone()));
+                }
+                t = body.instantiate1(&v);
+                xs.push(v);
+                j += 1;
+            }
+            // `motive is (c …)` reduces to `Π deps, goal`: introduce deps.
+            let mut t = nat_pretty(&self.clean(&t));
+            for id in &deps {
+                let w = t.clone();
+                let Kind::Pi(_, d, body) = w.kind() else {
+                    break;
+                };
+                let n = self.m.locals[id].name.to_string();
+                let v = self.push_scope_local(&n, d.clone(), None, BinderInfo::Default);
+                t = nat_pretty(&head_beta(&body.instantiate1(&v)));
+                xs.push(v);
+            }
+            let ng = self.new_goal(t);
+            minors.push(self.m.mk_lam(&xs, ng.hole.clone()));
+            new_goals.push((k, ng));
+            rty = rest.instantiate1(minors.last().unwrap());
+        }
+        self.enter(g);
+        let mut v = Expr::apps(
+            Expr::cnst(rec_name, ls),
+            ps.into_iter().chain(std::iter::once(motive)).chain(minors),
+        );
+        v = Expr::apps(v, is);
+        v = Expr::app(v, x);
+        v = Expr::apps(v, dep_fv);
+        self.close(g, &v, pos)?;
+        let mut out = Vec::new();
+        for (k, ng) in new_goals {
+            match alts.iter().find(|a| a.ctor == short(&ctors[k])) {
+                Some(a) => {
+                    let mut sub = vec![ng];
+                    self.run_tacs(&a.tacs, &mut sub)?;
+                    if !sub.is_empty() {
+                        return err(a.pos, format!("unsolved goals\n{}", self.show_goals(&sub)));
+                    }
+                }
+                None => out.push(ng),
+            }
+        }
+        Ok(out)
+    }
+
+    fn revert1(&mut self, g: &Goal, n: &str, pos: Pos) -> EResult<Goal> {
+        let Some(x) = self.lookup_local(n) else {
+            return err(pos, format!("unknown hypothesis `{n}`"));
+        };
+        let id = Meta::fvar_id(&x);
+        let start = g.live.iter().position(|i| *i == id).unwrap_or(g.live.len());
+        let mut rev = vec![id];
+        for i in &g.live[start + 1..] {
+            let ty = self.m.instantiate(&self.m.locals[i].ty);
+            if rev.iter().any(|r| ty.mentions_fvar(*r)) {
+                rev.push(*i);
+            }
+        }
+        let fvs: Vec<Expr> = rev.iter().map(|i| Expr::fvar(*i)).collect();
+        let gty = self.goal_ty(g);
+        let t = self.m.mk_pi(&fvs, gty);
+        self.m.live.retain(|i| !rev.contains(i));
+        self.scope.retain(|(_, v)| !fvs.contains(v));
+        let ng = self.new_goal(t);
+        self.close(g, &Expr::apps(ng.hole.clone(), fvs), pos)?;
+        Ok(ng)
+    }
+
+    // ---- rewriting ------------------------------------------------------
+
+    /// The equation of a rewrite rule: (lhs, rhs, proof of lhs = rhs, type).
+    fn rule_eq(&mut self, r: &ast::RwRule, pos: Pos) -> EResult<(Expr, Expr, Expr, Expr)> {
+        let (mut v, ty) = self.elab(&r.e, None)?;
+        self.synthesize(false)?;
+        let mut ty = self.m.instantiate(&ty);
+        let mut insts = Vec::new();
+        loop {
+            let (h, args) = ty.unfold_apps();
+            if h.const_name().map(|n| &**n) == Some("Eq") && args.len() == 3 {
+                break;
+            }
+            if h.const_name().map(|n| &**n) == Some("Iff") && args.len() == 2 {
+                if self.st.env.get("propext").is_none() {
+                    return err(pos, "`rw` with `↔` needs the axiom `propext`");
+                }
+                v = self.mk_app_const("propext", vec![], vec![args[0].clone(), args[1].clone(), v]);
+                ty = self.mk_app_const(
+                    "Eq",
+                    vec![Level::succ(Level::Zero)],
+                    vec![Expr::sort(Level::Zero), args[0].clone(), args[1].clone()],
+                );
+                break;
+            }
+            let w = self.whnf(&ty, pos)?;
+            match w.kind() {
+                Kind::Pi(b, d, body) => {
+                    let m = self.m.new_mvar(d.clone(), MOrigin::Natural);
+                    if b.info == BinderInfo::Instance {
+                        insts.push((m.clone(), d.clone()));
+                    }
+                    v = Expr::app(v, m.clone());
+                    ty = body.instantiate1(&m);
+                }
+                _ => {
+                    return err(
+                        pos,
+                        format!("`rw`: `{}` is not an equation", self.show(&ty)),
+                    )
+                }
+            }
+        }
+        let (_, args) = ty.unfold_apps();
+        let (alpha, mut lhs, mut rhs) = (args[0].clone(), args[1].clone(), args[2].clone());
+        if r.rev {
+            let Kind::Const(_, ls) = ty.head().kind() else {
+                unreachable!()
+            };
+            v = Expr::apps(
+                Expr::cnst("Eq.symm".into(), ls.to_vec()),
+                [alpha.clone(), lhs.clone(), rhs.clone(), v],
+            );
+            std::mem::swap(&mut lhs, &mut rhs);
+        }
+        let _ = insts;
+        Ok((lhs, rhs, v, alpha))
+    }
+
+    /// Finds the first instance of `pat` in `e` (assigning its holes).
+    fn find_instance(&mut self, e: &Expr, pat: &Expr, pos: Pos) -> EResult<bool> {
+        let pat_i = self.m.instantiate(pat);
+        let (ph, pargs) = pat_i.unfold_apps();
+        if crate::meta::is_flex(&ph) {
+            return err(pos, "`rw`: the pattern is a hole");
+        }
+        let mut stack = vec![e.clone()];
+        while let Some(t) = stack.pop() {
+            if t.is_closed() {
+                let (th, targs) = t.unfold_apps();
+                let same_head = match (th.kind(), ph.kind()) {
+                    (Kind::Const(a, _), Kind::Const(b, _)) => a == b,
+                    (Kind::FVar(a), Kind::FVar(b)) => a == b,
+                    _ => th == ph,
+                };
+                if same_head && targs.len() == pargs.len() {
+                    let mk = self.m.mark();
+                    if self.defeq(&t, pat, pos)? {
+                        return Ok(true);
+                    }
+                    self.m.rollback(mk);
+                }
+            }
+            // Children, left to right (pushed in reverse).
+            let mut kids = Vec::new();
+            match t.kind() {
+                Kind::App(f, a) => {
+                    kids.push(f.clone());
+                    kids.push(a.clone());
+                }
+                Kind::Lam(_, d, b) | Kind::Pi(_, d, b) => {
+                    kids.push(d.clone());
+                    kids.push(b.clone());
+                }
+                Kind::Let(_, t2, v, b) => {
+                    kids.push(t2.clone());
+                    kids.push(v.clone());
+                    kids.push(b.clone());
+                }
+                _ => {}
+            }
+            for k in kids.into_iter().rev() {
+                stack.push(k);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Rewrites the goal (or hypothesis `at`) with one rule. `None`: the
+    /// goal was closed.
+    fn rewrite(
+        &mut self,
+        g: &Goal,
+        r: &ast::RwRule,
+        at: Option<&str>,
+        pos: Pos,
+    ) -> EResult<Option<Goal>> {
+        // A definition name: unfold it.
+        if let ast::ExprKind::Ident(n, _) = &r.e.kind {
+            if self.lookup_local(n).is_none() {
+                if let Some(full) = self.st.resolve_global(n) {
+                    if matches!(
+                        self.st.env.get(&full).map(|d| &d.kind),
+                        Some(DeclKind::Def { .. })
+                    ) {
+                        return self.unfold_in(g, n, at, pos).map(Some);
+                    }
+                }
+            }
+        }
+        let (lhs, rhs, heq, alpha) = self.rule_eq(r, pos)?;
+        let (target, hyp) = match at {
+            Some(h) => {
+                let Some(x) = self.lookup_local(h) else {
+                    return err(pos, format!("unknown hypothesis `{h}`"));
+                };
+                let t = self
+                    .m
+                    .instantiate(&self.m.locals[&Meta::fvar_id(&x)].ty.clone());
+                (t, Some(x))
+            }
+            None => (self.goal_ty(g), None),
+        };
+        if !self.find_instance(&target, &lhs, pos)? {
+            return err(
+                pos,
+                format!(
+                    "`rw`: did not find an instance of the pattern\n  {}",
+                    self.pp(&lhs)
+                ),
+            );
+        }
+        self.synthesize(false)?;
+        let lhs = self.m.instantiate(&lhs);
+        let rhs = self.m.instantiate(&rhs);
+        let heq = self.m.instantiate(&heq);
+        if self.m.first_unassigned(&heq).is_some() {
+            return err(
+                pos,
+                "`rw`: could not infer every argument of the rule (does it have premises?)",
+            );
+        }
+        let alpha = self.m.instantiate(&alpha);
+        let z = self
+            .m
+            .push_local("z✝", alpha.clone(), None, BinderInfo::Default);
+        let body = crate::elab::replace_term(&target, &lhs, &z);
+        let motive = self.m.mk_lam(std::slice::from_ref(&z), body.clone());
+        let new_target = body.abstract_fvars(&[Meta::fvar_id(&z)]).instantiate1(&rhs);
+        self.m.pop_locals(1);
+        if self.infer(&motive, pos).is_err() {
+            return err(pos, "`rw`: the motive is not type correct");
+        }
+        let tl = merr(pos, self.m.sort_level(&target))?;
+        let al = merr(pos, self.m.sort_level(&alpha))?;
+        let sort_t = Expr::sort(tl.clone());
+        let cong = self.mk_app_const(
+            "congrArg",
+            vec![al, Level::succ(tl.clone())],
+            vec![alpha, sort_t, lhs, rhs, motive, heq],
+        );
+        match hyp {
+            None => {
+                let ng = self.new_goal(new_target.clone());
+                let v = self.mk_app_const(
+                    "Eq.mpr",
+                    vec![tl],
+                    vec![target, new_target, cong, ng.hole.clone()],
+                );
+                self.close(g, &v, pos)?;
+                Ok(Some(ng))
+            }
+            Some(x) => {
+                let hname = at.unwrap().to_string();
+                let hv = self.mk_app_const(
+                    "Eq.mp",
+                    vec![tl],
+                    vec![target, new_target.clone(), cong, x.clone()],
+                );
+                let id = Meta::fvar_id(&x);
+                let gty = self.goal_ty(g);
+                if !gty.mentions_fvar(id) {
+                    self.m.live.retain(|i| *i != id);
+                }
+                let h2 = self.push_scope_local(&hname, new_target, None, BinderInfo::Default);
+                let ng = self.new_goal(gty);
+                let lam = self.m.mk_lam(std::slice::from_ref(&h2), ng.hole.clone());
+                self.close(g, &Expr::app(lam, hv), pos)?;
+                Ok(Some(ng))
+            }
+        }
+    }
+
+    /// `unfold f`: replaces `f` by its value; the declaration unfolds `f`.
+    fn unfold_in(&mut self, g: &Goal, n: &str, at: Option<&str>, pos: Pos) -> EResult<Goal> {
+        let Some(full) = self.st.resolve_global(n) else {
+            return err(pos, format!("unknown definition `{n}`"));
+        };
+        let Some(d) = self.st.env.get(&full).cloned() else {
+            return err(pos, format!("unknown definition `{n}`"));
+        };
+        let DeclKind::Def { value, .. } = &d.kind else {
+            return err(pos, format!("`{full}` is not a definition"));
+        };
+        if !self.m.unfold.contains(&full) {
+            self.m.unfold.push(full.clone());
+        }
+        self.st.tac_unfold.borrow_mut().push(full.clone());
+        let unfold = |e: &Expr| delta(e, &full, &d.lparams, value);
+        match at {
+            None => {
+                let gty = self.goal_ty(g);
+                let t = unfold(&gty);
+                let ng = self.new_goal(t);
+                self.close(g, &ng.hole.clone(), pos)?;
+                Ok(ng)
+            }
+            Some(h) => {
+                let Some(x) = self.lookup_local(h) else {
+                    return err(pos, format!("unknown hypothesis `{h}`"));
+                };
+                let ty = self
+                    .m
+                    .instantiate(&self.m.locals[&Meta::fvar_id(&x)].ty.clone());
+                let t = unfold(&ty);
+                let h2 = self.push_scope_local(h, t, None, BinderInfo::Default);
+                let gty = self.goal_ty(g);
+                let ng = self.new_goal(gty);
+                let lam = self.m.mk_lam(std::slice::from_ref(&h2), ng.hole.clone());
+                self.close(g, &Expr::app(lam, x), pos)?;
+                Ok(ng)
+            }
+        }
+    }
+
+    fn tac_calc(
+        &mut self,
+        g: &Goal,
+        steps: &[(ast::Expr, ast::Expr)],
+        pos: Pos,
+    ) -> EResult<Vec<Goal>> {
+        let mut acc: Option<(Expr, Expr, Expr, Expr, Vec<Level>)> = None; // (α, a, b, proof, levels)
+        for (rel, prf) in steps {
+            let t = self.elab_type(rel)?;
+            let t = self.m.instantiate(&t);
+            let (h, args) = t.unfold_apps();
+            if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 {
+                return err(rel.pos, "`calc` supports `=` steps");
+            }
+            let Kind::Const(_, ls) = h.kind() else {
+                unreachable!()
+            };
+            if let Some((_, _, b, _, _)) = &acc {
+                if !self.defeq(&args[1], b, rel.pos)? {
+                    return err(
+                        rel.pos,
+                        "`calc`: this step does not start where the last ended",
+                    );
+                }
+            }
+            let p = self.check(prf, &t)?;
+            self.synthesize(false)?;
+            let args: Vec<Expr> = args.iter().map(|a| self.m.instantiate(a)).collect();
+            acc = Some(match acc {
+                None => (
+                    args[0].clone(),
+                    args[1].clone(),
+                    args[2].clone(),
+                    p,
+                    ls.to_vec(),
+                ),
+                Some((al, a, b, q, ls0)) => {
+                    let tr = Expr::apps(
+                        Expr::cnst("Eq.trans".into(), ls0.clone()),
+                        [al.clone(), a.clone(), b, args[2].clone(), q, p],
+                    );
+                    (al, a, args[2].clone(), tr, ls0)
+                }
+            });
+        }
+        let Some((al, a, b, p, ls)) = acc else {
+            return err(pos, "empty `calc`");
+        };
+        let t = Expr::apps(Expr::cnst("Eq".into(), ls), [al, a, b]);
+        let gty = self.goal_ty(g);
+        if !self.defeq(&t, &gty, pos)? {
+            return err(
+                pos,
+                format!("`calc` proves `{}`, not the goal", self.show(&t)),
+            );
+        }
+        self.close(g, &p, pos)?;
+        Ok(vec![])
+    }
+}
+
+fn mentions_mvar(e: &Expr, id: u64) -> bool {
+    if !e.has_mvar() {
+        return false;
+    }
+    match e.kind() {
+        Kind::MVar(i) => *i == id,
+        Kind::App(f, a) => mentions_mvar(f, id) || mentions_mvar(a, id),
+        Kind::Lam(_, d, b) | Kind::Pi(_, d, b) => mentions_mvar(d, id) || mentions_mvar(b, id),
+        Kind::Let(_, t, v, b) => {
+            mentions_mvar(t, id) || mentions_mvar(v, id) || mentions_mvar(b, id)
+        }
+        _ => false,
+    }
+}
+
+/// `(fun x => b) a ...` at the head, reduced.
+pub fn head_beta(e: &Expr) -> Expr {
+    let (h, args) = e.unfold_apps();
+    if args.is_empty() || !matches!(h.kind(), Kind::Lam(..)) {
+        return e.clone();
+    }
+    let r = crate::meta::beta(&h, &args);
+    if r == *e {
+        return r;
+    }
+    head_beta(&r)
+}
+
+/// `Nat.zero` as `0` and `Nat.succ n` as `n + 1`.
+pub fn nat_pretty(e: &Expr) -> Expr {
+    let (h, args) = e.unfold_apps();
+    if let Some(n) = h.const_name() {
+        if &**n == "Nat.zero" && args.is_empty() {
+            return Expr::nat(rue_core::bignum::BigNat::from_u64(0));
+        }
+        if &**n == "Nat.succ" && args.len() == 1 {
+            let a = nat_pretty(&args[0]);
+            if let Kind::Nat(k) = a.kind() {
+                return Expr::nat(k.add(&rue_core::bignum::BigNat::from_u64(1)));
+            }
+            return Expr::apps(
+                Expr::cnst("Add.add".into(), vec![Level::Zero]),
+                [
+                    Expr::cnst("Nat".into(), vec![]),
+                    Expr::cnst("instAddNat".into(), vec![]),
+                    a,
+                    Expr::nat(rue_core::bignum::BigNat::from_u64(1)),
+                ],
+            );
+        }
+    }
+    match e.kind() {
+        Kind::App(f, a) => Expr::app(nat_pretty(f), nat_pretty(a)),
+        Kind::Pi(b, d, body) => Expr::pi(b.clone(), nat_pretty(d), nat_pretty(body)),
+        Kind::Lam(b, d, body) => Expr::lam(b.clone(), nat_pretty(d), nat_pretty(body)),
+        _ => e.clone(),
+    }
+}
+
+/// Replaces the constant `n` by its value, reducing the applications.
+fn delta(e: &Expr, n: &Name, lparams: &[Name], value: &Expr) -> Expr {
+    let (h, args) = e.unfold_apps();
+    if let Kind::Const(c, ls) = h.kind() {
+        if c == n {
+            let v = value.instantiate_levels(lparams, ls);
+            let args: Vec<Expr> = args.iter().map(|a| delta(a, n, lparams, value)).collect();
+            return head_beta(&Expr::apps(v, args));
+        }
+    }
+    match e.kind() {
+        Kind::App(f, a) => Expr::app(delta(f, n, lparams, value), delta(a, n, lparams, value)),
+        Kind::Pi(b, d, body) => Expr::pi(
+            b.clone(),
+            delta(d, n, lparams, value),
+            delta(body, n, lparams, value),
+        ),
+        Kind::Lam(b, d, body) => Expr::lam(
+            b.clone(),
+            delta(d, n, lparams, value),
+            delta(body, n, lparams, value),
+        ),
+        _ => e.clone(),
+    }
+}
+
+/// An rcases pattern as a match pattern; nested alternatives get a fresh
+/// name and are split afterwards.
+fn lower_rpat(p: &RPat, later: &mut Vec<(String, RPat)>, counter: &mut usize, pos: Pos) -> Pattern {
+    match p {
+        RPat::Name(n) if n == "_" => Pattern::Wild(pos),
+        RPat::Name(n) => Pattern::Var(n.clone(), pos),
+        RPat::Tuple(items) => Pattern::Anon(
+            items
+                .iter()
+                .map(|i| lower_rpat(i, later, counter, pos))
+                .collect(),
+            pos,
+        ),
+        RPat::Alts(_) => {
+            let n = format!("rcases✝{counter}");
+            *counter += 1;
+            later.push((n.clone(), p.clone()));
+            Pattern::Var(n, pos)
+        }
+    }
+}
+
+impl<'a> Elab<'a> {
+    /// `simp`: rewrite with the rules and the `@[simp]` lemmas until none
+    /// applies, then close the goal with `rfl`, `True.intro` or `decide`.
+    fn tac_simp(
+        &mut self,
+        g: &Goal,
+        only: bool,
+        rules: &[ast::RwRule],
+        at: Option<&str>,
+        pos: Pos,
+    ) -> EResult<Vec<Goal>> {
+        let mut all: Vec<ast::RwRule> = rules.to_vec();
+        if !only {
+            let lemmas = self.st.simp_lemmas.clone();
+            for n in lemmas {
+                all.push(ast::RwRule {
+                    rev: false,
+                    e: ident(&n, pos),
+                });
+            }
+        }
+        let mut cur = g.clone();
+        let mut progress = false;
+        let mut rounds = 0;
+        loop {
+            let mut changed = false;
+            for r in &all {
+                if rounds > 200 {
+                    break;
+                }
+                self.enter(&cur);
+                let mk = self.m.mark();
+                let before = self.target_of(&cur, at);
+                match self.rewrite(&cur, r, at, pos) {
+                    Ok(Some(n)) => {
+                        let after = self.target_of(&n, at);
+                        if after == before {
+                            self.m.rollback(mk);
+                            continue;
+                        }
+                        cur = n;
+                        changed = true;
+                        progress = true;
+                        rounds += 1;
+                    }
+                    Ok(None) => return Ok(vec![]),
+                    Err(_) => self.m.rollback(mk),
+                }
+            }
+            if !changed || rounds > 200 {
+                break;
+            }
+        }
+        self.enter(&cur);
+        match at {
+            None => {
+                for k in 0..3 {
+                    let mk = self.m.mark();
+                    let r = match k {
+                        0 => self.tac_rfl(&cur, pos),
+                        1 => {
+                            let ty = self.goal_ty(&cur);
+                            let w = self.whnf(&ty, pos)?;
+                            if w.const_name().map(|n| &**n) == Some("True") {
+                                self.close(&cur, &Expr::cnst("True.intro".into(), vec![]), pos)
+                            } else {
+                                err(pos, "")
+                            }
+                        }
+                        _ => {
+                            let ty = self.goal_ty(&cur);
+                            if ty.has_fvar() || self.m.first_unassigned(&ty).is_some() {
+                                err(pos, "")
+                            } else {
+                                self.tac_decide(&cur, pos)
+                            }
+                        }
+                    };
+                    if r.is_ok() {
+                        return Ok(vec![]);
+                    }
+                    self.m.rollback(mk);
+                }
+            }
+            Some(_) => {
+                let mk = self.m.mark();
+                if self.tac_contradiction(&cur, pos).is_ok() {
+                    return Ok(vec![]);
+                }
+                self.m.rollback(mk);
+            }
+        }
+        if !progress {
+            return err(pos, "`simp` made no progress");
+        }
+        Ok(vec![cur])
+    }
+
+    fn target_of(&mut self, g: &Goal, at: Option<&str>) -> Expr {
+        match at {
+            None => self.goal_ty(g),
+            Some(h) => {
+                let saved = self.scope.clone();
+                self.scope = g.scope.clone();
+                let r = self
+                    .lookup_local(h)
+                    .map(|x| {
+                        self.m
+                            .instantiate(&self.m.locals[&Meta::fvar_id(&x)].ty.clone())
+                    })
+                    .unwrap_or_else(|| Expr::sort(Level::Zero));
+                self.scope = saved;
+                r
+            }
+        }
+    }
+
+    fn tac_omega(&mut self, _g: &Goal, pos: Pos) -> EResult<()> {
+        err(pos, "`omega` is not implemented yet")
+    }
+}

@@ -1,10 +1,5 @@
 -- Core classes and the basic types: loaded after the prelude, in every file.
 
-abbrev decide (p : Prop) [h : Decidable p] : Bool :=
-  match h with
-  | .isTrue _ => true
-  | .isFalse _ => false
-
 abbrev Inhabited.default' {α : Sort u} [Inhabited α] : α := Inhabited.default
 
 inductive Ordering where

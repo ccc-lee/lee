@@ -600,10 +600,10 @@ impl Parser {
         }
         if self.is_kw("by") {
             self.next();
-            let t = self.term()?;
+            let tacs = self.tactic_seq()?;
             return Ok(Some(Expr {
                 pos,
-                kind: ExprKind::By(Box::new(t)),
+                kind: ExprKind::By(tacs),
             }));
         }
         if self.is_sym("∀") || self.is_sym("∃") {
@@ -1318,6 +1318,344 @@ impl Parser {
             pos,
             kind: ExprKind::Interp(parts),
         })
+    }
+
+    // ---- tactics ------------------------------------------------------
+
+    /// Tactics on one line separated by `;`, or one per line at one column.
+    fn tactic_seq(&mut self) -> PResult<Vec<Tactic>> {
+        let first = self.raw().pos;
+        if !self.visible_at(0) {
+            return self.err("expected a tactic");
+        }
+        let col = first.col;
+        let mut out = Vec::new();
+        loop {
+            let f = Frame {
+                min_col: col + 1,
+                exc_col: Some(col),
+                start: Some(self.i),
+            };
+            let start_line = self.raw().pos.line;
+            let t = self.with_frame(f, |p| p.tactic_then())?;
+            out.push(t);
+            if self.with_frame(f, |p| Ok(p.eat_sym(";")))? {
+                continue;
+            }
+            let t = self.raw();
+            if t.tok != Tok::Eof
+                && t.pos.col == col
+                && t.pos.line > start_line
+                && t.pos.col >= self.frame().min_col
+                && !matches!(t.tok, Tok::Sym("|"))
+            {
+                continue;
+            }
+            break;
+        }
+        Ok(out)
+    }
+
+    fn tactic_then(&mut self) -> PResult<Tactic> {
+        let mut t = self.tactic()?;
+        while self.is_sym("<;>") {
+            let pos = self.pos();
+            self.next();
+            let u = self.tactic()?;
+            t = Tactic {
+                kind: TacticKind::Then(Box::new(t), Box::new(u)),
+                pos,
+            };
+        }
+        Ok(t)
+    }
+
+    fn tac_names(&mut self) -> Vec<String> {
+        let mut names = Vec::new();
+        loop {
+            match self.peek().clone() {
+                Tok::Sym("_") => {
+                    self.next();
+                    names.push("_".into());
+                }
+                Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) && s != "at" => {
+                    self.next();
+                    names.push(s);
+                }
+                _ => break,
+            }
+        }
+        names
+    }
+
+    fn tac_at(&mut self) -> PResult<Option<String>> {
+        if self.eat_kw("at") {
+            Ok(Some(self.ident()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn rw_rules(&mut self) -> PResult<Vec<RwRule>> {
+        self.expect_sym("[")?;
+        let mut rules = Vec::new();
+        if self.eat_sym("]") {
+            return Ok(rules);
+        }
+        loop {
+            let rev = if self.is_larrow() {
+                self.next();
+                true
+            } else {
+                false
+            };
+            let e = self.term()?;
+            rules.push(RwRule { rev, e });
+            if self.eat_sym(",") {
+                continue;
+            }
+            self.expect_sym("]")?;
+            return Ok(rules);
+        }
+    }
+
+    fn tac_alts(&mut self) -> PResult<Vec<TacAlt>> {
+        let mut alts = Vec::new();
+        while self.is_sym("|") {
+            let pos = self.pos();
+            self.next();
+            self.eat_sym(".");
+            let ctor = self.ident()?;
+            let names = self.tac_names();
+            if !self.is_fatarrow() {
+                return self.err(format!("expected `=>`, found {}", self.describe()));
+            }
+            self.next();
+            let tacs = self.tactic_seq()?;
+            alts.push(TacAlt {
+                ctor,
+                names,
+                tacs,
+                pos,
+            });
+        }
+        Ok(alts)
+    }
+
+    fn rpat(&mut self) -> PResult<RPat> {
+        let mut alts = vec![self.rpat_atom()?];
+        while self.eat_sym("|") {
+            alts.push(self.rpat_atom()?);
+        }
+        Ok(if alts.len() == 1 {
+            alts.pop().unwrap()
+        } else {
+            RPat::Alts(alts)
+        })
+    }
+
+    fn rpat_atom(&mut self) -> PResult<RPat> {
+        if self.eat_sym("_") {
+            return Ok(RPat::Name("_".into()));
+        }
+        if self.eat_sym("⟨") {
+            let mut items = Vec::new();
+            if !self.is_sym("⟩") {
+                loop {
+                    items.push(self.rpat()?);
+                    if !self.eat_sym(",") {
+                        break;
+                    }
+                }
+            }
+            self.expect_sym("⟩")?;
+            return Ok(RPat::Tuple(items));
+        }
+        if self.eat_sym("(") {
+            let p = self.rpat()?;
+            self.expect_sym(")")?;
+            return Ok(p);
+        }
+        Ok(RPat::Name(self.ident()?))
+    }
+
+    fn tactic(&mut self) -> PResult<Tactic> {
+        let pos = self.pos();
+        let k = |kind| Ok(Tactic { kind, pos });
+        if self.eat_sym("·") || self.eat_sym(".") {
+            let tacs = self.tactic_seq()?;
+            return k(TacticKind::Focus(tacs));
+        }
+        if self.eat_sym("(") {
+            let tacs = self.tactic_seq()?;
+            self.expect_sym(")")?;
+            return k(TacticKind::Paren(tacs));
+        }
+        let name = match self.peek().clone() {
+            Tok::Ident(s) => s,
+            _ => return self.err(format!("expected a tactic, found {}", self.describe())),
+        };
+        self.next();
+        match name.as_str() {
+            "intro" => k(TacticKind::Intro(self.tac_names())),
+            "intros" => k(TacticKind::Intros),
+            "exact" => k(TacticKind::Exact(self.term()?)),
+            "apply" => k(TacticKind::Apply(self.term()?)),
+            "refine" => k(TacticKind::Refine(self.term()?)),
+            "rfl" => k(TacticKind::Rfl),
+            "assumption" => k(TacticKind::Assumption),
+            "constructor" => k(TacticKind::Constructor),
+            "trivial" => k(TacticKind::Trivial),
+            "contradiction" => k(TacticKind::Contradiction),
+            "exfalso" => k(TacticKind::Exfalso),
+            "left" => k(TacticKind::Left),
+            "right" => k(TacticKind::Right),
+            "decide" => k(TacticKind::Decide),
+            "omega" => k(TacticKind::Omega),
+            "skip" => k(TacticKind::Skip),
+            "exists" => {
+                let mut es = vec![self.term()?];
+                while self.eat_sym(",") {
+                    es.push(self.term()?);
+                }
+                k(TacticKind::Exists(es))
+            }
+            "cases" => {
+                let e = self.term()?;
+                let alts = if self.eat_kw("with") {
+                    self.tac_alts()?
+                } else {
+                    vec![]
+                };
+                k(TacticKind::Cases(e, alts))
+            }
+            "induction" => {
+                let x = self.ident()?;
+                let alts = if self.eat_kw("with") {
+                    self.tac_alts()?
+                } else {
+                    vec![]
+                };
+                k(TacticKind::Induction(x, alts))
+            }
+            "rcases" => {
+                let e = self.term()?;
+                self.expect_kw("with")?;
+                let p = self.rpat()?;
+                k(TacticKind::Obtain(p, e))
+            }
+            "obtain" => {
+                let p = self.rpat()?;
+                self.expect_sym(":=")?;
+                let e = self.term()?;
+                k(TacticKind::Obtain(p, e))
+            }
+            "rw" | "rewrite" => {
+                let rules = self.rw_rules()?;
+                let at = self.tac_at()?;
+                k(TacticKind::Rw(rules, at))
+            }
+            "simp" => {
+                let only = self.eat_kw("only");
+                let rules = if self.is_sym("[") {
+                    self.rw_rules()?
+                } else {
+                    vec![]
+                };
+                let at = self.tac_at()?;
+                k(TacticKind::Simp { only, rules, at })
+            }
+            "unfold" => {
+                let names = self.tac_names();
+                if names.is_empty() {
+                    return self.err("`unfold` needs a name");
+                }
+                let at = self.tac_at()?;
+                k(TacticKind::Unfold(names, at))
+            }
+            "have" => {
+                let n = match self.peek().clone() {
+                    Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+                        self.next();
+                        Some(s)
+                    }
+                    _ => None,
+                };
+                let ty = if self.eat_sym(":") {
+                    Some(self.term()?)
+                } else {
+                    None
+                };
+                self.expect_sym(":=")?;
+                let v = self.term()?;
+                k(TacticKind::Have(n, ty, v))
+            }
+            "show" => k(TacticKind::Show(self.term()?)),
+            "subst" => k(TacticKind::Subst(self.ident()?)),
+            "specialize" => k(TacticKind::Specialize(self.term()?)),
+            "revert" => k(TacticKind::Revert(self.tac_names())),
+            "clear" => k(TacticKind::Clear(self.tac_names())),
+            "first" => {
+                let mut alts = Vec::new();
+                while self.eat_sym("|") {
+                    alts.push(self.tactic_seq()?);
+                }
+                if alts.is_empty() {
+                    return self.err("`first` needs `| tac` alternatives");
+                }
+                k(TacticKind::First(alts))
+            }
+            "try" => k(TacticKind::Try(self.tactic_seq()?)),
+            "repeat" => k(TacticKind::Repeat(self.tactic_seq()?)),
+            "all_goals" => k(TacticKind::AllGoals(self.tactic_seq()?)),
+            "next" => {
+                let names = self.tac_names();
+                if !self.is_fatarrow() {
+                    return self.err("expected `=>` after `next`");
+                }
+                self.next();
+                k(TacticKind::Next(names, self.tactic_seq()?))
+            }
+            "calc" => {
+                let mut steps = Vec::new();
+                loop {
+                    let rel = self.term()?;
+                    self.expect_sym(":=")?;
+                    // The proof ends where a later line starts the next `_` step.
+                    let line = self.raw().pos.line;
+                    let mut j = self.i;
+                    while j + 1 < self.toks.len() && self.toks[j].pos.line == line {
+                        j += 1;
+                    }
+                    let next_col = match &self.toks[j].tok {
+                        Tok::Sym("_") => Some(self.toks[j].pos.col),
+                        Tok::Ident(s) if s == "_" => Some(self.toks[j].pos.col),
+                        _ => None,
+                    };
+                    let prf = match next_col {
+                        Some(c) => {
+                            let f = Frame {
+                                min_col: c + 1,
+                                exc_col: None,
+                                start: Some(self.i),
+                            };
+                            self.with_frame(f, |p| p.term())?
+                        }
+                        None => self.term()?,
+                    };
+                    steps.push((rel, prf));
+                    let more = matches!(self.peek(), Tok::Ident(s) if s == "_") || self.is_sym("_");
+                    if !more {
+                        break;
+                    }
+                }
+                k(TacticKind::Calc(steps))
+            }
+            _ => Err(ParseError {
+                pos,
+                msg: format!("unknown tactic `{name}`"),
+            }),
+        }
     }
 
     // ---- do blocks ------------------------------------------------------------

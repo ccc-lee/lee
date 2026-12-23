@@ -526,7 +526,8 @@ flowchart LR
 
 ### M8：證明工具
 
-- [ ] Tactics 是項：`rw`、`simp`、`omega`、`decide`、`cc`、`induction`
+- [x] Tactics 是項：`by` 區塊跑以目標為單位的引擎，每個 tactic 產生一般的證明項，由 kernel 照常檢查（tactic 不在信任基底內）。已有：`intro`/`intros`、`exact`、`apply`、`refine`（`?_` 成為新目標）、`rfl`、`assumption`、`constructor`/`left`/`right`/`exists`、`exfalso`、`contradiction`、`trivial`、`decide`、`cases`/`rcases`/`obtain`（走 matcher，含依賴型別的 index）、`induction`（`T.rec`，自動 revert 依賴的假設）、`rw [h, ← h']`（`Eq.mpr` + `congrArg`，`at h`）、`unfold`（把定義加到該宣告的 `unfolding`）、`simp [rules]`（`@[simp]` 定理與給定的規則重寫到不動點）、`have`、`show`、`subst`、`specialize`、`revert`、`clear`、`calc`，以及 `·`、`<;>`、`first`、`try`、`repeat`、`all_goals`、`next`。目標以表層語法顯示（`0 + (k + 1) = k + 1`）
+- [ ] `omega`（Presburger，以 reflection 產生證明）、`cc`；`simp` 的條件重寫與 congruence
 - [ ] `lib/bits` 與 `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證
 - [ ] `lib/logic/refine`：trace、模擬關係、精化及其組合定理
 - [ ] `lib/logic/sep`：分離邏輯；`requires` / `ensures` 產生的證明義務

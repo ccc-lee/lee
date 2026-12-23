@@ -1,0 +1,2 @@
+-- error: the two sides are not definitionally equal
+theorem t (n : Nat) : n + 1 = n := by rfl

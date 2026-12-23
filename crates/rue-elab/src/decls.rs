@@ -468,6 +468,7 @@ fn elab_def_main(
     mods: &ast::Modifiers,
     pos: Pos,
 ) -> EResult<()> {
+    st.tac_unfold.borrow_mut().clear();
     let spec = DefSpec {
         full: full.to_string(),
         short: name.to_string(),
@@ -604,11 +605,21 @@ fn elab_def_main(
         }
     };
     let fname: Name = full.into();
-    let unfold_n: Vec<Name> = unfold
+    let mut unfold_n: Vec<Name> = unfold
         .iter()
         .map(|u| st.resolve_global(u).unwrap_or_else(|| u.as_str().into()))
         .collect();
-    let reducible = mods.attrs.iter().any(|a| a == "reducible" || a == "simp");
+    // Definitions a tactic unfolded (`unfold f`, `simp [f]`, `rw [f]`).
+    for n in st.tac_unfold.borrow_mut().drain(..) {
+        if !unfold_n.contains(&n) {
+            unfold_n.push(n);
+        }
+    }
+    let reducible =
+        kind != DefKind::Theorem && mods.attrs.iter().any(|a| a == "reducible" || a == "simp");
+    if kind == DefKind::Theorem && mods.attrs.iter().any(|a| a == "simp") {
+        st.simp_lemmas.push(full.to_string());
+    }
     // Implicit arguments never used at run time get multiplicity 0, so
     // callers may pass erased values to them.
     let (kty, kval) = if kind == DefKind::Theorem {

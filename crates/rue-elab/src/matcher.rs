@@ -104,7 +104,11 @@ impl<'a> Elab<'a> {
         let goal = self.m.instantiate(goal);
         let orig = vars.clone();
         let r = self.compile(vars, orig, clauses, goal, &mut used, pos)?;
-        if let Some(i) = used.iter().position(|u| !u) {
+        if let Some(i) = used
+            .iter()
+            .position(|u| !u)
+            .filter(|_| !self.allow_redundant)
+        {
             return err(
                 arms[i].pos,
                 "redundant alternative: earlier arms cover every case it matches",

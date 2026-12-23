@@ -1,6 +1,5 @@
 -- Addition laws on Nat.
 
-theorem Nat.add_zero (n : Nat) : n + 0 = n := rfl
 
 theorem Nat.zero_add (n : Nat) : 0 + n = n :=
   match n with
