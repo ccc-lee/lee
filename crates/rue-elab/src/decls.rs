@@ -285,6 +285,7 @@ fn two_pass(st: &mut State, ds: &[ast::Decl]) -> EResult<()> {
 
 fn command(st: &mut State, c: &str, e: &ast::Expr, pos: Pos) -> EResult<()> {
     match c {
+        "init_quot" => add(st, &Command::Quot, pos),
         "aux" => {
             let ast::ExprKind::Ident(n, _) = &e.kind else {
                 return err(pos, "`#aux T`");

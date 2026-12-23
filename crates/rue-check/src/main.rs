@@ -16,7 +16,7 @@ Checks each file in order, in one environment that starts with the prelude.
 
 options:
   --show NAME          print what NAME states and rests on, and its axioms
-  --allow-axioms A,B   accept these axioms (any other axiom is refused)
+  --allow-axioms A,B   accept these axioms (any other axiom but Quot.sound is refused)
   --any-axiom          accept every axiom
   --hashes             print the content hash of each declaration group
   -q                   print nothing on success";
@@ -102,11 +102,16 @@ fn main() -> ExitCode {
             }
         }
     }
-    // Axioms: refused unless allowed.
+    // Axioms: refused unless allowed. `Quot.sound` is standard: the
+    // quotient constants are part of the kernel's theory.
     let mut bad = Vec::new();
     for n in env.order().to_vec() {
         let d = env.get(&n).unwrap();
-        if matches!(d.kind, DeclKind::Axiom) && !o.any_axiom && !o.allow.iter().any(|a| **a == *n) {
+        if matches!(d.kind, DeclKind::Axiom)
+            && !o.any_axiom
+            && &*n != "Quot.sound"
+            && !o.allow.iter().any(|a| **a == *n)
+        {
             bad.push(n.clone());
         }
     }

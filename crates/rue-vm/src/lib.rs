@@ -326,6 +326,12 @@ pub fn global_ir(src: &Source, n: &Name) -> RResult<Ir> {
             er.erase_rec(n).map_err(|e| format!("{n}: {e}"))?
         }
         DeclKind::Axiom => Ir::Panic(format!("the axiom `{n}` has no implementation")),
+        // A quotient is represented by its elements.
+        DeclKind::Quot if &**n == "Quot.mk" => Ir::Lam(vec![0, 1, 2], Box::new(Ir::Var(2))),
+        DeclKind::Quot if &**n == "Quot.lift" => Ir::Lam(
+            vec![0, 1, 2, 3, 4, 5],
+            Box::new(Ir::App(Box::new(Ir::Var(3)), vec![Ir::Var(5)])),
+        ),
         _ => Ir::Erased,
     })
 }

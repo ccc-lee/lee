@@ -308,6 +308,7 @@ pub fn group_to_string(env: &Environment, group: &[Name]) -> String {
             }
             out
         }
+        DeclKind::Quot => "init_quot\n".into(),
         _ => decl_to_string(d),
     }
 }
@@ -370,6 +371,7 @@ pub fn decl_to_string(d: &Decl) -> String {
     };
     match &d.kind {
         DeclKind::Axiom => format!("{}\n", head("axiom")),
+        DeclKind::Quot => "init_quot\n".into(),
         DeclKind::Def {
             value,
             transparency,

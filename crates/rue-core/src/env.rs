@@ -27,6 +27,9 @@ pub struct RecRule {
 #[derive(Clone, Debug)]
 pub enum DeclKind {
     Axiom,
+    /// `Quot`, `Quot.mk`, `Quot.lift`, `Quot.ind`: declared together by
+    /// `init_quot`, once `Eq` is the usual equality.
+    Quot,
     Def {
         value: Expr,
         transparency: Transparency,
@@ -80,6 +83,7 @@ impl Decl {
     pub fn kind_word(&self) -> &'static str {
         match &self.kind {
             DeclKind::Axiom => "axiom",
+            DeclKind::Quot => "quot",
             DeclKind::Def {
                 transparency: Transparency::Abbrev,
                 ..

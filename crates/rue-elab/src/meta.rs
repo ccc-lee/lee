@@ -675,7 +675,10 @@ impl<'e> Meta<'e> {
                         Kind::Let(_, _, v, b) => e = Expr::apps(b.instantiate1(v), args),
                         Kind::Const(n, ls) => match self.reduce_rec(n, ls, &args)? {
                             Some(r) => e = r,
-                            None => return Ok(e),
+                            None => match self.reduce_quot(n, &args)? {
+                                Some(r) => e = r,
+                                None => return Ok(e),
+                            },
                         },
                         _ => return Ok(e),
                     }
@@ -683,6 +686,26 @@ impl<'e> Meta<'e> {
                 _ => return Ok(e),
             }
         }
+    }
+
+    /// `Quot.lift f h (Quot.mk r a) ↦ f a` and `Quot.ind p (Quot.mk r a) ↦ p a`.
+    fn reduce_quot(&mut self, n: &Name, args: &[Expr]) -> MResult<Option<Expr>> {
+        let (major, fun) = match &**n {
+            "Quot.lift" => (5, 3),
+            "Quot.ind" => (4, 3),
+            _ => return Ok(None),
+        };
+        if args.len() <= major || !matches!(self.env.get(n).map(|d| &d.kind), Some(DeclKind::Quot))
+        {
+            return Ok(None);
+        }
+        let q = self.whnf(&args[major])?;
+        let (qh, qargs) = q.unfold_apps();
+        if qh.const_name().map(|c| &**c) != Some("Quot.mk") || qargs.len() != 3 {
+            return Ok(None);
+        }
+        let r = Expr::app(args[fun].clone(), qargs[2].clone());
+        Ok(Some(Expr::apps(r, args[major + 1..].iter().cloned())))
     }
 
     fn reduce_rec(&mut self, n: &Name, ls: &[Level], args: &[Expr]) -> MResult<Option<Expr>> {

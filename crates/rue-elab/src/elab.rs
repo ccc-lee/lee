@@ -1338,15 +1338,26 @@ impl<'a> Elab<'a> {
         expected: &Expr,
         pos: Pos,
     ) -> EResult<()> {
+        // Later binder types may mention the arguments (`h : p w`); the
+        // result type may not.
         let mut t = fty.clone();
+        let mut xs = Vec::new();
         for _ in 0..n {
-            let Kind::Pi(b, _, body) = t.kind() else {
-                return Ok(());
+            let Kind::Pi(b, d, body) = t.kind() else {
+                break;
             };
-            if b.info != BinderInfo::Default || !body.is_closed() {
-                return Ok(());
+            if b.info != BinderInfo::Default {
+                break;
             }
-            t = body.instantiate1(&Expr::prop());
+            let x = self.m.push_local("x✝", d.clone(), None, b.info);
+            t = body.instantiate1(&x);
+            xs.push(x);
+        }
+        let k = xs.len();
+        let dependent = xs.iter().any(|x| t.mentions_fvar(Meta::fvar_id(x)));
+        self.m.pop_locals(k);
+        if k < n || dependent {
+            return Ok(());
         }
         if matches!(t.kind(), Kind::Pi(b, _, _) if b.info != BinderInfo::Default) {
             return Ok(());

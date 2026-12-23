@@ -534,7 +534,7 @@ flowchart LR
 - [ ] `lib/logic/refine`：trace、模擬關係、精化及其組合定理
 - [ ] `lib/logic/sep`：分離邏輯；`requires` / `ensures` 產生的證明義務
 - [ ] `lib/hw/stream`：`Signal` 的串流語意與時間歸納
-- [ ] `Quot` 與 opt-in 的古典公理
+- [x] `Quot` 與 opt-in 的古典公理：kernel 指令 `init_quot`（`#init_quot`）宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` 並加入歸約規則；prelude 有公理 `Quot.sound` 與由它證出的 `funext`；`import Std.Classical` 加入公理 `propext`、`Classical.choice`，並證出 `Classical.em`（Diaconescu）、`byContradiction`、`not_not`、`choose_spec`（`tests/run/quot.rue`、`tests/accept/classical.rue`、`tests/core/accept/quot.core`）
 - [ ] 匯入 Lean 證明項（`lean4export` → `.core`），由 `rue-check` 檢查
 - [ ] LSP：顯示目標、型別、跳到定義
 - [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中

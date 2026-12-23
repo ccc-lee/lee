@@ -8,6 +8,7 @@
 |---|---|---|
 | 「這個項有這個型別」 | `rue-core`：`tc.rs`、`inductive.rs`、`nested.rs`（nested inductive 先翻成互遞迴區塊、檢查後再翻回；翻回的遞迴子型別會在有原型別的環境中重新檢查）、`level.rs`、`expr.rs`、`check.rs`、`env.rs`；`usage.rs`（次數檢查：被抹除的變數沒有在執行期被使用、線性變數恰好用一次）；`tc.rs` 的 K-like 歸約（`Prop` 中只有一個無欄位建構子的型別，如 `Eq`，其遞迴子在主要前提的型別與建構子相符時就歸約，與 Lean 相同）；`bignum.rs`（`Nat` 的原生運算必須與 `prelude.core` 的定義一致）；rustc、標準函式庫、配置器 | M1 完成 |
 | 「沒有證出 ⊥」 | `rue-check`（無快取，每次從頭檢查）；`--show` 印出的公理清單 | M1 完成 |
+| 「商型別是一致的」 | `check.rs` 的 `init_quot`：確認 `Eq` 是通常的等式後，宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind`（型別固定，與 Lean 相同）；`tc.rs` 的 `reduce_quot`：`Quot.lift f h (Quot.mk r a) ↦ f a`、`Quot.ind p (Quot.mk r a) ↦ p a`。公理 `Quot.sound` 由 prelude 宣告，`rue-check` 預設接受，但 `--show` 會列出；`funext` 由它證明 | M8 |
 | 「這個定理說的是這段文字」 | `print.rs`（`--show` 的輸出）；`syntax.rs` 不被信任：kernel 檢查的是它讀出的項，`--show` 印出的也是那個項 | M1 完成 |
 | 「這段文字代表這個定理」 | elaborator（`rue-elab`），**不受任何檢查**；請用 `rue-check --show NAME` 閱讀陳述 | M2 完成 |
 | 「`by` 區塊證明了目標」 | 只有 kernel：tactic（`tactic.rs`）產生一般的證明項，與手寫的項一樣交給 kernel 檢查；tactic 寫錯只會讓證明被拒絕。`unfold` 會把定義加到宣告的 `unfolding` 清單，`--show` 會列出 | M8 |
@@ -25,6 +26,7 @@
 - **有 Rue 定義的 `extern`**：`Array` 的 `ofList`、`empty`、`size`、`get!`、`getD`、`get?`、`set!`、`push`、`pop`，`Nat` 的 `land`、`lor`、`xor`、`shiftLeft`、`shiftRight`，以及 `String` 的 `append`、`length`、`push`、`beq`、`get?`、`take`、`drop`、`extract`、`isPrefixOf`、`toList`、`ofList`、`singleton`、`hash`：kernel 看到的是 `lib/core` 裡的 Rue 定義，VM 執行的是 primitive。兩者必須一致；`String` 的 primitive 由 `tests/run/strings.rue` 與 Rue 定義比對。
 - **`Op::Move`**：變數在一條路徑上最後一次使用時，VM 把值移出 slot 而不複製，讓只被參照一次的陣列能原地更新。這只改變共享，不改變值；錯誤的移動會讓程式讀到 `Erased` 而當掉，不會產生錯誤的值。
 - **`deriving`**：遞迴型別的 `BEq`、`Repr`、`Hashable` 產生為 `partial def`，kernel 只看到 `Inhabited.default`，證明無法展開它們。
+- **商型別**：`Quot.mk r a` 在執行期就是 `a`，`Quot.lift f h q` 就是 `f q`。
 - **`@[macro_inline]`**：erasure 把這些定義代入後再抹除，讓 `cond`、`ite`、`dite`、`and`、`or` 的分支只在需要時才求值。代入本身是 β 化簡，不改變值。
 - **erasure**（`erase.rs`）：判斷一個項是型別或證明時用 kernel 的 `TypeChecker`，把它換成 `Erased`。判斷錯會讓程式在執行時當掉（`case on a value that is not data`），不會產生錯誤的值。
 - **bytecode 編譯器與 VM**（`bytecode.rs`、`vm.rs`）。
@@ -45,4 +47,4 @@ M14 用經過驗證的後端取代這一節的大部分內容。
 2. **`rue-check` 只依賴 `rue-core`**：它的 `Cargo.toml` 不得加入其他相依套件。
 3. **`rue-core` 不使用外部 crate。**
 4. **快取**（實作後適用）：以內容雜湊為 key；先寫暫存檔再 rename；正式驗證用空的快取目錄或 `--no-cache`。
-5. **公理**：只能由專案以名稱開啟，並出現在 `ruec report --json` 與 `rue-check --show` 的輸出中。
+5. **公理**：只能由專案以名稱開啟，並出現在 `ruec report --json` 與 `rue-check --show` 的輸出中。唯一的例外是 `Quot.sound`（標準的商型別公理）：`rue-check` 預設接受它，`--show` 仍會列出。`propext` 與 `Classical.choice` 在 `lib/Std/Classical.rue`，要 `import Std.Classical` 才有，`rue-check` 需要 `--allow-axioms propext,Classical.choice`。

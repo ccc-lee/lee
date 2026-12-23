@@ -383,7 +383,10 @@ impl<'a> TypeChecker<'a> {
                     };
                     match self.reduce_rec(&app)? {
                         Some(r) => cur = r,
-                        None => return Ok(app),
+                        None => match self.reduce_quot(&app)? {
+                            Some(r) => cur = r,
+                            None => return Ok(app),
+                        },
                     }
                 }
                 _ => return Ok(cur),
@@ -468,6 +471,30 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// One step of a recursor applied to a constructor.
+    /// `Quot.lift f h (Quot.mk r a) ↦ f a` and `Quot.ind p (Quot.mk r a) ↦ p a`.
+    fn reduce_quot(&mut self, e: &Expr) -> Result<Option<Expr>> {
+        let (head, args) = e.unfold_apps();
+        let Kind::Const(n, _) = head.kind() else {
+            return Ok(None);
+        };
+        let (major, fun) = match &**n {
+            "Quot.lift" => (5, 3),
+            "Quot.ind" => (4, 3),
+            _ => return Ok(None),
+        };
+        if args.len() <= major || !matches!(self.env.get(n).map(|d| &d.kind), Some(DeclKind::Quot))
+        {
+            return Ok(None);
+        }
+        let q = self.whnf(&args[major])?;
+        let (qh, qargs) = q.unfold_apps();
+        if qh.const_name().map(|c| &**c) != Some("Quot.mk") || qargs.len() != 3 {
+            return Ok(None);
+        }
+        let r = Expr::app(args[fun].clone(), qargs[2].clone());
+        Ok(Some(Expr::apps(r, args[major + 1..].iter().cloned())))
+    }
+
     fn reduce_rec(&mut self, e: &Expr) -> Result<Option<Expr>> {
         let (head, args) = e.unfold_apps();
         let Kind::Const(rn, ls) = head.kind() else {

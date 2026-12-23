@@ -1,0 +1,24 @@
+-- Quotients: Nat modulo 2, and function extensionality.
+
+abbrev SameParity (a b : Nat) : Prop := a % 2 = b % 2
+
+abbrev Parity : Type := Quot SameParity
+
+def Parity.of (n : Nat) : Parity := Quot.mk SameParity n
+
+def Parity.isEven (p : Parity) : Bool :=
+  Quot.lift (fun n => n % 2 == 0) (fun _ _ h => congrArg (fun (m : Nat) => m == 0) h) p
+
+theorem even_four : (Parity.of 4).isEven = true unfolding Parity.isEven Parity.of := rfl
+
+-- Equal parities are equal as quotients.
+theorem of_eq : Parity.of 1 = Parity.of 3 unfolding Parity.of := Quot.sound rfl
+
+theorem add_zero_fun : (fun (n : Nat) => n + 0) = (fun n => n) := funext (fun _ => rfl)
+
+def main : IO Unit := do
+  IO.println (toString (Parity.of 7).isEven)
+  IO.println (toString (Parity.of 10).isEven)
+
+-- expect: false
+-- expect: true

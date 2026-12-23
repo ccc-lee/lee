@@ -82,8 +82,87 @@ fn check_type(env: &Environment, name: &Name, lparams: &[Name], ty: &Expr) -> Re
     Ok(())
 }
 
+/// The quotient constants, as Lean's kernel has them.
+const QUOT: &[(&str, &str)] = &[
+    ("Quot", "{α : Sort u} → (α → α → Prop) → Sort u"),
+    ("Quot.mk", "{α : Sort u} → (r : α → α → Prop) → α → Quot.{u} α r"),
+    (
+        "Quot.lift",
+        "{α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β) → ((a b : α) → r a b → Eq.{v} β (f a) (f b)) → Quot.{u} α r → β",
+    ),
+    (
+        "Quot.ind",
+        "{α : Sort u} → {r : α → α → Prop} → {β : Quot.{u} α r → Prop} → ((a : α) → β (Quot.mk.{u} α r a)) → (q : Quot.{u} α r) → β q",
+    ),
+];
+
+fn check_quot(env: &Environment) -> Result<Vec<Decl>> {
+    // `Eq` must be the usual equality: `Quot.lift`'s type mentions it.
+    let expect = [
+        ("Eq", "{α : Sort u} → α → α → Prop"),
+        ("Eq.refl", "{α : Sort u} → (a : α) → Eq.{u} α a a"),
+    ];
+    let u: Name = "u".into();
+    for (n, src) in expect {
+        let Some(d) = env.get(n) else {
+            return refuse(format!("`init_quot` needs `{n}`"));
+        };
+        let ok_kind = match (n, &d.kind) {
+            (
+                "Eq",
+                DeclKind::Inductive {
+                    nparams: 2,
+                    nindices: 1,
+                    ctors,
+                    ..
+                },
+            ) => ctors.len() == 1 && &*ctors[0] == "Eq.refl",
+            ("Eq.refl", DeclKind::Ctor { .. }) => true,
+            _ => false,
+        };
+        if !ok_kind || d.lparams.len() != 1 {
+            return refuse(format!("`init_quot`: `{n}` is not the usual equality"));
+        }
+        let want = crate::syntax::Parser::new(src)
+            .and_then(|mut p| p.term())
+            .or_else(|e| refuse(format!("internal: {e}")))?;
+        let have =
+            d.ty.instantiate_levels(&d.lparams, &[crate::level::Level::param(&u)]);
+        let mut tc = TypeChecker::new(env, vec![u.clone()], vec![]);
+        if !tc.is_def_eq(&want, &have)? {
+            return refuse(format!("`init_quot`: `{n}` is not the usual equality"));
+        }
+    }
+    let mut out = Vec::new();
+    let mut scratch = env.clone();
+    for (n, src) in QUOT {
+        let name: Name = (*n).into();
+        check_fresh(env, &name)?;
+        let ty = crate::syntax::Parser::new(src)
+            .and_then(|mut p| p.term())
+            .or_else(|e| refuse(format!("internal: {e}")))?;
+        let lparams: Vec<Name> = if *n == "Quot.lift" {
+            vec!["u".into(), "v".into()]
+        } else {
+            vec!["u".into()]
+        };
+        check_type(&scratch, &name, &lparams, &ty)?;
+        let d = Decl {
+            name,
+            lparams,
+            ty,
+            kind: DeclKind::Quot,
+            builtin: false,
+        };
+        scratch.insert_group(vec![d.clone()]);
+        out.push(d);
+    }
+    Ok(out)
+}
+
 pub fn check_command(env: &Environment, cmd: &Command) -> Result<Vec<Decl>> {
     match cmd {
+        Command::Quot => check_quot(env),
         Command::Axiom { name, lparams, ty } => {
             check_type(env, name, lparams, ty)?;
             Ok(vec![Decl {

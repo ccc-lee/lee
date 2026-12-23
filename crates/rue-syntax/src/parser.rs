@@ -1985,6 +1985,13 @@ impl Parser {
             Tok::Sym("#") => {
                 self.next();
                 let cmd = self.ident_any()?;
+                if cmd == "init_quot" {
+                    let e = Expr {
+                        pos,
+                        kind: ExprKind::Hole,
+                    };
+                    return Ok(Decl::Command(cmd, e, pos));
+                }
                 let e = self.term()?;
                 return Ok(Decl::Command(cmd, e, pos));
             }

@@ -1,0 +1,19 @@
+-- Quotients: `Quot.lift f h (Quot.mk r a)` reduces to `f a`.
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+init_quot
+
+inductive N : Type
+  | z : N
+  | s : N → N
+
+def all : N → N → Prop := fun (a : N) (b : N) => Eq.{1} N N.z N.z
+
+abbrev toZ : N → N := fun (a : N) => N.z
+
+theorem lift_mk : Eq.{1} N (Quot.lift.{1, 1} N all N toZ (fun (a : N) (b : N) (h : all a b) => Eq.refl.{1} N N.z) (Quot.mk.{1} N all (N.s N.z))) N.z :=
+  Eq.refl.{1} N N.z
+
+theorem ind_mk : (P : Quot.{1} N all → Prop) → ((a : N) → P (Quot.mk.{1} N all a)) → P (Quot.mk.{1} N all N.z) :=
+  fun (P : Quot.{1} N all → Prop) (h : (a : N) → P (Quot.mk.{1} N all a)) => Quot.ind.{1} N all P h (Quot.mk.{1} N all N.z)

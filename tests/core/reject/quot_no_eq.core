@@ -1,0 +1,2 @@
+-- error: `init_quot` needs `Eq`
+init_quot

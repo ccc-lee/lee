@@ -170,6 +170,8 @@ pub enum Command {
         unfold: Vec<Name>,
     },
     Inductive(IndBlock),
+    /// `init_quot`: declares the quotient constants.
+    Quot,
 }
 
 impl Command {
@@ -179,6 +181,7 @@ impl Command {
             | Command::Def { name, .. }
             | Command::Theorem { name, .. } => name.clone(),
             Command::Inductive(b) => b.types[0].name.clone(),
+            Command::Quot => "Quot".into(),
         }
     }
 }
@@ -494,6 +497,7 @@ impl Parser {
                 s.as_str(),
                 "fun"
                     | "let"
+                    | "init_quot"
                     | "axiom"
                     | "def"
                     | "abbrev"
@@ -567,6 +571,10 @@ impl Parser {
             return self.err("expected a declaration");
         };
         match kw.as_str() {
+            "init_quot" => {
+                self.next();
+                Ok(Command::Quot)
+            }
             "axiom" => {
                 self.next();
                 let name: Name = self.ident()?.into();

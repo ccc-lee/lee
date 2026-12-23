@@ -1,0 +1,17 @@
+-- Classical reasoning, opt in.
+import Std.Classical
+
+theorem dne (p : Prop) (h : ¬¬p) : p := Classical.byContradiction h
+
+theorem or_not (p : Prop) : p ∨ ¬p := Classical.em p
+
+-- `rw` with `↔` uses `propext`.
+theorem rw_iff (p q : Prop) (h : p ↔ q) (hq : q) : p := by
+  rw [h]
+  exact hq
+
+theorem contrapositive (p q : Prop) (h : ¬q → ¬p) : p → q := by
+  intro hp
+  apply Classical.byContradiction
+  intro hnq
+  exact h hnq hp

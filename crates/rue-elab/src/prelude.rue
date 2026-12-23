@@ -71,6 +71,26 @@ theorem congr {α : Sort u} {β : Sort v} {f₁ f₂ : α → β} {a₁ a₂ : �
   match h₁ with
   | .refl => congrArg f₁ h₂
 
+-- Quotients: `Quot r` is `α` with `r`-related elements identified.
+#init_quot
+
+axiom Quot.sound {α : Sort u} {r : α → α → Prop} {a b : α} : r a b → Quot.mk r a = Quot.mk r b
+
+abbrev Quot.liftOn {α : Sort u} {β : Sort v} {r : α → α → Prop} (q : Quot r) (f : α → β)
+    (h : (a b : α) → r a b → f a = f b) : β :=
+  Quot.lift f h q
+
+theorem Quot.inductionOn {α : Sort u} {r : α → α → Prop} {β : Quot r → Prop} (q : Quot r)
+    (h : (a : α) → β (Quot.mk r a)) : β q :=
+  Quot.ind h q
+
+-- Function extensionality, from `Quot.sound`.
+theorem funext {α : Sort u} {β : α → Sort v} {f g : (x : α) → β x} (h : (x : α) → f x = g x) : f = g :=
+  let r := fun (f g : (x : α) → β x) => (x : α) → f x = g x
+  let app := fun (q : Quot r) (x : α) =>
+    @Quot.lift ((x : α) → β x) r (β x) (fun f => f x) (fun _ _ e => e x) q
+  congrArg app (@Quot.sound ((x : α) → β x) r f g h)
+
 -- Casts along an equality of types (used by `rw`).
 abbrev Eq.mpr {α β : Sort u} (h : α = β) (b : β) : α :=
   match h with

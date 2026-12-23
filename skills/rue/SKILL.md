@@ -32,6 +32,7 @@ Exit status: 0 accepted, 1 refused, 2 wrong call or unreadable file, 3 a limit w
 - **Dependent matching** unifies indices: `def Vec.head : Vec α (n + 1) → α | .cons a _ => a` needs no `.nil` arm. It cannot solve equations between non-constructor terms (`n + m = 0`) or that need heterogeneous equality.
 - **Elaboration never guesses.** An ambiguous numeral, an unsolved implicit or a field on an unknown type is an error; add a type ascription.
 - **Strings** are `⟨List Char⟩` to the kernel and UTF-8 at run time.
+- **Quotients and axioms.** `Quot r`, `Quot.mk r a`, `Quot.lift f h q`, `Quot.ind`, `Quot.sound` and `funext` are in the prelude. `propext`, `Classical.choice`, `Classical.em`, `Classical.byContradiction` need `import Std.Classical`; `rue-check` then needs `--allow-axioms propext,Classical.choice`.
 - `extends` works for structures and classes (fields `toP`, inherited accessors). Not yet: `variable`, `deriving Ord`/`DecidableEq`, modules and `import` beyond the prelude.
 
 ## Writing tests

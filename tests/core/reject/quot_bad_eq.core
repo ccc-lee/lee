@@ -1,0 +1,6 @@
+-- error: is not the usual equality
+-- An `Eq` that relates everything would make `Quot.lift` unsound.
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : (b : α) → Eq.{u} α a b
+
+init_quot
