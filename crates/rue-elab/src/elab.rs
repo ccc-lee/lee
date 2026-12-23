@@ -217,6 +217,14 @@ impl<'a> Elab<'a> {
         val: Option<Expr>,
         info: BinderInfo,
     ) -> Expr {
+        if self.st.goal_log.borrow().is_some() && self.st.importing.is_empty() {
+            let shown = self.show(&self.m.instantiate(&ty));
+            let line = self.m.cur_pos.0;
+            self.st
+                .local_log
+                .borrow_mut()
+                .push((line, name.to_string(), shown));
+        }
         let x = self.m.push_local(name, ty, val, info);
         self.scope.push((name.to_string(), x.clone()));
         x

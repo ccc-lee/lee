@@ -160,6 +160,26 @@ fn lsp_session() {
     let m = read_msg(&mut r);
     assert!(m.contains(r#""id":9"#) && m.contains("hq : q"), "{m}");
 
+    // Locals of a `def` body: a `fun` binder and a `let`.
+    let def5 = "def w (n : Nat) : Nat :=\\n  let k := n + 1\\n  (fun (b : Bool) =>\\n    if b then k else n) true\\n";
+    let open5 = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}5","languageId":"rue","version":1,"text":"{def5}"}}}}}}"#
+    );
+    w.write_all(frame(&open5).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(m.contains(r#""diagnostics":[]"#), "{m}");
+    for (id, line, ch, want) in [(10, 3, 7, "b : Bool"), (11, 3, 14, "k : Nat")] {
+        let hover = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/hover","params":{{"textDocument":{{"uri":"{uri}5"}},"position":{{"line":{line},"character":{ch}}}}}}}"#
+        );
+        w.write_all(frame(&hover).as_bytes()).unwrap();
+        let m = read_msg(&mut r);
+        assert!(
+            m.contains(&format!(r#""id":{id}"#)) && m.contains(want),
+            "{m}"
+        );
+    }
+
     // An unknown request gets an error.
     w.write_all(
         frame(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{}}"#).as_bytes(),

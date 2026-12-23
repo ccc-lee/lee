@@ -225,6 +225,9 @@ pub struct State {
     /// the file being checked (not of its imports), with the tactic's
     /// position.
     pub goal_log: std::cell::RefCell<Option<Vec<(Pos, String)>>>,
+    /// While goals are recorded: each local a term binds, as (line, name,
+    /// type), for hovering in `def` bodies.
+    pub local_log: std::cell::RefCell<Vec<(u32, String, String)>>,
 }
 
 impl State {
@@ -327,6 +330,7 @@ impl Elaborator {
             exports: Vec::new(),
             decl_pos: HashMap::new(),
             goal_log: std::cell::RefCell::new(None),
+            local_log: std::cell::RefCell::new(Vec::new()),
             vary_hint: std::cell::Cell::new(None),
             importing: Vec::new(),
             messages: vec![],
@@ -411,6 +415,17 @@ impl Elaborator {
             .chain(after.iter().take(1))
             .chain(before.iter().skip(1).take(20))
             .find_map(|(_, g)| find(g))
+            .or_else(|| {
+                // A local bound by a term (`fun`, `let`, a binder): the
+                // nearest one with that name at or before the line.
+                self.st
+                    .local_log
+                    .borrow()
+                    .iter()
+                    .filter(|(l, n, _)| *l <= line && n == name)
+                    .max_by_key(|(l, _, _)| *l)
+                    .map(|(_, n, t)| format!("{n} : {t}"))
+            })
     }
 
     /// Where a name in the elaborated file is declared: file and position.
