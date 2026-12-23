@@ -1,0 +1,173 @@
+-- What the generic circuits of `Std.Hdl` compute, on `Bool`, stated with
+-- `Nat`: a `List Bool` (least significant bit first) stands for `val xs`.
+-- On `Rtl.Gate` the same definitions build the netlist, whose Verilog the
+-- `tests/hw` files compare with the `Bool` run cycle by cycle.
+import Std.Hdl
+import Std.Bits
+
+namespace Hdl
+
+open Bits
+
+/-- The unsigned value of a bit list, least significant bit first. -/
+def val : List Bool → Nat
+  | [] => 0
+  | b :: bs => bit b + 2 * val bs
+
+theorem val_nil : val [] = 0 unfolding val := rfl
+theorem val_cons (b : Bool) (bs : List Bool) : val (b :: bs) = bit b + 2 * val bs
+    unfolding val := rfl
+
+theorem bit_false : bit false = 0 unfolding bit := rfl
+theorem bit_true : bit true = 1 unfolding bit := rfl
+
+/-- `mux s a b` is `if s then a else b`. -/
+theorem mux_spec (s a b : Bool) : mux s a b = (if s then a else b) unfolding mux := by
+  cases s <;> cases a <;> cases b <;> rfl
+
+/-- The full adder inside `addc`. -/
+theorem full_adder (x y c : Bool) :
+    bit (Bit.bxor x (Bit.bxor y c)) + 2 * bit (Bit.bor (Bit.band x y) (Bit.band c (Bit.bor x y)))
+      = bit x + bit y + bit c unfolding bit := by
+  cases x <;> cases y <;> cases c <;> rfl
+
+theorem mul_two_pow (k p : Nat) : k * (p * 2) = 2 * (k * p) := by
+  rw [Nat.mul_comm p 2, Nat.mul_comm 2 (k * p), Nat.mul_assoc, Nat.mul_comm 2 p]
+
+/-- The ripple-carry adder adds: the sum bits and the carry out together are
+`val xs + val ys + c`. -/
+theorem addc_spec : (xs ys : List Bool) → (c : Bool) → xs.length = ys.length →
+    val (addc xs ys c).1 + bit (addc xs ys c).2 * 2 ^ xs.length = val xs + val ys + bit c
+    unfolding addc List.length
+  | [], [], c, _ => by
+      show val [] + bit c * 2 ^ 0 = val [] + val [] + bit c
+      rw [val_nil]
+      show 0 + bit c * 1 = 0 + 0 + bit c
+      omega
+  | [], _ :: ys, _, h => by
+      have h2 : 0 = ys.length + 1 := h
+      omega
+  | _ :: xs, [], _, h => by
+      have h2 : xs.length + 1 = 0 := h
+      omega
+  | x :: xs, y :: ys, c, h => by
+      have hl : xs.length = ys.length := by
+        have h2 : xs.length + 1 = ys.length + 1 := h
+        omega
+      have ih := addc_spec xs ys (Bit.bor (Bit.band x y) (Bit.band c (Bit.bor x y))) hl
+      have fa := full_adder x y c
+      have m := mul_two_pow (bit (addc xs ys (Bit.bor (Bit.band x y) (Bit.band c (Bit.bor x y)))).2)
+        (2 ^ xs.length)
+      show val (Bit.bxor x (Bit.bxor y c) :: (addc xs ys (Bit.bor (Bit.band x y) (Bit.band c (Bit.bor x y)))).1)
+          + bit (addc xs ys (Bit.bor (Bit.band x y) (Bit.band c (Bit.bor x y)))).2 * (2 ^ xs.length * 2)
+        = val (x :: xs) + val (y :: ys) + bit c
+      rw [val_cons, val_cons, val_cons]
+      omega
+
+/-- `add` is addition modulo `2 ^ n`, the carry out holding the lost bit. -/
+theorem add_spec (xs ys : List Bool) (h : xs.length = ys.length) :
+    val (add xs ys) + bit (addc xs ys false).2 * 2 ^ xs.length = val xs + val ys
+    unfolding add := by
+  have s := addc_spec xs ys false h
+  rw [bit_false] at s
+  show val (addc xs ys (Bit.lit false)).1 + bit (addc xs ys false).2 * 2 ^ xs.length = val xs + val ys
+  omega
+
+theorem val_zeros : (n : Nat) → val (zeros n : List Bool) = 0 unfolding zeros List.replicate
+  | 0 => by
+      show val [] = 0
+      exact val_nil
+  | n + 1 => by
+      have ih := val_zeros n
+      show val (false :: (zeros n : List Bool)) = 0
+      rw [val_cons, ih, bit_false]
+
+theorem length_zeros : (n : Nat) → (zeros n : List Bool).length = n unfolding zeros List.replicate List.length
+  | 0 => rfl
+  | n + 1 => by
+      have ih := length_zeros n
+      show (zeros n : List Bool).length + 1 = n + 1
+      rw [ih]
+
+/-- `incr en xs` adds `en`, the carry out holding the lost bit. -/
+theorem incr_spec (en : Bool) (xs : List Bool) :
+    val (incr en xs) + bit (addc xs (zeros xs.length) en).2 * 2 ^ xs.length = val xs + bit en
+    unfolding incr := by
+  have s := addc_spec xs (zeros xs.length) en (length_zeros xs.length).symm
+  rw [val_zeros] at s
+  omega
+
+theorem eqN_refl : (xs : List Bool) → eqN xs xs = true unfolding eqN
+  | [] => rfl
+  | x :: xs => by
+      have ih := eqN_refl xs
+      show Bit.band (Bit.bnot (Bit.bxor x x)) (eqN xs xs) = true
+      cases x
+      · exact ih
+      · exact ih
+
+theorem eq_of_eqN : (xs ys : List Bool) → xs.length = ys.length → eqN xs ys = true → xs = ys
+    unfolding eqN List.length
+  | [], [], _, _ => rfl
+  | [], _ :: ys, h, _ => by
+      have h2 : 0 = ys.length + 1 := h
+      exfalso
+      omega
+  | _ :: xs, [], h, _ => by
+      have h2 : xs.length + 1 = 0 := h
+      exfalso
+      omega
+  | x :: xs, y :: ys, h, e => by
+      have hl : xs.length = ys.length := by
+        have h2 : xs.length + 1 = ys.length + 1 := h
+        omega
+      have e1 : Bit.band (Bit.bnot (Bit.bxor x y)) (eqN xs ys) = true := e
+      cases x
+      · cases y
+        · have ih := eq_of_eqN xs ys hl e1
+          rw [ih]
+        · contradiction
+      · cases y
+        · contradiction
+        · have ih := eq_of_eqN xs ys hl e1
+          rw [ih]
+
+/-- `eqN` compares bit by bit. -/
+theorem eqN_spec (xs ys : List Bool) (h : xs.length = ys.length) : eqN xs ys = true ↔ xs = ys := by
+  constructor
+  · exact eq_of_eqN xs ys h
+  · intro e
+    rw [e]
+    exact eqN_refl ys
+
+theorem if_same (s : Bool) (a : List Bool) : (if s then a else a) = a := by
+  cases s <;> rfl
+
+theorem if_cons (s x y : Bool) (a b : List Bool) :
+    (if s then x else y) :: (if s then a else b) = (if s then x :: a else y :: b) := by
+  cases s <;> rfl
+
+/-- `muxN s a b` is `if s then a else b`, for lists of the same length. -/
+theorem muxN_spec (s : Bool) : (a b : List Bool) → a.length = b.length →
+    muxN s a b = (if s then a else b) unfolding muxN List.length List.zip List.map
+  | [], [], _ => by
+      show [] = (if s then [] else [])
+      rw [if_same]
+  | [], _ :: b, h => by
+      have h2 : 0 = b.length + 1 := h
+      exfalso
+      omega
+  | _ :: a, [], h => by
+      have h2 : a.length + 1 = 0 := h
+      exfalso
+      omega
+  | x :: a, y :: b, h => by
+      have hl : a.length = b.length := by
+        have h2 : a.length + 1 = b.length + 1 := h
+        omega
+      have ih := muxN_spec s a b hl
+      have m := mux_spec s x y
+      show mux s x y :: muxN s a b = (if s then x :: a else y :: b)
+      rw [ih, m, if_cons]
+
+end Hdl

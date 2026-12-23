@@ -605,6 +605,7 @@ flowchart LR
 - [x] UART 傳送端（`Std.Uart`，8N1，每位元 4 個時脈）：規格 `txSpec` 是「待送位元與已停留週期」；控制器 `txStep`（busy、位元索引、計數、資料暫存器）以 `tx_refines` 證明每週期實作規格且輸出同一條線，`tx_ok` 證明不變量。位元層級電路 `txDesign` 由 `tests/run/uart_tx.rue` 與規格、控制器逐週期比對（兩個 frame 0xA5、0x3C），`tests/hw/uart_tx.rue` 與 Icarus Verilog 比對並由 Yosys 合成。`tx_refines` 是 40 個 `rfl` 分支，debug 版檢查約 33 秒
 - [x] UART 接收端（`rxStep`，在每個位元的第三個週期取樣，取樣停止位元時就結束 frame，所以背靠背的 frame 也接得到）。`Uart.loopback`：對**任意**位元組 `d`，傳送端控制器的線接到接收端，第 39 週期接收端得到 `d` 的 8 個資料位元並標示 valid。證明分成起始位元、8 個位元格、停止位元，以 `link_add` 串接（一次展開 39 個週期會因重複計算而爆炸）。位元層級的 `rxCircuit` 與 `loopCircuit`（TX 接 RX）由 `tests/run/uart_rx.rue` 與控制器比對（5 個 frame），`tests/hw/uart_loop.rue` 與 Icarus Verilog 比對並由 Yosys 合成
 - [x] Kernel：`Expr` 節點快取結構雜湊。原本每次查快取都把共享很多的項當樹走一遍（指數時間）；`loopback` 的檢查從 425 秒降到 55 秒
+- [x] `Std.HdlSpec`：`Std.Hdl` 的運算子在 `Bool` 上的意義以 `Nat` 證明（`val`：位元串列的值，最低位在前）。`mux_spec`、`muxN_spec`（等於 `if s then a else b`）、`addc_spec`（和的位元加上進位輸出等於 `val xs + val ys + c`）、`add_spec`、`incr_spec`、`eqN_spec`（`eqN xs ys = true ↔ xs = ys`），長度相同為前提（`tests/accept/hdl_spec.rue`）。同一份定義在 `Rtl.Gate` 上產生 netlist，`tests/hw` 以模擬比對兩者；netlist 等於 `Bool` 執行的證明見下一項
 - [ ] 記憶體區塊；編譯器把一般的 Rue 函數（`Bits`、`Signal`）lowering 到 `Rtl.Circuit`（目前用 `Std.Hdl` 的嵌入式寫法）；證明泛型設計在 `Gate` 上的求值等於在 `Bool` 上的執行
 - [ ] 硬體子集檢查與錯誤訊息
 - [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）

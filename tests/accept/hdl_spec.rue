@@ -1,0 +1,18 @@
+-- Std.Hdl's generic circuits, run on Bool, compute what Nat says.
+import Std.HdlSpec
+
+open Hdl
+
+#check @mux_spec
+#check @muxN_spec
+#check @addc_spec
+#check @add_spec
+#check @incr_spec
+#check @eqN_spec
+
+-- Used on a concrete width: a 4-bit sum with its carry out.
+theorem add4 (a b : List Bool) (ha : a.length = 4) (hb : b.length = 4) :
+    val (add a b) + Bits.bit (addc a b false).2 * 16 = val a + val b := by
+  have h := add_spec a b (by rw [ha, hb])
+  rw [ha] at h
+  exact h
