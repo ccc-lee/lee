@@ -441,7 +441,7 @@ flowchart LR
 | v0.6 ✅ | `Std.Hw` 的時間歸納：`Signal` 的不變量原理（`mealy` 的狀態滿足歸納不變量則每個週期都滿足）、`register` 與 `map` 的引理；證明 `counter8` 在每個週期等於 `t mod 256` | M8 `lib/hw/stream` |
 | v0.7 ✅ | `requires` / `ensures` 合約：`def f … requires P ensures Q := 本體`，產生 `f` 與定理 `f.spec`（證明寫在 `ensures_by …`，預設展開 `f` 後試 `rfl`／`decide`／`omega`／`simp`） | M9 合約語法 |
 | v0.8 ✅ | `models/riscv`：RV32I 的可執行規格（解碼、執行一條指令、跑到停止），在 VM 上執行小程式並比對結果；證明幾條指令的語意引理 | M10 `models/riscv` |
-| v0.9 | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
+| v0.9 ✅ | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
 | v0.10 | FFI 的字串與不透明指標，以及有副作用的 C 函數（結果型別為 `IO α`） | M9 FFI |
 | v0.11 | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
 
@@ -577,7 +577,13 @@ flowchart LR
   - [x] 匯入整個 `Init.Prelude`（`rue-lean import Init.Prelude --all`）：新增 1548、與 Rue prelude 相符 237、拒絕 566；拒絕的幾乎都是 `unsafe`／`partial`、編譯器公理（`lcProof`、`sorryAx`…）及依賴它們的宣告，kernel 真正拒絕的只剩 `Nat.mod_lt`（展開 Lean 的 `Nat.mod` 定義，見下一項）。輸出的 `.core` 由 `rue-check` 一秒內重新檢查通過
   - [x] Rue 與 Lean 定義不同的內建：Lean 4.37 的 `Nat.div` 是 `dite (0 < y) (Nat.div.go …)`、`Nat.mod` 經 `Nat.modCore`，與 Rue prelude 的定義不是定義相等，而 Lean 的證明會拆開它們（`Nat.mod_lt`）。`Nat.div`、`Nat.mod`（`RENAME_BUILTINS`）的值與 Rue 的比較，不同時 Lean 的定義以 `Lean.Builtin.Nat.div` 之名宣告，匯入的宣告都改指它。其他內建（`Nat.add`、`Nat.ble`…）Lean 用 `brecOn` 編譯，值也不定義相等，但 Lean 的證明只用到它們在建構子上的歸約，Rue 的定義一樣成立，所以仍以型別認同，保留原生運算。結果：`Init.Prelude` 整個匯入（新增 1989、相符 298、改名 2、拒絕 62，拒絕的全是 `unsafe`／`partial`、編譯器公理與依賴它們的宣告），1.5 秒；輸出由 `rue-check` 2 秒內重新檢查通過（`tests/olean.rs::import_all_of_prelude`）。`.core` 語法加上 `| _root_.c : …`：不在型別命名空間下的建構子（Lean 的 private 建構子）
   - [x] 銜接定理：`lib/Std/LeanNat.rue` 證明 `Lean.Nat.div x y = x / y`、`Lean.Nat.mod x y = x % y`（用 Lean 的 `Nat.div_eq_of_lt_le`、`Nat.mod_add_div` 與 `Std.Arith` 的 `div_mul_le`、`lt_div_mul_add`），以及 Lean 的 `≤`（inductive `Lean.Nat.le`）與 Rue 的 `≤`（`Nat.ble n m = true`）互推（用 Lean 自己的 `Nat.le_of_ble_eq_true`、`Nat.ble_eq_true_of_le`）。`tests/lean/nat_bridge.rue` 把 Lean 的 `Nat.mod_lt`、`Nat.div_le_self` 移到 Rue 的 `%`、`/`、`≤`
-  - [ ] 先匯入 `Init` 的 `Nat`、`List`、`Bool` 引理，`rue-check` 全數通過；拒絕的宣告逐一分類（Rue kernel 缺的功能、翻譯錯誤、或 soundness 問題）
+  - [x] 匯入 `Init` 的 `Nat`、`List`、`Bool` 引理（v0.9）：`Init.Data.Bool`、`Init.Data.Nat.Basic`、`Init.Data.List.Basic`、`Init.Data.Nat.Lemmas`、`Init.Data.List.Lemmas` 整批匯入（`Init.Data.List.Lemmas`：新增約 12 700、與 Rue 相符 671），輸出由 `rue-check` 重新檢查通過。拒絕的宣告分類：
+    - `unsafe`／`partial` 定義、Rue 不接受的公理（`sorryAx`、`lcProof` 等編譯器公理），以及依賴它們的宣告：預期的拒絕
+    - Rue kernel 缺的功能：unit-like 型別的定義相等（`Unit.ext`、`PUnit.ext_iff` 的證明是 `rfl`）。已補上（`tc.rs` 的 `def_eq_unit_like`，`tests/core/accept/unit_eta.core`、`tests/core/reject/unit_like_field.core`）
+    - 翻譯錯誤：`.core` 輸出把投影裡用到的變數印成 `_`（`print.rs` 的 `uses_bvar0` 沒有走進 `proj`）。已修正
+    - Rue 的內建與 Lean 的編譯形式不同（不是錯誤）：`Nat.beq.eq_def` 展開 Lean 用 `brecOn` 編譯的 `Nat.beq`，Rue 的 `Nat.beq` 是 kernel 內建；`Nat.rec_eq_recCompiled` 的 motive 次數為 0
+    - 測試：`crates/rue-lean/tests/olean.rs` 的 `import_list_lemmas`（只允許上述兩個拒絕，輸出重新檢查）
+  - [x] `Std.LeanList`（v0.9）：Lean 的遞迴定義以 `brecOn` 編譯，與 Rue 的不是定義相等，所以匯入成 `Lean.List.length`、`Lean.List.append`、`Lean.List.map`、`Lean.List.reverse`。`length_eq`、`append_eq`、`map_eq`、`reverse_eq` 以歸納法（用 Lean 自己的 `length_cons` 等方程式）證明兩者相等，再把 Lean 的定理搬到 Rue 的運算上：`length_append'`、`reverse_reverse'`、`length_reverse'`、`length_map'`、`map_append'`。`tests/lean/list_lemmas.rue`
   - [x] `import Lean.…` 讓 Rue 程式直接使用匯入的定理（`import Lean.Init.Data.Nat.Basic`）：`rue-elab` 依賴 `rue-lean`。檔案提到的每個 `Lean.n` 連同依賴由 kernel 檢查後加入環境（掃描原始碼裡的 `Lean.` 名稱，取最長的宣告名稱前綴；匯入 `.rue` 模組後也掃描，所以 `import Std.LeanNat` 的檔案也能寫 `Lean.n`）。Lean 的宣告若與 Rue 同名者相同（定理：型別相同；定義：型別與值定義相等；inductive：型別與建構子都相同）就是 Rue 的那個，`Lean.n` 是它的別名（`Lean.Eq.symm` 即 `Eq.symm`，`Lean.instAddNat` 即 Rue 的 `instAddNat`）；否則以 `Lean.n` 宣告（`Lean.HAdd`、`Lean.Nat.le`、`Lean.Nat.div`）。因為 `Add`、`instAddNat` 相同，Lean 的 `+` 展開後就是 Rue 的，`Lean.Nat.add_comm a b : a + b = b + a` 直接可用。被拒絕的名稱報出最初被拒絕的宣告與原因（`tests/lean/reject_sorry.rue`）。順帶修正：elaborator 的 `whnf_core` 不歸約套用在引數上的投影 `(proj S i x) a`（kernel 會）。測試 `tests/lean/*.rue`（`golden.rs::lean`，沒有 Lean 工具鏈時略過）。尚未：Lean 的 instance 不登記為 Rue 的 instance、Lean 的 structure 不能用 `.1`／欄位語法、`open Lean`
   - [ ] Rue kernel 尚缺而 Lean 有的功能（structure eta、mutual inductive 的完整支援等）依匯入的需要補上
 - [ ] LSP：顯示目標、型別、跳到定義

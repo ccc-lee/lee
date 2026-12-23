@@ -153,3 +153,75 @@ fn import_all_of_prelude() {
             .unwrap_or_else(|e| panic!("`{}` refused on recheck: {e}", c.name()));
     }
 }
+
+/// All of `Init.Data.List.Lemmas` (with the `Nat` and `Bool` lemmas it
+/// rests on, about 13 000 declarations): the kernel refuses only the two
+/// equation lemmas about Lean's compiled forms of Rue's builtins, and the
+/// output rechecks.
+#[test]
+fn import_list_lemmas() {
+    // Deep terms: a larger stack than a test thread's, as the CLI has.
+    std::thread::Builder::new()
+        .stack_size(1 << 28)
+        .spawn(list_lemmas)
+        .expect("spawn")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn list_lemmas() {
+    use rue_lean::to_core::{Importer, Outcome};
+    let Some(lib) = lean_libdir() else {
+        eprintln!("no Lean toolchain: skipped");
+        return;
+    };
+    if !lib.join("Init/Data/List/Lemmas.olean").exists() {
+        eprintln!("no Init.Data.List.Lemmas: skipped");
+        return;
+    }
+    let mut im = Importer::new(lib);
+    im.load("Init.Data.List.Lemmas").expect("load");
+    let base = im.env.groups().len();
+    for n in im.names() {
+        im.import(&n);
+    }
+    // `Nat.beq.eq_def` unfolds Lean's structural-recursion form of
+    // `Nat.beq`, a kernel builtin in Rue; `Nat.rec_eq_recCompiled` states
+    // that `Nat.rec` equals Lean's compiled form (multiplicity 0 motive).
+    let known = ["Nat.beq.eq_def", "Nat.rec_eq_recCompiled"];
+    for (n, o) in &im.outcomes {
+        if let Outcome::Refused(why) = o {
+            assert!(
+                known.contains(&n.as_str())
+                    || why.contains("unsafe")
+                    || why.contains("partial")
+                    || why.contains("axiom Rue does not accept")
+                    || why.contains("which was refused"),
+                "{n}: {why}"
+            );
+        }
+    }
+    for n in [
+        "List.length_append",
+        "List.reverse_reverse",
+        "Nat.add_comm",
+        "Unit.ext",
+    ] {
+        assert!(
+            matches!(im.outcome(n), Some(Outcome::Added | Outcome::Matched)),
+            "{n}: {:?}",
+            im.outcome(n)
+        );
+    }
+    let mut text = String::new();
+    for g in &im.env.groups()[base..] {
+        text.push_str(&rue_core::print::group_to_string(&im.env, g));
+        text.push('\n');
+    }
+    let cmds = rue_core::syntax::parse_file(&text).expect("parse");
+    let mut env = rue_core::prelude::environment();
+    for c in &cmds {
+        rue_core::add_command(&mut env, c)
+            .unwrap_or_else(|e| panic!("`{}` refused on recheck: {e}", c.name()));
+    }
+}

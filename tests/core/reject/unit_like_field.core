@@ -1,0 +1,14 @@
+-- error: the value has type
+-- Only structures without fields are unit-like: two values of `W` differ.
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq.{u} α a a
+
+inductive N : Type
+  | z : N
+  | s : N → N
+
+inductive W : Type
+  | mk : N → W
+
+def bad : (a : W) → (b : W) → Eq.{1} W a b :=
+  fun (a : W) (b : W) => Eq.refl.{1} W a

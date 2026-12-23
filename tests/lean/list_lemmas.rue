@@ -1,0 +1,16 @@
+-- Lean's List lemmas, kernel-checked on import, moved to Rue's lists by
+-- Std.LeanList (Lean's recursive definitions are `Lean.List.length` etc.).
+import Std.LeanList
+
+theorem len_app (as bs : List Nat) : (as ++ bs).length = as.length + bs.length :=
+  LeanList.length_append' as bs
+
+theorem rev_rev (as : List Nat) : as.reverse.reverse = as := LeanList.reverse_reverse' as
+
+theorem len_rev_map (f : Nat → Nat) (as : List Nat) : (as.map f).reverse.length = as.length := by
+  rw [LeanList.length_reverse', LeanList.length_map']
+
+-- A Lean theorem about `List.length` read through the bridge.
+theorem len_replicate (n a : Nat) : (Lean.List.replicate n a).length = n := by
+  rw [← LeanList.length_eq]
+  exact Lean.List.length_replicate (n := n) (a := a)

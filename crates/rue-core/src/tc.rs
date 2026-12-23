@@ -806,6 +806,10 @@ impl<'a> TypeChecker<'a> {
         if self.def_eq_eta_struct(a, b)? || self.def_eq_eta_struct(b, a)? {
             return Ok(true);
         }
+        // Unit-like types: all values of a structure without fields are equal.
+        if self.def_eq_unit_like(a, b)? {
+            return Ok(true);
+        }
         // Eta: (λ x, f x) = f
         if let (Kind::Lam(..), false) = (a.kind(), matches!(b.kind(), Kind::Lam(..))) {
             return self.def_eq_eta(a, b);
@@ -959,6 +963,27 @@ impl<'a> TypeChecker<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// `a` and `b` of the same type `S ps`, where `S` is structure-like and
+    /// its constructor has no fields (`Unit`, `PUnit`, `True`): equal, as
+    /// in Lean's kernel. Structure eta gives the same for a variable against
+    /// the constructor; this covers two variables.
+    fn def_eq_unit_like(&mut self, a: &Expr, b: &Expr) -> Result<bool> {
+        let ta = self.infer(a)?;
+        let ta = self.whnf(&ta)?;
+        let Kind::Const(s, _) = ta.head().kind() else {
+            return Ok(false);
+        };
+        let Some((_, ctor)) = self.structure_like(s) else {
+            return Ok(false);
+        };
+        match self.env.get(&ctor).map(|d| &d.kind) {
+            Some(DeclKind::Ctor { nfields: 0, .. }) => {}
+            _ => return Ok(false),
+        }
+        let tb = self.infer(b)?;
+        self.is_def_eq(&ta, &tb)
     }
 
     /// `lam` against `other`, by expanding `other` to `λ x, other x`.

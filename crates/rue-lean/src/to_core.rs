@@ -622,10 +622,14 @@ impl Importer {
         if std::env::var_os("RUE_LEAN_TRACE").is_some() {
             eprintln!("checking {name}");
         }
-        match self.add_one_inner(name) {
+        let o = match self.add_one_inner(name) {
             Ok(o) => o,
             Err(e) => Outcome::Refused(e),
+        };
+        if std::env::var_os("RUE_LEAN_TRACE").is_some() {
+            eprintln!("  {name}: {o:?}");
         }
+        o
     }
 
     fn add_one_inner(&mut self, name: &str) -> Result<Outcome, String> {

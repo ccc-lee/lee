@@ -59,6 +59,7 @@ fn uses_bvar0(e: &Expr) -> bool {
             Kind::App(f, a) => go(f, k) || go(a, k),
             Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => go(t, k) || go(b, k + 1),
             Kind::Let(_, t, v, b) => go(t, k) || go(v, k) || go(b, k + 1),
+            Kind::Proj(_, _, x) => go(x, k),
             _ => false,
         }
     }
