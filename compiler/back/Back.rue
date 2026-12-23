@@ -1,0 +1,586 @@
+-- The Rue backend: reads the erased program that `ruec dump --ir` prints
+-- (doc/ir.md) and writes C for runtime/rue.c.
+--
+--   ruec run compiler/back/Back.rue IN.ir OUT.c
+--
+-- Stages: parse the s-expressions; normalize each definition to A-normal
+-- form, lifting lambdas to C functions; insert reference counting; print C.
+import Std.HashMap
+
+/-! ## S-expressions -/
+
+inductive Sx where
+  | atom (s : String)
+  | str (s : String)
+  | list (xs : List Sx)
+  deriving Inhabited
+
+structure Src where
+  cs : Array Char
+  pos : Nat
+  deriving Inhabited
+
+def Src.peek (s : Src) : Char := s.cs.getD s.pos ⟨0⟩
+def Src.next (s : Src) : Src := ⟨s.cs, s.pos + 1⟩
+def Src.atEnd (s : Src) : Bool := s.pos ≥ s.cs.size
+
+def isDelim (c : Char) : Bool :=
+  c.isWhitespace || c == '(' || c == ')' || c == '"'
+
+partial def skipWs (s : Src) : Src :=
+  if !s.atEnd && s.peek.isWhitespace then skipWs s.next else s
+
+partial def atomBody (s : Src) (acc : String) : String × Src :=
+  if s.atEnd || isDelim s.peek then (acc, s) else atomBody s.next (acc.push s.peek)
+
+def hexVal (c : Char) : Nat :=
+  if c.isDigit then c.val - 48 else c.toLower.val - 87
+
+partial def hexBody (s : Src) (n : Nat) : Nat × Src :=
+  if s.peek == '}' then (n, s.next) else hexBody s.next (16 * n + hexVal s.peek)
+
+-- After the opening quote.
+partial def strBody (s : Src) (acc : String) : String × Src :=
+  let c := s.peek
+  if c == '"' then (acc, s.next)
+  else if c == '\\' then
+    let s := s.next
+    let d := s.peek
+    if d == 'n' then strBody s.next (acc.push '\n')
+    else if d == 'u' then
+      -- \u{hex}
+      let (n, s) := hexBody s.next.next 0
+      strBody s (acc.push (Char.ofNat n))
+    else strBody s.next (acc.push d)
+  else strBody s.next (acc.push c)
+
+mutual
+partial def parseSx (s : Src) : Sx × Src :=
+  let s := skipWs s
+  let c := s.peek
+  if c == '(' then
+    let (xs, s) := parseList s.next []
+    (.list xs, s)
+  else if c == '"' then
+    let (t, s) := strBody s.next ""
+    (.str t, s)
+  else
+    let (t, s) := atomBody s ""
+    (.atom t, s)
+
+partial def parseList (s : Src) (acc : List Sx) : List Sx × Src :=
+  let s := skipWs s
+  if s.atEnd then (acc.reverse, s)
+  else if s.peek == ')' then (acc.reverse, s.next)
+  else
+    let (x, s) := parseSx s
+    parseList s (x :: acc)
+end
+
+partial def parseAll (s : Src) (acc : List Sx) : List Sx :=
+  let s := skipWs s
+  if s.atEnd then acc.reverse
+  else
+    let (x, s) := parseSx s
+    parseAll s (x :: acc)
+
+/-! ## The erased program -/
+
+inductive Ir where
+  | var (x : Nat)
+  | glob (n : String)
+  | nat (n : Nat)
+  | str (s : String)
+  | erased
+  | lam (ps : List Nat) (b : Ir)
+  | app (f : Ir) (args : List Ir)
+  | elet (x : Nat) (v : Ir) (b : Ir)
+  | ctor (tag : Nat) (fs : List Ir)
+  | cas (s : Ir) (arms : List (List Nat × Ir))
+  | panic (msg : String)
+  deriving Inhabited
+
+inductive Item where
+  | defn (name : String) (body : Ir)
+  | prim (name : String) (cname : String) (arity : Nat)
+  deriving Inhabited
+
+def varOf (s : String) : Nat := (s.drop 1).toNat!
+
+partial def toIr : Sx → Ir
+  | .atom "erased" => .erased
+  | .atom a => .var (varOf a)
+  | .str _ => .erased
+  | .list (.atom "global" :: .str n :: []) => .glob n
+  | .list (.atom "nat" :: .atom n :: []) => .nat n.toNat!
+  | .list (.atom "str" :: .str s :: []) => .str s
+  | .list (.atom "fun" :: .list ps :: b :: []) =>
+    .lam (ps.map (fun p => match p with
+      | .atom a => varOf a
+      | _ => 0)) (toIr b)
+  | .list (.atom "app" :: f :: args) => .app (toIr f) (args.map toIr)
+  | .list (.atom "let" :: .atom x :: v :: b :: []) => .elet (varOf x) (toIr v) (toIr b)
+  | .list (.atom "ctor" :: .atom t :: fs) => .ctor t.toNat! (fs.map toIr)
+  | .list (.atom "case" :: s :: arms) =>
+    .cas (toIr s) (arms.map (fun a => match a with
+      | .list (.list fs :: b :: []) =>
+        (fs.map (fun f => match f with
+          | .atom a => varOf a
+          | _ => 0), toIr b)
+      | _ => ([], .panic "bad case arm")))
+  | .list (.atom "panic" :: .str m :: []) => .panic m
+  | _ => .panic "bad ir"
+
+def toItem : Sx → Item
+  | .list (.atom "def" :: .str n :: b :: []) => .defn n (toIr b)
+  | .list (.atom "prim" :: .str n :: .str p :: .atom a :: []) => .prim n p a.toNat!
+  | _ => .defn "?" (.panic "bad item")
+
+def parseProgram (text : String) : List Item :=
+  (parseAll ⟨text.toList.toArray, 0⟩ []).map toItem
+
+/-! ## A-normal form
+
+Every intermediate value gets a variable; `case` scrutinizes a variable and
+its arms start by projecting the fields they use. A `case` that is not in
+tail position is a join point: its arms assign the join variable. -/
+
+inductive Atom where
+  | var (x : Nat)
+  | glob (n : String)
+  | small (n : Nat)
+  | lit (k : Nat)
+  | tag (t : Nat)
+  deriving Inhabited
+
+inductive Rhs where
+  | atom (a : Atom)
+  | call (f : String) (args : List Atom)
+  | pap (f : String) (arity : Nat) (args : List Atom)
+  | apply (f : Atom) (args : List Atom)
+  | ctor (tag : Nat) (args : List Atom)
+  | proj (x : Nat) (i : Nat)
+  deriving Inhabited
+
+inductive Code where
+  | ret (a : Atom)
+  | elet (x : Nat) (r : Rhs) (k : Code)
+  | join (x : Nat) (c : Code) (k : Code)
+  | cas (x : Nat) (arms : List Code)
+  | inc (x : Nat) (k : Code)
+  | dec (x : Nat) (k : Code)
+  | panic (msg : String)
+  deriving Inhabited
+
+/-- How a global is reached from C: a function of some arity (with a
+`_box` wrapper and a `_clo` closure), or a constant (with a `_get` cache). -/
+inductive GInfo where
+  | fn (c : String) (arity : Nat)
+  | const (c : String)
+  deriving Inhabited
+
+inductive Lit where
+  | nat (n : Nat)
+  | str (s : String)
+  deriving Inhabited
+
+/-- A C function: its name, parameters and body; `isConst` for the
+computation of a constant. -/
+structure Fn where
+  name : String
+  params : List Nat
+  body : Code
+  isConst : Bool
+  deriving Inhabited
+
+structure St where
+  next : Nat
+  fns : List Fn
+  lits : List Lit
+  nlits : Nat
+  owner : String
+  nlam : Nat
+
+abbrev M (α : Type) : Type := St → α × St
+
+def M.pure {α : Type} (a : α) : M α := fun s => (a, s)
+def M.bind {α β : Type} (m : M α) (f : α → M β) : M β := fun s =>
+  match m s with
+  | (a, s') => f a s'
+instance : Monad M := ⟨M.pure, M.bind⟩
+instance {α : Type} [Inhabited α] : Inhabited (M α) := ⟨fun s => (Inhabited.default, s)⟩
+
+def fresh : M Nat := fun s => (s.next, { s with next := s.next + 1 })
+
+def addLit (l : Lit) : M Nat := fun s =>
+  (s.nlits, { s with lits := l :: s.lits, nlits := s.nlits + 1 })
+
+def addFn (f : Fn) : M Unit := fun s => ((), { s with fns := f :: s.fns })
+
+def lamName : M String := fun s =>
+  (s.owner ++ "_l" ++ toString s.nlam, { s with nlam := s.nlam + 1 })
+
+def setOwner (o : String) : M Unit := fun s => ((), { s with owner := o, nlam := 0 })
+
+abbrev Globs := HashMap String GInfo
+
+def addVar (bound acc : List Nat) (x : Nat) : List Nat :=
+  if bound.contains x || acc.contains x then acc else x :: acc
+
+/-- The free variables of `e`, added to `acc`. -/
+partial def irFv (bound : List Nat) (acc : List Nat) : Ir → List Nat
+  | .var x => addVar bound acc x
+  | .lam ps b => irFv (ps ++ bound) acc b
+  | .app f args => args.foldl (irFv bound) (irFv bound acc f)
+  | .elet x v b => irFv (x :: bound) (irFv bound acc v) b
+  | .ctor _ fs => fs.foldl (irFv bound) acc
+  | .cas s arms => arms.foldl (fun acc a => irFv (a.1 ++ bound) acc a.2) (irFv bound acc s)
+  | _ => acc
+
+def atomFv (bound acc : List Nat) : Atom → List Nat
+  | .var x => addVar bound acc x
+  | _ => acc
+
+def rhsArgs : Rhs → List Atom
+  | .atom a => [a]
+  | .call _ as => as
+  | .pap _ _ as => as
+  | .apply f as => f :: as
+  | .ctor _ as => as
+  | .proj x _ => [.var x]
+
+partial def codeFv (bound acc : List Nat) : Code → List Nat
+  | .ret a => atomFv bound acc a
+  | .elet x r k => codeFv (x :: bound) ((rhsArgs r).foldl (atomFv bound) acc) k
+  | .join x c k => codeFv (x :: bound) (codeFv bound acc c) k
+  | .cas x arms => arms.foldl (codeFv bound) (addVar bound acc x)
+  | .inc x k => codeFv bound (addVar bound acc x) k
+  | .dec x k => codeFv bound (addVar bound acc x) k
+  | .panic _ => acc
+
+def bindRhs (r : Rhs) (k : Atom → M Code) : M Code := do
+  let x ← fresh
+  let c ← k (.var x)
+  pure (.elet x r c)
+
+def withVar (a : Atom) (k : Nat → M Code) : M Code :=
+  match a with
+  | .var x => k x
+  | _ => do
+    let x ← fresh
+    let c ← k x
+    pure (.elet x (.atom a) c)
+
+/-- Projections of the fields an arm uses, before its body. -/
+def projections (x : Nat) (used : List Nat) : List Nat → Nat → Code → Code
+  | [], _, c => c
+  | f :: fs, i, c =>
+    let c := projections x used fs (i + 1) c
+    if used.contains f then .elet f (.proj x i) c else c
+
+def smallLimit : Nat := 4611686018427387904
+
+mutual
+partial def norm (g : Globs) (e : Ir) (k : Atom → M Code) : M Code :=
+  match e with
+  | .var x => k (.var x)
+  | .glob n => k (.glob n)
+  | .nat n =>
+    if n < smallLimit then k (.small n)
+    else do
+      let i ← addLit (.nat n)
+      k (.lit i)
+  | .str s => do
+    let i ← addLit (.str s)
+    k (.lit i)
+  | .erased => k (.tag 0)
+  | .panic m => pure (.panic m)
+  | .lam ps b => do
+    let caps := irFv ps [] b
+    let name ← lamName
+    let body ← normTail g b
+    addFn ⟨name, caps ++ ps, body, false⟩
+    bindRhs (.pap (name ++ "_box") (caps.length + ps.length) (caps.map Atom.var)) k
+  | .app f args => normList g args [] (fun as => normApp g f as k)
+  | .elet x v b => norm g v (fun a => do
+    let c ← norm g b k
+    pure (.elet x (.atom a) c))
+  | .ctor t fs =>
+    if fs.isEmpty then k (.tag t)
+    else normList g fs [] (fun as => bindRhs (.ctor t as) k)
+  | .cas s arms => norm g s (fun a => withVar a (fun x => do
+    let arms' ← normArms g x arms
+    let j ← fresh
+    let c ← k (.var j)
+    pure (.join j (.cas x arms') c)))
+
+partial def normApp (g : Globs) (f : Ir) (as : List Atom) (k : Atom → M Code) : M Code :=
+  match f with
+  | .glob n =>
+    match g.find? n with
+    | some (.fn c ar) =>
+      if as.length == ar then bindRhs (.call c as) k
+      else if as.length < ar then bindRhs (.pap (c ++ "_box") ar as) k
+      else bindRhs (.call c (as.take ar)) (fun r => bindRhs (.apply r (as.drop ar)) k)
+    | _ => bindRhs (.apply (.glob n) as) k
+  | _ => norm g f (fun fa => bindRhs (.apply fa as) k)
+
+partial def normTail (g : Globs) (e : Ir) : M Code :=
+  match e with
+  | .elet x v b => norm g v (fun a => do
+    let c ← normTail g b
+    pure (.elet x (.atom a) c))
+  | .cas s arms => norm g s (fun a => withVar a (fun x => do
+    let arms' ← normArms g x arms
+    pure (.cas x arms')))
+  | _ => norm g e (fun a => pure (.ret a))
+
+partial def normArms (g : Globs) (x : Nat) : List (List Nat × Ir) → M (List Code)
+  | [] => pure []
+  | (fs, b) :: rest => do
+    let body ← normTail g b
+    let body := projections x (codeFv [] [] body) fs 0 body
+    let rest' ← normArms g x rest
+    pure (body :: rest')
+
+partial def normList (g : Globs) (es : List Ir) (acc : List Atom) (k : List Atom → M Code) : M Code :=
+  match es with
+  | [] => k acc.reverse
+  | e :: rest => norm g e (fun a => normList g rest (a :: acc) k)
+end
+
+/-! ## Reference counting
+
+Parameters and let-bound variables are owned: each holds one reference.
+A use that consumes a variable which is still live afterwards (or that is
+borrowed) increments it first; an owned variable is decremented as soon as
+it is dead. `case` borrows its scrutinee; projections return owned fields.
+Inside a join point, the variables the continuation needs are borrowed. -/
+
+def decs : List Nat → Code → Code
+  | [], c => c
+  | x :: xs, c => .dec x (decs xs c)
+
+def incs : List Nat → Code → Code
+  | [], c => c
+  | x :: xs, c => .inc x (incs xs c)
+
+def usesVar (y : Nat) : List Atom → Bool
+  | [] => false
+  | .var z :: rest => z == y || usesVar y rest
+  | _ :: rest => usesVar y rest
+
+/-- Consumes `args` left to right: the owned variables left, and the
+variables to increment first. -/
+def consume (owned live : List Nat) : List Atom → List Nat × List Nat
+  | [] => (owned, [])
+  | .var y :: rest =>
+    if owned.contains y && !live.contains y && !usesVar y rest then
+      consume (owned.filter (fun v => v != y)) live rest
+    else
+      let (o, i) := consume owned live rest
+      (o, y :: i)
+  | _ :: rest => consume owned live rest
+
+mutual
+partial def rc (c : Code) (owned : List Nat) : Code :=
+  let live := codeFv [] [] c
+  decs (owned.filter (fun v => !live.contains v)) (rcCore c (owned.filter live.contains))
+
+partial def rcCore (c : Code) (owned : List Nat) : Code :=
+  match c with
+  | .ret (.var y) => if owned.contains y then c else .inc y c
+  | .elet x (.proj y i) k => .elet x (.proj y i) (rc k (x :: owned))
+  | .elet x r k =>
+    let (owned', toInc) := consume owned (codeFv [] [] k) (rhsArgs r)
+    incs toInc (.elet x r (rc k (x :: owned')))
+  | .join x c1 k =>
+    let liveK := codeFv [] [] k
+    .join x (rc c1 (owned.filter (fun v => !liveK.contains v)))
+      (rc k (x :: owned.filter liveK.contains))
+  | .cas x arms => .cas x (arms.map (fun a => rc a owned))
+  | _ => c
+end
+
+/-! ## C -/
+
+def cVar (x : Nat) : String := "x" ++ toString x
+
+def utf8 (c : Nat) : List Nat :=
+  if c < 128 then [c]
+  else if c < 2048 then [192 + c / 64, 128 + c % 64]
+  else if c < 65536 then [224 + c / 4096, 128 + (c / 64) % 64, 128 + c % 64]
+  else [240 + c / 262144, 128 + (c / 4096) % 64, 128 + (c / 64) % 64, 128 + c % 64]
+
+def octal (b : Nat) : String :=
+  "\\" ++ toString (b / 64) ++ toString ((b / 8) % 8) ++ toString (b % 8)
+
+/-- A C string literal and its length in bytes. -/
+def cString (s : String) : String × Nat :=
+  let (body, n) := s.toList.foldl (fun (acc : String × Nat) c =>
+    let v := c.val
+    if 32 ≤ v && v < 127 && v != 34 && v != 92 && v != 63 then (acc.1.push c, acc.2 + 1)
+    else
+      let bs := utf8 v
+      (bs.foldl (fun t b => t ++ octal b) acc.1, acc.2 + bs.length)) ("", 0)
+  ("\"" ++ body ++ "\"", n)
+
+def cAtom (g : Globs) : Atom → String
+  | .var x => cVar x
+  | .glob n =>
+    match g.find? n with
+    | some (.fn c _) => c ++ "_clo()"
+    | some (.const c) => c ++ "_get()"
+    | none => "RUE_UNIT"
+  | .small n => "RUE_NAT(" ++ toString n ++ "ULL)"
+  | .lit k => "L" ++ toString k
+  | .tag t => "RUE_TAG(" ++ toString t ++ ")"
+
+def cArgs (g : Globs) (as : List Atom) : String :=
+  String.join (as.map (fun a => ", " ++ cAtom g a))
+
+def cRhs (g : Globs) : Rhs → String
+  | .atom a => cAtom g a
+  | .call f as => f ++ "(" ++ ", ".intercalate (as.map (cAtom g)) ++ ")"
+  | .pap f n as => "rue_pap(" ++ f ++ ", " ++ toString n ++ ", " ++ toString as.length ++ cArgs g as ++ ")"
+  | .apply f as => "rue_apply(" ++ cAtom g f ++ ", " ++ toString as.length ++ cArgs g as ++ ")"
+  | .ctor t as => "rue_ctor(" ++ toString t ++ ", " ++ toString as.length ++ cArgs g as ++ ")"
+  | .proj x i => "rue_proj(" ++ cVar x ++ ", " ++ toString i ++ ")"
+
+/-- Lines of C, newest first, and the next label. -/
+abbrev Out := List String × Nat
+
+def line (o : Out) (s : String) : Out := (s :: o.1, o.2)
+
+partial def emit (g : Globs) (dest : Option (Nat × Nat)) (o : Out) : Code → Out
+  | .ret a =>
+    match dest with
+    | none => line o ("  return " ++ cAtom g a ++ ";")
+    | some (x, j) => line o ("  " ++ cVar x ++ " = " ++ cAtom g a ++ "; goto J" ++ toString j ++ ";")
+  | .elet x r k => emit g dest (line o ("  " ++ cVar x ++ " = " ++ cRhs g r ++ ";")) k
+  | .join x c k =>
+    let j := o.2
+    let o := emit g (some (x, j)) (o.1, j + 1) c
+    emit g dest (line o ("  J" ++ toString j ++ ":;")) k
+  | .cas x arms =>
+    let o := line o ("  switch (rue_tag(" ++ cVar x ++ ")) {")
+    let (o, _) := arms.foldl (fun (st : Out × Nat) a =>
+      let o := line st.1 ("  case " ++ toString st.2 ++ ": {")
+      (line (emit g dest o a) "  }", st.2 + 1)) (o, 0)
+    line (line o "  default: rue_panic(\"no such constructor\");") "  }"
+  | .inc x k => emit g dest (line o ("  rue_inc(" ++ cVar x ++ ");")) k
+  | .dec x k => emit g dest (line o ("  rue_dec(" ++ cVar x ++ ");")) k
+  | .panic m => line o ("  rue_panic(" ++ (cString m).1 ++ ");")
+
+/-- The variables a body binds. -/
+partial def boundVars (acc : List Nat) : Code → List Nat
+  | .elet x _ k => boundVars (addVar [] acc x) k
+  | .join x c k => boundVars (boundVars (addVar [] acc x) c) k
+  | .cas _ arms => arms.foldl boundVars acc
+  | .inc _ k => boundVars acc k
+  | .dec _ k => boundVars acc k
+  | _ => acc
+
+def params (ps : List Nat) : String :=
+  if ps.isEmpty then "void" else ", ".intercalate (ps.map (fun p => "rv " ++ cVar p))
+
+def emitFn (g : Globs) (o : Out) (f : Fn) : Out :=
+  let o := line o ("static rv " ++ f.name ++ "(" ++ params f.params ++ ") {")
+  let vs := (boundVars [] f.body).filter (fun v => !f.params.contains v)
+  let o := if vs.isEmpty then o else line o ("  rv " ++ ", ".intercalate (vs.map cVar) ++ ";")
+  line (emit g none o f.body) "}"
+
+def boxArgs (n : Nat) : String :=
+  ", ".intercalate ((List.range n).map (fun i => "a[" ++ toString i ++ "]"))
+
+def mangle (p : String) : String :=
+  if p == "panic" then "rue_panic_prim"
+  else "rue_" ++ String.join (p.toList.map (fun c =>
+    if c == '.' then "_" else if c == '?' then "_q" else if c == '!' then "_x" else String.singleton c))
+
+/-! ## Driver -/
+
+partial def irMax (m : Nat) : Ir → Nat
+  | .var x => Nat.max m x
+  | .lam ps b => irMax (ps.foldl Nat.max m) b
+  | .app f args => args.foldl irMax (irMax m f)
+  | .elet x v b => irMax (irMax (Nat.max m x) v) b
+  | .ctor _ fs => fs.foldl irMax m
+  | .cas s arms => arms.foldl (fun m a => irMax (a.1.foldl Nat.max m) a.2) (irMax m s)
+  | _ => m
+
+def cName (i : Nat) : String := "g" ++ toString i
+
+def globInfo : Item → Nat → String × GInfo
+  | .defn n (.lam ps _), i => (n, .fn (cName i) ps.length)
+  | .defn n _, i => (n, .const (cName i))
+  | .prim n p a, _ => (n, .fn (mangle p) a)
+
+def normItem (g : Globs) (it : Item × Nat) : M Unit :=
+  match it.1 with
+  | .defn _ (.lam ps b) => do
+    setOwner (cName it.2)
+    let body ← normTail g b
+    addFn ⟨cName it.2, ps, body, false⟩
+  | .defn _ e => do
+    setOwner (cName it.2)
+    let body ← normTail g e
+    addFn ⟨cName it.2, [], body, true⟩
+  | .prim _ _ _ => pure ()
+
+def compile (items : List Item) : String :=
+  let numbered := items.enum.map (fun p => (p.2, p.1))
+  let infos := numbered.map (fun p => globInfo p.1 p.2)
+  let g : Globs := HashMap.ofList infos
+  let maxVar := items.foldl (fun m it => match it with
+    | .defn _ b => irMax m b
+    | _ => m) 0
+  let st0 : St := ⟨maxVar + 1, [], [], 0, "", 0⟩
+  let (_, st) := (numbered.foldl (fun (m : M Unit) it => do
+      m
+      normItem g it) (pure ())) st0
+  let fns := st.fns.reverse.map (fun (f : Fn) => { f with body := rc f.body f.params })
+  let lits := st.lits.reverse
+  let o : Out := (["#include \"rue.h\"", "/* Generated by compiler/back/Back.rue. */"], 0)
+  -- Prototypes.
+  let o := fns.foldl (fun o f => line o ("static rv " ++ f.name ++ "(" ++ params f.params ++ ");")) o
+  let funs : List (String × Nat) := infos.filterMap (fun p => match p.2 with
+    | .fn c a => some (c, a)
+    | _ => none) ++ (fns.filter (fun f => !f.isConst)).filterMap (fun f =>
+      if (infos.any (fun p => match p.2 with
+        | .fn c _ => c == f.name
+        | _ => false)) then none else some (f.name, f.params.length))
+  let unused := "__attribute__((unused)) "
+  let o := funs.foldl (fun o p =>
+    let o := line o (unused ++ "static rv " ++ p.1 ++ "_box(rv *a) { return " ++ p.1 ++ "(" ++ boxArgs p.2 ++ "); }")
+    line o (unused ++ "static rv " ++ p.1 ++ "_clo(void) { static rv c; if (!c) c = rue_persist(rue_pap("
+      ++ p.1 ++ "_box, " ++ toString p.2 ++ ", 0)); return c; }")) o
+  let o := (fns.filter (fun f => f.isConst)).foldl (fun o f =>
+    line o (unused ++ "static rv " ++ f.name ++ "_get(void) { static rv c; static int s; if (!s) { c = rue_persist("
+      ++ f.name ++ "()); s = 1; } return c; }")) o
+  -- Literals.
+  let o := (List.range lits.length).foldl (fun o i => line o ("static rv L" ++ toString i ++ ";")) o
+  let o := line o "static void init_lits(void) {"
+  let o := lits.enum.foldl (fun o p => match p.2 with
+    | .nat n => line o ("  L" ++ toString p.1 ++ " = rue_nat_dec(\"" ++ toString n ++ "\");")
+    | .str s =>
+      let (q, len) := cString s
+      line o ("  L" ++ toString p.1 ++ " = rue_str_lit(" ++ q ++ ", " ++ toString len ++ ");")) o
+  let o := line o "}"
+  -- Bodies.
+  let o := fns.foldl (emitFn g) o
+  let start : String := match g.find? "main" with
+    | some (.fn c 1) => c ++ "(RUE_UNIT)"
+    | some _ => "rue_apply(" ++ cAtom g (.glob "main") ++ ", 1, RUE_UNIT)"
+    | none => "RUE_UNIT"
+  let o := line o ("static rv run(void) { init_lits(); return " ++ start ++ "; }")
+  let o := line o "int main(int argc, char **argv) { return rue_main(argc, argv, run); }"
+  o.1.reverse.foldl (fun (acc l : String) => acc ++ l ++ "\n") ""
+
+def main : IO Unit := do
+  let args ← IO.getArgs
+  match args with
+  | inp :: out :: _ =>
+    let text ← IO.readFile inp
+    IO.writeFile out (compile (parseProgram text))
+  | _ => IO.println "usage: Back IN.ir OUT.c"

@@ -1,6 +1,6 @@
 # 抹除後的程式：`.ir` 格式
 
-`ruec dump --ir FILE` 印出從 `main` 可達的、已抹除型別與證明的程式。這是 Rust 前端與用 Rue 寫的後端（`compiler/back`，M5）之間的介面：前端負責檢查與抹除，後端讀這份文字，做 λ_RC、Perceus 與 C 程式碼產生。
+`ruec dump --ir FILE` 印出從 `main` 可達的、已抹除型別與證明的程式。這是 Rust 前端與用 Rue 寫的後端（`compiler/back`，M5）之間的介面：前端負責檢查與抹除，後端讀這份文字，做 A-normal form、lambda lifting、引用計數插入與 C 程式碼產生（`ruec build`）。
 
 ```text
 file  ::= item*                       每行一個 item

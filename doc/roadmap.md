@@ -492,9 +492,10 @@ flowchart LR
 - [x] 原生字串：kernel 仍看到 `⟨List Char⟩`，VM 存 UTF-8；`append`、`push` 在不共享時原地進行（`tests/run/strings.rue` 逐一與 `.data` 上的計算比對）
 - [ ] 單態化、unboxing
 - [x] `.ir` 文字格式：`ruec dump --ir`（[ir.md](ir.md)）；字串字面值抹除成單一節點
-- [ ] λ_RC
-- [ ] Perceus、借用推論、記憶體重用（FBIP）
-- [ ] C 後端與 `runtime/`
+- [x] C 後端與 `runtime/`：`compiler/back/Back.rue`（Rue 寫的，由 VM 執行）把 `.ir` 轉成 C；`ruec build` 串起匯出、後端與 `cc`。值是 tagged word（小自然數、無欄位的建構子）或帶引用計數的物件；大數、字串、陣列在 `runtime/rue.c`。golden 測試要求每個 `tests/run` 程式的原生輸出與 VM 相同
+- [x] 引用計數插入：參數與 let 變數各擁有一個參考；最後一次使用移交所有權，其他使用先 `inc`；變數一死就 `dec`；`case` 借用被比對的值。unique 的字串與陣列原地更新
+- [ ] Perceus 的其餘部分：借用推論、記憶體重用（FBIP）、drop 特化
+- [ ] 直接呼叫已知函數的優化：避免 `rue_apply`、instance 的 method 投影內聯
 - [ ] 用 VM 執行後端，編譯後端自己，得到原生 `rue-back`（S1）
 
 **驗收**：`bench/` 中 map、fold、binary tree、quicksort、JSON 與 Rust 版相比在 $1.5\times$ 以內；ASan 下沒有洩漏或 use-after-free。

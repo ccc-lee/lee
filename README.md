@@ -52,6 +52,18 @@ theorem counter_spec : ∀ t, (counter (pure true)).at t = Bits.ofNat t := by
   ...
 ```
 
+## 使用
+
+```sh
+cargo build
+target/debug/ruec check FILE.rue          # 型別檢查
+target/debug/ruec run FILE.rue            # 在 VM 上執行
+target/debug/ruec build -o OUT FILE.rue   # 編譯成原生執行檔（需要 cc）
+target/debug/rue-check FILE.core          # 只用 kernel 重新檢查
+```
+
+`ruec build` 把抹除後的程式（`ruec dump --ir`）交給用 Rue 寫的後端 [`compiler/back`](compiler/back/Back.rue)，後端在 VM 上執行並產生 C，再與 [`runtime/rue.c`](runtime/rue.c) 一起編譯。
+
 ## 架構
 
 ```mermaid

@@ -5,7 +5,9 @@
 //!   the text of every `-- error: TEXT` line.
 //! - `tests/run/**/*.rue`: `ruec run` must succeed, and stdout must equal the
 //!   `-- expect: TEXT` lines, one per output line. When the file has a
-//!   `main`, `ruec dump --ir` must succeed and print balanced s-expressions.
+//!   `main`, `ruec dump --ir` must succeed and print balanced s-expressions,
+//!   and the executable from `ruec build` must print what `ruec run --no-eval`
+//!   prints (skipped when there is no `cc`).
 //!
 //! Set `RUE_TEST_FILTER=substr` to run a subset.
 
@@ -55,6 +57,49 @@ fn ruec(args: &[&str], file: &Path) -> std::process::Output {
         .current_dir(root().join(".."))
         .output()
         .expect("spawn ruec")
+}
+
+fn has_cc() -> bool {
+    Command::new("cc").arg("--version").output().is_ok()
+}
+
+/// Builds `f` with the Rue backend and compares the executable's output
+/// with the VM's (`main` only: `#eval` runs at compile time).
+fn native(f: &Path) -> Option<String> {
+    let dir = std::env::temp_dir().join(format!("rue-golden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let exe = dir.join(f.file_stem()?);
+    let b = Command::new(env!("CARGO_BIN_EXE_ruec"))
+        .args(["build", "-o"])
+        .arg(&exe)
+        .arg(f)
+        .output()
+        .ok()?;
+    if !b.status.success() {
+        return Some(format!(
+            "{}: ruec build failed\n{}",
+            f.display(),
+            String::from_utf8_lossy(&b.stderr)
+        ));
+    }
+    let vm = ruec(&["run", "--no-eval"], f);
+    let run = Command::new(&exe)
+        .current_dir(root().join(".."))
+        .output()
+        .ok()?;
+    let (want, got) = (
+        String::from_utf8_lossy(&vm.stdout),
+        String::from_utf8_lossy(&run.stdout),
+    );
+    if !run.status.success() || want != got {
+        return Some(format!(
+            "{}: native output differs (status {:?})\n--- vm\n{want}--- native\n{got}--- stderr\n{}",
+            f.display(),
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        ));
+    }
+    None
 }
 
 /// Every line is one balanced s-expression; strings may hold parentheses.
@@ -137,6 +182,11 @@ fn golden() {
                     balanced(&text),
                     String::from_utf8_lossy(&ir.stderr)
                 ));
+            }
+        }
+        if src.contains("def main") && has_cc() {
+            if let Some(e) = native(&f) {
+                failures.push(e);
             }
         }
         if !o.status.success() || out != want {

@@ -12,7 +12,9 @@ commands:
                              (--all: with the Rue prelude, for rue-check)
   dump --ir FILE             print the erased program reachable from `main`
   run FILE                   check and run a file on the VM
-  build FILE                 compile a file to an executable
+  build [-o OUT] FILE        compile a file to an executable: the Rue backend
+                             (compiler/back) turns `dump --ir` into C, then cc
+  run --no-eval FILE         run `main` only, without the `#eval` commands
   report --json              list what a run took on trust
   version                    print the version
 
@@ -23,6 +25,8 @@ struct Opts {
     core: bool,
     ir: bool,
     all: bool,
+    no_eval: bool,
+    out: Option<String>,
     files: Vec<String>,
 }
 
@@ -32,10 +36,15 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         core: false,
         ir: false,
         all: false,
+        no_eval: false,
+        out: None,
         files: vec![],
     };
-    for a in args {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
+            "--no-eval" => o.no_eval = true,
+            "-o" => o.out = Some(it.next().ok_or("`-o` needs a file")?.clone()),
             "--json" => o.json = true,
             "--core" => o.core = true,
             "--ir" => o.ir = true,
@@ -105,6 +114,98 @@ fn dump_ir(el: &rue_elab::Elaborator) -> ExitCode {
     }
 }
 
+/// The directory with `runtime/` and `compiler/`: `RUE_HOME`, else the
+/// first ancestor of the `ruec` executable that has them.
+fn rue_home() -> Option<std::path::PathBuf> {
+    if let Ok(h) = std::env::var("RUE_HOME") {
+        return Some(h.into());
+    }
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .find(|d| d.join("runtime/rue.h").is_file() && d.join("compiler/back/Back.rue").is_file())
+        .map(|d| d.to_path_buf())
+}
+
+/// `ruec build`: the IR goes to `OUT.ir`, the backend writes `OUT.c`, and
+/// cc links it with the runtime.
+fn build(o: &Opts) -> ExitCode {
+    let Some(home) = rue_home() else {
+        eprintln!("ruec build: cannot find the Rue runtime; set RUE_HOME");
+        return ExitCode::from(2);
+    };
+    let el = match elaborate(o) {
+        Ok(el) => el,
+        Err(c) => return c,
+    };
+    let file = std::path::Path::new(&o.files[0]);
+    let out = o
+        .out
+        .clone()
+        .unwrap_or_else(|| file.with_extension("").to_string_lossy().into_owned());
+    let (ir_path, c_path) = (format!("{out}.ir"), format!("{out}.c"));
+    let defs: std::collections::HashMap<_, _> = el
+        .st
+        .runtime
+        .iter()
+        .map(|(n, d)| (n.clone(), (d.lparams.clone(), d.value.clone())))
+        .collect();
+    let src = rue_vm::Source {
+        env: el.env(),
+        defs: &defs,
+        externs: &el.st.externs,
+        inline: &el.st.macro_inline,
+    };
+    let ir = match rue_vm::export::export(&src, &["main".into()]) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("ruec build: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    if let Err(e) = std::fs::write(&ir_path, ir) {
+        eprintln!("ruec build: cannot write {ir_path}: {e}");
+        return ExitCode::from(2);
+    }
+    // The backend runs on the VM.
+    let back = Opts {
+        json: false,
+        core: false,
+        ir: false,
+        all: false,
+        no_eval: true,
+        out: None,
+        files: vec![home
+            .join("compiler/back/Back.rue")
+            .to_string_lossy()
+            .into_owned()],
+    };
+    let c = run(&back, vec![ir_path.clone(), c_path.clone()]);
+    if c != ExitCode::SUCCESS {
+        eprintln!("ruec build: the backend failed on {ir_path}");
+        return c;
+    }
+    let rt = home.join("runtime");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let status = std::process::Command::new(&cc)
+        .args(["-std=gnu11", "-O2", "-w", "-I"])
+        .arg(&rt)
+        .arg(&c_path)
+        .arg(rt.join("rue.c"))
+        .args(["-o", &out, "-lpthread"])
+        .status();
+    match status {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        Ok(_) => {
+            eprintln!("ruec build: {cc} failed on {c_path}");
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("ruec build: cannot run {cc}: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 /// Runs the `#eval` commands in order, then `main` if there is one.
 fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
     let el = match elaborate(o) {
@@ -132,7 +233,8 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
         eprintln!("{file}:{}:{}: {msg}", pos.line, pos.col);
         ExitCode::from(1)
     };
-    for ev in &el.st.evals {
+    let evals = if o.no_eval { &[][..] } else { &el.st.evals[..] };
+    for ev in evals {
         let v = match prog.eval(&ev.value) {
             Ok(v) => v,
             Err(e) => return fail(&mut prog, ev.pos, e),
@@ -233,7 +335,21 @@ fn main() -> ExitCode {
                 .expect("spawn");
             h.join().unwrap_or(ExitCode::from(3))
         }
-        "build" | "report" => {
+        "build" => {
+            let o = match parse_opts(&args[1..]) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("ruec build: {e}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            };
+            let h = std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn(move || build(&o))
+                .expect("spawn");
+            h.join().unwrap_or(ExitCode::from(3))
+        }
+        "report" => {
             eprintln!("ruec {cmd}: not implemented yet");
             ExitCode::from(2)
         }
