@@ -793,10 +793,17 @@ impl Parser {
             Some(c) if after_else => c,
             _ => pos.col,
         };
-        let with_exc = Frame {
-            min_col: self.frame().min_col.max(col + 1),
-            exc_col: Some(col),
-            start: None,
+        // Inside brackets layout does not matter: the brackets delimit the
+        // `if`, and `then`/`else` may start a line anywhere.
+        let bracketed = self.frame().min_col == 0 && self.frame().exc_col.is_none();
+        let with_exc = if bracketed {
+            self.frame()
+        } else {
+            Frame {
+                min_col: self.frame().min_col.max(col + 1),
+                exc_col: Some(col),
+                start: None,
+            }
         };
         if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Sym(":")) {
             let h = self.ident()?;
@@ -815,9 +822,13 @@ impl Parser {
         self.with_frame(with_exc, |p| p.expect_kw("then"))?;
         let t = self.with_frame(with_exc, |p| p.term())?;
         self.with_frame(with_exc, |p| p.expect_kw("else"))?;
-        let else_frame = Frame {
-            exc_col: Some(col),
-            ..self.frame()
+        let else_frame = if bracketed {
+            self.frame()
+        } else {
+            Frame {
+                exc_col: Some(col),
+                ..self.frame()
+            }
         };
         let e = self.with_frame(else_frame, |p| p.term())?;
         Ok(Expr {
