@@ -1,0 +1,268 @@
+-- An executable specification of RV64I (doc/roadmap.md M10): 64-bit
+-- registers and addresses, the word instructions (`addiw`, `addw`, `sllw`
+-- and so on, which compute on the low 32 RiscV.bits and sign-extend), and
+-- doubleword loads and stores. Operation kinds, branch conditions and the
+-- instruction encoders come from the RV32 model; values here are 64-bit
+-- words as `Nat` below 2^64.
+import Models.RiscV
+
+namespace Rv64
+
+def wordMod : Nat := 18446744073709551616
+def half : Nat := 9223372036854775808
+
+def wrap (x : Nat) : Nat := x % wordMod
+
+/-- The `n`-bit two's complement value `x`, sign-extended to 64 bits. -/
+def sext (n x : Nat) : Nat :=
+  if x / 2 ^ (n - 1) % 2 == 1 then wrap (x + wordMod - 2 ^ n) else x
+
+/-- The low 32 bits, sign-extended: the result of every word instruction. -/
+def sextW (x : Nat) : Nat := sext 32 (x % 4294967296)
+
+def neg (x : Nat) : Bool := x / half % 2 == 1
+
+def add (a b : Nat) : Nat := wrap (a + b)
+def sub (a b : Nat) : Nat := wrap (a + wordMod - b % wordMod)
+def slt (a b : Nat) : Bool := wrap (a + half) < wrap (b + half)
+
+/-- Shifts by the low six bits. -/
+def shl (a s : Nat) : Nat := wrap (a * 2 ^ (s % 64))
+def shrl (a s : Nat) : Nat := a / 2 ^ (s % 64)
+def shra (a s : Nat) : Nat :=
+  let k := s % 64
+  if neg a then wrap (a / 2 ^ k + wordMod - 2 ^ (64 - k)) else a / 2 ^ k
+
+def alu : RiscV.AluOp → Nat → Nat → Nat
+  | .add, a, b => add a b
+  | .sub, a, b => sub a b
+  | .sll, a, b => shl a b
+  | .slt, a, b => if slt a b then 1 else 0
+  | .sltu, a, b => if a < b then 1 else 0
+  | .xor, a, b => Nat.xor a b
+  | .srl, a, b => shrl a b
+  | .sra, a, b => shra a b
+  | .or, a, b => Nat.lor a b
+  | .and, a, b => Nat.land a b
+
+/-- The word operations (`addw`, `subw`, `sllw`, `srlw`, `sraw`): on the
+low 32 bits, shifting by the low five, the result sign-extended. -/
+def aluW : RiscV.AluOp → Nat → Nat → Nat
+  | .add, a, b => sextW (a + b)
+  | .sub, a, b => sextW (a % 4294967296 + 4294967296 - b % 4294967296)
+  | .sll, a, b => sextW (a * 2 ^ (b % 32))
+  | .srl, a, b => sextW (a % 4294967296 / 2 ^ (b % 32))
+  | .sra, a, b => sextW (RiscV.shra (a % 4294967296) (b % 32))
+  | _, _, _ => 0
+
+def taken : RiscV.BranchOp → Nat → Nat → Bool
+  | .beq, a, b => a == b
+  | .bne, a, b => a != b
+  | .blt, a, b => slt a b
+  | .bge, a, b => !slt a b
+  | .bltu, a, b => a < b
+  | .bgeu, a, b => !(a < b)
+
+/-- Access width: byte, half word, word, doubleword. -/
+inductive Width where
+  | b | h | w | d
+  deriving Repr, BEq
+
+def bytesOf : Width → Nat
+  | .b => 1
+  | .h => 2
+  | .w => 4
+  | .d => 8
+
+/-- Register numbers are 0 to 31; immediates are sign-extended to 64 bits. -/
+inductive Instr where
+  | lui (rd imm : Nat)
+  | auipc (rd imm : Nat)
+  | jal (rd off : Nat)
+  | jalr (rd rs1 off : Nat)
+  | branch (op : RiscV.BranchOp) (rs1 rs2 off : Nat)
+  | load (w : Width) (unsigned : Bool) (rd rs1 off : Nat)
+  | store (w : Width) (rs1 rs2 off : Nat)
+  | opimm (op : RiscV.AluOp) (rd rs1 imm : Nat)
+  | op (op : RiscV.AluOp) (rd rs1 rs2 : Nat)
+  /-- `addiw`, `slliw`, `srliw`, `sraiw`. -/
+  | opimmw (op : RiscV.AluOp) (rd rs1 imm : Nat)
+  /-- `addw`, `subw`, `sllw`, `srlw`, `sraw`. -/
+  | opw (op : RiscV.AluOp) (rd rs1 rs2 : Nat)
+  | ecall
+  | ebreak
+  deriving Repr, BEq
+
+/-! ## Decoding -/
+
+def decodeLoad : Nat → Option (Width × Bool)
+  | 0 => some (.b, false)
+  | 1 => some (.h, false)
+  | 2 => some (.w, false)
+  | 3 => some (.d, false)
+  | 4 => some (.b, true)
+  | 5 => some (.h, true)
+  | 6 => some (.w, true)
+  | _ => none
+
+def decodeStore : Nat → Option Width
+  | 0 => some .b
+  | 1 => some .h
+  | 2 => some .w
+  | 3 => some .d
+  | _ => none
+
+def immI (x : Nat) : Nat := sext 12 (RiscV.bits x 20 12)
+def immS (x : Nat) : Nat := sext 12 (RiscV.bits x 7 5 + RiscV.bits x 25 7 * 32)
+def immB (x : Nat) : Nat :=
+  sext 13 (RiscV.bits x 8 4 * 2 + RiscV.bits x 25 6 * 32 + RiscV.bits x 7 1 * 2048 + RiscV.bits x 31 1 * 4096)
+def immU (x : Nat) : Nat := sext 32 (RiscV.bits x 12 20 * 4096)
+def immJ (x : Nat) : Nat :=
+  sext 21 (RiscV.bits x 21 10 * 2 + RiscV.bits x 20 1 * 2048 + RiscV.bits x 12 8 * 4096 + RiscV.bits x 31 1 * 1048576)
+
+/-- OP-IMM: shifts take a six-bit amount and bit 30 picks `srai`. -/
+def decodeOpImm (x f3 rd rs1 : Nat) : Option Instr :=
+  if f3 == 1 then (if RiscV.bits x 26 6 == 0 then some (.opimm .sll rd rs1 (RiscV.bits x 20 6)) else none)
+  else if f3 == 5 then
+    (if RiscV.bits x 26 6 == 0 then some (.opimm .srl rd rs1 (RiscV.bits x 20 6))
+     else if RiscV.bits x 26 6 == 16 then some (.opimm .sra rd rs1 (RiscV.bits x 20 6))
+     else none)
+  else (RiscV.decodeAlu f3 false).map (fun o => .opimm o rd rs1 (immI x))
+
+/-- OP-IMM-32: `addiw` and the word shifts (five-bit amount). -/
+def decodeOpImmW (x f3 rd rs1 : Nat) : Option Instr :=
+  if f3 == 0 then some (.opimmw .add rd rs1 (immI x))
+  else if f3 == 1 && RiscV.bits x 25 7 == 0 then some (.opimmw .sll rd rs1 (RiscV.bits x 20 5))
+  else if f3 == 5 && RiscV.bits x 25 7 == 0 then some (.opimmw .srl rd rs1 (RiscV.bits x 20 5))
+  else if f3 == 5 && RiscV.bits x 25 7 == 32 then some (.opimmw .sra rd rs1 (RiscV.bits x 20 5))
+  else none
+
+/-- OP-32: `addw`, `subw`, `sllw`, `srlw`, `sraw`. -/
+def decodeOpW (f7 f3 rd rs1 rs2 : Nat) : Option Instr :=
+  if f7 == 0 && f3 == 0 then some (.opw .add rd rs1 rs2)
+  else if f7 == 32 && f3 == 0 then some (.opw .sub rd rs1 rs2)
+  else if f7 == 0 && f3 == 1 then some (.opw .sll rd rs1 rs2)
+  else if f7 == 0 && f3 == 5 then some (.opw .srl rd rs1 rs2)
+  else if f7 == 32 && f3 == 5 then some (.opw .sra rd rs1 rs2)
+  else none
+
+def decode (x : Nat) : Option Instr :=
+  let opc := RiscV.bits x 0 7
+  let rd := RiscV.bits x 7 5
+  let f3 := RiscV.bits x 12 3
+  let rs1 := RiscV.bits x 15 5
+  let rs2 := RiscV.bits x 20 5
+  let f7 := RiscV.bits x 25 7
+  if opc == 55 then some (.lui rd (immU x))
+  else if opc == 23 then some (.auipc rd (immU x))
+  else if opc == 111 then some (.jal rd (immJ x))
+  else if opc == 103 then (if f3 == 0 then some (.jalr rd rs1 (immI x)) else none)
+  else if opc == 99 then (RiscV.decodeBranch f3).map (fun o => .branch o rs1 rs2 (immB x))
+  else if opc == 3 then (decodeLoad f3).map (fun p => .load p.1 p.2 rd rs1 (immI x))
+  else if opc == 35 then (decodeStore f3).map (fun w => .store w rs1 rs2 (immS x))
+  else if opc == 19 then decodeOpImm x f3 rd rs1
+  else if opc == 27 then decodeOpImmW x f3 rd rs1
+  else if opc == 51 then
+    (if f7 == 0 || f7 == 32 then (RiscV.decodeAlu f3 (f7 == 32)).map (fun o => .op o rd rs1 rs2)
+     else none)
+  else if opc == 59 then decodeOpW f7 f3 rd rs1 rs2
+  else if x == 115 then some .ecall
+  else if x == 1048691 then some .ebreak
+  else none
+
+/-! ## State and execution -/
+
+/-- Registers and memory bytes as functions (memory is byte-addressed by
+64-bit addresses; unwritten bytes are 0). -/
+structure State where
+  pc : Nat
+  regs : Nat → Nat
+  mem : Nat → Nat
+
+def State.reg (s : State) (r : Nat) : Nat := if r == 0 then 0 else s.regs r
+
+def State.setReg (s : State) (r v : Nat) : State :=
+  { s with regs := fun q => if q == r then v else s.regs q }
+
+def State.byte (s : State) (a : Nat) : Nat := s.mem (wrap a) % 256
+
+/-- `n` bytes from `a`, little-endian. -/
+def State.read (s : State) (a : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => s.byte a + 256 * s.read (wrap (a + 1)) n
+
+def State.write (s : State) (a v : Nat) : Nat → State
+  | 0 => s
+  | n + 1 =>
+    let s' := { s with mem := fun b => if b == wrap a then v % 256 else s.mem b }
+    s'.write (wrap (a + 1)) (v / 256) n
+
+def loadValue (w : Width) (unsigned : Bool) (v : Nat) : Nat :=
+  if unsigned then v
+  else match w with
+    | .b => sext 8 v
+    | .h => sext 16 v
+    | .w => sext 32 v
+    | .d => v
+
+def execute (s : State) (i : Instr) : State :=
+  let next := add s.pc 4
+  match i with
+  | .lui rd imm => { s.setReg rd imm with pc := next }
+  | .auipc rd imm => { s.setReg rd (add s.pc imm) with pc := next }
+  | .jal rd off => { s.setReg rd next with pc := add s.pc off }
+  | .jalr rd rs1 off =>
+    { s.setReg rd next with pc := Nat.land (add (s.reg rs1) off) (wordMod - 2) }
+  | .branch op rs1 rs2 off =>
+    { s with pc := if taken op (s.reg rs1) (s.reg rs2) then add s.pc off else next }
+  | .load wd u rd rs1 off =>
+    { s.setReg rd (loadValue wd u (s.read (add (s.reg rs1) off) (bytesOf wd))) with pc := next }
+  | .store wd rs1 rs2 off =>
+    { s.write (add (s.reg rs1) off) (s.reg rs2) (bytesOf wd) with pc := next }
+  | .opimm op rd rs1 imm => { s.setReg rd (alu op (s.reg rs1) imm) with pc := next }
+  | .op op rd rs1 rs2 => { s.setReg rd (alu op (s.reg rs1) (s.reg rs2)) with pc := next }
+  | .opimmw op rd rs1 imm => { s.setReg rd (aluW op (s.reg rs1) imm) with pc := next }
+  | .opw op rd rs1 rs2 => { s.setReg rd (aluW op (s.reg rs1) (s.reg rs2)) with pc := next }
+  | .ecall => s
+  | .ebreak => s
+
+/-- One step: `none` at `ecall`, `ebreak` or an unknown instruction. -/
+def step (s : State) : Option State :=
+  match decode (s.read s.pc 4) with
+  | some .ecall => none
+  | some .ebreak => none
+  | some i => some (execute s i)
+  | none => none
+
+/-- At most `n` steps; the state where it stopped. -/
+def run : Nat → State → State
+  | 0, s => s
+  | n + 1, s =>
+    match step s with
+    | some s' => run n s'
+    | none => s
+
+/-- Instruction words written from address `a` on. -/
+def loadAt : List Nat → Nat → State → State
+  | [], _, s => s
+  | w :: ws, a, s => loadAt ws (a + 4) (s.write a w 4)
+
+/-- A program (32-bit instruction words) loaded at address 0. -/
+def load (prog : List Nat) : State := loadAt prog 0 ⟨0, fun _ => 0, fun _ => 0⟩
+
+/-! ## Encoding the word instructions -/
+
+def addiw (rd rs1 imm : Nat) : Nat := RiscV.encI imm rs1 0 rd 27
+def slliw (rd rs1 sh : Nat) : Nat := RiscV.encI sh rs1 1 rd 27
+def addw (rd rs1 rs2 : Nat) : Nat := RiscV.encR 0 rs2 rs1 0 rd 59
+def subw (rd rs1 rs2 : Nat) : Nat := RiscV.encR 32 rs2 rs1 0 rd 59
+/-- `slli` with a six-bit amount. -/
+def slli (rd rs1 sh : Nat) : Nat := RiscV.encI sh rs1 1 rd 19
+def addi (rd rs1 imm : Nat) : Nat := RiscV.encI imm rs1 0 rd 19
+def ld (rd rs1 off : Nat) : Nat := RiscV.encI off rs1 3 rd 3
+def lwu (rd rs1 off : Nat) : Nat := RiscV.encI off rs1 6 rd 3
+def lw (rd rs1 off : Nat) : Nat := RiscV.encI off rs1 2 rd 3
+def sd (rs2 rs1 off : Nat) : Nat := RiscV.encS off rs2 rs1 3 35
+def ecall : Nat := 115
+
+end Rv64
