@@ -1,0 +1,6 @@
+-- error: type mismatch
+-- A 2 × 3 matrix times a 2 × 3 matrix: the inner dimensions differ.
+import Std.Tensor
+
+def a : Matrix Nat 2 3 := Vec.replicate (Vec.replicate 1 3) 2
+def bad : Matrix Nat 2 3 := Matrix.mul a a
