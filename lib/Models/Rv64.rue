@@ -866,4 +866,144 @@ theorem step_load_isolated (m : Machine) (ppc pa : Nat) (wd : Width) (u : Bool) 
   rw [read_congr (bytesOf wd) m.cpu t pa (fun k hk => ag _ (hr k hk))]
   exact ⟨rfl, rfl⟩
 
+/-- A store whose address does not translate is a trap step. -/
+theorem step_store_fault (m : Machine) (ppc : Nat) (wd : Width) (rs1 rs2 off : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m.cpu m.satp (add (m.cpu.reg rs1) off) .store m.user = none) :
+    m.step = some (Machine.trap { m with time := m.time + 1 } 15 (add (m.cpu.reg rs1) off))
+    unfolding Machine.step Machine.exec memAccess := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  show (match translate m.cpu m.satp (add (m.cpu.reg rs1) off) .store m.user with
+      | none => some (Machine.trap { m with time := m.time + 1 } 15 (add (m.cpu.reg rs1) off))
+      | some pa => some { m with time := m.time + 1,
+          cpu := memExec m.cpu pa (.store wd rs1 rs2 off) }) = _
+  rw [ht]
+
+/-- A load whose address does not translate is a trap step. -/
+theorem step_load_fault (m : Machine) (ppc : Nat) (wd : Width) (u : Bool) (rd rs1 off : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.load wd u rd rs1 off))
+    (ht : translate m.cpu m.satp (add (m.cpu.reg rs1) off) .load m.user = none) :
+    m.step = some (Machine.trap { m with time := m.time + 1 } 13 (add (m.cpu.reg rs1) off))
+    unfolding Machine.step Machine.exec memAccess := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  show (match translate m.cpu m.satp (add (m.cpu.reg rs1) off) .load m.user with
+      | none => some (Machine.trap { m with time := m.time + 1 } 13 (add (m.cpu.reg rs1) off))
+      | some pa => some { m with time := m.time + 1,
+          cpu := memExec m.cpu pa (.load wd u rd rs1 off) }) = _
+  rw [ht]
+
+/-- The value an AMO stores. -/
+def amoNew (op : RiscV.AmoOp) (d : Bool) (old b : Nat) : Nat :=
+  if d then amoop op old b else RiscV.amoop op old (b % 4294967296)
+
+/-- An AMO step whose address translates: memory gets the combined value. -/
+theorem step_amo (m : Machine) (ppc pa : Nat) (op : RiscV.AmoOp) (d : Bool) (rd rs1 rs2 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.amo op d rd rs1 rs2))
+    (ht : translate m.cpu m.satp (m.cpu.reg rs1) .store m.user = some pa) :
+    m.step = some { m with time := m.time + 1,
+      cpu := { (m.cpu.write pa (amoNew op d (m.cpu.read pa (if d then 8 else 4)) (m.cpu.reg rs2))
+                  (if d then 8 else 4)).setReg rd
+                 (if d then m.cpu.read pa (if d then 8 else 4)
+                  else sext 32 (m.cpu.read pa (if d then 8 else 4))) with pc := add m.cpu.pc 4 } }
+    unfolding Machine.step Machine.exec amoNew := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  show (match translate m.cpu m.satp (m.cpu.reg rs1) .store m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 15 (m.cpu.reg rs1))
+    | some pa =>
+      some { m with time := m.time + 1,
+        cpu := { (m.cpu.write pa (amoNew op d (m.cpu.read pa (if d then 8 else 4)) (m.cpu.reg rs2))
+                    (if d then 8 else 4)).setReg rd
+                   (if d then m.cpu.read pa (if d then 8 else 4)
+                    else sext 32 (m.cpu.read pa (if d then 8 else 4))) with pc := add m.cpu.pc 4 } }) = _
+  rw [ht]
+
+/-- Isolation for an AMO step whose bytes lie in pages `P` rejects. -/
+theorem step_amo_isolated (m : Machine) (ppc pa : Nat) (op : RiscV.AmoOp) (d : Bool) (rd rs1 rs2 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.amo op d rd rs1 rs2))
+    (ht : translate m.cpu m.satp (m.cpu.reg rs1) .store m.user = some pa)
+    (P : Nat → Bool) (hw : (k : Nat) → k < 8 → P (wrap (pa + k) / 4096) = false)
+    (satp va qa : Nat) (acc : Access) (user : Bool)
+    (hin : TablesIn m.cpu P va 2 (satp % 17592186044416 * 4096))
+    (hq : translate m.cpu satp va acc user = some qa) (hqa : P (qa / 4096) = true) :
+    (match m.step with
+     | some m' => translate m'.cpu satp va acc user = some qa ∧ m'.cpu.mem qa = m.cpu.mem qa
+     | none => False) unfolding Agree State.setReg := by
+  rw [step_amo m ppc pa op d rd rs1 rs2 hi hf hd ht]
+  have hw' : (k : Nat) → k < (if d then 8 else 4) → P (wrap (pa + k) / 4096) = false := fun k hk =>
+    hw k (by cases d <;> first | (show k < 8; exact hk) | (show k < 8; have h4 : k < 4 := hk; omega))
+  have ag : Agree P m.cpu
+      { (m.cpu.write pa (amoNew op d (m.cpu.read pa (if d then 8 else 4)) (m.cpu.reg rs2))
+          (if d then 8 else 4)).setReg rd
+         (if d then m.cpu.read pa (if d then 8 else 4)
+          else sext 32 (m.cpu.read pa (if d then 8 else 4))) with pc := add m.cpu.pc 4 } :=
+    write_agree m.cpu pa _ _ P hw'
+  refine ⟨?_, ag qa hqa⟩
+  rw [translate_congr m.cpu _ satp va acc user P ag hin]
+  exact hq
+
 end Rv64

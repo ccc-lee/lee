@@ -48,3 +48,15 @@ example (m : Machine) (hi : Machine.interrupt { m with time := m.time + 1 } = tr
      | none => False) := by
   rw [step_interrupt m hi]
   exact trap_mem _ _ _
+
+-- A store that page-faults is a trap step: memory is untouched.
+example (m : Machine) (ppc : Nat) (wd : Width) (rs1 rs2 off : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m.cpu m.satp (add (m.cpu.reg rs1) off) .store m.user = none) :
+    (match m.step with
+     | some m' => m'.cpu.mem = m.cpu.mem
+     | none => False) := by
+  rw [step_store_fault m ppc wd rs1 rs2 off hi hf hd ht]
+  exact trap_mem _ _ _
