@@ -444,6 +444,14 @@ flowchart LR
 | v0.9 ✅ | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
 | v0.10 ✅ | FFI 的字串與不透明指標，以及有副作用的 C 函數（結果型別為 `IO α`） | M9 FFI |
 | v0.11 ✅ | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
+| v0.12 | `Std.Int`：整數（`ofNat` / `negSucc`）、加減乘、比較、`toString`，環的基本定理 | M13 前置 |
+| v0.13 | `Std.Tensor`：形狀寫在型別裡的張量（`Tensor α [m, n]`），`map`、`zipWith`、`matmul`、`transpose`；形狀不合在編譯期被拒絕；整數 MLP 前向傳播範例 | M13 `Tensor` |
+| v0.14 | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
+| v0.15 | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
+| v0.16 | `.ir` 的歸納語意：把大步語意寫成歸納關係 `Eval`，證明它是決定性的，並在 Rue 中證明幾個小程式的求值 | M9 `.ir` 語意 |
+| v0.17 | RV32I 單週期 CPU：用 `Std.Hdl` 寫，與 `Models.RiscV` 逐指令比對（模擬），輸出 Verilog 並以 Icarus 驗證 | M12 |
+| v0.18 | RISC-V 後端：`.ir` 的子集（自然數用 32 位元、建構子放在堆積）→ RV32I 組合語言，在 `Models.RiscV` 上執行，與 VM 比對輸出 | M14 原生後端 |
+| v0.19 | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心 | M10 |
 
 ### M0：專案骨架
 
