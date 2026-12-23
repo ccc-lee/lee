@@ -319,19 +319,13 @@ impl<'a> Eraser<'a> {
         else {
             return Err(format!("erasure: `{rec}` is not a recursor"));
         };
-        let ind = &rec[..rec.len() - ".rec".len()];
-        let Some(DeclKind::Inductive { ctors, .. }) = self.env.get(ind).map(|d| d.kind.clone())
-        else {
-            return Err(format!("erasure: `{ind}` is not an inductive type"));
-        };
+        // One arm per rule; the rules are in constructor order, also for
+        // the recursor of a nested occurrence (`T.rec_1`).
         let nleading = nparams + nmotives + nminors;
         let params: Vec<Var> = (0..nleading + nindices + 1).map(|_| self.fresh()).collect();
         let major = *params.last().unwrap();
         let mut arms = Vec::new();
-        for ctor in &ctors {
-            let Some(rule) = rules.iter().find(|r| &r.ctor == ctor) else {
-                return Err(format!("erasure: no rule for `{ctor}`"));
-            };
+        for rule in rules.iter() {
             let fields: Vec<Var> = (0..rule.nfields).map(|_| self.fresh()).collect();
             let rhs = self.erase(&rule.rhs)?;
             let mut a: Vec<Ir> = params[..nleading].iter().map(|v| Ir::Var(*v)).collect();

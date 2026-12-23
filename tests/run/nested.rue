@@ -1,0 +1,20 @@
+-- A nested inductive, with its recursors run on the VM.
+-- expect: 4
+-- expect: 3
+
+inductive Rose where
+  | node (kids : List Rose)
+
+-- Through the recursors directly: `Rose.rec_1` handles the `List Rose`.
+def Rose.size (t : Rose) : Nat :=
+  @Rose.rec (fun _ => Nat) (fun _ => Nat)
+    (fun _ ih => ih + 1) 0 (fun _ _ a b => a + b) t
+
+partial def Rose.depth : Rose → Nat
+  | .node kids => 1 + (kids.map Rose.depth).foldl Nat.max 0
+
+def t : Rose := .node [.node [], .node [.node []]]
+
+def main : IO Unit := do
+  IO.println (toString t.size)
+  IO.println (toString t.depth)
