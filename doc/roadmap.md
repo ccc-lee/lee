@@ -443,7 +443,7 @@ flowchart LR
 | v0.8 ✅ | `models/riscv`：RV32I 的可執行規格（解碼、執行一條指令、跑到停止），在 VM 上執行小程式並比對結果；證明幾條指令的語意引理 | M10 `models/riscv` |
 | v0.9 ✅ | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
 | v0.10 ✅ | FFI 的字串與不透明指標，以及有副作用的 C 函數（結果型別為 `IO α`） | M9 FFI |
-| v0.11 | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
+| v0.11 ✅ | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
 
 ### M0：專案骨架
 
@@ -602,7 +602,8 @@ flowchart LR
 - [ ] FFI 的結構參數；effect 追蹤 `Alloc` / `Unsafe`（`Ptr` 的使用目前完全由使用者負責）
 - [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式（`lower.rs`、`jit.rs`），讓 `ruec run` 與後端的不動點測試不必經 C 編譯器。放在 `rue-vm` 之外的 crate，`rue-core`、`rue-check` 仍無外部依賴。不用於 kernel 歸約（否則要擴大信任基礎）
 - [x] `requires` / `ensures` 合約語法（v0.7）：`def f xs : T requires h : P ensures Q := 本體`，`Q` 裡的 `result` 是 `f xs`；elaborator 產生定理 `f.spec xs (h : P) : Q₁ ∧ Q₂ …`，證明寫在本體後的 `ensures_by tactics`（定理可以展開 `f`），沒寫時預設展開 `f` 後對每個 `ensures` 試 `rfl`、`decide`、`omega`、`simp`。前置條件不在呼叫端檢查：它們是 `f.spec` 的前提（像 Dafny 的 `requires` 但不強制呼叫者）。`tests/accept/contracts.rue`、`tests/reject/contract_false.rue`
-- [ ] `.ir` 的形式語意（寫成 Rue 程式與定義）
+- [x] `.ir` 的形式語意（v0.11）：`compiler/back/Sem.rue` 是用 Rue 寫的大步語意求值器（值：自然數、字串、陣列、建構子、閉包、部分套用的 primitive；`case` 對 `Nat`、`String`、`Array` 的看法與 VM 相同），每個 primitive 由證明看到的程式庫定義計算（`String.extract`、`Nat.land`、`Array.setAux`…）。解析器拆到 `compiler/back/Ir.rue`，後端與求值器共用。golden 測試 `ir_semantics` 要求每個有 `main` 的 `tests/run` 程式，Sem.rue 印出的與 VM 相同（19 個程式），所以 VM 的 primitive 也與它們的規格比對過
+- [ ] 把求值器寫成歸納定義的關係，並證明 `Sem.rue` 的求值與它一致（定理 ② 的起點）
 - [ ] RISC-V 64 交叉編譯
 
 ### M10：驗證作業系統（`examples/os`）

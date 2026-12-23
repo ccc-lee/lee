@@ -214,6 +214,57 @@ fn golden() {
     eprintln!("{count} golden tests passed");
 }
 
+/// The evaluator of the erased program written in Rue
+/// (`compiler/back/Sem.rue`, built natively) prints what the VM prints for
+/// every `tests/run` program with a `main`.
+#[test]
+fn ir_semantics() {
+    if !has_cc() {
+        eprintln!("no cc: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("rue-sem-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("sem");
+    let b = Command::new(env!("CARGO_BIN_EXE_ruec"))
+        .args(["build", "-o"])
+        .arg(&exe)
+        .arg(root().join("../compiler/back/Sem.rue"))
+        .output()
+        .expect("spawn ruec");
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for f in files("run") {
+        let src = std::fs::read_to_string(&f).unwrap();
+        if !src.contains("def main") {
+            continue;
+        }
+        count += 1;
+        let ir = ruec(&["dump", "--ir"], &f);
+        let path = dir.join(format!("{count}.ir"));
+        std::fs::write(&path, &ir.stdout).unwrap();
+        let vm = ruec(&["run", "--no-eval"], &f);
+        let sem = Command::new(&exe).arg(&path).output().expect("spawn sem");
+        if sem.stdout != vm.stdout {
+            failures.push(format!(
+                "{}:\n--- VM\n{}--- Sem.rue\n{}",
+                f.display(),
+                String::from_utf8_lossy(&vm.stdout),
+                String::from_utf8_lossy(&sem.stdout)
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        failures.is_empty(),
+        "{} of {count} programs differ:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+    eprintln!("{count} programs agree");
+}
+
 /// S1: the backend built by the VM-hosted backend compiles its own program
 /// to the same C.
 #[test]

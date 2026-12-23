@@ -38,6 +38,16 @@ ir    ::= xN                          區域變數
 
 `IO α` 抹除成接受一個 world 參數的函數，所以 `IO.println` 的 arity 是 2。
 
+## 語意
+
+`compiler/back/Sem.rue` 定義這個格式的意義：一個大步求值器，`ruec run compiler/back/Sem.rue IN.ir` 執行 `main`，印出它印的東西（執行期錯誤在最後一行 `error: …`）。
+
+- 值是自然數、字串、陣列、建構子（tag 與欄位）、閉包（環境、參數、本體），或還沒拿到全部參數的 primitive；`erased` 套用任何參數仍是 `erased`。
+- `(app f a…)` 先求 `f` 再由左到右求參數；閉包與 primitive 只取需要的參數，多的套用到結果上，不夠的成為部分套用。
+- `(global "n")` 每次都重新求 `def` 的本體（程式是純的，所以這與共用結果相同）。
+- `case` 看值的方式：`Nat` 是 `zero`（tag 0）或 `succ n`（tag 1），字串是 `String.mk` 包一個 `List Char`，陣列是 `Array.mk` 包一個 `List`；`erased` 是只有一個建構子的命題的證明，走第一個分支，欄位都是 `erased`。
+- primitive 的結果由 `lib/core` 中同名的定義計算，也就是證明所用的定義。
+
 ## 測試
 
-`tests/run` 中有 `main` 的檔案，golden 測試都會跑 `ruec dump --ir`，要求成功且每行是平衡的 s-expression。
+`tests/run` 中有 `main` 的檔案，golden 測試都會跑 `ruec dump --ir`，要求成功且每行是平衡的 s-expression；`ir_semantics` 測試再要求 `Sem.rue` 對這份輸出印出的與 VM 相同。

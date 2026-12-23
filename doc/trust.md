@@ -38,7 +38,7 @@
 
 - **匯出**（`export.rs`）：把 erasure 的結果寫成 `.ir` 文字（[ir.md](ir.md)）。它與 VM 共用 `global_ir`，所以兩者執行同一份抹除結果。
 - **Rue 後端**（`compiler/back/Back.rue`，由 VM 執行）：A-normal form、lambda lifting、引用計數插入、C 程式碼產生。引用計數錯誤會造成記憶體洩漏或 use-after-free，不是錯誤的值，但 use-after-free 可能讀到任何東西。
-- **C runtime**（`runtime/rue.c`）：值的表示、引用計數、大數運算，以及與 VM 同名的 primitive。primitive 必須與 VM 一致；golden 測試比對每個 `tests/run` 程式在 VM 與原生執行檔的輸出。
+- **C runtime**（`runtime/rue.c`）：值的表示、引用計數、大數運算，以及與 VM 同名的 primitive。primitive 必須與 VM 一致；golden 測試比對每個 `tests/run` 程式在 VM 與原生執行檔的輸出，也比對 VM 與 `compiler/back/Sem.rue`（`.ir` 的語意，primitive 由 `lib/core` 的定義計算）的輸出。這些是測試，不是證明。
 - **C 編譯器**（`cc`）與 C 標準函式庫、pthread。
 
 M14 用經過驗證的後端取代這一節的大部分內容。

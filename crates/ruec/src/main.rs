@@ -144,6 +144,7 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
     let src = home.join("compiler/back/Back.rue");
     let deps = [
         src.clone(),
+        home.join("compiler/back/Ir.rue"),
         home.join("runtime/rue.c"),
         home.join("runtime/rue.h"),
         std::env::current_exe().unwrap_or_default(),
