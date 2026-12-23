@@ -767,4 +767,103 @@ theorem step_store_isolated (m : Machine) (ppc pa : Nat) (wd : Width) (rs1 rs2 o
   rw [translate_congr m.cpu _ satp va acc user P ag hin]
   exact hq
 
+/-- A taken interrupt is a trap step. -/
+theorem step_interrupt (m : Machine) (hi : Machine.interrupt { m with time := m.time + 1 } = true) :
+    m.step = some (Machine.trap { m with time := m.time + 1 } (half + 5) 0)
+    unfolding Machine.step := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+
+/-- A fetch page fault is a trap step. -/
+theorem step_fetch_fault (m : Machine) (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = none) :
+    m.step = some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    unfolding Machine.step := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+
+/-- A trap changes no memory. -/
+theorem trap_mem (m : Machine) (cause tval : Nat) : (m.trap cause tval).cpu.mem = m.cpu.mem
+    unfolding Machine.trap := rfl
+
+/-- A load step, when no interrupt is taken and both translations
+succeed: the register gets the bytes at the physical address. -/
+theorem step_load (m : Machine) (ppc pa : Nat) (wd : Width) (u : Bool) (rd rs1 off : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.load wd u rd rs1 off))
+    (ht : translate m.cpu m.satp (add (m.cpu.reg rs1) off) .load m.user = some pa) :
+    m.step = some { m with time := m.time + 1,
+      cpu := { m.cpu.setReg rd (loadValue wd u (m.cpu.read pa (bytesOf wd))) with pc := add m.cpu.pc 4 } }
+    unfolding Machine.step Machine.exec memAccess memExec := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  show (match translate m.cpu m.satp (add (m.cpu.reg rs1) off) .load m.user with
+      | none => some (Machine.trap { m with time := m.time + 1 } 13 (add (m.cpu.reg rs1) off))
+      | some pa => some { m with time := m.time + 1,
+          cpu := memExec m.cpu pa (.load wd u rd rs1 off) }) = _
+  rw [ht]
+
+/-- A load step leaves memory as it was, and the value it loads depends
+only on the bytes it reads: memory that agrees on the loaded page gives
+the same register. -/
+theorem step_load_isolated (m : Machine) (ppc pa : Nat) (wd : Width) (u : Bool) (rd rs1 off : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.load wd u rd rs1 off))
+    (ht : translate m.cpu m.satp (add (m.cpu.reg rs1) off) .load m.user = some pa)
+    (t : State) (P : Nat → Bool) (ag : Agree P m.cpu t)
+    (hr : (k : Nat) → k < bytesOf wd → P (wrap (pa + k) / 4096) = true) :
+    (match m.step with
+     | some m' => m'.cpu.mem = m.cpu.mem ∧
+         m'.cpu.reg rd = (m.cpu.setReg rd (loadValue wd u (t.read pa (bytesOf wd)))).reg rd
+     | none => False) unfolding Agree State.reg State.setReg := by
+  rw [step_load m ppc pa wd u rd rs1 off hi hf hd ht]
+  show State.mem { m.cpu.setReg rd (loadValue wd u (m.cpu.read pa (bytesOf wd))) with
+        pc := add m.cpu.pc 4 } = m.cpu.mem ∧
+    State.reg { m.cpu.setReg rd (loadValue wd u (m.cpu.read pa (bytesOf wd))) with
+        pc := add m.cpu.pc 4 } rd =
+      (m.cpu.setReg rd (loadValue wd u (t.read pa (bytesOf wd)))).reg rd
+  rw [read_congr (bytesOf wd) m.cpu t pa (fun k hk => ag _ (hr k hk))]
+  exact ⟨rfl, rfl⟩
+
 end Rv64

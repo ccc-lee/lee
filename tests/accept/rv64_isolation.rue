@@ -40,3 +40,11 @@ example (m : Machine) (ppc v satp va qa : Nat) (wd : Width) (rs1 rs2 off : Nat) 
     have w : wrap (1048592 + k) = 1048592 + k := Nat.mod_eq_of_lt _ _ lt
     have pg : (1048592 + k) / 4096 = 256 := by omega
     rw [w, pg]) satp va qa acc user hin hq hqa
+
+-- A timer interrupt step changes no memory.
+example (m : Machine) (hi : Machine.interrupt { m with time := m.time + 1 } = true) :
+    (match m.step with
+     | some m' => m'.cpu.mem = m.cpu.mem
+     | none => False) := by
+  rw [step_interrupt m hi]
+  exact trap_mem _ _ _
