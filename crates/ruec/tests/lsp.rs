@@ -54,8 +54,9 @@ fn lsp_session() {
     w.write_all(frame(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#).as_bytes())
         .unwrap();
 
-    // An error on the second line (0-based line 1).
-    let bad = "def x : Nat := 1\\ntheorem t : x = 2 unfolding x := rfl\\n";
+    // Errors on the second and fourth lines (0-based 1 and 3); the
+    // declaration between them still checks.
+    let bad = "def x : Nat := 1\\ntheorem t : x = 2 unfolding x := rfl\\ntheorem u : x = 1 unfolding x := rfl\\ndef y : Nat := true\\n";
     let open = format!(
         r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","languageId":"rue","version":1,"text":"{bad}"}}}}}}"#
     );
@@ -66,6 +67,10 @@ fn lsp_session() {
         "{m}"
     );
     assert!(m.contains("type mismatch"), "{m}");
+    assert!(
+        m.contains(r#""line":3"#) && !m.contains(r#""line":2"#),
+        "{m}"
+    );
 
     // Fix it and save: no diagnostics.
     let good = "def x : Nat := 1\\ntheorem t : x = 1 unfolding x := rfl\\n";

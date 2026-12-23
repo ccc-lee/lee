@@ -1,7 +1,8 @@
 //! `ruec lsp`: a language server on stdin/stdout.
 //!
 //! It checks a file when it is opened and when it is saved, and publishes
-//! the first error as a diagnostic (an empty list when the file checks).
+//! its errors as diagnostics (an empty list when the file checks): a
+//! declaration that fails is skipped and the rest are still checked.
 //! Edits are only recorded: checking a large file on every keystroke would
 //! be too slow. JSON is parsed here, by hand, to keep `ruec` free of
 //! external dependencies.
@@ -234,30 +235,31 @@ fn uri_path(uri: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Checks `text` as the file at `path`: the first error, if any, as
-/// (line, column) counted from 1 and the message.
-fn check(path: &str, text: &str) -> Option<(u32, u32, String)> {
+/// Checks `text` as the file at `path`: its errors as (line, column)
+/// counted from 1 and the message.
+fn check(path: &str, text: &str) -> Vec<(u32, u32, String)> {
     let (path, text) = (path.to_string(), text.to_string());
     let r = std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
             let mut el = rue_elab::Elaborator::new();
-            el.elab_file(&path, &text)
-                .err()
+            el.elab_file_all(&path, &text)
+                .into_iter()
                 .map(|d| (d.pos.line, d.pos.col, d.msg))
+                .collect()
         })
         .expect("spawn")
         .join();
     match r {
         Ok(d) => d,
-        Err(_) => Some((1, 1, "internal error: the checker panicked".into())),
+        Err(_) => vec![(1, 1, "internal error: the checker panicked".into())],
     }
 }
 
 fn diagnostics(uri: &str, text: &str) -> Json {
-    let items = match check(&uri_path(uri), text) {
-        None => vec![],
-        Some((line, col, msg)) => {
+    let items = check(&uri_path(uri), text)
+        .into_iter()
+        .map(|(line, col, msg)| {
             let l = line.saturating_sub(1);
             let c = col.saturating_sub(1);
             let len = text
@@ -270,7 +272,7 @@ fn diagnostics(uri: &str, text: &str) -> Json {
                     ("character".into(), Json::Num(c as f64)),
                 ])
             };
-            vec![Json::Obj(vec![
+            Json::Obj(vec![
                 (
                     "range".into(),
                     Json::Obj(vec![
@@ -281,9 +283,9 @@ fn diagnostics(uri: &str, text: &str) -> Json {
                 ("severity".into(), Json::Num(1.0)),
                 ("source".into(), Json::Str("ruec".into())),
                 ("message".into(), Json::Str(msg)),
-            ])]
-        }
-    };
+            ])
+        })
+        .collect();
     notification(
         "textDocument/publishDiagnostics",
         Json::Obj(vec![

@@ -342,6 +342,12 @@ impl Elaborator {
         Elaborator { st }
     }
 
+    /// Elaborates a whole file, going on after errors: all of them.
+    pub fn elab_file_all(&mut self, file: &str, src: &str) -> Vec<Diagnostic> {
+        self.st.file = file.to_string();
+        decls::elab_source_all(&mut self.st, src)
+    }
+
     /// Elaborates a whole file. Stops at the first error.
     pub fn elab_file(&mut self, file: &str, src: &str) -> Result<(), Diagnostic> {
         self.st.file = file.to_string();

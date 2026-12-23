@@ -11,8 +11,8 @@ use rue_core::syntax::Command;
 use rue_syntax::ast::{self, DefBody, DefKind, Pos};
 use std::collections::HashMap;
 
-pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
-    // Imports first, so their operators are known when this file is lexed.
+/// Imports first, so their operators are known when the file is lexed.
+fn preload_imports(st: &mut State, src: &str) -> Result<(), Diagnostic> {
     let imports: Vec<&str> = src
         .lines()
         .map(|l| if l.starts_with("import ") { l } else { "" })
@@ -22,6 +22,49 @@ pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
             elab_decls(st, &decls)?;
         }
     }
+    Ok(())
+}
+
+/// Elaborates a file and goes on after a declaration that fails: every
+/// error, in order. (A later declaration that uses a failed one fails too.)
+pub fn elab_source_all(st: &mut State, src: &str) -> Vec<Diagnostic> {
+    if let Err(d) = preload_imports(st, src) {
+        return vec![d];
+    }
+    let decls = match rue_syntax::parse_file(src) {
+        Ok(d) => d,
+        Err(e) => {
+            return vec![Diagnostic {
+                file: st.file.clone(),
+                pos: e.pos,
+                msg: e.msg,
+            }]
+        }
+    };
+    let saved_src = std::mem::replace(&mut st.src, src.to_string());
+    let mut out = Vec::new();
+    for d in &decls {
+        if let Err(e) = elab_decl(st, d) {
+            out.push(Diagnostic {
+                file: st.file.clone(),
+                pos: e.pos,
+                msg: e.msg,
+            });
+        }
+    }
+    st.src = saved_src;
+    if let Some((_, n, _, _)) = st.blocks.last() {
+        out.push(Diagnostic {
+            file: st.file.clone(),
+            pos: Pos { line: 1, col: 1 },
+            msg: format!("missing `end {n}`"),
+        });
+    }
+    out
+}
+
+pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
+    preload_imports(st, src)?;
     let decls = rue_syntax::parse_file(src).map_err(|e| Diagnostic {
         file: st.file.clone(),
         pos: e.pos,
