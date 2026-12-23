@@ -448,7 +448,15 @@ impl<'a> Elab<'a> {
                 let id = Meta::fvar_id(&x);
                 let body_abs = b.abstract_fvars(&[id]);
                 let t = Expr::let_(name.as_str().into(), vty, v.clone(), body_abs);
-                let bty = bty.abstract_fvars(&[id]).instantiate1(&v);
+                // Substitute the value only where the variable occurs: an
+                // unsolved type with the variable in its spine would otherwise
+                // nest the values of a chain of lets, exponentially.
+                let bty = self.m.instantiate(&bty);
+                let bty = if bty.mentions_fvar(id) {
+                    bty.abstract_fvars(&[id]).instantiate1(&v)
+                } else {
+                    bty
+                };
                 Ok((t, bty))
             }
             ExprKind::LetPat(p, val, body) => {
@@ -1391,7 +1399,12 @@ impl<'a> Elab<'a> {
             } else {
                 let mut used_self = false;
                 let mut v = None;
-                if let Some((se, sname)) = &selfarg {
+                // As in Lean, the receiver goes to the first explicit
+                // argument whose declared type has the right head: a domain
+                // that was a type variable (now a metavariable, possibly
+                // solved by earlier arguments) does not count.
+                let declared_var = matches!(dom.head().kind(), Kind::MVar(..));
+                if let Some((se, sname)) = selfarg.as_ref().filter(|_| !declared_var) {
                     let th = if &**sname == "→" {
                         let w = self.whnf(&dom, pos)?;
                         matches!(w.kind(), Kind::Pi(..)).then(|| sname.clone())
@@ -1703,10 +1716,29 @@ impl<'a> Elab<'a> {
         expected: Option<&Expr>,
         pos: Pos,
     ) -> EResult<(Expr, Expr)> {
-        let exp = match ty {
+        let mut exp = match ty {
             Some(t) => Some(self.elab_type(t)?),
             None => expected.cloned(),
         };
+        // `{ s with … }` has the type of `s` when nothing else says.
+        let mut base_pre = None;
+        if let Some(b) = base {
+            let known = match &exp {
+                Some(e) => {
+                    let w = self.whnf(e, pos)?;
+                    w.head().const_name().is_some()
+                }
+                None => false,
+            };
+            if !known {
+                let (v, t) = self.elab(b, None)?;
+                if let Some(e) = &exp {
+                    self.expect_type(&v, &t, e, pos)?;
+                }
+                exp = Some(t);
+                base_pre = Some(v);
+            }
+        }
         let (n, _) = self.expected_inductive(exp.as_ref(), pos, "a structure instance")?;
         let Some(info) = self.st.structs.get(&n).cloned() else {
             return err(pos, format!("`{n}` is not a structure"));
@@ -1716,9 +1748,10 @@ impl<'a> Elab<'a> {
                 return err(pos, format!("`{n}` has no field `{f}`"));
             }
         }
-        let base_v = match base {
-            Some(b) => Some(self.check(b, exp.as_ref().unwrap())?),
-            None => None,
+        let base_v = match (base_pre, base) {
+            (Some(v), _) => Some(v),
+            (None, Some(b)) => Some(self.check(b, exp.as_ref().unwrap())?),
+            (None, None) => None,
         };
         let (ct, cty) = self.const_term(&info.ctor, None, pos)?;
         let mut args: VecDeque<AArg> = VecDeque::new();

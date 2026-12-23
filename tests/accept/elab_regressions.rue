@@ -1,0 +1,15 @@
+-- Elaborator regressions found while writing compiler/back.
+
+-- The receiver of `xs.foldl` goes to the `List α` argument even when the
+-- accumulator is itself a list.
+def addAll (acc : List Nat) (xs : List Nat) : List Nat := xs ++ acc
+
+def collect (xss : List (List Nat)) (init : List Nat) : List Nat :=
+  xss.foldl addAll init
+
+-- `{ s with … }` takes the type of `s` when the expected type is unknown.
+structure P where
+  a : Nat
+  b : Nat
+
+def bump (ps : List P) : List P := ps.map (fun (p : P) => { p with a := p.a + 1 })
