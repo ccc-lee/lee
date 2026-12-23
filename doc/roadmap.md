@@ -456,7 +456,7 @@ flowchart LR
 | v0.21 ✅ | 開發速度：`RUE_TIMINGS` 印出慢的宣告；golden、`ir_semantics`、`hw` 測試平行執行；`omega` 對 `%` 改用線性事實，不再拆減法 | 工具 |
 | v0.22 ✅ | `Models.RiscV` 的記憶體與暫存器改成以位址位元分支的 trie（讀寫 O(32)，證明讀寫引理），取指不再走過所有寫入；RISC-V 後端測試加回 `fib 10`（6 分鐘 → 17 秒） | M10 `models/riscv` |
 | v0.23 ✅ | 平台的 trap 與計時器中斷：`mstatus`／`mie`／`mtvec`／`mscratch`／`mepc`／`mcause` 與 `mtimecmp`，`csrrw`／`csrrs`／`csrrc`（含立即數）與 `mret`；小核心改成以計時器中斷搶占式切換 | M10 |
-| v0.24 | `Std.Cpu` 加上 shift 與 load/store（小的資料記憶體），與 `Models.RiscV` 比對 | M11 |
+| v0.24 ✅ | `Std.Cpu` 加上 shift（五級桶式移位器）與 `lw`／`sw`（16 字的資料 RAM），與 `Models.RiscV` 比對暫存器、pc 與資料 | M11 |
 | v0.25 | 把 `compiler/back/Ir.rue` 解析的真正 `.ir` 轉成 `Models.Ir`，`tests/run` 中只用自然數與建構子的函數走 RISC-V 後端並與 VM 比對 | M14 |
 | v0.26 | `Std.Sep`：配置與釋放、串列片段述詞 `lseg`，證明原地串列反轉 | M8 `lib/logic/sep` |
 | v0.27 | 模組快取（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取） | M2 效能 |
@@ -653,7 +653,7 @@ flowchart LR
 - [x] UART 接收端（`rxStep`，在每個位元的第三個週期取樣，取樣停止位元時就結束 frame，所以背靠背的 frame 也接得到）。`Uart.loopback`：對**任意**位元組 `d`，傳送端控制器的線接到接收端，第 39 週期接收端得到 `d` 的 8 個資料位元並標示 valid。證明分成起始位元、8 個位元格、停止位元，以 `link_add` 串接（一次展開 39 個週期會因重複計算而爆炸）。位元層級的 `rxCircuit` 與 `loopCircuit`（TX 接 RX）由 `tests/run/uart_rx.rue` 與控制器比對（5 個 frame），`tests/hw/uart_loop.rue` 與 Icarus Verilog 比對並由 Yosys 合成
 - [x] Kernel：`Expr` 節點快取結構雜湊。原本每次查快取都把共享很多的項當樹走一遍（指數時間）；`loopback` 的檢查從 425 秒降到 55 秒
 - [x] `Std.HdlSpec`：`Std.Hdl` 的運算子在 `Bool` 上的意義以 `Nat` 證明（`val`：位元串列的值，最低位在前）。`mux_spec`、`muxN_spec`（等於 `if s then a else b`）、`addc_spec`（和的位元加上進位輸出等於 `val xs + val ys + c`）、`add_spec`、`incr_spec`、`eqN_spec`（`eqN xs ys = true ↔ xs = ys`），長度相同為前提（`tests/accept/hdl_spec.rue`）。同一份定義在 `Rtl.Gate` 上產生 netlist，`tests/hw` 以模擬比對兩者；netlist 等於 `Bool` 執行的證明見下一項
-- [x] RV32 多週期 CPU（v0.18，`lib/Std/Cpu.rue`）：每條指令四個週期（取指、讀暫存器、執行、寫回），階段之間的暫存器讓閘樹保持小（閘是樹、不共用子式，單週期的寫法會讓 netlist 爆量）。支援 lui、auipc、jal、jalr、六種分支、addi/slti/sltiu/xori/ori/andi、add/sub/slt/sltu/xor/or/and、ecall（停機）；暫存器 x0–x15；程式是電路內的 ROM。`tests/run/cpu.rue`：迴圈、呼叫與返回、有號與無號比較的程式，`Bool` 模擬停機時 16 個暫存器與 pc 都等於 `Models.RiscV.run`。`tests/hw/cpu.rue`：6 MB 的 Verilog，Icarus 逐週期與 `Bool` 執行相同，Yosys 合成約 26 秒。尚未做：shift、load/store（需要記憶體區塊）、證明符合 ISA（M12）
+- [x] RV32 多週期 CPU（v0.18，`lib/Std/Cpu.rue`）：每條指令四個週期（取指、讀暫存器、執行、寫回），階段之間的暫存器讓閘樹保持小（閘是樹、不共用子式，單週期的寫法會讓 netlist 爆量）。支援 lui、auipc、jal、jalr、六種分支、addi/slti/sltiu/xori/ori/andi、add/sub/slt/sltu/xor/or/and、ecall（停機）；暫存器 x0–x15；程式是電路內的 ROM。`tests/run/cpu.rue`：迴圈、呼叫與返回、有號與無號比較的程式，`Bool` 模擬停機時 16 個暫存器與 pc 都等於 `Models.RiscV.run`。`tests/hw/cpu.rue`：6 MB 的 Verilog，Icarus 逐週期與 `Bool` 執行相同，Yosys 合成約 26 秒。v0.24 加上 shift（`shifter`：五級，每級依 shamt 的一個位元移 `2^k` 位；`sra` 以符號位元填補）與 `lw`／`sw`（16 個字的資料 RAM，與 ROM 分開，以位址第 2–5 位元定址；位元組與半字存取會停機），比對擴充到 shift 與記憶體，Verilog 14 MB、Yosys 約 90 秒。尚未做：位元組與半字存取、證明符合 ISA（M12）
 - [ ] 記憶體區塊；編譯器把一般的 Rue 函數（`Bits`、`Signal`）lowering 到 `Rtl.Circuit`（目前用 `Std.Hdl` 的嵌入式寫法）；證明泛型設計在 `Gate` 上的求值等於在 `Bool` 上的執行
 - [ ] 硬體子集檢查與錯誤訊息
 - [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）

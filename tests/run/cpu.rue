@@ -1,9 +1,10 @@
 -- The multi-cycle processor of Std.Cpu, simulated on Bool, against the
 -- specification Models.RiscV: same registers and pc when both halt.
--- sem: about 200 cycles of the gate-level step take Sem.rue ten minutes
+-- sem: hundreds of cycles of the gate-level step; Sem.rue interprets far too slowly
 -- expect: cpu halted: true, spec halted: true
 -- expect: a0 = 110, a1 = 4294967186, pc = 32
--- expect: registers and pc agree: true
+-- expect: a4 = 1870, t2 = 28, [260] = 1760
+-- expect: registers, pc and data agree: true
 import Std.Cpu
 import Models.RiscV
 
@@ -32,19 +33,35 @@ def prog : List Instr :=
     .opimm .add 10 0 0,          -- 68: skipped
     .branch .bgeu 0 11 8,        -- 72: not taken
     .opimm .add 4 0 7,           -- 76: tp := 7
-    .jalr 0 1 0 ]                -- 80: return
+    .jal 0 8,                    -- 80: skip the return; shifts and memory first
+    .jalr 0 1 0,                 -- 84: return
+    .opimm .sll 3 10 4,          -- 88: gp := a0 << 4
+    .opimm .srl 8 11 28,         -- 92: s0 := a1 >>u 28
+    .opimm .sra 9 11 2,          -- 96: s1 := a1 >>s 2
+    .op .sll 6 10 4,             -- 100: t1 := a0 << tp
+    .op .sra 7 11 4,             -- 104: t2 := a1 >>s tp
+    .store .w 0 10 256,          -- 108: [256] := a0
+    .store .w 0 11 260,          -- 112: [260] := a1
+    .opimm .add 5 0 264,         -- 116: t0 := 264
+    .store .w 5 3 (minus 4),     -- 120: [260] := gp (over a1)
+    .load .w false 12 0 256,     -- 124: a2 := [256]
+    .load .w false 13 5 (minus 4),-- 128: a3 := [260]
+    .op .add 14 12 13,           -- 132: a4 := a2 + a3
+    .jal 0 (minus 52) ]          -- 136: back to the return
 
 def words : List Nat := prog.map encode
 
-def cpuFinal : List Bool := Cpu.runCycles words 400 Cpu.initState
+def cpuFinal : List Bool := Cpu.runCycles words 600 Cpu.initState
 
 def specFinal : State × Bool := run 200 (load prog)
 
 def agree : Bool :=
   (List.range 16).all (fun r => Cpu.State.reg cpuFinal r == specFinal.1.reg r)
     && Cpu.State.pc cpuFinal == specFinal.1.pc
+    && (List.range 2).all (fun i => Cpu.State.ram cpuFinal i == specFinal.1.read (256 + 4 * i) 4)
 
 def main : IO Unit := do
   IO.println s!"cpu halted: {Cpu.State.halted cpuFinal}, spec halted: {specFinal.2}"
   IO.println s!"a0 = {Cpu.State.reg cpuFinal 10}, a1 = {Cpu.State.reg cpuFinal 11}, pc = {Cpu.State.pc cpuFinal}"
-  IO.println s!"registers and pc agree: {agree}"
+  IO.println s!"a4 = {Cpu.State.reg cpuFinal 14}, t2 = {Cpu.State.reg cpuFinal 7}, [260] = {Cpu.State.ram cpuFinal 1}"
+  IO.println s!"registers, pc and data agree: {agree}"

@@ -5,14 +5,19 @@ import Models.RiscV
 
 open RiscV
 
-/-- a0 := 3 + 2 + 1 by a loop, then halt. -/
+/-- a0 := 3 + 2 + 1 by a loop; through memory and back; shifted; halt. -/
 def prog : List Instr :=
   [ .opimm .add 5 0 3,
     .op .add 10 10 5,
     .opimm .add 5 5 (minus 1),
     .branch .bne 5 0 (minus 8),
+    .store .w 0 10 256,
+    .opimm .add 10 0 0,
+    .load .w false 10 0 256,
+    .opimm .sll 10 10 2,
     .opimm .xor 10 10 (minus 1),
+    .opimm .sra 10 10 1,
     .ecall ]
 
 def main : IO Unit :=
-  (Cpu.design (prog.map encode)).check "cpu" (List.replicate 60 [])
+  (Cpu.design (prog.map encode)).check "cpu" (List.replicate 80 [])
