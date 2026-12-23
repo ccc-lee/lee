@@ -22,6 +22,21 @@ pub enum Prim {
     NatSucc,
     NatDecEq,
     NatRepr,
+    NatLand,
+    NatLor,
+    NatXor,
+    NatShl,
+    NatShr,
+    StringHash,
+    ArrayOfList,
+    ArrayEmpty,
+    ArraySize,
+    ArrayGet,
+    ArrayGetD,
+    ArrayGetOpt,
+    ArraySet,
+    ArrayPush,
+    ArrayPop,
     Print,
     Println,
     GetLine,
@@ -47,6 +62,22 @@ impl Prim {
             "Nat.succ" => (Prim::NatSucc, 1),
             "Nat.decEq" => (Prim::NatDecEq, 2),
             "Nat.repr" => (Prim::NatRepr, 1),
+            "Nat.land" => (Prim::NatLand, 2),
+            "Nat.lor" => (Prim::NatLor, 2),
+            "Nat.xor" => (Prim::NatXor, 2),
+            "Nat.shiftLeft" => (Prim::NatShl, 2),
+            "Nat.shiftRight" => (Prim::NatShr, 2),
+            "String.hash" => (Prim::StringHash, 1),
+            // Arities count the erased type argument and instances.
+            "Array.ofList" => (Prim::ArrayOfList, 2),
+            "Array.empty" => (Prim::ArrayEmpty, 1),
+            "Array.size" => (Prim::ArraySize, 2),
+            "Array.get!" => (Prim::ArrayGet, 4),
+            "Array.getD" => (Prim::ArrayGetD, 4),
+            "Array.get?" => (Prim::ArrayGetOpt, 3),
+            "Array.set!" => (Prim::ArraySet, 4),
+            "Array.push" => (Prim::ArrayPush, 3),
+            "Array.pop" => (Prim::ArrayPop, 2),
             "IO.print" => (Prim::Print, 2),
             "IO.println" => (Prim::Println, 2),
             "IO.getLine" => (Prim::GetLine, 1),
@@ -62,6 +93,9 @@ impl Prim {
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
     Local(u32),
+    /// A local's last use on this path: moves it out of its slot, so that
+    /// a value referenced once stays unshared (and can be updated in place).
+    Move(u32),
     Free(u32),
     Global(u32),
     Const(u32),
@@ -117,6 +151,8 @@ struct Fn<'l> {
     nslots: u32,
     ops: Vec<Op>,
     tables: Vec<Vec<Arm>>,
+    /// Variables used after the expression being compiled.
+    live: Vec<Var>,
 }
 
 /// Compiles `fun params => body` (no free variables beyond `frees`).
@@ -139,6 +175,7 @@ pub fn compile_fn(
         nslots: 0,
         ops: Vec::new(),
         tables: Vec::new(),
+        live: Vec::new(),
     };
     for p in params {
         let s = f.new_slot();
@@ -218,11 +255,38 @@ impl Fn<'_> {
 
     fn var(&mut self, v: Var) -> Result<(), String> {
         if let Some(s) = self.slots.get(&v) {
-            self.ops.push(Op::Local(*s));
+            self.ops.push(if self.live.contains(&v) {
+                Op::Local(*s)
+            } else {
+                Op::Move(*s)
+            });
         } else if let Some(i) = self.frees.get(&v) {
             self.ops.push(Op::Free(*i));
         } else {
             return Err(format!("{}: unbound variable #{v}", self.name));
+        }
+        Ok(())
+    }
+
+    /// Compiles `e` with the variables of `later` live after it too.
+    fn expr_then(&mut self, e: &Ir, later: &[&Ir]) -> Result<(), String> {
+        let saved = self.live.clone();
+        for l in later {
+            for v in free_vars(l) {
+                if !self.live.contains(&v) {
+                    self.live.push(v);
+                }
+            }
+        }
+        let r = self.expr(e, false);
+        self.live = saved;
+        r
+    }
+
+    /// Pushes the values of `es` in order.
+    fn exprs(&mut self, es: &[&Ir]) -> Result<(), String> {
+        for i in 0..es.len() {
+            self.expr_then(es[i], &es[i + 1..])?;
         }
         Ok(())
     }
@@ -253,9 +317,14 @@ impl Fn<'_> {
             }
             Ir::Lam(ps, b) => {
                 let fv = free_vars(e);
-                for v in &fv {
+                let saved = self.live.clone();
+                for (i, v) in fv.iter().enumerate() {
+                    // Captured twice in one closure: copy the first time.
+                    self.live = saved.clone();
+                    self.live.extend(fv[i + 1..].iter().copied());
                     self.var(*v)?;
                 }
+                self.live = saved;
                 let name = format!("{}.λ", self.name);
                 let code = compile_fn(self.linker, &name, ps, &fv, b)?;
                 self.ops.push(Op::Closure {
@@ -265,25 +334,23 @@ impl Fn<'_> {
                 self.ret(tail);
             }
             Ir::App(f, args) => {
-                self.expr(f, false)?;
-                for a in args {
-                    self.expr(a, false)?;
-                }
+                let mut es: Vec<&Ir> = vec![f];
+                es.extend(args.iter());
+                self.exprs(&es)?;
                 let n = args.len() as u32;
                 self.ops
                     .push(if tail { Op::TailCall(n) } else { Op::Call(n) });
             }
             Ir::Let(v, x, b) => {
-                self.expr(x, false)?;
+                self.expr_then(x, &[b])?;
                 let s = self.new_slot();
                 self.ops.push(Op::Store(s));
                 self.slots.insert(*v, s);
                 self.expr(b, tail)?;
             }
             Ir::Ctor(tag, fields) => {
-                for a in fields {
-                    self.expr(a, false)?;
-                }
+                let es: Vec<&Ir> = fields.iter().collect();
+                self.exprs(&es)?;
                 self.ops.push(Op::Ctor {
                     tag: *tag,
                     n: fields.len() as u32,
@@ -291,7 +358,8 @@ impl Fn<'_> {
                 self.ret(tail);
             }
             Ir::Case(s, arms) => {
-                self.expr(s, false)?;
+                let bodies: Vec<&Ir> = arms.iter().map(|(_, b)| b).collect();
+                self.expr_then(s, &bodies)?;
                 let t = self.tables.len() as u32;
                 self.tables.push(Vec::new());
                 self.ops.push(Op::Case(t));

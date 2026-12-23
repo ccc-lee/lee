@@ -117,6 +117,75 @@ impl BigNat {
         r
     }
 
+    fn limbwise(&self, o: &Self, f: impl Fn(u32, u32) -> u32) -> Self {
+        let n = self.limbs.len().max(o.limbs.len());
+        let mut r = BigNat {
+            limbs: (0..n)
+                .map(|i| {
+                    f(
+                        *self.limbs.get(i).unwrap_or(&0),
+                        *o.limbs.get(i).unwrap_or(&0),
+                    )
+                })
+                .collect(),
+        };
+        r.trim();
+        r
+    }
+
+    pub fn and(&self, o: &Self) -> Self {
+        self.limbwise(o, |a, b| a & b)
+    }
+
+    pub fn or(&self, o: &Self) -> Self {
+        self.limbwise(o, |a, b| a | b)
+    }
+
+    pub fn xor(&self, o: &Self) -> Self {
+        self.limbwise(o, |a, b| a ^ b)
+    }
+
+    /// `self * 2^k`
+    pub fn shl(&self, k: u64) -> Self {
+        if self.is_zero() {
+            return BigNat::zero();
+        }
+        let (w, b) = ((k / 32) as usize, (k % 32) as u32);
+        let mut out = vec![0u32; w];
+        let mut carry = 0u32;
+        for &l in &self.limbs {
+            out.push((l << b) | carry);
+            carry = if b == 0 { 0 } else { l >> (32 - b) };
+        }
+        out.push(carry);
+        let mut r = BigNat { limbs: out };
+        r.trim();
+        r
+    }
+
+    /// `self / 2^k`
+    pub fn shr(&self, k: u64) -> Self {
+        let w = (k / 32) as usize;
+        if w >= self.limbs.len() {
+            return BigNat::zero();
+        }
+        let b = (k % 32) as u32;
+        let src = &self.limbs[w..];
+        let mut out = Vec::with_capacity(src.len());
+        for i in 0..src.len() {
+            let lo = src[i] >> b;
+            let hi = if b == 0 {
+                0
+            } else {
+                src.get(i + 1).map_or(0, |h| h << (32 - b))
+            };
+            out.push(lo | hi);
+        }
+        let mut r = BigNat { limbs: out };
+        r.trim();
+        r
+    }
+
     /// Truncated subtraction: `a - b = 0` when `b > a`, as `Nat.sub`.
     pub fn sub(&self, o: &Self) -> Self {
         if self.cmp(o) != Ordering::Greater {

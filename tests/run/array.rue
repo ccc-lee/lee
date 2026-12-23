@@ -1,0 +1,42 @@
+-- Arrays: native vectors, updated in place when unshared.
+-- expect: #[0, 1, 4, 9, 16]
+-- expect: 5
+-- expect: some 4
+-- expect: none
+-- expect: #[1, 2, 5, 10]
+-- expect: 14
+-- expect: #[30, 10, 20]
+-- expect: #[3, 2, 1, 0]
+-- expect: 200010000
+
+def fill (n : Nat) : Array Nat := Id.run do
+  let mut a := Array.empty
+  for i in List.range n do
+    a := a.push (i * i)
+  return a
+
+def bump (a : Array Nat) : Array Nat := Id.run do
+  let mut b := a
+  for i in List.range b.size do
+    b := b.set! i (b.get! i + 1)
+  return b
+
+#eval fill 5
+#eval (fill 5).size
+#eval (fill 5).get? 2
+#eval (fill 5).get? 9
+#eval bump (fill 4)
+#eval (fill 4).foldl (· + ·) 0
+#eval [3, 1, 2].toArray.map (· * 10)
+#eval (Array.range 4).reverse
+
+def sumBig (n : Nat) : Nat := Id.run do
+  let mut a := Array.mkArray n 1
+  for i in List.range n do
+    a := a.set! i (i + 1)
+  let mut s := 0
+  for x in a do
+    s := s + x
+  return s
+
+def main : IO Unit := IO.println (toString (sumBig 20000))

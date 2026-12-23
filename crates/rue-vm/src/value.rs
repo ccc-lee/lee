@@ -15,6 +15,8 @@ pub enum Value {
     Closure(Rc<Closure>),
     /// A function applied to too few arguments.
     Pap(Rc<Pap>),
+    /// `Array.mk xs`, stored as a vector: updated in place when unshared.
+    Array(Rc<Vec<Value>>),
 }
 
 pub struct CtorVal {
@@ -82,6 +84,7 @@ impl Value {
             Value::Nat(0) => Some((0, vec![])),
             Value::Nat(n) => Some((1, vec![Value::Nat(n - 1)])),
             Value::Big(b) => Some((1, vec![Value::nat(b.sub(&BigNat::from_u64(1)))])),
+            Value::Array(a) => Some((0, vec![Value::list(a.to_vec())])),
             _ => None,
         }
     }
@@ -103,6 +106,34 @@ impl Value {
                     cur = cf[1].clone();
                 }
                 _ => return None,
+            }
+        }
+    }
+
+    /// The elements of a list value.
+    pub fn list_items(&self) -> Option<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut cur = self.clone();
+        loop {
+            match cur.view()? {
+                (0, _) => return Some(out),
+                (1, mut f) if f.len() == 2 => {
+                    let tail = f.pop().unwrap();
+                    out.push(f.pop().unwrap());
+                    cur = tail;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// An array: `Value::Array`, or `Array.mk xs` built as a constructor.
+    pub fn into_array(self) -> Option<Rc<Vec<Value>>> {
+        match self {
+            Value::Array(a) => Some(a),
+            v => {
+                let (0, f) = v.view()? else { return None };
+                Some(Rc::new(f.first()?.list_items()?))
             }
         }
     }

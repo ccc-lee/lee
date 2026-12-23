@@ -225,6 +225,13 @@ fn show(tc: &mut TypeChecker, env: &Environment, v: &Value, ty: &Expr) -> String
             }
             format!("[{}]", items.join(", "))
         }
+        ("Array", _) if args.len() == 1 => match v.clone().into_array() {
+            Some(a) => {
+                let items: Vec<String> = a.iter().map(|x| show(tc, env, x, &args[0])).collect();
+                format!("#[{}]", items.join(", "))
+            }
+            None => "?".into(),
+        },
         ("Prod", _) if args.len() == 2 => match v.view() {
             Some((_, f)) if f.len() == 2 => format!(
                 "({}, {})",

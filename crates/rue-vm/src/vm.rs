@@ -163,6 +163,11 @@ impl Machine {
                     self.stack.push(v);
                     None
                 }
+                Op::Move(s) => {
+                    let v = std::mem::replace(&mut self.stack[base + s as usize], Value::Erased);
+                    self.stack.push(v);
+                    None
+                }
                 Op::Free(i) => {
                     let v = self.frames[fi].env.as_ref().unwrap().env[i as usize].clone();
                     self.stack.push(v);
@@ -284,6 +289,25 @@ impl Machine {
             .ok_or_else(|| "runtime error: expected a number".to_string())
     }
 
+    /// Moves an argument out of the frame, so that a value used once is
+    /// not shared.
+    fn take(&mut self, base: usize, i: usize) -> Value {
+        std::mem::replace(&mut self.stack[base + i], Value::Erased)
+    }
+
+    fn array_arg(&mut self, base: usize, i: usize) -> RResult<Rc<Vec<Value>>> {
+        self.take(base, i)
+            .into_array()
+            .ok_or_else(|| "runtime error: expected an array".to_string())
+    }
+
+    fn index_arg(&self, base: usize, i: usize) -> Option<usize> {
+        match &self.stack[base + i] {
+            Value::Nat(n) => usize::try_from(*n).ok(),
+            _ => None,
+        }
+    }
+
     fn str_arg(&self, base: usize, i: usize) -> RResult<String> {
         self.stack[base + i]
             .to_string_value()
@@ -304,6 +328,13 @@ impl Machine {
                 Prim::NatBeq => Some(Value::bool(a == b)),
                 Prim::NatBle => Some(Value::bool(a <= b)),
                 Prim::NatDecEq => Some(Value::ctor((a == b) as u32, vec![Value::Erased])),
+                Prim::NatLand => Some(Value::Nat(a & b)),
+                Prim::NatLor => Some(Value::Nat(a | b)),
+                Prim::NatXor => Some(Value::Nat(a ^ b)),
+                Prim::NatShr => Some(Value::Nat(if b >= 64 { 0 } else { a >> b })),
+                Prim::NatShl if b < 64 && (a == 0 || a.leading_zeros() as u64 >= b) => {
+                    Some(Value::Nat(a << b))
+                }
                 _ => None,
             };
             if let Some(v) = fast {
@@ -334,6 +365,76 @@ impl Machine {
                 _ => Value::nat(self.nat_arg(base, 0)?.add(&BigNat::from_u64(1))),
             },
             Prim::NatRepr => Value::string(&self.nat_arg(base, 0)?.to_string()),
+            Prim::NatLand => Value::nat(self.nat_arg(base, 0)?.and(&self.nat_arg(base, 1)?)),
+            Prim::NatLor => Value::nat(self.nat_arg(base, 0)?.or(&self.nat_arg(base, 1)?)),
+            Prim::NatXor => Value::nat(self.nat_arg(base, 0)?.xor(&self.nat_arg(base, 1)?)),
+            Prim::NatShl | Prim::NatShr => {
+                let a = self.nat_arg(base, 0)?;
+                let k = self.nat_arg(base, 1)?;
+                match (p, k.to_u64()) {
+                    (Prim::NatShr, Some(k)) => Value::nat(a.shr(k)),
+                    (Prim::NatShr, None) => Value::Nat(0),
+                    (_, Some(k)) if a.is_zero() || a.bits().saturating_add(k) <= POW_MAX_BITS => {
+                        Value::nat(a.shl(k))
+                    }
+                    (_, _) if a.is_zero() => Value::Nat(0),
+                    _ => return Err("runtime error: `Nat.shiftLeft` result too large".into()),
+                }
+            }
+            Prim::ArrayOfList => {
+                let l = self.take(base, 1);
+                let items = l.list_items().ok_or("runtime error: expected a list")?;
+                Value::Array(Rc::new(items))
+            }
+            Prim::ArrayEmpty => Value::Array(Rc::new(Vec::new())),
+            Prim::ArraySize => Value::Nat(self.array_arg(base, 1)?.len() as u64),
+            Prim::ArrayGet | Prim::ArrayGetD => {
+                let a = self.array_arg(base, 2)?;
+                let i = self.index_arg(base, 3);
+                match i.and_then(|i| a.get(i)) {
+                    Some(v) => v.clone(),
+                    None if p == Prim::ArrayGetD => self.take(base, 1),
+                    None => return Err("panic: Array.get!: index out of bounds".into()),
+                }
+            }
+            Prim::ArrayGetOpt => {
+                let a = self.array_arg(base, 1)?;
+                match self.index_arg(base, 2).and_then(|i| a.get(i)) {
+                    Some(v) => Value::ctor(1, vec![v.clone()]),
+                    None => Value::Tag(0),
+                }
+            }
+            Prim::ArraySet => {
+                let mut a = self.array_arg(base, 1)?;
+                let v = self.take(base, 3);
+                if let Some(i) = self.index_arg(base, 2) {
+                    if i < a.len() {
+                        // In place when this is the only reference.
+                        Rc::make_mut(&mut a)[i] = v;
+                    }
+                }
+                Value::Array(a)
+            }
+            Prim::ArrayPush => {
+                let mut a = self.array_arg(base, 1)?;
+                let v = self.take(base, 2);
+                Rc::make_mut(&mut a).push(v);
+                Value::Array(a)
+            }
+            Prim::ArrayPop => {
+                let mut a = self.array_arg(base, 1)?;
+                Rc::make_mut(&mut a).pop();
+                Value::Array(a)
+            }
+            Prim::StringHash => {
+                // The same function as `String.hashAux` in lib/core.
+                let s = self.str_arg(base, 0)?;
+                let mut h: u128 = 7;
+                for c in s.chars() {
+                    h = (h * 31 + c as u128) % 18446744073709551557;
+                }
+                Value::nat(BigNat::from_u64(h as u64))
+            }
             Prim::Print | Prim::Println => {
                 let s = self.str_arg(base, 0)?;
                 let r = if p == Prim::Println {

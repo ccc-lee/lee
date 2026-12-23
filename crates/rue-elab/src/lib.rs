@@ -49,6 +49,10 @@ pub const CORE: &[(&str, &str)] = &[
         "lib/core/String.rue",
         include_str!("../../../lib/core/String.rue"),
     ),
+    (
+        "lib/core/Array.rue",
+        include_str!("../../../lib/core/Array.rue"),
+    ),
 ];
 
 #[derive(Debug, Clone)]

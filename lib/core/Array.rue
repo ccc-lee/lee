@@ -1,0 +1,109 @@
+-- Arrays. The kernel sees a list; the VM stores a vector and updates it in
+-- place when nothing else refers to it. Each `extern` below runs natively
+-- and must agree with its Rue body (doc/trust.md).
+
+structure Array (α : Type u) where
+  toList : List α
+
+namespace Array
+
+@[extern "Array.ofList"]
+def ofList {α : Type u} (xs : List α) : Array α := ⟨xs⟩
+
+@[extern "Array.empty"]
+def empty {α : Type u} : Array α := ⟨[]⟩
+
+@[extern "Array.size"]
+def size {α : Type u} (a : Array α) : Nat := a.toList.length
+
+@[extern "Array.get!"]
+def get! {α : Type u} [Inhabited α] (a : Array α) (i : Nat) : α := a.toList.get! i
+
+@[extern "Array.getD"]
+def getD {α : Type u} (a : Array α) (i : Nat) (d : α) : α := a.toList.getD i d
+
+def setAux {α : Type u} : List α → Nat → α → List α
+  | [], _, _ => []
+  | _ :: xs, 0, v => v :: xs
+  | x :: xs, n + 1, v => x :: setAux xs n v
+
+-- Out of bounds leaves the array as it is.
+@[extern "Array.set!"]
+def set! {α : Type u} (a : Array α) (i : Nat) (v : α) : Array α := ⟨setAux a.toList i v⟩
+
+@[extern "Array.push"]
+def push {α : Type u} (a : Array α) (v : α) : Array α := ⟨a.toList ++ [v]⟩
+
+def dropLastAux {α : Type u} : List α → List α
+  | [] => []
+  | [_] => []
+  | x :: xs => x :: dropLastAux xs
+
+@[extern "Array.pop"]
+def pop {α : Type u} (a : Array α) : Array α := ⟨dropLastAux a.toList⟩
+
+@[extern "Array.get?"]
+def get? {α : Type u} (a : Array α) (i : Nat) : Option α := a.toList.get? i
+
+def isEmpty {α : Type u} (a : Array α) : Bool := a.size == 0
+
+def back? {α : Type u} (a : Array α) : Option α := a.get? (a.size - 1)
+
+def modify {α : Type u} (a : Array α) (i : Nat) (f : α → α) : Array α :=
+  match a.get? i with
+  | some v => a.set! i (f v)
+  | none => a
+
+-- Loops by index; `fuel` bounds the recursion (it is the array's size).
+def foldlAux {α : Type u} {β : Type v} (f : β → α → β) (a : Array α) : Nat → Nat → β → β
+  | 0, _, b => b
+  | fuel + 1, i, b =>
+    match a.get? i with
+    | some x => foldlAux f a fuel (i + 1) (f b x)
+    | none => b
+
+def foldl {α : Type u} {β : Type v} (f : β → α → β) (init : β) (a : Array α) : β :=
+  foldlAux f a a.size 0 init
+
+def map {α : Type u} {β : Type v} (f : α → β) (a : Array α) : Array β :=
+  a.foldl (fun acc x => acc.push (f x)) empty
+
+def any {α : Type u} (a : Array α) (p : α → Bool) : Bool := a.foldl (fun b x => b || p x) false
+def all {α : Type u} (a : Array α) (p : α → Bool) : Bool := a.foldl (fun b x => b && p x) true
+
+def contains {α : Type u} [BEq α] (a : Array α) (v : α) : Bool := a.any (fun x => x == v)
+
+def filter {α : Type u} (p : α → Bool) (a : Array α) : Array α :=
+  a.foldl (fun acc x => if p x then acc.push x else acc) empty
+
+def append {α : Type u} (a b : Array α) : Array α := b.foldl (fun acc x => acc.push x) a
+
+def mkArray {α : Type u} (n : Nat) (v : α) : Array α := ofList (List.replicate n v)
+
+def range (n : Nat) : Array Nat := ofList (List.range n)
+
+def reverse {α : Type u} (a : Array α) : Array α := ofList a.toList.reverse
+
+def forInAux {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
+    (a : Array α) (f : α → β → m (ForInStep β)) : Nat → Nat → β → m β
+  | 0, _, b => pure b
+  | fuel + 1, i, b =>
+    match a.get? i with
+    | none => pure b
+    | some x => Monad.bind (f x b) (fun r => (match r with
+      | .done b => pure b
+      | .yield b => forInAux a f fuel (i + 1) b : m β))
+
+def forIn {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
+    (a : Array α) (b : β) (f : α → β → m (ForInStep β)) : m β :=
+  forInAux a f a.size 0 b
+
+end Array
+
+def List.toArray {α : Type u} (xs : List α) : Array α := Array.ofList xs
+
+instance {α : Type u} : Inhabited (Array α) := ⟨Array.empty⟩
+instance {α : Type u} : Append (Array α) := ⟨Array.append⟩
+instance {α : Type u} [BEq α] : BEq (Array α) := ⟨fun a b => a.toList == b.toList⟩
+instance {α : Type u} [ToString α] : ToString (Array α) := ⟨fun a => "#" ++ toString a.toList⟩
+instance {α : Type u} [Repr α] : Repr (Array α) := ⟨fun a => "#" ++ repr a.toList⟩

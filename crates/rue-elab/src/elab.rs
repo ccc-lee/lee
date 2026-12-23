@@ -1174,7 +1174,17 @@ impl<'a> Elab<'a> {
                 }
             }
             // Unfold the type one step and retry.
-            let w = self.whnf(&ty, pos)?;
+            let mut w = self.whnf(&ty, pos)?;
+            if is_flex(&w) {
+                // Unknown so far: solve what is pending, approximating if stuck.
+                self.synthesize(false)?;
+                self.m.approx = true;
+                let r = self.m.process_postponed();
+                self.m.approx = false;
+                merr(pos, r)?.ok();
+                let t = self.m.instantiate(&ty);
+                w = self.whnf(&t, pos)?;
+            }
             if w == ty {
                 let tyname = head
                     .map(|h| h.to_string())
