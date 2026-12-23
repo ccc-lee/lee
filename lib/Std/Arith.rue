@@ -477,6 +477,24 @@ theorem mod_mod_of_mul (x k m : Nat) (hk : 1 ≤ k) (hm : 1 ≤ m) :
     (mod_lt (x % (k * m)) k hk) (by rw [mul_add]; omega)
   exact h.symm
 
+/-- `x % a % k = x % k` when `k` divides `a` (`omega` uses it for
+literals `a` and `k`). -/
+theorem mod_mod_of_dvd (x a k : Nat) (hk : 1 ≤ k) (h : a % k = 0) : x % a % k = x % k := by
+  have e := mod_add_div_mul a k hk
+  have ea : a = k * (a / k) := by omega
+  have hm : 1 ≤ a / k ∨ a / k = 0 := by omega
+  cases hm with
+  | inl hm =>
+    rw [ea]
+    exact mod_mod_of_mul x k (a / k) hk hm
+  | inr hz =>
+    have a0 : a = 0 := by rw [ea, hz, Nat.mul_zero]
+    rw [a0, mod_eq_sub x 0]
+    have z : x - 0 * (x / 0) = x := by
+      have z0 : 0 * (x / 0) = 0 := Nat.zero_mul _
+      rw [z0]
+    rw [z]
+
 /-- Adding a multiple of `k` keeps the remainder modulo `k`. -/
 theorem mod_add_mul_left (a n k : Nat) (hk : 1 ≤ k) : (k * n + a) % k = a % k := by
   have e := mod_add_div_mul a k hk

@@ -2255,17 +2255,7 @@ impl<'a> Elab<'a> {
         let (l, r) = (self.m.instantiate(&args[1]), self.m.instantiate(&args[2]));
         let mut atoms: Vec<Expr> = Vec::new();
         let (tl, tr) = {
-            let mut same = |a: &Expr, b: &Expr| {
-                a == b
-                    || (a.head() == b.head() && {
-                        let mk = self.m.mark();
-                        let ok = matches!(self.defeq(a, b, pos), Ok(true));
-                        if !ok {
-                            self.m.rollback(mk);
-                        }
-                        ok
-                    })
-            };
+            let mut same = |a: &Expr, b: &Expr| self.omega_same(a, b, pos);
             let tl = ring_reify(&l, &mut atoms, &mut same);
             let tr = ring_reify(&r, &mut atoms, &mut same);
             (tl, tr)
@@ -2461,7 +2451,84 @@ impl<'a> Elab<'a> {
                 stack.extend(args);
             }
         }
+        // `x % a % b` with `b` dividing `a`: `x % a % b = x % b`
+        // (`Nat.mod_mod_of_dvd`). The search alone cannot see it when `x`
+        // is unbounded: the quotients would need integer reasoning.
+        let mut nested: Vec<(Expr, Expr, u64, u64)> = Vec::new(); // y = x % a, x, a, b
+        if self.st.env.get("Nat.mod_mod_of_dvd").is_some() {
+            for (is_mod, y, b) in found.clone() {
+                if !is_mod {
+                    continue;
+                }
+                let (h, args) = y.unfold_apps();
+                let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+                let n = args.len();
+                if !matches!((name.as_str(), n), ("Mod.mod", 4) | ("HMod.hMod", 6))
+                    || !self.is_nat(&args[0])
+                {
+                    continue;
+                }
+                let Some(a) = nat_lit(&args[n - 1]) else {
+                    continue;
+                };
+                if a < b || a % b != 0 {
+                    continue;
+                }
+                let x = args[n - 2].clone();
+                for m in [true, false] {
+                    if !found
+                        .iter()
+                        .any(|(m2, z, j)| *m2 == m && *z == x && *j == b)
+                    {
+                        found.push((m, x.clone(), b));
+                    }
+                }
+                nested.push((y.clone(), x, a, b));
+            }
+        }
         let mut out = Vec::new();
+        for (y, x, a, b) in nested {
+            let lit = |k: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(k));
+            let bool_ty = Expr::cnst("Bool".into(), vec![]);
+            let tt = Expr::cnst("Bool.true".into(), vec![]);
+            let hk =
+                self.mk_app_const("Eq.refl", vec![Level::succ(Level::Zero)], vec![bool_ty, tt]);
+            let zero_eq = self.mk_app_const(
+                "Eq.refl",
+                vec![Level::succ(Level::Zero)],
+                vec![Expr::cnst("Nat".into(), vec![]), lit(0)],
+            );
+            let p = self.mk_app_const(
+                "Nat.mod_mod_of_dvd",
+                vec![],
+                vec![x.clone(), lit(a), lit(b), hk, zero_eq],
+            );
+            // `u % k` with `y`'s own head and instance arguments.
+            let (yh, yargs) = y.unfold_apps();
+            let md = |u: &Expr, k: u64| {
+                let mut v = yargs.to_vec();
+                let n = v.len();
+                v[n - 2] = u.clone();
+                v[n - 1] = lit(k);
+                Expr::apps(yh.clone(), v)
+            };
+            let lhs = md(&y, b);
+            let rhs = md(&x, b);
+            let nat = Expr::cnst("Nat".into(), vec![]);
+            let ty = self.mk_app_const(
+                "Eq",
+                vec![Level::succ(Level::Zero)],
+                vec![nat.clone(), lhs, rhs],
+            );
+            let pty = self.infer(&p, pos)?;
+            let mk = self.m.mark();
+            if matches!(self.defeq(&pty, &ty, pos), Ok(true)) {
+                let (f, _) = self.omega_facts(&ty, p);
+                out.extend(f);
+            } else {
+                self.m.rollback(mk);
+            }
+        }
         for (is_mod, x, k) in found {
             let kl = Expr::nat(rue_core::bignum::BigNat::from_u64(k));
             let bool_ty = Expr::cnst("Bool".into(), vec![]);
@@ -2494,6 +2561,41 @@ impl<'a> Elab<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// Two atoms of `omega` or `ring` are the same: definitionally equal,
+    /// with the same head. Division and remainder (`x % 16 % 8` against
+    /// `x % 8`) are compared argument by argument instead: definitional
+    /// equality would unfold `Nat.mod` on a variable, which does not end
+    /// within the step limit.
+    fn omega_same(&mut self, a: &Expr, b: &Expr, pos: Pos) -> bool {
+        if a == b {
+            return true;
+        }
+        if a.head() != b.head() {
+            return false;
+        }
+        let divmod = a.head().const_name().is_some_and(|n| {
+            matches!(
+                &**n,
+                "HDiv.hDiv" | "HMod.hMod" | "Div.div" | "Mod.mod" | "Nat.div" | "Nat.mod"
+            )
+        });
+        if divmod {
+            let (_, xs) = a.unfold_apps();
+            let (_, ys) = b.unfold_apps();
+            return xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys.iter())
+                    .all(|(x, y)| self.omega_same(x, y, pos));
+        }
+        let mk = self.m.mark();
+        let ok = matches!(self.defeq(a, b, pos), Ok(true));
+        if !ok {
+            self.m.rollback(mk);
+        }
+        ok
     }
 
     fn is_nat(&self, e: &Expr) -> bool {
@@ -2913,17 +3015,7 @@ impl<'a> Elab<'a> {
             let (l, r) = (self.m.instantiate(l), self.m.instantiate(r));
             // Atoms are the same when definitionally equal (`2 ^ n` and
             // `2 ^ (n + 0)`); only terms with the same head are compared.
-            let mut same = |a: &Expr, b: &Expr| {
-                a == b
-                    || (a.head() == b.head() && {
-                        let mk = self.m.mark();
-                        let ok = matches!(self.defeq(a, b, pos), Ok(true));
-                        if !ok {
-                            self.m.rollback(mk);
-                        }
-                        ok
-                    })
-            };
+            let mut same = |a: &Expr, b: &Expr| self.omega_same(a, b, pos);
             let (tl, pl) = omega_reify(&l, &mut atoms, &mut same);
             let (tr, pr) = omega_reify(&r, &mut atoms, &mut same);
             rows.push((tl, tr, pl, pr));

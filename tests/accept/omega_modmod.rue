@@ -1,0 +1,14 @@
+-- `omega` with nested remainders: `x % a % b = x % b` when `b` divides
+-- `a` (literals), for any `x`. The search over the rationals cannot see
+-- this, since the quotients are unbounded; `omega` adds the fact itself
+-- (`Nat.mod_mod_of_dvd`).
+import Std.Arith
+
+example (x : Nat) : x % 12 % 4 = x % 4 := by omega
+example (x : Nat) : x % 16 % 8 = x % 8 := by omega
+example (x : Nat) : x % 4294967296 % 4096 = x % 4096 := by omega
+example (x y : Nat) (h : x % 8 = 3) : x % 16 % 8 + y = 3 + y := by omega
+example (x : Nat) (h : x % 16 % 8 = x % 8) : x % 16 % 8 = x % 8 := by omega
+
+-- Not a divisor: no such fact, and it can be false (x = 6).
+example : ¬((6 : Nat) % 6 % 4 = 6 % 4) := by decide
