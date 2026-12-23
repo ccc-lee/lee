@@ -496,9 +496,9 @@ flowchart LR
 - [x] 引用計數插入：參數與 let 變數各擁有一個參考；最後一次使用移交所有權，其他使用先 `inc`；變數一死就 `dec`；`case` 借用被比對的值。unique 的字串與陣列原地更新
 - [ ] Perceus 的其餘部分：借用推論、記憶體重用（FBIP）、drop 特化
 - [ ] 直接呼叫已知函數的優化：避免 `rue_apply`、instance 的 method 投影內聯
-- [ ] 用 VM 執行後端，編譯後端自己，得到原生 `rue-back`（S1）
+- [x] 用 VM 執行後端，編譯後端自己，得到原生 `rue-back`（S1）：`ruec build` 第一次使用時建出 `target/rue-back` 並快取；原生後端編譯自己得到相同的 C（`backend_fixed_point` 測試）。`leaks` 與 Guard Malloc 下沒有洩漏或 use-after-free（這台機器的 ASan 連空程式都無法初始化，見下）
 
-**驗收**：`bench/` 中 map、fold、binary tree、quicksort、JSON 與 Rust 版相比在 $1.5\times$ 以內；ASan 下沒有洩漏或 use-after-free。
+**驗收**：`bench/` 中 map、fold、binary tree、quicksort、JSON 與 Rust 版相比在 $1.5\times$ 以內；ASan（或沒有 ASan 時的 `leaks` 與 Guard Malloc）下沒有洩漏或 use-after-free。
 
 ### M6：完整自舉（`compiler/front`）
 

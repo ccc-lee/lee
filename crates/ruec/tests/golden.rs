@@ -207,3 +207,36 @@ fn golden() {
     }
     eprintln!("{count} golden tests passed");
 }
+
+/// S1: the backend built by the VM-hosted backend compiles its own program
+/// to the same C.
+#[test]
+fn backend_fixed_point() {
+    if !has_cc() {
+        eprintln!("no cc: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("rue-s1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("rue-back");
+    let back = root().join("../compiler/back/Back.rue");
+    let b = Command::new(env!("CARGO_BIN_EXE_ruec"))
+        .env("RUE_VM_BACKEND", "1")
+        .args(["build", "-o"])
+        .arg(&exe)
+        .arg(&back)
+        .output()
+        .expect("spawn ruec");
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    let again = dir.join("again.c");
+    let s = Command::new(&exe)
+        .arg(dir.join("rue-back.ir"))
+        .arg(&again)
+        .status()
+        .expect("spawn rue-back");
+    assert!(s.success());
+    let c1 = std::fs::read(dir.join("rue-back.c")).unwrap();
+    let c2 = std::fs::read(&again).unwrap();
+    assert!(c1 == c2, "the native backend writes different C");
+    let _ = std::fs::remove_dir_all(&dir);
+}

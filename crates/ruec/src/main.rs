@@ -126,13 +126,75 @@ fn rue_home() -> Option<std::path::PathBuf> {
         .map(|d| d.to_path_buf())
 }
 
+fn mtime(p: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// The native backend, `target/rue-back` under the Rue home: built with the
+/// VM-hosted backend when missing or older than its sources or `ruec`.
+fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode> {
+    let exe = home.join("target/rue-back");
+    let src = home.join("compiler/back/Back.rue");
+    let deps = [
+        src.clone(),
+        home.join("runtime/rue.c"),
+        home.join("runtime/rue.h"),
+        std::env::current_exe().unwrap_or_default(),
+    ];
+    let fresh = match mtime(&exe) {
+        Some(t) => deps.iter().all(|d| mtime(d).is_some_and(|m| m <= t)),
+        None => false,
+    };
+    if fresh {
+        return Ok(exe);
+    }
+    let _ = std::fs::create_dir_all(home.join("target"));
+    // Build beside the final name, then rename, so that concurrent builds
+    // never see a partial executable.
+    let tmp = home.join(format!("target/rue-back.{}", std::process::id()));
+    let o = Opts {
+        json: false,
+        core: false,
+        ir: false,
+        all: false,
+        no_eval: false,
+        out: Some(tmp.to_string_lossy().into_owned()),
+        files: vec![src.to_string_lossy().into_owned()],
+    };
+    let c = build_with(&o, home, None);
+    if c != ExitCode::SUCCESS {
+        return Err(c);
+    }
+    if let Err(e) = std::fs::rename(&tmp, &exe) {
+        eprintln!("ruec build: cannot install {}: {e}", exe.display());
+        return Err(ExitCode::from(2));
+    }
+    for ext in ["ir", "c"] {
+        let _ = std::fs::remove_file(format!("{}.{ext}", tmp.display()));
+    }
+    Ok(exe)
+}
+
 /// `ruec build`: the IR goes to `OUT.ir`, the backend writes `OUT.c`, and
-/// cc links it with the runtime.
+/// cc links it with the runtime. The backend is the native `rue-back`
+/// unless `RUE_VM_BACKEND` is set.
 fn build(o: &Opts) -> ExitCode {
     let Some(home) = rue_home() else {
         eprintln!("ruec build: cannot find the Rue runtime; set RUE_HOME");
         return ExitCode::from(2);
     };
+    let back = if std::env::var("RUE_VM_BACKEND").is_ok() {
+        None
+    } else {
+        match native_backend(&home) {
+            Ok(b) => Some(b),
+            Err(c) => return c,
+        }
+    };
+    build_with(o, &home, back.as_deref())
+}
+
+fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) -> ExitCode {
     let el = match elaborate(o) {
         Ok(el) => el,
         Err(c) => return c,
@@ -166,23 +228,31 @@ fn build(o: &Opts) -> ExitCode {
         eprintln!("ruec build: cannot write {ir_path}: {e}");
         return ExitCode::from(2);
     }
-    // The backend runs on the VM.
-    let back = Opts {
-        json: false,
-        core: false,
-        ir: false,
-        all: false,
-        no_eval: true,
-        out: None,
-        files: vec![home
-            .join("compiler/back/Back.rue")
-            .to_string_lossy()
-            .into_owned()],
+    let ok = match back {
+        Some(exe) => std::process::Command::new(exe)
+            .args([&ir_path, &c_path])
+            .status()
+            .is_ok_and(|s| s.success()),
+        None => {
+            // The backend on the VM.
+            let back = Opts {
+                json: false,
+                core: false,
+                ir: false,
+                all: false,
+                no_eval: true,
+                out: None,
+                files: vec![home
+                    .join("compiler/back/Back.rue")
+                    .to_string_lossy()
+                    .into_owned()],
+            };
+            run(&back, vec![ir_path.clone(), c_path.clone()]) == ExitCode::SUCCESS
+        }
     };
-    let c = run(&back, vec![ir_path.clone(), c_path.clone()]);
-    if c != ExitCode::SUCCESS {
+    if !ok {
         eprintln!("ruec build: the backend failed on {ir_path}");
-        return c;
+        return ExitCode::from(1);
     }
     let rt = home.join("runtime");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
