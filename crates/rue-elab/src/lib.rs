@@ -342,6 +342,22 @@ impl Elaborator {
         Elaborator { st }
     }
 
+    /// What a name in the elaborated file stands for: its full name and
+    /// type, as `name : type`. Dotted words are tried with fewer leading
+    /// components too (`h.symm`, `xs.map`).
+    pub fn describe(&self, word: &str) -> Option<String> {
+        let mut w = word.trim_matches('.');
+        loop {
+            if let Some(n) = self.st.resolve_global(w) {
+                let d = self.st.env.get(n.as_ref())?;
+                let m = meta::Meta::new(&self.st.env, vec![]);
+                let ty = pretty::Pretty::new(&m, &self.st.env).show(&d.ty);
+                return Some(format!("{n} : {ty}"));
+            }
+            w = &w[w.find('.')? + 1..];
+        }
+    }
+
     /// Elaborates a whole file, going on after errors: all of them.
     pub fn elab_file_all(&mut self, file: &str, src: &str) -> Vec<Diagnostic> {
         self.st.file = file.to_string();

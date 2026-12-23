@@ -85,9 +85,18 @@ fn lsp_session() {
     let m = read_msg(&mut r);
     assert!(m.contains(r#""diagnostics":[]"#), "{m}");
 
+    // Hovering over `x` on the second line shows its type.
+    let hover = format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":1,"character":12}}}}}}"#
+    );
+    w.write_all(frame(&hover).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(m.contains(r#""id":4"#) && m.contains("x : Nat"), "{m}");
+
     // An unknown request gets an error.
     w.write_all(
-        frame(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{}}"#).as_bytes(),
+        frame(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{}}"#)
+            .as_bytes(),
     )
     .unwrap();
     let m = read_msg(&mut r);

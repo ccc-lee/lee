@@ -3,7 +3,7 @@
 //! It checks a file when it is opened and when it is saved, and publishes
 //! its errors as diagnostics (an empty list when the file checks): a
 //! declaration that fails is skipped and the rest are still checked.
-//! Edits are only recorded: checking a large file on every keystroke would
+//! Hovering over a name shows its type. Edits are only recorded: checking a large file on every keystroke would
 //! be too slow. JSON is parsed here, by hand, to keep `ruec` free of
 //! external dependencies.
 
@@ -256,6 +256,50 @@ fn check(path: &str, text: &str) -> Vec<(u32, u32, String)> {
     }
 }
 
+/// The name at a position (`line`, `ch` in UTF-16 units, from 0).
+fn word_at(text: &str, line: usize, ch: usize) -> Option<String> {
+    let l = text.lines().nth(line)?;
+    let cs: Vec<char> = l.chars().collect();
+    // the char index of the UTF-16 offset
+    let mut u = 0;
+    let mut i = 0;
+    while i < cs.len() && u + cs[i].len_utf16() <= ch {
+        u += cs[i].len_utf16();
+        i += 1;
+    }
+    let name = |c: char| c.is_alphanumeric() || "_.'!?".contains(c) || ('₀'..='₉').contains(&c);
+    if i >= cs.len() || !name(cs[i]) {
+        return None;
+    }
+    let mut a = i;
+    while a > 0 && name(cs[a - 1]) {
+        a -= 1;
+    }
+    let mut b = i;
+    while b < cs.len() && name(cs[b]) {
+        b += 1;
+    }
+    let w: String = cs[a..b].iter().collect();
+    let w = w.trim_matches('.').to_string();
+    (!w.is_empty()).then_some(w)
+}
+
+/// Elaborates `text` and describes `word` in it.
+fn describe(path: &str, text: &str, word: &str) -> Option<String> {
+    let (path, text, word) = (path.to_string(), text.to_string(), word.to_string());
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let mut el = rue_elab::Elaborator::new();
+            let _ = el.elab_file_all(&path, &text);
+            el.describe(&word)
+        })
+        .expect("spawn")
+        .join()
+        .ok()
+        .flatten()
+}
+
 fn diagnostics(uri: &str, text: &str) -> Json {
     let items = check(&uri_path(uri), text)
         .into_iter()
@@ -370,17 +414,20 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
             .map(str::to_string);
         match method {
             "initialize" => {
-                let caps = Json::Obj(vec![(
-                    "textDocumentSync".into(),
-                    Json::Obj(vec![
-                        ("openClose".into(), Json::Bool(true)),
-                        ("change".into(), Json::Num(1.0)),
-                        (
-                            "save".into(),
-                            Json::Obj(vec![("includeText".into(), Json::Bool(false))]),
-                        ),
-                    ]),
-                )]);
+                let caps = Json::Obj(vec![
+                    (
+                        "textDocumentSync".into(),
+                        Json::Obj(vec![
+                            ("openClose".into(), Json::Bool(true)),
+                            ("change".into(), Json::Num(1.0)),
+                            (
+                                "save".into(),
+                                Json::Obj(vec![("includeText".into(), Json::Bool(false))]),
+                            ),
+                        ]),
+                    ),
+                    ("hoverProvider".into(), Json::Bool(true)),
+                ]);
                 let info = Json::Obj(vec![
                     ("name".into(), Json::Str("ruec".into())),
                     (
@@ -434,6 +481,28 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                     send(out, &notification("textDocument/publishDiagnostics", p))?;
                 }
             }
+            "textDocument/hover" => {
+                let pos = |k: &str| match params.path(&["position", k]) {
+                    Some(Json::Num(n)) => *n as usize,
+                    _ => 0,
+                };
+                let found = uri.as_ref().and_then(|u| {
+                    let text = docs.get(u)?;
+                    let w = word_at(text, pos("line"), pos("character"))?;
+                    describe(&uri_path(u), text, &w)
+                });
+                let result = match found {
+                    Some(d) => Json::Obj(vec![(
+                        "contents".into(),
+                        Json::Obj(vec![
+                            ("kind".into(), Json::Str("markdown".into())),
+                            ("value".into(), Json::Str(format!("```rue\n{d}\n```"))),
+                        ]),
+                    )]),
+                    None => Json::Null,
+                };
+                send(out, &response(id.unwrap_or(&Json::Null), result))?;
+            }
             "shutdown" => {
                 shut = true;
                 send(out, &response(id.unwrap_or(&Json::Null), Json::Null))?;
@@ -477,6 +546,16 @@ mod tests {
         assert_eq!(j.get("b").and_then(Json::str), Some("x\"y\né😀"));
         assert_eq!(parse(&j.write()), Some(j));
         assert_eq!(parse("{\"a\":}"), None);
+    }
+
+    #[test]
+    fn words() {
+        assert_eq!(
+            word_at("x := List.map f", 0, 7).as_deref(),
+            Some("List.map")
+        );
+        assert_eq!(word_at("a ⊕ h₁.symm", 0, 5).as_deref(), Some("h₁.symm"));
+        assert_eq!(word_at("a + b", 0, 2), None);
     }
 
     #[test]
