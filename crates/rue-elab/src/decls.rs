@@ -33,12 +33,25 @@ pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
 }
 
 fn elab_decls(st: &mut State, decls: &[ast::Decl]) -> Result<(), Diagnostic> {
+    // `RUE_TIMINGS=MS` prints every declaration that takes MS milliseconds
+    // or more to elaborate and check.
+    let timings: Option<u128> = std::env::var("RUE_TIMINGS")
+        .ok()
+        .map(|v| v.parse().unwrap_or(100));
     for d in decls {
+        let start = std::time::Instant::now();
         elab_decl(st, d).map_err(|e| Diagnostic {
             file: st.file.clone(),
             pos: e.pos,
             msg: e.msg,
         })?;
+        if let Some(min) = timings {
+            let ms = start.elapsed().as_millis();
+            if ms >= min {
+                let p = d.pos();
+                eprintln!("timing: {}:{}: {ms} ms", st.file, p.line);
+            }
+        }
     }
     Ok(())
 }

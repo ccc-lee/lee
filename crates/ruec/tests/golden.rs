@@ -58,6 +58,24 @@ fn files(kind: &str) -> Vec<PathBuf> {
     v
 }
 
+/// Runs `job` on every file on all cores; the failures, in file order.
+fn par(files: &[PathBuf], job: impl Fn(&Path) -> Vec<String> + Sync) -> Vec<String> {
+    let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(vec![Vec::new(); files.len()]);
+    std::thread::scope(|sc| {
+        for _ in 0..n.min(files.len().max(1)) {
+            sc.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Some(f) = files.get(i) else { break };
+                let r = job(f);
+                results.lock().unwrap()[i] = r;
+            });
+        }
+    });
+    results.into_inner().unwrap().concat()
+}
+
 fn ruec(args: &[&str], file: &Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_ruec"))
         .args(args)
@@ -138,23 +156,26 @@ fn balanced(text: &str) -> bool {
 #[test]
 fn golden() {
     let mut failures = Vec::new();
-    let mut count = 0;
-    for f in files("accept") {
-        count += 1;
-        let o = ruec(&["check"], &f);
-        if !o.status.success() {
-            failures.push(format!(
-                "{}: expected accept, got {:?}\n{}",
-                f.display(),
-                o.status.code(),
-                String::from_utf8_lossy(&o.stderr)
-            ));
+    let accept = files("accept");
+    let mut count = accept.len();
+    failures.extend(par(&accept, |f| {
+        let o = ruec(&["check"], f);
+        if o.status.success() {
+            return vec![];
         }
-    }
-    for f in files("reject") {
-        count += 1;
-        let src = std::fs::read_to_string(&f).unwrap();
-        let o = ruec(&["check"], &f);
+        vec![format!(
+            "{}: expected accept, got {:?}\n{}",
+            f.display(),
+            o.status.code(),
+            String::from_utf8_lossy(&o.stderr)
+        )]
+    }));
+    let reject = files("reject");
+    count += reject.len();
+    failures.extend(par(&reject, |f| {
+        let mut failures = Vec::new();
+        let src = std::fs::read_to_string(f).unwrap();
+        let o = ruec(&["check"], f);
         let err = String::from_utf8_lossy(&o.stderr);
         if o.status.code() != Some(1) {
             failures.push(format!(
@@ -162,25 +183,28 @@ fn golden() {
                 f.display(),
                 o.status.code()
             ));
-            continue;
+            return failures;
         }
         for want in directives(&src, "error") {
             if !err.contains(&want) {
                 failures.push(format!("{}: stderr lacks `{want}`:\n{err}", f.display()));
             }
         }
-    }
-    for f in files("run") {
-        count += 1;
-        let src = std::fs::read_to_string(&f).unwrap();
-        let o = ruec(&["run"], &f);
+        failures
+    }));
+    let run = files("run");
+    count += run.len();
+    failures.extend(par(&run, |f| {
+        let mut failures = Vec::new();
+        let src = std::fs::read_to_string(f).unwrap();
+        let o = ruec(&["run"], f);
         let out = String::from_utf8_lossy(&o.stdout);
         let want: String = directives(&src, "expect")
             .iter()
             .map(|l| format!("{l}\n"))
             .collect();
         if src.contains("def main") {
-            let ir = ruec(&["dump", "--ir"], &f);
+            let ir = ruec(&["dump", "--ir"], f);
             let text = String::from_utf8_lossy(&ir.stdout);
             if !ir.status.success() || !balanced(&text) {
                 failures.push(format!(
@@ -193,7 +217,7 @@ fn golden() {
             }
         }
         if src.contains("def main") && has_cc() {
-            if let Some(e) = native(&f) {
+            if let Some(e) = native(f) {
                 failures.push(e);
             }
         }
@@ -205,7 +229,8 @@ fn golden() {
                 String::from_utf8_lossy(&o.stderr)
             ));
         }
-    }
+        failures
+    }));
     if !failures.is_empty() {
         panic!(
             "{} of {count} golden tests failed:\n\n{}",
@@ -235,28 +260,31 @@ fn ir_semantics() {
         .output()
         .expect("spawn ruec");
     assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
-    let mut failures = Vec::new();
-    let mut count = 0;
-    for f in files("run") {
-        let src = std::fs::read_to_string(&f).unwrap();
-        if !src.contains("def main") || !directives(&src, "sem").is_empty() {
-            continue;
-        }
-        count += 1;
-        let ir = ruec(&["dump", "--ir"], &f);
-        let path = dir.join(format!("{count}.ir"));
+    let run: Vec<PathBuf> = files("run")
+        .into_iter()
+        .filter(|f| {
+            let src = std::fs::read_to_string(f).unwrap();
+            src.contains("def main") && directives(&src, "sem").is_empty()
+        })
+        .collect();
+    let count = run.len();
+    let failures = par(&run, |f| {
+        let ir = ruec(&["dump", "--ir"], f);
+        let stem = f.file_stem().unwrap().to_string_lossy().to_string();
+        let path = dir.join(format!("{stem}.ir"));
         std::fs::write(&path, &ir.stdout).unwrap();
-        let vm = ruec(&["run", "--no-eval"], &f);
+        let vm = ruec(&["run", "--no-eval"], f);
         let sem = Command::new(&exe).arg(&path).output().expect("spawn sem");
-        if sem.stdout != vm.stdout {
-            failures.push(format!(
-                "{}:\n--- VM\n{}--- Sem.rue\n{}",
-                f.display(),
-                String::from_utf8_lossy(&vm.stdout),
-                String::from_utf8_lossy(&sem.stdout)
-            ));
+        if sem.stdout == vm.stdout {
+            return vec![];
         }
-    }
+        vec![format!(
+            "{}:\n--- VM\n{}--- Sem.rue\n{}",
+            f.display(),
+            String::from_utf8_lossy(&vm.stdout),
+            String::from_utf8_lossy(&sem.stdout)
+        )]
+    });
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         failures.is_empty(),
@@ -347,8 +375,10 @@ fn hw() {
     let mut failures = Vec::new();
     let tmp = std::env::temp_dir().join(format!("rue-hw-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
-    for f in files("hw") {
-        let out = ruec(&["run", "--no-eval"], &f);
+    let hw = files("hw");
+    failures.extend(par(&hw, |f| {
+        let mut failures = Vec::new();
+        let out = ruec(&["run", "--no-eval"], f);
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         if !out.status.success() {
             failures.push(format!(
@@ -356,11 +386,11 @@ fn hw() {
                 f.display(),
                 String::from_utf8_lossy(&out.stderr)
             ));
-            continue;
+            return failures;
         }
         let Some((sv, expect)) = stdout.split_once("// ---\n") else {
             failures.push(format!("{}: no `// ---` line", f.display()));
-            continue;
+            return failures;
         };
         let stem = f.file_stem().unwrap().to_string_lossy().to_string();
         if has_yosys() {
@@ -372,7 +402,7 @@ fn hw() {
         }
         if !has_iverilog() {
             eprintln!("no iverilog: {} skipped", f.display());
-            continue;
+            return failures;
         }
         let (src, exe) = (
             tmp.join(format!("{stem}.sv")),
@@ -391,7 +421,7 @@ fn hw() {
                 f.display(),
                 String::from_utf8_lossy(&c.stderr)
             ));
-            continue;
+            return failures;
         }
         let r = Command::new("vvp").arg("-n").arg(&exe).output().unwrap();
         let got: Vec<String> = String::from_utf8_lossy(&r.stdout)
@@ -408,7 +438,8 @@ fn hw() {
                 got.join("\n")
             ));
         }
-    }
+        failures
+    }));
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

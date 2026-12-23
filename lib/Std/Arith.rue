@@ -373,4 +373,11 @@ theorem lt_div_mul_add (x y : Nat) (hy : 1 ≤ y) : x < y * (x / y) + y :=
 
 theorem mod_eq_sub (x y : Nat) : x % y = x - y * (x / y) := rfl
 
+/-- What `omega` uses for `x % k`: linear, so no case split on a
+subtraction. -/
+theorem mod_add_div_mul (x y : Nat) (hy : 1 ≤ y) : x % y + y * (x / y) = x := by
+  have h := div_mul_le x y hy
+  rw [mod_eq_sub]
+  omega
+
 end Nat

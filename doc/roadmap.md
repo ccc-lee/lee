@@ -448,11 +448,17 @@ flowchart LR
 | v0.13 ✅ | `Std.Tensor`：形狀寫在型別裡的張量（`Tensor α [m, n]`），`map`、`zipWith`、`matmul`、`transpose`；形狀不合在編譯期被拒絕；整數 MLP 前向傳播範例 | M13 `Tensor` |
 | v0.14 ✅ | `ring` tactic：`Nat` 上交換半環的正規化（`Std.Ring`，以反射在 kernel 中檢查）；用它證明 `Int` 的乘法結合律與分配律 | M8 tactic |
 | v0.15 ✅ | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
-| v0.16 ✅ | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
+| v0.16 ✅ | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則、迴圈不變量規則；證明 swap（串列反轉移到 v0.23） | M8 `lib/logic/sep` |
 | v0.17 ✅ | `.ir` 核心的模型語意：以燃料遞迴的全函式 `evalN`，證明多給燃料不改變結果，因此大步關係 `Eval` 是決定性的；在 Rue 中證明小程式的求值 | M9 `.ir` 語意 |
 | v0.18 ✅ | RV32 多週期 CPU：用 `Std.Hdl` 寫（無 shift 與 load/store），與 `Models.RiscV` 比對停機時的暫存器與 pc，輸出 Verilog 並以 Icarus 驗證、Yosys 合成 | M11 |
 | v0.19 ✅ | RISC-V 後端：`Models.Ir` 的核心（自然數帶標記、建構子與閉包放在堆積）→ RV32I，在 `Models.RiscV` 上執行，與模型語意 `evalN` 比對結果 | M14 原生後端 |
 | v0.20 ✅ | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心（兩個工作協作式切換） | M10 |
+| v0.21 ✅ | 開發速度：`RUE_TIMINGS` 印出慢的宣告；golden、`ir_semantics`、`hw` 測試平行執行；`omega` 對 `%` 改用線性事實，不再拆減法 | 工具 |
+| v0.22 | `Models.RiscV` 的記憶體改成以位址位元分支的 trie（讀寫 O(32)，證明讀寫引理），取指不再走過所有寫入；RISC-V 後端測試加回 `fib 10` | M10 `models/riscv` |
+| v0.23 | `Std.Sep`：配置與釋放、串列片段述詞 `lseg`，證明原地串列反轉 | M8 `lib/logic/sep` |
+| v0.24 | Zicsr 與 trap：`mtvec`、`mepc`、`mcause`、`mstatus`、`mret`，CLINT 計時器中斷；小核心改成以計時器中斷搶占式切換 | M10 |
+| v0.25 | `Std.Cpu` 加上 shift 與 load/store（小的資料記憶體），與 `Models.RiscV` 比對 | M11 |
+| v0.26 | 模組快取（§9 的規則：內容雜湊為 key、記錄依賴、先寫暫存檔再 rename、`--no-cache`；`rue-check` 一律從空快取） | M2 效能 |
 
 ### M0：專案骨架
 
@@ -488,6 +494,7 @@ flowchart LR
 - [x] 定義預設不展開；`unfolding`、`abbrev`、`@[reducible]`
 - [x] `structure`（預設值、投影、匿名建構子 `⟨…⟩`、`{ x := … }`）、`class`／`instance`（確定性的實例搜尋）、數字字面量走 `OfNat`（預設 `Nat`）
 - [x] Hole（`?name`）顯示目標；`ruec check --json` 輸出 JSON 診斷；`ruec dump --core [--all]` 輸出可交給 `rue-check` 的 `.core`
+- [x] 開發速度（v0.21）：`RUE_TIMINGS=MS` 印出花 `MS` 毫秒以上的宣告（含 import 的模組）；golden、`ir_semantics`、`hw` 測試在所有核心上平行執行（約 4.6 核同時工作）；`omega` 對 `x % k` 改用線性事實 `x % k + k * (x / k) = x`（`Nat.mod_add_div_mul`），不再對減法拆分，`Std.Hw.mod256_succ` 從 6.8 秒降到 3 秒，`import Std.Hdl` 從約 21 秒降到 10 秒
 - 延後：模組、`import`、`pub`、字串、`do`、`extends`、`deriving`、`variable`、互遞迴定義（M4）；index 的 unification 與 tactic（M8）；平行 elaboration（目前是循序的，同一輸入兩次 `.core` 逐位元相同由測試檢查）
 
 **驗收**：`Vec`、`List.map` 的定律與 `Nat.add_assoc` 都能用 `.rue` 寫出並通過 kernel（`tests/accept/`），且 `ruec dump --core --all` 的輸出通過 `rue-check`；錯誤範例在 `tests/reject/`。✅

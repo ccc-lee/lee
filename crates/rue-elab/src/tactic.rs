@@ -2403,13 +2403,19 @@ impl<'a> Elab<'a> {
         let mut out = Vec::new();
         for (is_mod, x, k) in found {
             let kl = Expr::nat(rue_core::bignum::BigNat::from_u64(k));
+            let bool_ty = Expr::cnst("Bool".into(), vec![]);
+            let tt = Expr::cnst("Bool.true".into(), vec![]);
+            let hk =
+                self.mk_app_const("Eq.refl", vec![Level::succ(Level::Zero)], vec![bool_ty, tt]);
             let proofs = if is_mod {
-                vec![self.mk_app_const("Nat.mod_eq_sub", vec![], vec![x, kl])]
+                // `x % k + k * (x / k) = x` is linear; `x % k = x - …` would
+                // make the search split on the subtraction.
+                if self.st.env.get("Nat.mod_add_div_mul").is_some() {
+                    vec![self.mk_app_const("Nat.mod_add_div_mul", vec![], vec![x, kl, hk])]
+                } else {
+                    vec![self.mk_app_const("Nat.mod_eq_sub", vec![], vec![x, kl])]
+                }
             } else {
-                let bool_ty = Expr::cnst("Bool".into(), vec![]);
-                let tt = Expr::cnst("Bool.true".into(), vec![]);
-                let hk =
-                    self.mk_app_const("Eq.refl", vec![Level::succ(Level::Zero)], vec![bool_ty, tt]);
                 vec![
                     self.mk_app_const(
                         "Nat.div_mul_le",
