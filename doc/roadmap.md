@@ -483,7 +483,7 @@ flowchart LR
 - [x] Type class：`Ord`、`Hashable`、`Repr`、`ToString`、`BEq`、`ShiftLeft` 等；`deriving BEq, Repr, Hashable, Inhabited`
 - [x] 前端：互遞迴的 `partial def`、`let mut`、`for`（`break`、`continue`、迴圈內的 `return`，經由 `ForInStep`）、`f do …`、`export`、互遞迴 `inductive`；字元與字串的 pattern；可判定的命題在需要 `Bool` 處變成 `decide p`；期望型別先傳給參數（必要時用一階近似）
 - [x] 結構遞迴：在遞迴呼叫中改變的前置參數（例如 `foldl` 的累加器）放進 motive
-- 延後：nested inductive 移到 M5（已完成，`tests/run/json.rue` 直接用 `List Json`）；`extends`、`variable`、`deriving Ord`/`DecidableEq` 移到 M6；`UIntN` 的上界目前由運算維持，`val < 2^n` 放進型別要等 M8 的證明函式庫；`Nat` 字面量 pattern 仍展開成 `succ`，大數字的 pattern 很慢；字串仍是 `List Char`，M5 改成原生字串
+- 延後：nested inductive 移到 M5（已完成，`tests/run/json.rue` 直接用 `List Json`）；`extends`（M7 完成）、`variable`、`deriving Ord`/`DecidableEq` 移到 M6；`UIntN` 的上界目前由運算維持，`val < 2^n` 放進型別要等 M8 的證明函式庫；`Nat` 字面量 pattern 仍展開成 `succ`，大數字的 pattern 很慢；字串仍是 `List Char`，M5 改成原生字串
 
 **驗收**：`tests/run/json.rue`，用 Rue 寫的 JSON parser 與 printer（含錯誤位置、跳脫字元、`HashMap` 統計），在 VM 上正確執行。✅
 
@@ -521,6 +521,7 @@ flowchart LR
 - [x] 依賴型別的 pattern matching：index 不是相異變數時，先換成新的 index 與等式 `is' = ts`（原本的值變成沿等式的 cast），分完 case 後在每個分支解等式：代換、injection、conflict（不可能的分支不需要寫）、刪除；沒有 arm 剩下時，試著拆一個所有建構子都不可能的變數（`Vec.get` 的 `.nil` 與 `Fin 0`）。kernel 加上 K-like 歸約，讓目標提到被比對的值時 cast 能化簡（`tests/run/dependent.rue`）
 - 限制：等式兩邊的建構子欄位互相依賴時（需要 `HEq`）不支援；index 的型別依賴前面的 index 時不支援
 - [ ] Well-founded 遞迴
+- [x] `extends`（結構與 class）：每個父結構是一個欄位 `toP`；繼承的欄位有可歸約的存取函式 `S.g := self.toP.g`；結構實例中的繼承欄位組成父結構的值（含 `with` 與預設值）；class 的 `toP` 是 instance，`Monoid'` 的 `*` 找得到（`tests/run/extends.rue`）。限制：菱形繼承時共同的欄位只取第一個父結構的
 - [ ] 完整的 type class 與 instance 解析
 
 ### M8：證明工具

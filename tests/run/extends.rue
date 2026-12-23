@@ -1,0 +1,45 @@
+-- `extends`: parent fields, defaults, `with`, nested parents, class parents.
+-- expect: 6
+-- expect: 0
+-- expect: 21
+-- expect: 10
+-- expect: "n"
+-- expect: 81
+
+structure Point where
+  x : Nat
+  y : Nat
+  deriving Repr
+
+structure Point3 extends Point where
+  z : Nat := 0
+
+structure Named (α : Type) extends Point3 where
+  name : String
+  val : α
+
+def p : Point3 := { x := 1, y := 2, z := 3 }
+def q : Point3 := { x := 5, y := 6 }
+def r : Point3 := { p with y := 20 }
+def n : Named Nat := { x := 1, y := 2, name := "n", val := 7 }
+
+#eval p.x + p.y + p.z
+#eval q.z
+#eval r.y + r.x
+#eval n.x + n.val + n.toPoint3.toPoint.y
+#eval n.name
+
+theorem p_x : p.x = 1 unfolding p := rfl
+
+class Monoid' (α : Type) extends Mul α where
+  one : α
+
+instance : Monoid' Nat where
+  mul := Nat.mul
+  one := 1
+
+def pow' {α : Type} [Monoid' α] (a : α) : Nat → α
+  | 0 => Monoid'.one
+  | n + 1 => a * pow' a n
+
+#eval pow' (3 : Nat) 4

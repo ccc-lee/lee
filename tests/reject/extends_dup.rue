@@ -1,0 +1,6 @@
+-- error: is already a field of the parent
+structure P where
+  x : Nat
+
+structure Q extends P where
+  x : Nat

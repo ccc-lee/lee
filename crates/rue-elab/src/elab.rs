@@ -1765,10 +1765,41 @@ impl<'a> Elab<'a> {
         let Some(info) = self.st.structs.get(&n).cloned() else {
             return err(pos, format!("`{n}` is not a structure"));
         };
+        let flat = self.st.flat_fields(&n);
         for (f, _) in fields {
-            if !info.fields.iter().any(|g| **g == **f) {
+            if !info.fields.iter().any(|g| **g == **f) && !flat.iter().any(|g| **g == **f) {
                 return err(pos, format!("`{n}` has no field `{f}`"));
             }
+        }
+        // `extends`: a parent not given whole is built from the inherited
+        // fields given (and the base's parent, and the parent's defaults).
+        let mut parent_insts: Vec<(Name, ast::Expr)> = Vec::new();
+        for (pf, p) in &info.parents {
+            if fields.iter().any(|(g, _)| **g == **pf) {
+                continue;
+            }
+            let pflat = self.st.flat_fields(p);
+            let sub: Vec<(String, ast::Expr)> = fields
+                .iter()
+                .filter(|(g, _)| pflat.iter().any(|h| **h == **g))
+                .cloned()
+                .collect();
+            if base.is_some() && sub.is_empty() {
+                continue;
+            }
+            let pbase = base.map(|b| {
+                Box::new(ast::Expr {
+                    pos: b.pos,
+                    kind: ast::ExprKind::Proj(Box::new(b.clone()), pf.to_string()),
+                })
+            });
+            parent_insts.push((
+                pf.clone(),
+                ast::Expr {
+                    pos,
+                    kind: ast::ExprKind::StructInst(pbase, sub, None),
+                },
+            ));
         }
         let base_v = match (base_pre, base) {
             (Some(v), _) => Some(v),
@@ -1782,6 +1813,8 @@ impl<'a> Elab<'a> {
         let mut named: Vec<(String, AArg)> = Vec::new();
         for f in &info.fields {
             if let Some((_, v)) = fields.iter().find(|(g, _)| **g == **f) {
+                named.push((f.to_string(), AArg::Syn(v)));
+            } else if let Some((_, v)) = parent_insts.iter().find(|(g, _)| g == f) {
                 named.push((f.to_string(), AArg::Syn(v)));
             } else if let Some(b) = &base_v {
                 let proj: Name = format!("{n}.{f}").into();

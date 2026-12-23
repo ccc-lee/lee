@@ -111,6 +111,33 @@ pub struct StructInfo {
     pub fields: Vec<Name>,
     pub nparams: usize,
     pub defaults: HashMap<String, ast::Expr>,
+    /// `extends`: the field holding each parent (`toP`) and the parent.
+    pub parents: Vec<(Name, Name)>,
+}
+
+impl State {
+    /// The fields of a structure as written in an instance: its own, then
+    /// those of its parents (recursively), without the `toP` fields.
+    pub fn flat_fields(&self, s: &Name) -> Vec<Name> {
+        let Some(info) = self.structs.get(s) else {
+            return vec![];
+        };
+        let mut out: Vec<Name> = Vec::new();
+        for (pf, p) in &info.parents {
+            for f in self.flat_fields(p) {
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+            let _ = pf;
+        }
+        for f in &info.fields {
+            if !info.parents.iter().any(|(pf, _)| pf == f) && !out.contains(f) {
+                out.push(f.clone());
+            }
+        }
+        out
+    }
 }
 
 /// An elaborated `#eval e`: closed, with universe levels set to zero.

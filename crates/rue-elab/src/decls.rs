@@ -1595,11 +1595,49 @@ fn elab_structure(st: &mut State, d: &ast::Decl) -> EResult<()> {
         unreachable!()
     };
     let pos = *pos;
-    if !extends.is_empty() {
-        return err(pos, "`extends` arrives in M4");
-    }
     let full = st.full_name(name);
     check_fresh(st, &full, pos)?;
+    // `extends P args`: a first field `toP : P args` per parent.
+    let mut parents: Vec<(Name, Name)> = Vec::new();
+    let mut all_fields: Vec<ast::Field> = Vec::new();
+    for pe in extends {
+        let head = {
+            let mut h = pe;
+            while let ast::ExprKind::App(f, _) = &h.kind {
+                h = f;
+            }
+            h
+        };
+        let ast::ExprKind::Ident(pn, _) = &head.kind else {
+            return err(pe.pos, "`extends` needs a structure name");
+        };
+        let Some(pfull) = st.resolve_global(pn) else {
+            return err(pe.pos, format!("unknown structure `{pn}`"));
+        };
+        if !st.structs.contains_key(&pfull) {
+            return err(pe.pos, format!("`{pfull}` is not a structure"));
+        }
+        let short = pfull.rsplit('.').next().unwrap_or(&pfull).to_string();
+        let fname = format!("to{short}");
+        for f in st.flat_fields(&pfull) {
+            if fields.iter().any(|g| *g.name == *f) {
+                return err(
+                    pe.pos,
+                    format!("field `{f}` is already a field of the parent `{pfull}`"),
+                );
+            }
+        }
+        parents.push((fname.as_str().into(), pfull));
+        all_fields.push(ast::Field {
+            name: fname,
+            binders: vec![],
+            ty: pe.clone(),
+            default: None,
+            pos: pe.pos,
+        });
+    }
+    all_fields.extend(fields.iter().cloned());
+    let fields = &all_fields;
     let ctor_short = ctor.clone().unwrap_or_else(|| "mk".into());
     // Build the inductive by hand: one constructor with the fields.
     let (block, field_names, defaults) = {
@@ -1639,16 +1677,101 @@ fn elab_structure(st: &mut State, d: &ast::Decl) -> EResult<()> {
         add(st, &cmd, pos)?;
     }
     st.structs.insert(
-        fname,
+        fname.clone(),
         StructInfo {
             ctor: format!("{full}.{ctor_short}").into(),
             fields: field_names.iter().map(|f| f.as_str().into()).collect(),
             nparams,
             defaults,
+            parents: parents.clone(),
         },
     );
+    inherited_accessors(st, &fname, &lps, nparams, &parents, *is_class, pos)?;
     if !deriving.is_empty() {
         crate::derive::derive(st, name, binders, Some(field_names.clone()), deriving, pos)?;
+    }
+    Ok(())
+}
+
+/// For `S extends P`: `S.g := fun ps self => P.g args (S.toP self)` for each
+/// field `g` of `P`, reducible, so `s.g` works and computes; for a class,
+/// `S.toP` is an instance of `P`.
+fn inherited_accessors(
+    st: &mut State,
+    s: &Name,
+    lps: &[Name],
+    nparams: usize,
+    parents: &[(Name, Name)],
+    is_class: bool,
+    pos: Pos,
+) -> EResult<()> {
+    for (pf, p) in parents {
+        let to_p: Name = format!("{s}.{pf}").into();
+        if is_class {
+            st.instances
+                .entry(p.clone())
+                .or_default()
+                .push(to_p.clone());
+        }
+        for g in st.flat_fields(p) {
+            let acc: Name = format!("{s}.{g}").into();
+            if st.env.get(&acc).is_some() {
+                continue;
+            }
+            let cmd = {
+                let mut m = Meta::new(&st.env, vec![]);
+                let lv: Vec<Level> = lps.iter().map(|l| Level::param(l)).collect();
+                let tp = st.env.get(&to_p).unwrap();
+                let mut t = tp.ty.instantiate_levels(&tp.lparams, &lv);
+                let mut xs = Vec::new();
+                for _ in 0..=nparams {
+                    let Kind::Pi(b, d, body) = t.kind() else {
+                        unreachable!()
+                    };
+                    let x = m.push_local_m(&b.name, d.clone(), None, b.info, b.mult);
+                    t = body.instantiate1(&x);
+                    xs.push(x);
+                }
+                let selfv = xs[nparams].clone();
+                let pty = m.whnf(&t).map_err(|e| ElabError {
+                    pos,
+                    msg: e,
+                    auto: None,
+                })?;
+                let (ph, pargs) = pty.unfold_apps();
+                let Kind::Const(_, pls) = ph.kind() else {
+                    unreachable!()
+                };
+                let parent_val = Expr::app(
+                    Expr::apps(
+                        Expr::cnst(to_p.clone(), lv.clone()),
+                        xs[..nparams].iter().cloned(),
+                    ),
+                    selfv,
+                );
+                let pg: Name = format!("{p}.{g}").into();
+                let v = Expr::app(
+                    Expr::apps(Expr::cnst(pg, pls.to_vec()), pargs.iter().cloned()),
+                    parent_val,
+                );
+                let vty = m.infer(&v).map_err(|e| ElabError {
+                    pos,
+                    msg: e,
+                    auto: None,
+                })?;
+                let ty = m.mk_pi(&xs, vty);
+                let value = m.mk_lam(&xs, v);
+                Command::Def {
+                    name: acc.clone(),
+                    lparams: lps.to_vec(),
+                    ty,
+                    value,
+                    transparency: Transparency::Abbrev,
+                    unfold: vec![],
+                }
+            };
+            add(st, &cmd, pos)?;
+        }
     }
     Ok(())
 }
