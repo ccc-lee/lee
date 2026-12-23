@@ -1,0 +1,111 @@
+-- A platform around the RV32I specification: memory-mapped devices on top
+-- of Models.RiscV. A store to `uartAddr` sends its low byte out of the UART;
+-- a load from `mtimeAddr` reads the timer, which counts executed steps.
+-- Every other instruction does what RiscV.step says.
+import Models.RiscV
+
+namespace Platform
+
+open RiscV
+
+/-- The UART's transmit register (as on QEMU's `virt` machine). -/
+def uartAddr : Nat := 268435456
+
+/-- The machine timer `mtime` (as in the CLINT). -/
+def mtimeAddr : Nat := 33603576
+
+structure Machine where
+  cpu : State
+  /-- Bytes sent so far, the latest first. -/
+  out : List Nat
+  time : Nat
+
+/-- What a device does with an instruction, if it is a device access. -/
+def device (m : Machine) : Instr → Option Machine
+  | .store _ rs1 rs2 off =>
+    if add (m.cpu.reg rs1) off == uartAddr then
+      some { m with cpu := { m.cpu with pc := add m.cpu.pc 4 }, out := m.cpu.reg rs2 % 256 :: m.out,
+                    time := m.time + 1 }
+    else none
+  | .load _ _ rd rs1 off =>
+    if add (m.cpu.reg rs1) off == mtimeAddr then
+      some { m with cpu := { m.cpu.setReg rd m.time with pc := add m.cpu.pc 4 }, time := m.time + 1 }
+    else none
+  | _ => none
+
+/-- One step: a device access, or the ISA's step. `none` when the machine
+stops (`ecall`, `ebreak` or an illegal instruction). -/
+def step (m : Machine) : Option Machine :=
+  match decode (m.cpu.read m.cpu.pc 4) with
+  | some i =>
+    match device m i with
+    | some m' => some m'
+    | none =>
+      match RiscV.step m.cpu with
+      | .next s => some { m with cpu := s, time := m.time + 1 }
+      | _ => none
+  | none => none
+
+/-- At most `fuel` steps: the machine, and whether it stopped. -/
+def run : Nat → Machine → Machine × Bool
+  | 0, m => (m, false)
+  | n + 1, m =>
+    match step m with
+    | some m' => run n m'
+    | none => (m, true)
+
+/-- A machine with the words `prog` from address 0. -/
+def boot (prog : List Nat) : Machine :=
+  let mem : Nat → Nat := fun a =>
+    match prog.get? (a / 4) with
+    | some x => bits x (8 * (a % 4)) 8
+    | none => 0
+  ⟨⟨0, fun _ => 0, mem⟩, [], 0⟩
+
+/-- What the UART sent, as text. -/
+def Machine.output (m : Machine) : String := String.ofList (m.out.reverse.map Char.ofNat)
+
+/-! ## Facts -/
+
+theorem beq_self : (n : Nat) → (n == n) = true
+  | 0 => rfl
+  | n + 1 => beq_self n
+
+/-- A store to the UART sends the low byte of the stored register and
+moves on. -/
+theorem device_uart (m : Machine) (w : Width) (rs1 rs2 off : Nat)
+    (h : add (m.cpu.reg rs1) off = uartAddr) :
+    device m (.store w rs1 rs2 off) =
+      some { m with cpu := { m.cpu with pc := add m.cpu.pc 4 }, out := m.cpu.reg rs2 % 256 :: m.out,
+                    time := m.time + 1 } unfolding device := by
+  show (if add (m.cpu.reg rs1) off == uartAddr then _ else none) = _
+  rw [h, beq_self]
+
+/-- Instructions that touch no device run as the ISA says. -/
+theorem step_isa (m : Machine) (i : Instr) (s : State)
+    (hd : decode (m.cpu.read m.cpu.pc 4) = some i) (hn : device m i = none)
+    (hs : RiscV.step m.cpu = .next s) :
+    step m = some { m with cpu := s, time := m.time + 1 } unfolding step := by
+  show (match decode (m.cpu.read m.cpu.pc 4) with
+    | some i =>
+      match device m i with
+      | some m' => some m'
+      | none =>
+        match RiscV.step m.cpu with
+        | .next s => some { m with cpu := s, time := m.time + 1 }
+        | _ => none
+    | none => none) = _
+  rw [hd]
+  show (match device m i with
+      | some m' => some m'
+      | none =>
+        match RiscV.step m.cpu with
+        | .next s => some { m with cpu := s, time := m.time + 1 }
+        | _ => none) = _
+  rw [hn]
+  show (match RiscV.step m.cpu with
+        | .next s => some { m with cpu := s, time := m.time + 1 }
+        | _ => none) = _
+  rw [hs]
+
+end Platform

@@ -452,7 +452,7 @@ flowchart LR
 | v0.17 ✅ | `.ir` 核心的模型語意：以燃料遞迴的全函式 `evalN`，證明多給燃料不改變結果，因此大步關係 `Eval` 是決定性的；在 Rue 中證明小程式的求值 | M9 `.ir` 語意 |
 | v0.18 ✅ | RV32 多週期 CPU：用 `Std.Hdl` 寫（無 shift 與 load/store），與 `Models.RiscV` 比對停機時的暫存器與 pc，輸出 Verilog 並以 Icarus 驗證、Yosys 合成 | M11 |
 | v0.19 ✅ | RISC-V 後端：`Models.Ir` 的核心（自然數帶標記、建構子與閉包放在堆積）→ RV32I，在 `Models.RiscV` 上執行，與模型語意 `evalN` 比對結果 | M14 原生後端 |
-| v0.20 | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心 | M10 |
+| v0.20 ✅ | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心（兩個工作協作式切換） | M10 |
 
 ### M0：專案骨架
 
@@ -622,7 +622,8 @@ flowchart LR
 
 - [x] `models/riscv` 第一步（v0.8，`lib/Models/RiscV.rue`，`import Models.RiscV`）：RV32I 的可執行規格（不含 fence 與 CSR）。`decode`（32 位元字 → `Instr`）、`execute`、`step`（`ecall`／`ebreak` 停止，無法解碼的字回報 `illegal`）、`run fuel`；值是 $< 2^{32}$ 的 `Nat`，記憶體是位元組位址到位元組的函數（little-endian）；`x0` 恆為 0（`setReg_zero`）。另有組譯器 `encode` 與 `load`，供測試用。引理：`setReg_same`、`setReg_other`、`execute_addi`、`execute_branch_taken`／`not_taken`。`tests/run/riscv.rue` 在 VM 與原生執行檔上跑三個程式（迴圈、記憶體與符號延伸、`jal`／`jalr` 函數呼叫），並檢查 `decode (encode i) = some i`
 - [ ] `models/riscv`：RV64I + M + A + Zicsr + 特權架構 + Sv39 的可執行規格；與 QEMU、Spike 比對測試
-- [ ] `models/platform`：UART、CLINT、PLIC、virtio 的規格
+- [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.rue`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.rue`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進
+- [ ] `models/platform`：中斷（CLINT 計時器中斷、PLIC）、virtio；需要 Zicsr 與 trap
 - [ ] 在 QEMU `virt` 開機：UART、trap、計時器中斷
 - [ ] Sv39 分頁、行程、排程器、系統呼叫
 - [ ] 簡單檔案系統與 shell
