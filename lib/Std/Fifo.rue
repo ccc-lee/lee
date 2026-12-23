@@ -1,0 +1,111 @@
+-- A 4-entry FIFO, three ways: the queue it must behave like (`Fifo.specStep`),
+-- a word-level controller proved to implement it (`Fifo.step_refines`), and
+-- a bit-level circuit (`Fifo.design`) checked against both by tests.
+import Std.Hdl
+
+namespace Fifo
+
+-- ---- the specification: a bounded queue ----
+
+def depth : Nat := 4
+
+/-- One cycle: pop if asked and not empty; push if asked and there is room
+(a simultaneous pop makes room). -/
+def specStep (q : List Nat) (push pop : Bool) (d : Nat) : List Nat :=
+  let popE := pop && !q.isEmpty
+  let pushE := push && (decide (q.length < 4) || popE)
+  (if popE then q.tail else q) ++ (if pushE then [d] else [])
+
+-- ---- the controller: four slots and a count, entries shift on a pop ----
+
+structure Regs where
+  s0 : Nat
+  s1 : Nat
+  s2 : Nat
+  s3 : Nat
+  cnt : Nat
+
+def Regs.slots (r : Regs) : List Nat := [r.s0, r.s1, r.s2, r.s3]
+
+/-- The queue the registers hold. -/
+def Regs.abs (r : Regs) : List Nat := r.slots.take r.cnt
+
+def Regs.write (r : Regs) (i d : Nat) : Regs :=
+  match i with
+  | 0 => { r with s0 := d }
+  | 1 => { r with s1 := d }
+  | 2 => { r with s2 := d }
+  | 3 => { r with s3 := d }
+  | _ => r
+
+def step (r : Regs) (push pop : Bool) (d : Nat) : Regs :=
+  let popE := pop && r.cnt != 0
+  let pushE := push && (r.cnt != 4 || popE)
+  let sh : Regs := if popE then ⟨r.s1, r.s2, r.s3, 0, r.cnt - 1⟩ else r
+  if pushE then { sh.write sh.cnt d with cnt := sh.cnt + 1 } else sh
+
+theorem step_refines_aux : (s0 s1 s2 s3 cnt : Nat) → cnt ≤ 4 → (push pop : Bool) → (d : Nat) →
+    (step ⟨s0, s1, s2, s3, cnt⟩ push pop d).abs = specStep (Regs.abs ⟨s0, s1, s2, s3, cnt⟩) push pop d
+    unfolding step specStep Regs.abs Regs.slots Regs.write List.take List.tail List.append
+      List.isEmpty List.length
+  | _, _, _, _, 0, _, push, pop, _ => by cases push <;> cases pop <;> rfl
+  | _, _, _, _, 1, _, push, pop, _ => by cases push <;> cases pop <;> rfl
+  | _, _, _, _, 2, _, push, pop, _ => by cases push <;> cases pop <;> rfl
+  | _, _, _, _, 3, _, push, pop, _ => by cases push <;> cases pop <;> rfl
+  | _, _, _, _, 4, _, push, pop, _ => by cases push <;> cases pop <;> rfl
+  | _, _, _, _, _ + 5, h, _, _, _ => False.elim (by omega)
+
+/-- The controller implements the queue, cycle by cycle. -/
+theorem step_refines (r : Regs) (h : r.cnt ≤ 4) (push pop : Bool) (d : Nat) :
+    (step r push pop d).abs = specStep r.abs push pop d := by
+  cases r with
+  | mk s0 s1 s2 s3 cnt => exact step_refines_aux s0 s1 s2 s3 cnt h push pop d
+
+theorem step_cnt_aux : (s0 s1 s2 s3 cnt : Nat) → cnt ≤ 4 → (push pop : Bool) → (d : Nat) →
+    (step ⟨s0, s1, s2, s3, cnt⟩ push pop d).cnt ≤ 4
+    unfolding step Regs.write
+  | _, _, _, _, 0, _, push, pop, _ => by cases push <;> cases pop <;> decide
+  | _, _, _, _, 1, _, push, pop, _ => by cases push <;> cases pop <;> decide
+  | _, _, _, _, 2, _, push, pop, _ => by cases push <;> cases pop <;> decide
+  | _, _, _, _, 3, _, push, pop, _ => by cases push <;> cases pop <;> decide
+  | _, _, _, _, 4, _, push, pop, _ => by cases push <;> cases pop <;> decide
+  | _, _, _, _, _ + 5, h, _, _, _ => False.elim (by omega)
+
+/-- The count stays within the depth, so `step_refines` applies every cycle. -/
+theorem step_cnt (r : Regs) (h : r.cnt ≤ 4) (push pop : Bool) (d : Nat) :
+    (step r push pop d).cnt ≤ 4 := by
+  cases r with
+  | mk s0 s1 s2 s3 cnt => exact step_cnt_aux s0 s1 s2 s3 cnt h push pop d
+
+-- ---- the circuit: 4 × 8 data bits and a 3-bit count ----
+
+section Circuit
+open Hdl
+variable {β : Type} [Bit β]
+
+def constN (n v : Nat) : List β := (List.range n).map (fun k => Bit.lit ((v >>> k) % 2 == 1))
+
+/-- State: slots 0–3 (8 bits each), then the count (3 bits). Inputs: push,
+pop, data (8 bits). Outputs: slot 0, empty, full. -/
+def fifoStep (s i : List β) : List β × List β :=
+  let slot := fun (k : Nat) => (s.drop (8 * k)).take 8
+  let cnt := (s.drop 32).take 3
+  let push := i.getD 0 (Bit.lit false)
+  let pop := i.getD 1 (Bit.lit false)
+  let d := (i.drop 2).take 8
+  let empty := eqN cnt (zeros 3)
+  let full := eqN cnt (constN 3 4)
+  let popE := Bit.band pop (Bit.bnot empty)
+  let pushE := Bit.band push (Bit.bor (Bit.bnot full) popE)
+  let above := fun (k : Nat) => if k == 3 then zeros 8 else slot (k + 1)
+  let cntSh := muxN popE (add cnt (constN 3 7)) cnt
+  let next := fun (k : Nat) =>
+    muxN (Bit.band pushE (eqN cntSh (constN 3 k))) d (muxN popE (above k) (slot k))
+  (next 0 ++ next 1 ++ next 2 ++ next 3 ++ incr pushE cntSh, slot 0 ++ [empty, full])
+
+end Circuit
+
+def design : Hdl.Design :=
+  { nin := 10, init := List.replicate 35 false, step := fun s i => fifoStep s i }
+
+end Fifo

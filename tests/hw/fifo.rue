@@ -1,0 +1,14 @@
+-- The 4-entry FIFO circuit: its Bool run against the simulator's run of
+-- its Verilog.
+import Std.Fifo
+
+def vec (n x : Nat) : List Bool := (List.range n).map (fun k => (x >>> k) % 2 == 1)
+
+def stim : List (Bool × Bool × Nat) :=
+  [(true, false, 11), (true, false, 22), (false, true, 0), (true, false, 33),
+   (true, false, 44), (true, false, 55), (true, false, 66), (true, true, 77),
+   (false, true, 0), (false, true, 0), (false, true, 0), (false, true, 0),
+   (false, true, 0), (true, true, 88), (false, false, 0), (false, true, 0)]
+
+def main : IO Unit :=
+  Fifo.design.check "fifo" (stim.map (fun e => [e.1, e.2.1] ++ vec 8 e.2.2))

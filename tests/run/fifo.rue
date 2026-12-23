@@ -1,0 +1,54 @@
+-- The FIFO circuit (bits), the controller (words, proved to implement the
+-- queue) and the queue itself agree on every cycle.
+import Std.Fifo
+
+open Fifo
+
+def vec (n x : Nat) : List Bool := (List.range n).map (fun k => (x >>> k) % 2 == 1)
+
+def num (bs : List Bool) : Nat := bs.foldr (fun b n => 2 * n + (if b then 1 else 0)) 0
+
+def stim : List (Bool × Bool × Nat) :=
+  [(true, false, 11), (true, false, 22), (false, true, 0), (true, false, 33),
+   (true, false, 44), (true, false, 55), (true, false, 66), (true, true, 77),
+   (false, true, 0), (false, true, 0), (false, true, 0), (false, true, 0),
+   (false, true, 0), (true, true, 88), (false, false, 0), (false, true, 0),
+   (true, true, 9), (true, false, 8), (true, false, 7), (true, true, 6)]
+
+/-- Per cycle: does the circuit show what the queue says (front, empty, full)? -/
+def agree : List Bool → List Nat → Regs → List (Bool × Bool × Nat) → List String
+  | s, q, r, (push, pop, d) :: rest =>
+    let o := (fifoStep s ([push, pop] ++ vec 8 d)).2
+    let empty := o.getD 8 false
+    let full := o.getD 9 false
+    let ok := empty == q.isEmpty && full == (q.length == 4) &&
+      (q.isEmpty || num (o.take 8) == q.headD 0) && r.abs == q
+    let s' := (fifoStep s ([push, pop] ++ vec 8 d)).1
+    ((if ok then "ok " else "BAD ") ++ toString q) ::
+      agree s' (specStep q push pop d) (step r push pop d) rest
+  | _, _, _, [] => []
+
+def main : IO Unit := do
+  for l in agree (List.replicate 35 false) [] ⟨0, 0, 0, 0, 0⟩ stim do
+    IO.println l
+
+-- expect: ok []
+-- expect: ok [11]
+-- expect: ok [11, 22]
+-- expect: ok [22]
+-- expect: ok [22, 33]
+-- expect: ok [22, 33, 44]
+-- expect: ok [22, 33, 44, 55]
+-- expect: ok [22, 33, 44, 55]
+-- expect: ok [33, 44, 55, 77]
+-- expect: ok [44, 55, 77]
+-- expect: ok [55, 77]
+-- expect: ok [77]
+-- expect: ok []
+-- expect: ok []
+-- expect: ok [88]
+-- expect: ok [88]
+-- expect: ok []
+-- expect: ok [9]
+-- expect: ok [9, 8]
+-- expect: ok [9, 8, 7]
