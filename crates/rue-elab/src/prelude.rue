@@ -339,4 +339,21 @@ opaque IO.readFile (path : String) : IO String
 @[extern "IO.writeFile"]
 opaque IO.writeFile (path contents : String) : IO Unit
 @[extern "panic"]
-opaque panic {α : Type} [Inhabited α] (msg : String) : α
+opaque panic {α : Type u} [Inhabited α] (msg : String) : α
+
+
+def List.forIn {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
+    (xs : List α) (b : β) (f : α → β → m β) : m β :=
+  match xs with
+  | [] => pure b
+  | x :: xs => Monad.bind (f x b) (fun b => List.forIn xs b f)
+
+-- The identity monad, for `do` in pure code: `Id.run do …`.
+def Id (α : Type u) : Type u := α
+
+def Id.run {α : Type u} (x : Id α) : α unfolding Id := x
+
+def Id.pure {α : Type u} (a : α) : Id α unfolding Id := a
+def Id.bind {α β : Type u} (x : Id α) (f : α → Id β) : Id β unfolding Id := f x
+
+instance : Monad Id := ⟨Id.pure, Id.bind⟩

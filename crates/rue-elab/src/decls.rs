@@ -99,7 +99,7 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             Ok(())
         }
         ast::Decl::Variable(_, pos) => err(*pos, "`variable` arrives in M4"),
-        ast::Decl::Import(_, pos) => err(*pos, "`import` arrives with the module system (M4)"),
+        ast::Decl::Import(m, pos) => import(st, m, *pos),
         ast::Decl::Command(c, e, pos) => command(st, c, e, *pos),
         ast::Decl::Axiom {
             name,
@@ -162,14 +162,93 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
         ast::Decl::Mutual(ds, pos) => {
             if ds.iter().all(|d| matches!(d, ast::Decl::Inductive { .. })) {
                 elab_inductives(st, ds)
+            } else if ds.iter().all(|d| {
+                matches!(d, ast::Decl::Def { kind: DefKind::Partial | DefKind::Opaque, .. })
+            }) {
+                two_pass(st, ds)
             } else {
                 err(
                     *pos,
-                    "`mutual` blocks of definitions arrive in M4; only inductive types for now",
+                    "a `mutual` block takes inductive types, or `partial def`s; \
+                     mutual structural recursion arrives in M8",
                 )
             }
         }
     }
+}
+
+/// Where `import A.B` looks for `A/B.rue`: the importing file's directory,
+/// every `lib/` directory above it, then the directories in `RUE_PATH`.
+fn search_roots(file: &str) -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::new();
+    let path = std::path::Path::new(file);
+    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    roots.push(dir.clone());
+    let abs = std::fs::canonicalize(&dir).unwrap_or(dir);
+    for a in abs.ancestors() {
+        let lib = a.join("lib");
+        if lib.is_dir() {
+            roots.push(lib);
+        }
+    }
+    if let Ok(p) = std::env::var("RUE_PATH") {
+        roots.extend(p.split(':').filter(|s| !s.is_empty()).map(std::path::PathBuf::from));
+    }
+    roots
+}
+
+fn import(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
+    let rel = format!("{}.rue", m.replace('.', "/"));
+    let Some(path) = search_roots(&st.file).into_iter().map(|r| r.join(&rel)).find(|p| p.is_file()) else {
+        return err(pos, format!("cannot find module `{m}` (looked for `{rel}` beside this file, in `lib/` and in RUE_PATH)"));
+    };
+    let key = std::fs::canonicalize(&path).unwrap_or(path.clone()).to_string_lossy().to_string();
+    if st.imported.contains(&key) {
+        return Ok(());
+    }
+    if st.importing.contains(&key) {
+        return err(pos, format!("import cycle through `{m}`"));
+    }
+    let src = std::fs::read_to_string(&path).map_err(|e| ElabError {
+        pos,
+        msg: format!("cannot read `{}`: {e}", path.display()),
+        auto: None,
+    })?;
+    // Each file starts at the root namespace with nothing opened.
+    let saved = (
+        std::mem::replace(&mut st.file, path.to_string_lossy().to_string()),
+        std::mem::take(&mut st.ns),
+        std::mem::take(&mut st.opens),
+        std::mem::take(&mut st.blocks),
+    );
+    st.importing.push(key.clone());
+    let r = elab_source(st, &src);
+    st.importing.pop();
+    (st.file, st.ns, st.opens, st.blocks) = saved;
+    match r {
+        Ok(()) => {
+            st.imported.push(key);
+            Ok(())
+        }
+        Err(d) => err(pos, format!("in module `{m}`: {d}")),
+    }
+}
+
+/// Adds every kernel declaration of the group, then elaborates every runtime
+/// body, so the bodies may call each other.
+fn two_pass(st: &mut State, ds: &[ast::Decl]) -> EResult<()> {
+    let saved = st.phase;
+    for phase in [1, 2] {
+        st.phase = phase;
+        for d in ds {
+            if let Err(e) = elab_decl(st, d) {
+                st.phase = saved;
+                return Err(e);
+            }
+        }
+    }
+    st.phase = saved;
+    Ok(())
 }
 
 fn command(st: &mut State, c: &str, e: &ast::Expr, pos: Pos) -> EResult<()> {
@@ -292,7 +371,23 @@ fn elab_def(
         name.to_string()
     };
     let full = st.full_name(&name);
-    if kind != DefKind::Example {
+    if kind == DefKind::Partial && !wheres.is_empty() && st.phase == 0 {
+        // The helpers and the definition may call each other.
+        let d = ast::Decl::Def {
+            kind,
+            name: name.clone(),
+            lparams: lparams.to_vec(),
+            binders: binders.to_vec(),
+            ty: ty.cloned(),
+            unfold: unfold.to_vec(),
+            body: body.clone(),
+            wheres: wheres.to_vec(),
+            mods: mods.clone(),
+            pos,
+        };
+        return two_pass(st, std::slice::from_ref(&d));
+    }
+    if kind != DefKind::Example && st.phase != 2 {
         check_fresh(st, &full, pos)?;
     }
     // `where` clauses are `f.g`, visible inside `f`'s namespace.
@@ -346,10 +441,29 @@ fn elab_def_main(
         pos,
     };
     let short_last = name.rsplit('.').next().unwrap_or(name).to_string();
+    if st.phase == 2 {
+        if kind != DefKind::Partial {
+            return Ok(());
+        }
+        let rt = elab_defn(st, &spec, Mode::Runtime)?.2;
+        let fname: Name = full.into();
+        let lps = st.env.get(full).map(|d| d.lparams.clone()).unwrap_or_default();
+        let ls: Vec<Level> = lps.iter().map(|p| Level::Param(p.clone())).collect();
+        let rt = fix_self_levels(&rt, &fname, &ls);
+        st.runtime.insert(
+            fname,
+            RuntimeDef {
+                lparams: lps,
+                value: rt,
+                recursive: true,
+            },
+        );
+        return Ok(());
+    }
     let recursive = mentions(body, &[name, full, &short_last]);
     let (lps, kty, kval, runtime) = if kind == DefKind::Partial || kind == DefKind::Opaque {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Partial)?;
-        let rt = if kind == DefKind::Partial {
+        let rt = if kind == DefKind::Partial && st.phase == 0 {
             Some(elab_defn(st, &spec, Mode::Runtime)?.2)
         } else {
             None
@@ -435,11 +549,7 @@ fn elab_def_main(
             } else {
                 Transparency::Opaque
             },
-            unfold: if matches!(kind, DefKind::Abbrev | DefKind::Instance) || reducible {
-                vec![]
-            } else {
-                unfold_n
-            },
+            unfold: unfold_n,
         },
     };
     if kind == DefKind::Example {
@@ -764,7 +874,6 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
             let frec =
                 e.m.push_local(&spec.short, full_ty.clone(), None, BinderInfo::Default);
             let fid = Meta::fvar_id(&frec);
-            e.m.live.retain(|x| *x != fid);
             e.runtime = true;
             e.rec = Some(RecCtx {
                 frec: fid,
@@ -802,7 +911,11 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
         )?,
     };
     e.synthesize(true)?;
-    let value = e.m.instantiate(&value);
+    let mut value = e.m.instantiate(&value);
+    if let (Mode::Runtime, Some(r)) = (&mode, &e.rec) {
+        let c = Expr::cnst(r.full.clone(), r.lparams.iter().map(|p| Level::param(p)).collect());
+        value = value.abstract_fvars(&[r.frec]).instantiate1(&c);
+    }
     let full_ty = e.m.instantiate(&full_ty);
     if ty.is_none() {
         generalize_levels(&mut e, std::slice::from_ref(&full_ty));

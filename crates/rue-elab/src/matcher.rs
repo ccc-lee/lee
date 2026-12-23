@@ -216,7 +216,17 @@ impl<'a> Elab<'a> {
     }
 
     fn ind_of(&mut self, ty: &Expr, pos: Pos) -> EResult<Option<Name>> {
-        let w = self.whnf(ty, pos)?;
+        let mut w = self.whnf(ty, pos)?;
+        if crate::meta::is_flex(&w) {
+            // Unknown so far: solve what is pending, approximating if stuck.
+            self.synthesize(false)?;
+            self.m.approx = true;
+            let r = self.m.process_postponed();
+            self.m.approx = false;
+            merr(pos, r)?.ok();
+            let t = self.m.instantiate(ty);
+            w = self.whnf(&t, pos)?;
+        }
         let h = w.head().const_name().cloned();
         Ok(h.filter(|n| {
             matches!(

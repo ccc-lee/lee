@@ -27,6 +27,11 @@ use std::fmt;
 
 pub const PRELUDE: &str = include_str!("prelude.rue");
 
+/// `lib/core`, loaded after the prelude in every file, in this order.
+pub const CORE: &[(&str, &str)] = &[
+    ("lib/core/Basic.rue", include_str!("../../../lib/core/Basic.rue")),
+];
+
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub file: String,
@@ -122,6 +127,13 @@ pub struct State {
     /// `@[macro_inline]`: the back end inlines these, so arguments the body
     /// does not use in a branch are not evaluated.
     pub macro_inline: HashSet<Name>,
+    /// Files already imported (canonical paths), and the chain being
+    /// imported now, to report cycles.
+    pub imported: Vec<String>,
+    pub importing: Vec<String>,
+    /// Two-pass elaboration of `partial def` groups: 1 adds the kernel
+    /// declarations only, 2 elaborates the runtime bodies only.
+    pub phase: u8,
     /// `#eval e`, in order, for `ruec run`.
     pub evals: Vec<EvalCmd>,
     pub file: String,
@@ -192,12 +204,24 @@ impl Elaborator {
             externs: HashMap::new(),
             evals: Vec::new(),
             macro_inline: HashSet::new(),
+            phase: 0,
+            imported: Vec::new(),
+            importing: Vec::new(),
             messages: vec![],
             file: "<prelude>".into(),
         };
         if let Err(e) = decls::elab_source(&mut st, PRELUDE) {
             panic!("the Rue prelude failed to elaborate: {e}");
         }
+        for (file, src) in CORE {
+            st.file = file.to_string();
+            if let Err(e) = decls::elab_source(&mut st, src) {
+                panic!("the core library failed to elaborate: {e}");
+            }
+            st.ns.clear();
+            st.opens.clear();
+        }
+        st.file.clear();
         st.prelude_groups = st.env.groups().len();
         st.ns.clear();
         st.opens.clear();

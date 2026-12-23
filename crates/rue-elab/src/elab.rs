@@ -223,9 +223,9 @@ impl<'a> Elab<'a> {
     /// Elaborates `e` against `expected`; returns the term.
     pub fn check(&mut self, e: &ast::Expr, expected: &Expr) -> EResult<Expr> {
         // Implicit lambdas: `fun x => ...` against `{α : Type} → ...`.
-        if matches!(&e.kind, ExprKind::Lam(bs, _) if bs.first().map(|b| b.kind == ast::BinderKind::Explicit).unwrap_or(false))
-            || matches!(&e.kind, ExprKind::LamMatch(_))
-        {
+        let opts_out = matches!(&e.kind, ExprKind::Explicit(..) | ExprKind::Hole | ExprKind::NamedHole(_))
+            || matches!(&e.kind, ExprKind::Lam(bs, _) if bs.first().is_some_and(|b| b.kind != ast::BinderKind::Explicit));
+        if !opts_out {
             let w = self.whnf(expected, e.pos)?;
             if let Kind::Pi(b, dom, body) = w.kind() {
                 if b.info != BinderInfo::Default {
@@ -1340,7 +1340,9 @@ impl<'a> Elab<'a> {
             }
             AArg::Syn(s) => {
                 let d = self.m.instantiate(dom);
-                if postponable(s) && self.m.first_unassigned(&d).is_some() {
+                // An argument that will get implicit lambdas needs its type known.
+                let implicit_dom = matches!(d.kind(), Kind::Pi(b, _, _) if b.info != BinderInfo::Default);
+                if (postponable(s) || implicit_dom) && self.m.first_unassigned(&d).is_some() {
                     let h = self.m.new_mvar(d.clone(), MOrigin::Natural);
                     postponed.push((h.clone(), s, d));
                     return Ok(h);
@@ -1356,11 +1358,8 @@ impl<'a> Elab<'a> {
         let r = self.rec.clone().unwrap();
         let (_, args) = t.unfold_apps();
         if self.runtime {
-            let c = Expr::cnst(
-                r.full.clone(),
-                r.lparams.iter().map(|p| Level::param(p)).collect(),
-            );
-            return Ok(Expr::apps(c, args));
+            // The local becomes the constant once the pass is over.
+            return Ok(t.clone());
         }
         let Some(sr) = &r.kernel else {
             return err(

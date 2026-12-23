@@ -848,7 +848,7 @@ impl<'e> Meta<'e> {
                 return self.is_def_eq(&a2, &b2);
             }
             // First-order approximation: `?m a =?= f b` by `?m =?= f`, `a =?= b`.
-            if af != bf && self.approx {
+            if self.approx {
                 let (flex, rigid) = if af { (&a, &b) } else { (&b, &a) };
                 if let (Kind::App(f1, x1), Kind::App(f2, x2)) = (flex.kind(), rigid.kind()) {
                     {
@@ -1428,6 +1428,9 @@ pub fn simp_level(l: &Level) -> Level {
                 b
             } else if b.leq(&a) {
                 a
+            } else if let (Level::Succ(x), Level::Succ(y)) = (&a, &b) {
+                // max (x+1) (y+1) = (max x y)+1
+                Level::succ(simp_level(&Level::max((**x).clone(), (**y).clone())))
             } else {
                 Level::max(a, b)
             }

@@ -36,6 +36,8 @@ pub struct Parser {
     toks: Vec<Token>,
     i: usize,
     frames: Vec<Frame>,
+    /// Inside `for x in e do` and `unless c do`: `do` ends `e`.
+    no_trailing_do: bool,
 }
 
 const CONT: &[&str] = &["then", "else"];
@@ -85,6 +87,7 @@ impl Parser {
             msg: e.msg,
         })?;
         Ok(Parser {
+            no_trailing_do: false,
             toks,
             i: 0,
             frames: vec![Frame {
@@ -1001,6 +1004,7 @@ impl Parser {
             Tok::Ident(s) => {
                 !KEYWORDS.contains(&s.as_str())
                     || matches!(s.as_str(), "Type" | "Prop" | "Sort" | "fun")
+                    || (s == "do" && !self.no_trailing_do)
             }
             Tok::Num(_) | Tok::Str(_) | Tok::Char(_) => true,
             Tok::Sym("(")
@@ -1036,7 +1040,7 @@ impl Parser {
                 args.push(Arg::Named(n, e));
                 continue;
             }
-            if self.is_kw("fun") || self.is_sym("λ") {
+            if self.is_kw("fun") || self.is_sym("λ") || self.is_kw("do") {
                 // A trailing lambda or do block is the last argument.
                 let e = self.leading()?.unwrap();
                 args.push(Arg::Pos(e));
@@ -1485,7 +1489,10 @@ impl Parser {
         }
         if self.is_kw("unless") {
             self.next();
-            let cond = self.term()?;
+            let saved = std::mem::replace(&mut self.no_trailing_do, true);
+            let cond = self.term();
+            self.no_trailing_do = saved;
+            let cond = cond?;
             self.expect_kw("do")?;
             let body = self.do_block()?;
             let neg = Expr {
@@ -1503,7 +1510,10 @@ impl Parser {
             self.next();
             let pat = self.pattern()?;
             self.expect_kw("in")?;
-            let coll = self.term()?;
+            let saved = std::mem::replace(&mut self.no_trailing_do, true);
+            let coll = self.term();
+            self.no_trailing_do = saved;
+            let coll = coll?;
             self.expect_kw("do")?;
             let body = self.do_block()?;
             return Ok(DoStmt::For {

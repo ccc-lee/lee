@@ -1,0 +1,145 @@
+-- Core classes and the basic types: loaded after the prelude, in every file.
+
+abbrev decide (p : Prop) [h : Decidable p] : Bool :=
+  match h with
+  | .isTrue _ => true
+  | .isFalse _ => false
+
+abbrev Inhabited.default' {α : Sort u} [Inhabited α] : α := Inhabited.default
+
+inductive Ordering where
+  | lt
+  | eq
+  | gt
+
+instance : Inhabited Ordering := ⟨.eq⟩
+
+def Ordering.beq : Ordering → Ordering → Bool
+  | .lt, .lt => true
+  | .eq, .eq => true
+  | .gt, .gt => true
+  | _, _ => false
+
+instance : BEq Ordering := ⟨Ordering.beq⟩
+
+class Ord (α : Type u) where
+  compare : α → α → Ordering
+
+abbrev compare {α : Type u} [Ord α] (a b : α) : Ordering := Ord.compare a b
+
+class Hashable (α : Type u) where
+  hash : α → Nat
+
+abbrev hash {α : Type u} [Hashable α] (a : α) : Nat := Hashable.hash a
+
+-- How a value prints in `#eval` style; `deriving Repr` writes these.
+class Repr (α : Type u) where
+  repr : α → String
+
+abbrev repr {α : Type u} [Repr α] (a : α) : String := Repr.repr a
+
+instance : Repr Nat := ⟨Nat.repr⟩
+instance : Repr Bool := ⟨fun b => cond b "true" "false"⟩
+instance : Hashable Bool := ⟨fun b => cond b 1 0⟩
+
+-- Functions
+
+abbrev Function.const {α : Sort u} (β : Sort v) (a : α) : β → α := fun _ => a
+abbrev flip {α : Sort u} {β : Sort v} {γ : Sort w} (f : α → β → γ) (b : β) (a : α) : γ := f a b
+
+-- Option
+
+namespace Option
+
+def map {α : Type u} {β : Type v} (f : α → β) : Option α → Option β
+  | none => none
+  | some a => some (f a)
+
+def bind {α : Type u} {β : Type v} : Option α → (α → Option β) → Option β
+  | none, _ => none
+  | some a, f => f a
+
+def getD {α : Type u} : Option α → α → α
+  | none, d => d
+  | some a, _ => a
+
+def isSome {α : Type u} : Option α → Bool
+  | none => false
+  | some _ => true
+
+def isNone {α : Type u} : Option α → Bool
+  | none => true
+  | some _ => false
+
+def get! {α : Type u} [Inhabited α] : Option α → α
+  | none => panic "Option.get!: none"
+  | some a => a
+
+def beq {α : Type u} [BEq α] : Option α → Option α → Bool
+  | none, none => true
+  | some a, some b => a == b
+  | _, _ => false
+
+end Option
+
+instance {α : Type u} [BEq α] : BEq (Option α) := ⟨Option.beq⟩
+
+def Option.pure {α : Type u} (a : α) : Option α := .some a
+instance : Monad Option := ⟨Option.pure, Option.bind⟩
+
+def Option.toString {α : Type u} [ToString α] : Option α → String
+  | .none => "none"
+  | .some a => "(some " ++ ToString.toString a ++ ")"
+
+instance {α : Type u} [ToString α] : ToString (Option α) := ⟨Option.toString⟩
+
+-- Except
+
+inductive Except (ε : Type u) (α : Type v) where
+  | error (e : ε)
+  | ok (a : α)
+
+namespace Except
+
+def pure {ε : Type u} {α : Type v} (a : α) : Except ε α := .ok a
+
+def bind {ε : Type u} {α β : Type v} : Except ε α → (α → Except ε β) → Except ε β
+  | .error e, _ => .error e
+  | .ok a, f => f a
+
+def map {ε : Type u} {α β : Type v} (f : α → β) : Except ε α → Except ε β
+  | .error e => .error e
+  | .ok a => .ok (f a)
+
+def mapError {ε ε' : Type u} {α : Type v} (f : ε → ε') : Except ε α → Except ε' α
+  | .error e => .error (f e)
+  | .ok a => .ok a
+
+def toOption {ε : Type u} {α : Type v} : Except ε α → Option α
+  | .error _ => .none
+  | .ok a => .some a
+
+def isOk {ε : Type u} {α : Type v} : Except ε α → Bool
+  | .error _ => false
+  | .ok _ => true
+
+end Except
+
+instance {ε : Type u} : Monad (Except ε) := ⟨Except.pure, Except.bind⟩
+
+abbrev throw {ε : Type u} {α : Type v} (e : ε) : Except ε α := .error e
+
+instance {ε : Type u} {α : Type v} [Inhabited ε] : Inhabited (Except ε α) := ⟨.error Inhabited.default⟩
+
+-- Pairs
+
+def Prod.fst' {α : Type u} {β : Type v} (p : α × β) : α := p.1
+
+instance {α : Type u} {β : Type v} [BEq α] [BEq β] : BEq (α × β) :=
+  ⟨fun p q => p.1 == q.1 && p.2 == q.2⟩
+
+instance {α : Type u} {β : Type v} [ToString α] [ToString β] : ToString (α × β) :=
+  ⟨fun p => "(" ++ toString p.1 ++ ", " ++ toString p.2 ++ ")"⟩
+
+instance {α : Type u} {β : Type v} [Inhabited α] [Inhabited β] : Inhabited (α × β) :=
+  ⟨(Inhabited.default, Inhabited.default)⟩
