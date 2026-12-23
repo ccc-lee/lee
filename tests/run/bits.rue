@@ -1,0 +1,28 @@
+-- Bit vectors: a ripple-carry adder, proved to add modulo 2^n.
+import Std.Bits
+
+open Bits
+
+def a8 : Bits 8 := Bits.ofNat 8 200
+def b8 : Bits 8 := Bits.ofNat 8 100
+
+-- Proved for every width in `Std.Bits`.
+theorem add_correct (a b : Bits 32) :
+    toNat (add a b) + bit (adcCarry a b false) * 2 ^ 32 = toNat a + toNat b :=
+  add_spec a b
+
+theorem small : toNat (add (Bits.ofNat 4 9) (Bits.ofNat 4 8)) = 1
+    unfolding toNat add adcSum fsum fcarry bit Bits.ofNat := rfl
+
+def main : IO Unit := do
+  IO.println (toString (add a8 b8))
+  IO.println (toString (adcCarry a8 b8 false))
+  IO.println (toString (Bits.and a8 b8))
+  IO.println (toString (Bits.xor a8 b8))
+  IO.println (toString (toNat (Bits.not (Bits.zero 16))))
+
+-- expect: 44
+-- expect: true
+-- expect: 64
+-- expect: 172
+-- expect: 65535

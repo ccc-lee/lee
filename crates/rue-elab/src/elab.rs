@@ -569,7 +569,8 @@ impl<'a> Elab<'a> {
                     "-" => "Neg.neg",
                     _ => return err(pos, format!("unknown operator `{op}`")),
                 };
-                self.elab_named_app(f, vec![AArg::Syn(a)], expected, pos)
+                let f = format!("_root_.{f}");
+                self.elab_named_app(&f, vec![AArg::Syn(a)], expected, pos)
             }
             ExprKind::Exists(bs, body) => {
                 // ∃ x y, p  =  Exists (fun x => Exists (fun y => p))
@@ -1013,8 +1014,10 @@ impl<'a> Elab<'a> {
         };
         let (x, y) = if swap { (b, a) } else { (a, b) };
         // Elaborate a side that is not a numeral first, so that its type
-        // decides the numeral's.
-        self.elab_named_app(f, vec![AArg::Syn(x), AArg::Syn(y)], expected, pos)
+        // decides the numeral's. Operators mean the root names, whatever
+        // the namespace (`Bits.and` does not capture `&&`).
+        let f = format!("_root_.{f}");
+        self.elab_named_app(&f, vec![AArg::Syn(x), AArg::Syn(y)], expected, pos)
     }
 
     pub fn elab_named_app(

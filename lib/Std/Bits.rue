@@ -1,0 +1,110 @@
+-- Fixed-width bit vectors, least significant bit first, and the circuits
+-- that compute on them. A `Bits n` is what a hardware wire bundle of width
+-- `n` carries; `toNat` gives its unsigned meaning.
+import Std.Arith
+
+inductive Bits : Nat → Type where
+  | nil : Bits 0
+  | cons {n : Nat} (b : Bool) (bs : Bits n) : Bits (n + 1)
+
+namespace Bits
+
+/-- `1` for `true`, `0` for `false`. -/
+def bit : Bool → Nat
+  | true => 1
+  | false => 0
+
+theorem bit_le_one (b : Bool) : bit b ≤ 1 unfolding bit := by
+  cases b <;> decide
+
+/-- The unsigned value. -/
+def toNat : {n : Nat} → Bits n → Nat
+  | _, .nil => 0
+  | _, .cons b bs => bit b + 2 * toNat bs
+
+/-- The low `n` bits of `x`. -/
+def ofNat : (n : Nat) → Nat → Bits n
+  | 0, _ => .nil
+  | n + 1, x => .cons (x % 2 == 1) (ofNat n (x / 2))
+
+def zero : (n : Nat) → Bits n
+  | 0 => .nil
+  | n + 1 => .cons false (zero n)
+
+def map2 (f : Bool → Bool → Bool) : {n : Nat} → Bits n → Bits n → Bits n
+  | _, .nil, .nil => .nil
+  | _, .cons x xs, .cons y ys => .cons (f x y) (map2 f xs ys)
+
+def not : {n : Nat} → Bits n → Bits n
+  | _, .nil => .nil
+  | _, .cons x xs => .cons (!x) (not xs)
+
+def and (a b : Bits n) : Bits n := map2 (fun x y => x && y) a b
+def or (a b : Bits n) : Bits n := map2 (fun x y => x || y) a b
+def xor (a b : Bits n) : Bits n := map2 (fun x y => x != y) a b
+
+-- A full adder.
+def fsum (x y c : Bool) : Bool := x != (y != c)
+def fcarry (x y c : Bool) : Bool := (x && y) || (c && (x || y))
+
+theorem full_adder (x y c : Bool) :
+    bit (fsum x y c) + 2 * bit (fcarry x y c) = bit x + bit y + bit c
+    unfolding bit fsum fcarry := by
+  cases x <;> cases y <;> cases c <;> rfl
+
+/-- The sum bits of a ripple-carry adder with carry in `c`. -/
+def adcSum : {n : Nat} → Bits n → Bits n → Bool → Bits n
+  | _, .nil, .nil, _ => .nil
+  | _, .cons x xs, .cons y ys, c => .cons (fsum x y c) (adcSum xs ys (fcarry x y c))
+
+/-- The carry out of the ripple-carry adder. -/
+def adcCarry : {n : Nat} → Bits n → Bits n → Bool → Bool
+  | _, .nil, .nil, c => c
+  | _, .cons x xs, .cons y ys, c => adcCarry xs ys (fcarry x y c)
+
+def add (a b : Bits n) : Bits n := adcSum a b false
+
+theorem mul_two_pow (k p : Nat) : k * (p * 2) = 2 * (k * p) := by
+  rw [Nat.mul_comm p 2, Nat.mul_comm 2 (k * p), Nat.mul_assoc, Nat.mul_comm 2 p]
+
+/-- The ripple-carry adder adds: the sum bits and the carry out together are
+`a + b + c`. -/
+theorem adc_spec : {n : Nat} → (a b : Bits n) → (c : Bool) →
+    toNat (adcSum a b c) + bit (adcCarry a b c) * 2 ^ n = toNat a + toNat b + bit c
+  | _, .nil, .nil, c => by
+      unfold adcSum adcCarry toNat bit
+      cases c <;> rfl
+  | n + 1, .cons x xs, .cons y ys, c => by
+      have ih := adc_spec xs ys (fcarry x y c)
+      have fa := full_adder x y c
+      have m := mul_two_pow (bit (adcCarry xs ys (fcarry x y c))) (2 ^ n)
+      unfold adcSum adcCarry toNat
+      show bit (fsum x y c) + 2 * toNat (adcSum xs ys (fcarry x y c))
+          + bit (adcCarry xs ys (fcarry x y c)) * (2 ^ n * 2)
+        = bit x + 2 * toNat xs + (bit y + 2 * toNat ys) + bit c
+      omega
+
+/-- Addition modulo `2 ^ n`: the carry out holds the lost high bit. -/
+theorem add_spec {n : Nat} (a b : Bits n) :
+    toNat (add a b) + bit (adcCarry a b false) * 2 ^ n = toNat a + toNat b
+    unfolding add := by
+  have h := adc_spec a b false
+  have z : bit false = 0 := by unfold bit; rfl
+  omega
+
+/-- A `Bits n` holds a number below `2 ^ n`. -/
+theorem toNat_lt : {n : Nat} → (a : Bits n) → toNat a < 2 ^ n
+  | _, .nil => by unfold toNat; decide
+  | n + 1, .cons b bs => by
+      have ih := toNat_lt bs
+      have hb := bit_le_one b
+      show bit b + 2 * toNat bs < 2 ^ n * 2
+      omega
+
+def toList : {n : Nat} → Bits n → List Bool
+  | _, .nil => []
+  | _, .cons b bs => b :: toList bs
+
+instance : ToString (Bits n) := ⟨fun a => toString (toNat a)⟩
+
+end Bits

@@ -2260,7 +2260,7 @@ impl<'a> Elab<'a> {
         depth: usize,
         pos: Pos,
     ) -> EResult<Expr> {
-        let (found, atoms) = self.omega_fm(facts);
+        let (found, atoms) = self.omega_fm(facts, pos);
         if let Some(p) = found {
             return Ok(p);
         }
@@ -2358,12 +2358,26 @@ impl<'a> Elab<'a> {
 
     /// A proof of `False` from the facts, by a nonnegative combination
     /// whose two sides differ coefficientwise (Fourier–Motzkin search).
-    fn omega_fm(&mut self, facts: &[(Expr, Expr, Expr)]) -> (Option<Expr>, Vec<Expr>) {
+    fn omega_fm(&mut self, facts: &[(Expr, Expr, Expr)], pos: Pos) -> (Option<Expr>, Vec<Expr>) {
         let mut atoms: Vec<Expr> = Vec::new();
         let mut rows: Vec<(Expr, Expr, Vec<i128>, Vec<i128>)> = Vec::new();
         for (l, r, _) in facts {
-            let (tl, pl) = omega_reify(&self.m.instantiate(l), &mut atoms);
-            let (tr, pr) = omega_reify(&self.m.instantiate(r), &mut atoms);
+            let (l, r) = (self.m.instantiate(l), self.m.instantiate(r));
+            // Atoms are the same when definitionally equal (`2 ^ n` and
+            // `2 ^ (n + 0)`); only terms with the same head are compared.
+            let mut same = |a: &Expr, b: &Expr| {
+                a == b
+                    || (a.head() == b.head() && {
+                        let mk = self.m.mark();
+                        let ok = matches!(self.defeq(a, b, pos), Ok(true));
+                        if !ok {
+                            self.m.rollback(mk);
+                        }
+                        ok
+                    })
+            };
+            let (tl, pl) = omega_reify(&l, &mut atoms, &mut same);
+            let (tr, pr) = omega_reify(&r, &mut atoms, &mut same);
             rows.push((tl, tr, pl, pr));
         }
         let n = atoms.len();
@@ -2501,7 +2515,9 @@ fn nat_lit(e: &Expr) -> Option<u64> {
 }
 
 /// A Nat term as an `Omega.Term` and its coefficients (constant first).
-fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>) -> (Expr, Vec<i128>) {
+type Same<'a> = &'a mut dyn FnMut(&Expr, &Expr) -> bool;
+
+fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> (Expr, Vec<i128>) {
     let c = |n: &str| Expr::cnst(n.into(), vec![]);
     let lit = |k: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(k));
     let add = |(ta, pa): (Expr, Vec<i128>), (tb, pb): (Expr, Vec<i128>)| {
@@ -2523,12 +2539,20 @@ fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>) -> (Expr, Vec<i128>) {
     let is_nat = |x: &Expr| x.const_name().map(|n| &**n) == Some("Nat");
     match (name.as_str(), args.len()) {
         ("Add.add", 4) if is_nat(&args[0]) => {
-            return add(omega_reify(&args[2], atoms), omega_reify(&args[3], atoms));
+            return add(
+                omega_reify(&args[2], atoms, same),
+                omega_reify(&args[3], atoms, same),
+            );
         }
-        ("Nat.add", 2) => return add(omega_reify(&args[0], atoms), omega_reify(&args[1], atoms)),
+        ("Nat.add", 2) => {
+            return add(
+                omega_reify(&args[0], atoms, same),
+                omega_reify(&args[1], atoms, same),
+            )
+        }
         ("Nat.succ", 1) => {
             return add(
-                omega_reify(&args[0], atoms),
+                omega_reify(&args[0], atoms, same),
                 (Expr::app(c("Omega.Term.num"), lit(1)), vec![1]),
             )
         }
@@ -2539,14 +2563,14 @@ fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>) -> (Expr, Vec<i128>) {
                 (&args[0], &args[1])
             };
             if let Some(k) = nat_lit(a).filter(|k| *k < (1u64 << 31)) {
-                let (t, p) = omega_reify(b, atoms);
+                let (t, p) = omega_reify(b, atoms, same);
                 return (
                     Expr::apps(c("Omega.Term.mul"), [lit(k), t]),
                     p.iter().map(|v| v * k as i128).collect(),
                 );
             }
             if let Some(k) = nat_lit(b).filter(|k| *k < (1u64 << 31)) {
-                let (t, p) = omega_reify(a, atoms);
+                let (t, p) = omega_reify(a, atoms, same);
                 return (
                     Expr::apps(c("Omega.Term.mulr"), [t, lit(k)]),
                     p.iter().map(|v| v * k as i128).collect(),
@@ -2555,7 +2579,7 @@ fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>) -> (Expr, Vec<i128>) {
         }
         _ => {}
     }
-    let i = match atoms.iter().position(|a| a == e) {
+    let i = match atoms.iter().position(|a| same(a, e)) {
         Some(i) => i,
         None => {
             atoms.push(e.clone());

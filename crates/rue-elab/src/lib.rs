@@ -211,6 +211,10 @@ pub struct State {
 
 impl State {
     pub fn resolve_global(&self, n: &str) -> Option<Name> {
+        // `_root_.n` names `n` itself, whatever the namespace.
+        if let Some(r) = n.strip_prefix("_root_.") {
+            return self.env.get(r).map(|d| d.name.clone());
+        }
         let mut cands = Vec::new();
         let mut ns = self.ns.clone();
         loop {
