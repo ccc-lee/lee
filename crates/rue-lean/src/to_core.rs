@@ -244,7 +244,10 @@ impl Tr {
                 Expr::app(Expr::cnst(r("String.ofList"), vec![]), list)
             }
             decl::Expr::Proj(s, i, x) => Expr::proj(
-                rue_name(s),
+                {
+                    let n = rue_name(s);
+                    self.renames.get(&n).cloned().unwrap_or(n)
+                },
                 u32::try_from(*i).map_err(|_| "projection index")?,
                 self.expr(x)?,
             ),

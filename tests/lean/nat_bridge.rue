@@ -1,0 +1,16 @@
+-- Lean's theorems about `/`, `%` and `≤` on Nat, moved to Rue's.
+import Std.LeanNat
+
+open LeanNat
+
+theorem mod_lt' (x y : Nat) (h : 0 < y) : x % y < y := by
+  have h2 := le_of_lean (Lean.Nat.mod_lt x (lean_of_le h))
+  show x % y + 1 ≤ y
+  rw [← mod_eq]
+  exact h2
+
+theorem div_le_self' (x y : Nat) : x / y ≤ x := by
+  rw [← div_eq]
+  exact le_of_lean (Lean.Nat.div_le_self x y)
+
+#eval 17 % 5

@@ -681,6 +681,11 @@ impl<'e> Meta<'e> {
                             e = beta(&v, &args)
                         }
                         Kind::Let(_, _, v, b) => e = Expr::apps(b.instantiate1(v), args),
+                        // A projection applied to arguments: `(proj S i x) a`.
+                        Kind::Proj(s, i, x) => match self.reduce_proj(s, *i, x)? {
+                            Some(r) => e = Expr::apps(r, args),
+                            None => return Ok(e),
+                        },
                         Kind::Const(n, ls) => match self.reduce_rec(n, ls, &args)? {
                             Some(r) => e = r,
                             None => match self.reduce_quot(n, &args)? {

@@ -359,3 +359,43 @@ fn hw() {
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+fn has_lean() -> bool {
+    Command::new("lean")
+        .arg("--print-libdir")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// `tests/lean/*.rue` import Lean's declarations (`import Lean.…`): they
+/// must check, or, with a first line `-- error: …`, fail with that message.
+/// Skipped without a Lean toolchain.
+#[test]
+fn lean() {
+    if !has_lean() {
+        eprintln!("no Lean toolchain: tests/lean skipped");
+        return;
+    }
+    let mut failures = Vec::new();
+    for f in files("lean") {
+        let src = std::fs::read_to_string(&f).unwrap();
+        let wants = directives(&src, "error");
+        let o = ruec(&["check"], &f);
+        let err = String::from_utf8_lossy(&o.stderr);
+        let want_code = if wants.is_empty() { 0 } else { 1 };
+        if o.status.code() != Some(want_code) {
+            failures.push(format!(
+                "{}: expected exit {want_code}, got {:?}\n{err}",
+                f.display(),
+                o.status.code()
+            ));
+            continue;
+        }
+        for want in wants {
+            if !err.contains(&want) {
+                failures.push(format!("{}: stderr lacks `{want}`:\n{err}", f.display()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

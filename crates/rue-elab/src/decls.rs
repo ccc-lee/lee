@@ -17,13 +17,10 @@ pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
         pos: e.pos,
         msg: e.msg,
     })?;
-    for d in &decls {
-        elab_decl(st, d).map_err(|e| Diagnostic {
-            file: st.file.clone(),
-            pos: e.pos,
-            msg: e.msg,
-        })?;
-    }
+    let saved_src = std::mem::replace(&mut st.src, src.to_string());
+    let r = elab_decls(st, &decls);
+    st.src = saved_src;
+    r?;
     if let Some((_, n, _, _)) = st.blocks.last() {
         let n = n.clone();
         return Err(Diagnostic {
@@ -31,6 +28,17 @@ pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
             pos: Pos { line: 1, col: 1 },
             msg: format!("missing `end {n}`"),
         });
+    }
+    Ok(())
+}
+
+fn elab_decls(st: &mut State, decls: &[ast::Decl]) -> Result<(), Diagnostic> {
+    for d in decls {
+        elab_decl(st, d).map_err(|e| Diagnostic {
+            file: st.file.clone(),
+            pos: e.pos,
+            msg: e.msg,
+        })?;
     }
     Ok(())
 }
@@ -305,7 +313,108 @@ fn search_roots(file: &str) -> Vec<std::path::PathBuf> {
     roots
 }
 
+/// `import Lean.M`: Lean's module `M`, read from the Lean toolchain's
+/// `.olean` files. Every `Lean.n` the file mentions is imported (with what
+/// it needs) and checked by the kernel; a Lean declaration that is the same
+/// as Rue's of that name is Rue's, the others are declared as `Lean.n`.
+fn lean_import(st: &mut State, module: &str, pos: Pos) -> EResult<()> {
+    use rue_lean::to_core::Importer;
+    let mut im = match st.lean.take() {
+        Some(im) => im,
+        None => {
+            let Some(lib) = rue_lean::lean_libdir() else {
+                return err(
+                    pos,
+                    "`import Lean.…` needs a Lean toolchain (`lean --print-libdir` failed)",
+                );
+            };
+            Box::new(Importer::with_env(lib, Default::default(), "Lean."))
+        }
+    };
+    let r = im
+        .load(module)
+        .map_err(|e| format!("cannot load Lean module `{module}`: {e}"));
+    st.lean = Some(im);
+    r.or_else(|m| err(pos, m))?;
+    lean_scan(st, pos)
+}
+
+/// Imports every `Lean.n` the current file mentions from the Lean modules
+/// loaded so far.
+fn lean_scan(st: &mut State, pos: Pos) -> EResult<()> {
+    use rue_lean::to_core::Outcome;
+    let Some(mut im) = st.lean.take() else {
+        return Ok(());
+    };
+    std::mem::swap(&mut im.env, &mut st.env);
+    let mut r = Ok(());
+    {
+        for tok in lean_refs(&st.src) {
+            // The longest prefix that names a declaration: `Lean.f.symm`.
+            let mut s = tok.as_str();
+            while !s.is_empty() && !im.has(s) {
+                s = match s.rfind('.') {
+                    Some(i) => &s[..i],
+                    None => "",
+                };
+            }
+            if s.is_empty() {
+                continue;
+            }
+            if let Outcome::Refused(why) = im.import(s) {
+                // The first refusal on the way, which is the cause.
+                let first = im
+                    .outcomes
+                    .iter()
+                    .find(|(_, o)| matches!(o, Outcome::Refused(w) if !w.contains("which was refused")))
+                    .map(|(n, o)| format!("; first refused: `{n}`: {o:?}"))
+                    .unwrap_or_default();
+                r = Err(format!("`Lean.{s}` cannot be imported: {why}{first}"));
+                break;
+            }
+            // The same as Rue's: `Lean.n` is another name for Rue's `n`.
+            if let Some(t) = im.rue_name_of(s) {
+                let alias = format!("Lean.{s}");
+                if im.env.get(&alias).is_none() {
+                    st.aliases.insert(alias, t.to_string());
+                }
+            }
+        }
+    }
+    std::mem::swap(&mut im.env, &mut st.env);
+    st.lean = Some(im);
+    r.or_else(|m| err(pos, m))
+}
+
+/// The names `Lean.…` in a source file, without the `Lean.`.
+fn lean_refs(src: &str) -> Vec<String> {
+    let ident = |c: char| c.is_alphanumeric() || "_.'!?".contains(c);
+    let mut out = Vec::new();
+    let mut prev: Option<char> = None;
+    for (i, c) in src.char_indices() {
+        if c == 'L' && src[i..].starts_with("Lean.") && !prev.is_some_and(ident) {
+            let rest = &src[i + 5..];
+            let end = rest.find(|c: char| !ident(c)).unwrap_or(rest.len());
+            let tok = rest[..end].trim_end_matches('.');
+            if !tok.is_empty() && !out.iter().any(|x: &String| x == tok) {
+                out.push(tok.to_string());
+            }
+        }
+        prev = Some(c);
+    }
+    out
+}
+
 fn import(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
+    if let Some(module) = m.strip_prefix("Lean.") {
+        return lean_import(st, module, pos);
+    }
+    import_rue(st, m, pos)?;
+    // A module may have loaded Lean modules: this file's `Lean.n` too.
+    lean_scan(st, pos)
+}
+
+fn import_rue(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
     let rel = format!("{}.rue", m.replace('.', "/"));
     let Some(path) = search_roots(&st.file)
         .into_iter()

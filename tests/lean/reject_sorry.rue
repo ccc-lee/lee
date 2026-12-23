@@ -1,0 +1,5 @@
+-- error: `Lean.sorryAx` cannot be imported
+-- Lean's compiler axioms are refused.
+import Lean.Init.Prelude
+
+theorem bad : False := Lean.sorryAx False false

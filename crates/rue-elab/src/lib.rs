@@ -201,8 +201,13 @@ pub struct State {
     /// Set by a recursive call whose argument before the recursion
     /// argument changes: structural recursion retries with it varying.
     pub vary_hint: std::cell::Cell<Option<usize>>,
-    /// `export` aliases: short name → full name.
+    /// `export` aliases: short name → full name. Also `Lean.n` → `n` for
+    /// a Lean declaration that is the same as Rue's.
     pub aliases: HashMap<String, String>,
+    /// Lean declarations (`import Lean.…`), loaded on first use.
+    pub lean: Option<Box<rue_lean::to_core::Importer>>,
+    /// The source of the file being elaborated.
+    pub src: String,
     pub importing: Vec<String>,
     /// Two-pass elaboration of `partial def` groups: 1 adds the kernel
     /// declarations only, 2 elaborates the runtime bodies only.
@@ -307,6 +312,8 @@ impl Elaborator {
             phase: 0,
             imported: Vec::new(),
             aliases: HashMap::new(),
+            lean: None,
+            src: String::new(),
             vary_hint: std::cell::Cell::new(None),
             importing: Vec::new(),
             messages: vec![],

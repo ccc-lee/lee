@@ -18,6 +18,7 @@ name = "rue-elab"
 version = "0.0.1"
 dependencies = [
  "rue-core",
+ "rue-lean",
  "rue-syntax",
 ]
 
