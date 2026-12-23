@@ -55,3 +55,29 @@ example (m : Machine) (ppc rd rs1 imm satp : Nat) (op : RiscV.AluOp)
     Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m)
     unfolding memAccess :=
   step_plain_isolated m ppc _ satp hp hv hf hd rfl (fun e => by cases e) (fun e => by cases e)
+
+/-- Atomics: `sc.w` (whether it succeeds or not) and `amo*.w` inside a
+frame of process 1 keep process 2's memory and frames. -/
+example (m : Machine) (ppc pa rd rs1 rs2 : Nat) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.sc rd rs1 rs2))
+    (ht : translate m (m.cpu.reg rs1) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + 4 ≤ 4096) (hpa : pa / 4096 / 1024 = 1)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2) ∧
+      Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) unfolding memAccess :=
+  step_mem_isolated m ⟨satp, fun f => f / 1024⟩ 1 2 ppc _ pa 4 .store _ hp hv hf hd rfl ht hdev
+    (sc_writes m.cpu pa rd rs1 rs2 m.cpu.resv rfl) hin hpa h2 (by decide)
+
+example (m : Machine) (ppc pa rd rs1 rs2 : Nat) (op : RiscV.AmoOp) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.amo op rd rs1 rs2))
+    (ht : translate m (m.cpu.reg rs1) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + 4 ≤ 4096) (hpa : pa / 4096 / 1024 = 1)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    Happens (fun m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2) ∧
+      Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) unfolding memAccess :=
+  step_mem_isolated m ⟨satp, fun f => f / 1024⟩ 1 2 ppc _ pa 4 .store _ hp hv hf hd rfl ht hdev
+    (amo_writes m.cpu pa op rd rs1 rs2) hin hpa h2 (by decide)

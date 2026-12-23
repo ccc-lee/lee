@@ -175,4 +175,124 @@ theorem step_plain_isolated (m : Machine) (ppc : Nat) (i : RiscV.Instr) (satp : 
   rw [step_paged_plain m ppc i hp hv hf hd hm he hb]
   exact absMem_of_mem m.cpu _ (execute_mem m.cpu i hm) satp
 
+/-! ## Any write confined to a frame -/
+
+/-- `t` differs from `s` at most in the `n` bytes from `pa`. -/
+def WritesOnly (s t : RiscV.State) (pa n : Nat) : Prop :=
+  (b : Nat) → ((k : Nat) → k < n → ¬(RiscV.wrap (pa + k) = RiscV.wrap b)) → t.byte b = s.byte b
+
+theorem writesOnly_write (s : RiscV.State) (pa v n : Nat) :
+    WritesOnly s (s.write pa v n) pa n unfolding WritesOnly :=
+  fun b hb => RiscV.write_byte_other n s pa v b hb
+
+/-- `t` has the memory of `u`, which writes only those bytes. -/
+theorem writesOnly_of_mem (s u t : RiscV.State) (pa n : Nat) (h : t.mem = u.mem)
+    (hu : WritesOnly s u pa n) : WritesOnly s t pa n unfolding WritesOnly := fun b hb => by
+  have e := hu b hb
+  have tb : t.byte b = u.byte b := by
+    unfold RiscV.State.byte
+    rw [h]
+  rw [tb]
+  exact e
+
+theorem writesOnly_same (s t : RiscV.State) (pa n : Nat) (h : t.mem = s.mem) :
+    WritesOnly s t pa n unfolding WritesOnly := fun b _ => by
+  unfold RiscV.State.byte
+  rw [h]
+
+theorem read_other_of_writes (s t : RiscV.State) (pa n a : Nat) (hw : WritesOnly s t pa n)
+    (hpa : pa < 4294967296) (hin : pa % 4096 + n ≤ 4096)
+    (ha : a < 4294967296) (hal : a % 4096 ≤ 4092) (hf : ¬(a / 4096 = pa / 4096)) :
+    t.read a 4 = s.read a 4 unfolding WritesOnly :=
+  RiscV.read_congr 4 s t a (fun k hk =>
+    hw (a + k) (fun j hj => frame_ne2 pa a j k hpa ha (by omega) (by omega) (fun e => hf e.symm)))
+
+/-- A write confined to a frame of `p` keeps every other process `q`
+that owns its frames: the same abstract memory, and still the owner. -/
+theorem other_of_writes (s t : RiscV.State) (L : Layout) (p q pa n : Nat)
+    (hw : WritesOnly s t pa n) (hpa32 : pa < 4294967296) (hin : pa % 4096 + n ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hq : Owns s L q) (hpq : q ≠ p) :
+    absMem t (L.satp q) = absMem s (L.satp q) ∧ Owns t L q unfolding Owns WritesOnly := by
+  have walks : (va : Nat) → walk t (L.satp q) va .load = walk s (L.satp q) va .load ∧
+      t.read (l1Addr (L.satp q) va) 4 = s.read (l1Addr (L.satp q) va) 4 := fun va => by
+    obtain ⟨a1, a0, _⟩ := hq va
+    have e1 := read_other_of_writes s t pa n _ hw hpa32 hin (l1Addr_lt _ va) (l1Addr_aligned _ va)
+      (owned_ne L _ _ p q a1 hpa hpq)
+    have e0 := read_other_of_writes s t pa n _ hw hpa32 hin (l0Addr_lt _ va) (l0Addr_aligned _ va)
+      (owned_ne L _ _ p q a0 hpa hpq)
+    exact ⟨walk_congr s t (L.satp q) va .load e1 e0, e1⟩
+  refine ⟨funext (fun va => ?_), fun va => ?_⟩
+  · obtain ⟨_, _, ad⟩ := hq va
+    apply absMem_congr s t (L.satp q) va
+    rw [view_eq, view_eq, (walks va).1]
+    have hb := optAll_and _ _ _ (walk_lt s (L.satp q) va .load) ad
+    exact view_congr s t _ (optAll_imp _ _ _ (fun qa hq2 => hw qa (fun k hk =>
+      frame_ne pa qa k hpa32 hq2.1 (by omega) (fun e => owned_ne L _ _ p q hq2.2 hpa hpq e.symm))) hb)
+  · obtain ⟨a1, a0, ad⟩ := hq va
+    refine ⟨a1, ?_, ?_⟩
+    · rw [(walks va).2]
+      exact a0
+    · rw [(walks va).1]
+      exact ad
+
+/-! ## Atomic instructions -/
+
+/-- `lr.w` reads: memory is unchanged. -/
+theorem lr_mem (s : RiscV.State) (pa rd rs1 : Nat) : (memExec s pa (.lr rd rs1)).mem = s.mem
+    unfolding memExec RiscV.State.setReg := rfl
+
+/-- `amo*.w` writes the word at `pa` only. -/
+theorem amo_writes (s : RiscV.State) (pa : Nat) (op : RiscV.AmoOp) (rd rs1 rs2 : Nat) :
+    WritesOnly s (memExec s pa (.amo op rd rs1 rs2)) pa 4 unfolding memExec RiscV.State.setReg :=
+  writesOnly_of_mem s (s.write pa (RiscV.amoop op (s.read pa 4) (s.reg rs2)) 4)
+    (memExec s pa (.amo op rd rs1 rs2)) pa 4 rfl
+    (writesOnly_write s pa _ 4)
+
+/-- `sc.w` writes the word at `pa`, or nothing. -/
+theorem sc_writes (s : RiscV.State) (pa rd rs1 rs2 : Nat) (o : Option Nat) (ho : s.resv = o) :
+    WritesOnly s (memExec s pa (.sc rd rs1 rs2)) pa 4 unfolding memExec RiscV.State.setReg := by
+  cases o with
+  | none =>
+    have e : memExec s pa (.sc rd rs1 rs2) = { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none } := by
+      show (match s.resv with
+        | some r =>
+          if r == pa then { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := RiscV.add s.pc 4, resv := none }
+          else { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }
+        | none => { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }) = _
+      rw [ho]
+    rw [e]
+    exact writesOnly_same s { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none } pa 4 rfl
+  | some r =>
+    have e : memExec s pa (.sc rd rs1 rs2) =
+        (if r == pa then { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := RiscV.add s.pc 4, resv := none }
+         else { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }) := by
+      show (match s.resv with
+        | some r =>
+          if r == pa then { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := RiscV.add s.pc 4, resv := none }
+          else { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }
+        | none => { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none }) = _
+      rw [ho]
+    rw [e]
+    cases r == pa with
+    | true =>
+      exact writesOnly_of_mem s (s.write pa (s.reg rs2) 4) { (s.write pa (s.reg rs2) 4).setReg rd 0 with pc := RiscV.add s.pc 4, resv := none } pa 4 rfl
+        (writesOnly_write s pa _ 4)
+    | false => exact writesOnly_same s { s.setReg rd 1 with pc := RiscV.add s.pc 4, resv := none } pa 4 rfl
+
+/-- Isolation for any paged memory instruction whose write stays within a
+frame of the running process `p` (a store, `sc.w`, `amo*.w`; `lr.w` and
+loads write nothing): every other process `q` keeps its abstract memory
+and its frames. -/
+theorem step_mem_isolated (m : Machine) (L : Layout) (p q ppc va pa n : Nat) (acc : Access)
+    (i : RiscV.Instr) (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc) (hd : RiscV.decode (m.cpu.read ppc 4) = some i)
+    (hm : memAccess m.cpu i = some (va, acc)) (ht : translate m va acc = some pa)
+    (hdev : isDevice pa = false)
+    (hw : WritesOnly m.cpu (memExec m.cpu pa i) pa n) (hin : pa % 4096 + n ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hq : Owns m.cpu L q) (hpq : q ≠ p) :
+    Happens (fun m' => absMem m'.cpu (L.satp q) = absMem m.cpu (L.satp q) ∧ Owns m'.cpu L q)
+      (Platform.step m) unfolding Happens := by
+  rw [step_paged_mem m ppc va pa acc i hp hv hf hd hm ht hdev]
+  exact other_of_writes m.cpu _ L p q pa n hw (translate_lt m va pa acc ht) hin hpa hq hpq
+
 end Os.Refine

@@ -498,6 +498,7 @@ flowchart LR
 | v0.63 ✅ | 精化 ① 的記憶體隔離：Sv32 機器上的 store 不改其他行程的抽象記憶體（`Os.Refine`） | M10 作業系統 |
 | v0.64 ✅ | 頁框擁有權是不變量：store 之後其他行程仍擁有自己的頁框（`owns_store`、`step_store_owns`） | M10 作業系統 |
 | v0.65 ✅ | load 與不存取記憶體的指令不改任何行程的抽象記憶體（`step_load_isolated`、`step_plain_isolated`） | M10 作業系統 |
+| v0.66 ✅ | 原子指令與一般化：寫入限於一個頁框的任何狀態改變（`WritesOnly`）都保持其他行程的抽象記憶體與擁有權；`lr`、`sc`、`amo`（`step_mem_isolated`） | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -713,7 +714,8 @@ flowchart LR
 - [x] 把 Sv32 的頁表不相交性連到規格（v0.63，`lib/Os/Refine.rue`）：`Layout` 給每個行程的 `satp` 與每個頁框的擁有者；行程的抽象記憶體 `absMem cpu satp`（`Os.Spec` 的 `Proc.mem`，未對應的位址讀成 0）是它的位址空間看到的內容；`Owns` 表示行程擁有它轉換時讀到的每個頁框（兩層表項與資料頁）。`step_store_isolated`：行程 `p` 在分頁模式下、寫入自己擁有的頁框時，其他擁有自己頁框的行程 `q` 的抽象記憶體不變，也就是 `Os.step_other` 的記憶體部分。`tests/accept/os_refine.rue`
 - [x] 擁有權是不變量（v0.64）：`owns_store`：寫入 `p` 的頁框後，其他行程 `q` 的表項沒被寫，查詢結果不變，所以 `Owns` 仍成立；`step_store_owns` 是對應的一步，讓 `step_store_isolated` 在下一步再次適用
 - [x] load 與其他指令（v0.65）：記憶體相同的兩個狀態在每個位址空間看到的都相同（`view_of_mem`、`absMem_of_mem`）；分頁模式下的 load（`step_load_isolated`）與不存取記憶體的指令（`Platform.step_paged_plain`、`step_plain_isolated`，`ecall`／`ebreak` 除外）不改任何行程的抽象記憶體
-- [ ] 精化 ① 的其餘部分：暫存器與 trap 進出、`satp` 切換（`switch`）、`lr`／`sc`／`amo`
+- [x] 原子指令（v0.66）：`WritesOnly s t pa n`（`t` 只在 `pa` 起的 `n` 個位元組與 `s` 不同）；`other_of_writes`：限於 `p` 的一個頁框的寫入，保持其他行程 `q` 的抽象記憶體與 `Owns`。`lr_mem`、`amo_writes`、`sc_writes`（成功或失敗都只寫 `pa` 的字）；`step_mem_isolated` 涵蓋分頁模式下所有存取記憶體的指令
+- [ ] 精化 ① 的其餘部分：暫存器與 trap 進出、`satp` 切換（`switch`）
 - [ ] 證明實作精化抽象規格 ①：頁表 `map` / `unmap`、trap 進出、系統呼叫
 - [ ] inline assembly 的合約以 ISA 規格證明
 
