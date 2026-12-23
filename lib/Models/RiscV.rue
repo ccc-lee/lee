@@ -447,6 +447,21 @@ theorem write_byte_other : (n : Nat) → (s : State) → (a v b : Nat) →
     show State.byte (State.write ({ s with mem := Mem.set s.mem 32 (wrap a) (v % 256) } : State) (a + 1) (v / 256) n) b = s.byte b
     rw [ih, hs]
 
+/-- A read sees only its bytes. -/
+theorem read_congr : (n : Nat) → (s t : State) → (a : Nat) →
+    ((k : Nat) → k < n → t.byte (a + k) = s.byte (a + k)) → t.read a n = s.read a n
+    unfolding State.read
+  | 0, _, _, _, _ => rfl
+  | n + 1, s, t, a, h => by
+    have h0 := h 0 (by omega)
+    rw [Nat.add_zero] at h0
+    have ih := read_congr n s t (a + 1) (fun k hk => by
+      have e : a + 1 + k = a + (k + 1) := by omega
+      rw [e]
+      exact h (k + 1) (by omega))
+    show t.byte a + 256 * t.read (a + 1) n = s.byte a + 256 * s.read (a + 1) n
+    rw [h0, ih]
+
 def loadValue (w : Width) (unsigned : Bool) (v : Nat) : Nat :=
   match w, unsigned with
   | .b, false => sext 8 v

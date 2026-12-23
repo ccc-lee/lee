@@ -218,17 +218,34 @@ def leaf (pte : Nat) (acc : Access) (pa : Nat) : Option Nat :=
 
 def isLeaf (pte : Nat) : Bool := bit pte 1 || bit pte 3
 
-/-- The physical address of `va`, or `none` for a page fault. -/
-def translate (m : Machine) (va : Nat) (acc : Access) : Option Nat :=
-  let root := m.csr.satp % 4194304 * 4096
-  let p1 := m.cpu.read (wrap (root + bits va 22 10 * 4)) 4
+/-- The address of `va`'s first-level page table entry under `satp`. -/
+def l1Addr (satp va : Nat) : Nat := wrap (satp % 4194304 * 4096 + bits va 22 10 * 4)
+
+/-- The address of `va`'s second-level entry, below the first-level
+entry `p1`. -/
+def l0Addr (p1 va : Nat) : Nat := wrap (p1 / 1024 * 4096 + bits va 12 10 * 4)
+
+/-- The walk's second level: the entry `p0`. -/
+def walk0 (p0 va : Nat) (acc : Access) : Option Nat :=
+  if bit p0 0 && isLeaf p0 then leaf p0 acc (p0 / 1024 * 4096 + va % 4096) else none
+
+/-- The walk from the first-level entry `p1`. -/
+def walk1 (cpu : State) (p1 va : Nat) (acc : Access) : Option Nat :=
   if !bit p1 0 then none
   else if isLeaf p1 then
     -- a superpage must be aligned: its low page number bits are 0
     if bits p1 10 10 == 0 then leaf p1 acc (bits p1 20 12 * 4194304 + va % 4194304) else none
-  else
-    let p0 := m.cpu.read (wrap (p1 / 1024 * 4096 + bits va 12 10 * 4)) 4
-    if bit p0 0 && isLeaf p0 then leaf p0 acc (p0 / 1024 * 4096 + va % 4096) else none
+  else walk0 (cpu.read (l0Addr p1 va) 4) va acc
+
+/-- The page table walk for `va` under `satp` in memory `cpu`: the
+physical address, or `none` for a page fault. -/
+def walk (cpu : State) (satp va : Nat) (acc : Access) : Option Nat :=
+  walk1 cpu (cpu.read (l1Addr satp va) 4) va acc
+
+/-- The physical address of `va` for the running hart, or `none` for a
+page fault. -/
+def translate (m : Machine) (va : Nat) (acc : Access) : Option Nat :=
+  walk m.cpu m.csr.satp va acc
 
 /-- Paging is on: user mode and `satp.MODE`. -/
 def paged (m : Machine) : Bool := m.csr.user && bit m.csr.satp 31
@@ -567,10 +584,12 @@ theorem page_offset (a va : Nat) : (a * 4096 + va % 4096) % 4096 = va % 4096 := 
   rw [Nat.mul_comm a 4096, Nat.mod_add_mul_left (va % 4096) a 4096 (by omega)]
   exact Nat.mod_eq_of_lt (va % 4096) 4096 (Nat.mod_lt va 4096 (by omega))
 
-/-- Translation keeps the offset within the 4 KiB page. -/
-theorem translate_offset (m : Machine) (va : Nat) (acc : Access) :
-    keepsOffset va (translate m va acc) unfolding translate := by
-  unfold translate
+/-- The table walk keeps the offset within the 4 KiB page. -/
+theorem walk_offset (cpu : State) (satp va : Nat) (acc : Access) :
+    keepsOffset va (walk cpu satp va acc) unfolding walk walk1 walk0 := by
+  unfold walk
+  unfold walk1
+  unfold walk0
   apply keepsOffset_cond
   · exact keepsOffset_none va
   · apply keepsOffset_cond
@@ -582,6 +601,11 @@ theorem translate_offset (m : Machine) (va : Nat) (acc : Access) :
       · apply keepsOffset_leaf
         exact page_offset _ va
       · exact keepsOffset_none va
+
+/-- Translation keeps the offset within the 4 KiB page. -/
+theorem translate_offset (m : Machine) (va : Nat) (acc : Access) :
+    keepsOffset va (translate m va acc) unfolding translate :=
+  walk_offset m.cpu m.csr.satp va acc
 
 /-- Two addresses in different 4 KiB frames: bytes written from `pa`
 within its frame are not `b`. -/
@@ -605,5 +629,191 @@ theorem step_store_frame (m : Machine) (ppc pa : Nat) (wd : Width) (rs1 rs2 off 
      | none => False) :=
   step_store_other m ppc pa wd rs1 rs2 off b hp hv hf hd ht hdev
     (fun k hk => frame_ne pa b k hpa hb (by omega) hframe)
+
+/-! ## Other address spaces -/
+
+/-- Bytes from `pa` and from `b`, each within its own frame, in different
+frames, never meet. -/
+theorem frame_ne2 (pa b k j : Nat) (hpa : pa < 4294967296) (hb : b < 4294967296)
+    (hk : pa % 4096 + k < 4096) (hj : b % 4096 + j < 4096) (hf : ¬(pa / 4096 = b / 4096)) :
+    ¬(wrap (pa + k) = wrap (b + j)) := by
+  have h1 : pa + k < 4294967296 := by omega
+  have h2 : b + j < 4294967296 := by omega
+  rw [RiscV.wrap_of_lt (pa + k) h1, RiscV.wrap_of_lt (b + j) h2]
+  omega
+
+/-- A store inside its frame leaves a word read from another frame as it
+was. -/
+theorem store_read_other (s : State) (pa : Nat) (wd : Width) (rs1 rs2 off a : Nat)
+    (hpa : pa < 4294967296) (hin : pa % 4096 + bytesOf wd ≤ 4096)
+    (ha : a < 4294967296) (hal : a % 4096 ≤ 4092) (hf : ¬(a / 4096 = pa / 4096)) :
+    (memExec s pa (.store wd rs1 rs2 off)).read a 4 = s.read a 4 :=
+  RiscV.read_congr 4 s _ a (fun k hk =>
+    store_byte_other s pa wd rs1 rs2 off (a + k) (fun j hj =>
+      frame_ne2 pa a j k hpa ha (by omega) (by omega) (fun e => hf e.symm)))
+
+/-- The walk reads only the two table entries on its path. -/
+theorem walk1_congr (s t : State) (p1 va : Nat) (acc : Access)
+    (h0 : t.read (l0Addr p1 va) 4 = s.read (l0Addr p1 va) 4) :
+    walk1 t p1 va acc = walk1 s p1 va acc unfolding walk1 := by
+  unfold walk1
+  rw [h0]
+
+theorem walk_congr (s t : State) (satp va : Nat) (acc : Access)
+    (h1 : t.read (l1Addr satp va) 4 = s.read (l1Addr satp va) 4)
+    (h0 : t.read (l0Addr (s.read (l1Addr satp va) 4) va) 4 =
+      s.read (l0Addr (s.read (l1Addr satp va) 4) va) 4) :
+    walk t satp va acc = walk s satp va acc unfolding walk := by
+  unfold walk
+  rw [h1]
+  exact walk1_congr s t _ va acc h0
+
+theorem bits10_lt (x lo : Nat) : bits x lo 10 < 1024 unfolding bits := by
+  show x / 2 ^ lo % 1024 < 1024
+  exact Nat.mod_lt _ 1024 (by omega)
+
+/-- A table entry address is word-aligned within its frame. -/
+theorem entry_aligned (x i : Nat) (hi : i < 1024) : wrap (x * 4096 + i * 4) % 4096 ≤ 4092 := by
+  rw [wrap_mod4096, Nat.mul_comm x 4096, Nat.mod_add_mul_left (i * 4) x 4096 (by omega),
+    Nat.mod_eq_of_lt (i * 4) 4096 (by omega)]
+  omega
+
+theorem l1Addr_aligned (satp va : Nat) : l1Addr satp va % 4096 ≤ 4092 unfolding l1Addr :=
+  entry_aligned _ _ (bits10_lt va 22)
+
+theorem l0Addr_aligned (p1 va : Nat) : l0Addr p1 va % 4096 ≤ 4092 unfolding l0Addr :=
+  entry_aligned _ _ (bits10_lt va 12)
+
+theorem l1Addr_lt (satp va : Nat) : l1Addr satp va < 4294967296 unfolding l1Addr := by
+  have h := RiscV.wrap_lt (satp % 4194304 * 4096 + bits va 22 10 * 4)
+  rw [RiscV.pow32] at h
+  exact h
+
+theorem l0Addr_lt (p1 va : Nat) : l0Addr p1 va < 4294967296 unfolding l0Addr := by
+  have h := RiscV.wrap_lt (p1 / 1024 * 4096 + bits va 12 10 * 4)
+  rw [RiscV.pow32] at h
+  exact h
+
+/-- `o`, if some, satisfies `P`. -/
+def OptAll (P : Nat → Prop) : Option Nat → Prop
+  | some x => P x
+  | none => True
+
+theorem optAll_cond (P : Nat → Prop) (b : Bool) (o1 o2 : Option Nat)
+    (h1 : OptAll P o1) (h2 : OptAll P o2) : OptAll P (cond b o1 o2) := by
+  cases b
+  · exact h2
+  · exact h1
+
+theorem optAll_none (P : Nat → Prop) : OptAll P none unfolding OptAll := True.intro
+
+theorem optAll_leaf (P : Nat → Prop) (pte : Nat) (acc : Access) (x : Nat) (h : P (wrap x)) :
+    OptAll P (leaf pte acc x) unfolding leaf OptAll := by
+  unfold leaf
+  apply optAll_cond
+  · exact h
+  · exact optAll_none P
+
+/-- The walk gives a 32-bit physical address. -/
+theorem walk_lt (cpu : State) (satp va : Nat) (acc : Access) :
+    OptAll (fun pa => pa < 4294967296) (walk cpu satp va acc) unfolding walk walk1 walk0 := by
+  unfold walk
+  unfold walk1
+  unfold walk0
+  apply optAll_cond
+  · exact optAll_none _
+  · apply optAll_cond
+    · apply optAll_cond
+      · apply optAll_leaf
+        have h := RiscV.wrap_lt (bits (cpu.read (l1Addr satp va) 4) 20 12 * 4194304 + va % 4194304)
+        rw [RiscV.pow32] at h
+        exact h
+      · exact optAll_none _
+    · apply optAll_cond
+      · apply optAll_leaf
+        have h := RiscV.wrap_lt (cpu.read (l0Addr (cpu.read (l1Addr satp va) 4) va) 4 / 1024 * 4096 + va % 4096)
+        rw [RiscV.pow32] at h
+        exact h
+      · exact optAll_none _
+
+theorem optAll_and (P Q : Nat → Prop) (o : Option Nat) (hp : OptAll P o) (hq : OptAll Q o) :
+    OptAll (fun x => P x ∧ Q x) o unfolding OptAll := by
+  cases o with
+  | none => exact True.intro
+  | some x => exact ⟨hp, hq⟩
+
+theorem optAll_imp (P Q : Nat → Prop) (o : Option Nat) (h : (x : Nat) → P x → Q x)
+    (hp : OptAll P o) : OptAll Q o unfolding OptAll := by
+  cases o with
+  | none => exact True.intro
+  | some x => exact h x hp
+
+/-- What an address space shows at `va`: the byte its walk reaches. -/
+def view (cpu : State) (satp va : Nat) : Option Nat :=
+  match walk cpu satp va .load with
+  | some pa => some (cpu.byte pa)
+  | none => none
+
+/-- The byte an optional address shows. -/
+def byteAt (cpu : State) : Option Nat → Option Nat
+  | some pa => some (cpu.byte pa)
+  | none => none
+
+theorem view_eq (cpu : State) (satp va : Nat) :
+    view cpu satp va = byteAt cpu (walk cpu satp va .load) unfolding view byteAt := rfl
+
+theorem view_congr (s t : State) (o : Option Nat) (h : OptAll (fun pa => t.byte pa = s.byte pa) o) :
+    byteAt t o = byteAt s o unfolding OptAll byteAt := by
+  cases o with
+  | none => rfl
+  | some pa =>
+    show some (t.byte pa) = some (s.byte pa)
+    rw [show t.byte pa = s.byte pa from h]
+
+/-- Isolation of address spaces: a store inside its frame `pa / 4096`
+does not change what another address space (`satp`) shows at `va`, if
+neither the two table entries on `va`'s path nor the data frame is that
+frame. -/
+theorem store_view_other (s : State) (pa : Nat) (wd : Width) (rs1 rs2 off satp va : Nat)
+    (hpa : pa < 4294967296) (hin : pa % 4096 + bytesOf wd ≤ 4096)
+    (h1 : ¬(l1Addr satp va / 4096 = pa / 4096))
+    (h0 : ¬(l0Addr (s.read (l1Addr satp va) 4) va / 4096 = pa / 4096))
+    (hd : OptAll (fun qa => ¬(qa / 4096 = pa / 4096)) (walk s satp va .load)) :
+    view (memExec s pa (.store wd rs1 rs2 off)) satp va = view s satp va := by
+  have hw : walk (memExec s pa (.store wd rs1 rs2 off)) satp va .load = walk s satp va .load :=
+    walk_congr s _ satp va .load
+      (store_read_other s pa wd rs1 rs2 off _ hpa hin (l1Addr_lt satp va) (l1Addr_aligned satp va) h1)
+      (store_read_other s pa wd rs1 rs2 off _ hpa hin (l0Addr_lt _ va) (l0Addr_aligned _ va) h0)
+  rw [view_eq, view_eq, hw]
+  have hb := optAll_and _ _ _ (walk_lt s satp va .load) hd
+  exact view_congr s _ _ (optAll_imp _ _ _ (fun qa hq =>
+    store_byte_other s pa wd rs1 rs2 off qa (fun k hk =>
+      frame_ne pa qa k hpa hq.1 (by omega) (fun e => hq.2 e.symm))) hb)
+
+/-- A translated address is 32-bit. -/
+theorem translate_lt (m : Machine) (va pa : Nat) (acc : Access) (ht : translate m va acc = some pa) :
+    pa < 4294967296 unfolding translate OptAll := by
+  have h := walk_lt m.cpu m.csr.satp va acc
+  rw [show walk m.cpu m.csr.satp va acc = some pa from ht] at h
+  exact h
+
+/-- Isolation of address spaces for a step: with paging on, a user store
+inside its frame leaves what another address space (`satp`) shows at
+`va` unchanged, if neither the table entries on `va`'s path nor the data
+frame is the store's frame. -/
+theorem step_view_other (m : Machine) (ppc pa : Nat) (wd : Width) (rs1 rs2 off satp va : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + bytesOf wd ≤ 4096)
+    (h1 : ¬(l1Addr satp va / 4096 = pa / 4096))
+    (h0 : ¬(l0Addr (m.cpu.read (l1Addr satp va) 4) va / 4096 = pa / 4096))
+    (hdata : OptAll (fun qa => ¬(qa / 4096 = pa / 4096)) (walk m.cpu satp va .load)) :
+    (match step m with
+     | some m' => view m'.cpu satp va = view m.cpu satp va
+     | none => False) unfolding memAccess := by
+  rw [step_paged_mem m ppc (add (m.cpu.reg rs1) off) pa .store (.store wd rs1 rs2 off) hp hv hf hd rfl ht hdev]
+  exact store_view_other m.cpu pa wd rs1 rs2 off satp va (translate_lt m _ pa .store ht) hin h1 h0 hdata
 
 end Platform

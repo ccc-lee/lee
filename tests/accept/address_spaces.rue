@@ -1,0 +1,30 @@
+-- Address spaces on the Sv32 platform: a store by the running process
+-- leaves another address space as it was, when that space's page tables
+-- and pages lie in frames the store does not touch.
+import Models.Platform
+
+open Platform
+
+/-- `owns` marks the frames of another process: its table entries on
+every path and every page it maps. A store to a frame it does not own
+changes nothing it sees. -/
+theorem other_space_unchanged (m : Machine) (ppc pa : Nat) (wd : RiscV.Width)
+    (rs1 rs2 off satp : Nat) (owns : Nat → Bool)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hown : (va : Nat) → owns (l1Addr satp va / 4096) = true ∧
+      owns (l0Addr (m.cpu.read (l1Addr satp va) 4) va / 4096) = true ∧
+      OptAll (fun qa => owns (qa / 4096) = true) (walk m.cpu satp va .load))
+    (hpa : owns (pa / 4096) = false) (va : Nat) :
+    (match step m with
+     | some m' => view m'.cpu satp va = view m.cpu satp va
+     | none => False) := by
+  obtain ⟨a1, a0, ad⟩ := hown va
+  have ne : (f : Nat) → owns f = true → ¬(f = pa / 4096) := fun f hf e => by
+    rw [e, hpa] at hf
+    exact Bool.false_ne_true hf
+  exact step_view_other m ppc pa wd rs1 rs2 off satp va hp hv hf hd ht hdev hin
+    (ne _ a1) (ne _ a0) (optAll_imp _ _ _ (fun qa hq => ne _ hq) ad)

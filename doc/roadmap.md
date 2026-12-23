@@ -490,6 +490,7 @@ flowchart LR
 | v0.55 ✅ | `omega` 的大係數：乘以 $2^{62}$ 以下的字面量是線性項（以前 $2^{31}$ 起就變成原子），Fourier–Motzkin 的運算改成檢查溢位 | M8 證明工具 |
 | v0.56 ✅ | 頁框隔離：轉換保留頁內位移（`translate_offset`），留在實體頁框內的 store 不改其他頁框（`step_store_frame`）；`x * k`（大 `k`）的定義相等與 `omega` 證明不再逐一展開乘法 | M10 作業系統、kernel |
 | v0.57 ✅ | 規格的行程建立與結束：`spawn`（子行程複製記憶體，id 回傳給父行程）、`exit`；隔離與非干擾定理擴充到它們 | M10 作業系統 |
+| v0.58 ✅ | 位址空間的隔離：store 不改另一個位址空間（`satp`）看到的內容，只要它的頁表項與資料頁不在 store 的頁框（`step_view_other`） | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -699,6 +700,7 @@ flowchart LR
 - [x] 分頁寫入的局部性（v0.54）：`RiscV.write_byte_other`（寫 `n` 個位元組不改其他位元組）、`wrap_lt`、`wrap_of_lt`；`Platform.step_paged_mem`（分頁開啟時，取指與資料位址都轉換成功、且不是裝置的記憶體指令，在實體位址執行）、`store_byte_other`、`step_store_other`（使用者的 store 不改轉換到的實體位元組以外的任何位元組）。`Nat.mod_eq_of_lt` 加入 `Std.Arith`。`tests/accept/paging_store.rue`
 - [x] 頁框隔離（v0.56）：`Platform.translate_offset`（以 `keepsOffset` 表示：轉換的結果與虛擬位址有相同的 4 KiB 頁內位移，superpage 亦同）、`frame_ne`、`step_store_frame`（store 的位元組都在自己的實體頁框內時，其他頁框的位元組不變）。`Std.Arith` 加上 `div_unique`、`mod_unique`、`mod_lt`、`mod_mod_of_mul`、`mod_add_mul_left`。順帶修正：`x * k`（`k` 為大字面量）在 kernel 與 elaborator 都會逐一展開乘法而堆疊溢位或超過步數上限（`omega` 證 `a * 4194304 = 4096 * (a * 1024)` 失敗）：kernel 的同字面量 `Nat.rec` 先比較引數；`reduce_nat` 先看非算術的引數，不是字面量就不再正規化另一個；同一個函數的兩個應用若有一對引數明顯不同（不同的字面量、字面量對上沒有值的區域變數）就不再比較其他引數；`omega` 也看 `≠` 假設中的 `/`、`%`。`tests/accept/paging_frames.rue`、`tests/accept/nat_mul_big.rue`、`tests/core/accept/nat_mul_big.core`
 - [x] 規格的行程建立與結束（v0.57，`Os.Spec`）：`Proc.alive`、`Sys.next`（下一個行程 id，id 不重複使用：`step_next`）；`spawn r` 建立 id 為 `next` 的子行程（複製父行程的記憶體、暫存器為零），父行程的 `r` 得到子行程 id（`step_spawn`）；`exit` 結束目前的行程（`step_exit`）。`step_other`、`run_other` 改為「已存在的（id 小於 `next`）其他行程不變」；`step_agree`、`run_agree` 多了兩個系統的 `next` 相同的前提：`spawn` 回傳的 id 是行程唯一看得到的全域狀態。`tests/accept/os_spec.rue`
+- [x] 位址空間的隔離（v0.58）：`translate` 拆成任意 `satp` 的表格查詢 `walk`（`walk1`、`walk0`，表項位址 `l1Addr`、`l0Addr`）；`RiscV.read_congr`；`walk_congr`（查詢只讀路徑上的兩個表項）、`store_read_other`、`view`（位址空間在 `va` 看到的位元組）與 `store_view_other`／`step_view_other`：留在自己頁框內的 store，不改另一個位址空間在 `va` 看到的內容，只要 `va` 路徑上的表項與資料頁都不在那個頁框。`tests/accept/address_spaces.rue` 以「另一個行程擁有的頁框」表述：store 寫到它不擁有的頁框時，它看到的一切不變
 - [ ] 把 Sv32 的頁表不相交性連到規格（精化 ①）
 - [ ] 證明實作精化抽象規格 ①：頁表 `map` / `unmap`、trap 進出、系統呼叫
 - [ ] inline assembly 的合約以 ISA 規格證明
