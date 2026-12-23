@@ -120,6 +120,30 @@ fn lsp_session() {
         "{m}"
     );
 
+    // In a proof, hovering on a tactic's line shows the goals before it.
+    let proof =
+        "theorem z (p : Prop) (h : p) : p ∧ p := by\\n  constructor\\n  exact h\\n  exact h\\n";
+    let open3 = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}3","languageId":"rue","version":1,"text":"{proof}"}}}}}}"#
+    );
+    w.write_all(frame(&open3).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(m.contains(r#""diagnostics":[]"#), "{m}");
+    for (id, line, want) in [
+        (7, 1, "⊢ p ∧ p"),
+        (8, 2, "h : p\\n⊢ p\\n\\np : Prop\\nh : p\\n⊢ p"),
+    ] {
+        let hover = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/hover","params":{{"textDocument":{{"uri":"{uri}3"}},"position":{{"line":{line},"character":0}}}}}}"#
+        );
+        w.write_all(frame(&hover).as_bytes()).unwrap();
+        let m = read_msg(&mut r);
+        assert!(
+            m.contains(&format!(r#""id":{id}"#)) && m.contains(want),
+            "{m}"
+        );
+    }
+
     // An unknown request gets an error.
     w.write_all(
         frame(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{}}"#).as_bytes(),

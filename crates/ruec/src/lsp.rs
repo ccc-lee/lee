@@ -3,7 +3,8 @@
 //! It checks a file when it is opened and when it is saved, and publishes
 //! its errors as diagnostics (an empty list when the file checks): a
 //! declaration that fails is skipped and the rest are still checked.
-//! Hovering over a name shows its type; go-to-definition finds where it is
+//! Hovering over a name shows its type, and on a tactic's line the goals
+//! before it; go-to-definition finds where it is
 //! declared. Edits are only recorded: checking a large file on every keystroke would
 //! be too slow. JSON is parsed here, by hand, to keep `ruec` free of
 //! external dependencies.
@@ -305,6 +306,27 @@ fn with_elaborated<T: Send + 'static>(
         .flatten()
 }
 
+/// `with_elaborated`, recording the goals before each tactic.
+fn with_elaborated_goals<T: Send + 'static>(
+    path: &str,
+    text: &str,
+    f: impl FnOnce(&rue_elab::Elaborator) -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let (path, text) = (path.to_string(), text.to_string());
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let mut el = rue_elab::Elaborator::new();
+            el.record_goals();
+            let _ = el.elab_file_all(&path, &text);
+            f(&el)
+        })
+        .expect("spawn")
+        .join()
+        .ok()
+        .flatten()
+}
+
 /// `/a b/c.rue` → `file:///a%20b/c.rue`
 fn path_uri(path: &str) -> String {
     let abs = std::fs::canonicalize(path)
@@ -510,8 +532,24 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                 };
                 let found = uri.as_ref().and_then(|u| {
                     let text = docs.get(u)?;
-                    let w = word_at(text, pos("line"), pos("character"))?;
-                    with_elaborated(&uri_path(u), text, move |el| el.describe(&w))
+                    let line = pos("line");
+                    let w = word_at(text, line, pos("character"));
+                    with_elaborated_goals(&uri_path(u), text, move |el| {
+                        // In a proof: the goals before this line's tactic;
+                        // and the name under the cursor.
+                        let goals = el.goals_at(line as u32 + 1);
+                        let name = w.and_then(|w| el.describe(&w));
+                        match (goals, name) {
+                            (None, None) => None,
+                            (g, n) => Some(
+                                [g, n]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n"),
+                            ),
+                        }
+                    })
                 });
                 let result = match found {
                     Some(d) => Json::Obj(vec![(

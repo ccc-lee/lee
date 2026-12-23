@@ -221,6 +221,10 @@ pub struct State {
     /// Where each kernel declaration comes from: the file and the position
     /// of the source declaration that made it.
     pub decl_pos: HashMap<String, (String, Pos)>,
+    /// When set (by the language server): the goals before each tactic of
+    /// the file being checked (not of its imports), with the tactic's
+    /// position.
+    pub goal_log: std::cell::RefCell<Option<Vec<(Pos, String)>>>,
 }
 
 impl State {
@@ -322,6 +326,7 @@ impl Elaborator {
             src: String::new(),
             exports: Vec::new(),
             decl_pos: HashMap::new(),
+            goal_log: std::cell::RefCell::new(None),
             vary_hint: std::cell::Cell::new(None),
             importing: Vec::new(),
             messages: vec![],
@@ -360,6 +365,24 @@ impl Elaborator {
             }
             w = &w[w.find('.')? + 1..];
         }
+    }
+
+    /// Record the goals before each tactic (see `goals_at`).
+    pub fn record_goals(&mut self) {
+        *self.st.goal_log.borrow_mut() = Some(Vec::new());
+    }
+
+    /// The goals before the first tactic on `line` (from 1), if any tactic
+    /// starts there.
+    pub fn goals_at(&self, line: u32) -> Option<String> {
+        self.st
+            .goal_log
+            .borrow()
+            .as_ref()?
+            .iter()
+            .filter(|(p, _)| p.line == line)
+            .min_by_key(|(p, _)| p.col)
+            .map(|(_, g)| g.clone())
     }
 
     /// Where a name in the elaborated file is declared: file and position.
