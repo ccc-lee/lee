@@ -1,0 +1,44 @@
+-- Supervisor and user mode on the RV64 model with Sv39: a small kernel
+-- sets `sepc`, `stvec` and `satp` and returns to a user program with
+-- `sret`; the user program's `ecall`, or its store to a kernel page (no U
+-- bit), traps back to the kernel, which reads `scause`, `stval`, `sepc`.
+-- expect: 42 8 0 1073741832 false
+-- expect: 7 15 16 1073741828 false
+import Models.Rv64
+
+open Rv64
+
+/-- Kernel at 0: user entry 0x40000000 in `sepc`, the handler 0x100 in
+`stvec`, Sv39 with the root at page 1, then `sret`. -/
+def kernel : List Nat :=
+  [ lui 1 262144, csrrw 0 321 1
+  , addi 2 0 256, csrrw 0 261 2
+  , addi 3 0 8, slli 3 3 60, addi 3 3 1, csrrw 0 384 3
+  , sret ]
+
+/-- The handler at 0x100. -/
+def handler : List Nat := [csrrs 10 322 0, csrrs 11 323 0, csrrs 12 321 0, ebreak]
+
+/-- Root entry 0: the first GiB, identity, for the kernel (V R W X, no U).
+Root entry 1 -> level 1 at 0x2000 -> level 0 at 0x3000, whose entry 0 maps
+virtual 0x40000000 to physical 0x8000 (V R W X U). -/
+def boot (user : List Nat) : Machine :=
+  let s : State := ⟨0, fun _ => 0, fun _ => 0⟩
+  let s := loadAt kernel 0 s
+  let s := loadAt handler 256 s
+  let s := loadAt user 32768 s
+  let s := s.write 4096 (pte 0 15) 8
+  let s := s.write (4096 + 8) (pte 2 1) 8
+  let s := s.write 8192 (pte 3 1) 8
+  let s := s.write 12288 (pte 8 31) 8
+  ⟨s, 0, 0, 0, 0, 0, false⟩
+
+def report (m : Machine) : String :=
+  s!"{m.cpu.reg 6} {m.cpu.reg 10} {m.cpu.reg 11} {m.cpu.reg 12} {m.user}"
+
+def report2 (m : Machine) : String :=
+  s!"{m.cpu.reg 5} {m.cpu.reg 10} {m.cpu.reg 11} {m.cpu.reg 12} {m.user}"
+
+def main : IO Unit := do
+  IO.println (report (Machine.run 100 (boot [addi 5 0 7, addi 6 5 35, ecall])))
+  IO.println (report2 (Machine.run 100 (boot [addi 5 0 7, sd 5 0 16, ecall])))

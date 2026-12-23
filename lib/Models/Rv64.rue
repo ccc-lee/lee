@@ -134,6 +134,10 @@ inductive Instr where
   | mulop (op : RiscV.MulOp) (rd rs1 rs2 : Nat)
   /-- `mulw`, `divw`, `divuw`, `remw`, `remuw`. -/
   | mulopw (op : RiscV.MulOp) (rd rs1 rs2 : Nat)
+  /-- `csrrw rd, csr, rs1` and `csrrs rd, csr, rs1`. -/
+  | csrrw (rd csr rs1 : Nat)
+  | csrrs (rd csr rs1 : Nat)
+  | sret
   | ecall
   | ebreak
   deriving Repr, BEq
@@ -217,6 +221,9 @@ def decode (x : Nat) : Option Instr :=
   else if opc == 59 then decodeOpW f7 f3 rd rs1 rs2
   else if x == 115 then some .ecall
   else if x == 1048691 then some .ebreak
+  else if x == 270532723 then some .sret
+  else if opc == 115 && f3 == 1 then some (.csrrw rd (RiscV.bits x 20 12) rs1)
+  else if opc == 115 && f3 == 2 then some (.csrrs rd (RiscV.bits x 20 12) rs1)
   else none
 
 /-! ## State and execution -/
@@ -274,8 +281,7 @@ def execute (s : State) (i : Instr) : State :=
   | .opw op rd rs1 rs2 => { s.setReg rd (aluW op (s.reg rs1) (s.reg rs2)) with pc := next }
   | .mulop op rd rs1 rs2 => { s.setReg rd (mulop op (s.reg rs1) (s.reg rs2)) with pc := next }
   | .mulopw op rd rs1 rs2 => { s.setReg rd (mulopW op (s.reg rs1) (s.reg rs2)) with pc := next }
-  | .ecall => s
-  | .ebreak => s
+  | _ => s
 
 /-- One step: `none` at `ecall`, `ebreak` or an unknown instruction. -/
 def step (s : State) : Option State :=
@@ -384,5 +390,113 @@ def translate (s : State) (satp va : Nat) (acc : Access) (user : Bool) : Option 
 /-- A page table entry for page number `ppn` with flag bits `flags`
 (V = 1, R = 2, W = 4, X = 8, U = 16). -/
 def pte (ppn flags : Nat) : Nat := ppn * 1024 + flags
+
+/-! ## Supervisor and user mode -/
+
+/-- A hart with supervisor and user mode: the supervisor CSRs `stvec`
+(0x105), `sepc` (0x141), `scause` (0x142), `stval` (0x143) and `satp`
+(0x180), and whether it runs in user mode. Every fetch, load and store is
+translated under `satp`. -/
+structure Machine where
+  cpu : State
+  stvec : Nat
+  sepc : Nat
+  scause : Nat
+  stval : Nat
+  satp : Nat
+  user : Bool
+
+/-- A trap to the supervisor: cause and value saved, `pc` at `stvec`. -/
+def Machine.trap (m : Machine) (cause tval : Nat) : Machine :=
+  { m with cpu := { m.cpu with pc := m.stvec }, sepc := m.cpu.pc, scause := cause,
+           stval := tval, user := false }
+
+def Machine.csr (m : Machine) : Nat → Option Nat
+  | 261 => some m.stvec
+  | 321 => some m.sepc
+  | 322 => some m.scause
+  | 323 => some m.stval
+  | 384 => some m.satp
+  | _ => none
+
+def Machine.setCsr (m : Machine) : Nat → Nat → Machine
+  | 261, v => { m with stvec := v }
+  | 321, v => { m with sepc := v }
+  | 322, v => { m with scause := v }
+  | 323, v => { m with stval := v }
+  | 384, v => { m with satp := v }
+  | _, _ => m
+
+/-- A CSR instruction (supervisor mode only): `rd` gets the old value. -/
+def Machine.csrOp (m : Machine) (rd csr : Nat) (v : Nat → Nat) : Machine :=
+  match m.csr csr with
+  | none => m.trap 2 0
+  | some old =>
+    let m' := m.setCsr csr (v old)
+    { m' with cpu := { m'.cpu.setReg rd old with pc := add m.cpu.pc 4 } }
+
+/-- A load or store at the physical address `pa`. -/
+def memExec (s : State) (pa : Nat) : Instr → State
+  | .load wd u rd _ _ =>
+    { s.setReg rd (loadValue wd u (s.read pa (bytesOf wd))) with pc := add s.pc 4 }
+  | .store wd _ rs2 _ => { s.write pa (s.reg rs2) (bytesOf wd) with pc := add s.pc 4 }
+  | _ => s
+
+/-- The virtual address of a load or store, and its access. -/
+def memAccess (s : State) : Instr → Option (Nat × Access)
+  | .load _ _ _ rs1 off => some (add (s.reg rs1) off, .load)
+  | .store _ rs1 _ off => some (add (s.reg rs1) off, .store)
+  | _ => none
+
+/-- The instruction `i` fetched at the current `pc`. Page faults trap
+with cause 12 (fetch), 13 (load) or 15 (store) and the faulting address
+in `stval`; `ecall` traps with 8 from user mode and 9 from supervisor
+mode; a CSR instruction or `sret` in user mode, or an unknown CSR, is an
+illegal instruction (2). `ebreak` stops the machine. -/
+def Machine.exec (m : Machine) (i : Instr) : Option Machine :=
+  match i with
+  | .ecall => some (m.trap (if m.user then 8 else 9) 0)
+  | .ebreak => none
+  | .sret =>
+    if m.user then some (m.trap 2 0)
+    else some { m with cpu := { m.cpu with pc := m.sepc }, user := true }
+  | .csrrw rd csr rs1 =>
+    if m.user then some (m.trap 2 0) else some (m.csrOp rd csr (fun _ => m.cpu.reg rs1))
+  | .csrrs rd csr rs1 =>
+    if m.user then some (m.trap 2 0)
+    else some (m.csrOp rd csr (fun old => Nat.lor old (m.cpu.reg rs1)))
+  | _ =>
+    match memAccess m.cpu i with
+    | none => some { m with cpu := execute m.cpu i }
+    | some (va, acc) =>
+      match translate m.cpu m.satp va acc m.user with
+      | none => some (m.trap (match acc with
+          | .fetch => 12
+          | .load => 13
+          | .store => 15) va)
+      | some pa => some { m with cpu := memExec m.cpu pa i }
+
+/-- One step: fetch through `satp`, decode, execute. -/
+def Machine.step (m : Machine) : Option Machine :=
+  match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+  | none => some (m.trap 12 m.cpu.pc)
+  | some ppc =>
+    match decode (m.cpu.read ppc 4) with
+    | none => some (m.trap 2 0)
+    | some i => m.exec i
+
+/-- At most `n` steps; the machine where it stopped. -/
+def Machine.run : Nat → Machine → Machine
+  | 0, m => m
+  | n + 1, m =>
+    match m.step with
+    | some m' => Machine.run n m'
+    | none => m
+
+def csrrw (rd csr rs1 : Nat) : Nat := RiscV.encI csr rs1 1 rd 115
+def csrrs (rd csr rs1 : Nat) : Nat := RiscV.encI csr rs1 2 rd 115
+def sret : Nat := 270532723
+def ebreak : Nat := 1048691
+def lui (rd imm20 : Nat) : Nat := 55 + rd * 128 + imm20 * 4096
 
 end Rv64
