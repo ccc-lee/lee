@@ -322,4 +322,67 @@ def mulw (rd rs1 rs2 : Nat) : Nat := RiscV.encR 1 rs2 rs1 0 rd 59
 def divw (rd rs1 rs2 : Nat) : Nat := RiscV.encR 1 rs2 rs1 4 rd 59
 def ecall : Nat := 115
 
+/-! ## Sv39 address translation -/
+
+inductive Access where
+  | fetch | load | store
+  deriving Repr, BEq
+
+def pteBit (pte k : Nat) : Bool := pte / 2 ^ k % 2 == 1
+
+/-- The page number of a page table entry (bits 10 to 53). -/
+def ptePpn (pte : Nat) : Nat := RiscV.bits pte 10 44
+
+/-- A leaf allows the access: readable for a load, writable for a store,
+executable for a fetch; from user mode it must have `U`. -/
+def allows (pte : Nat) (acc : Access) (user : Bool) : Bool :=
+  (!user || pteBit pte 4) &&
+    match acc with
+    | .fetch => pteBit pte 3
+    | .load => pteBit pte 1
+    | .store => pteBit pte 2
+
+/-- Virtual page number `i` (0 to 2) of `va`. -/
+def vpn (va i : Nat) : Nat := RiscV.bits va (12 + 9 * i) 9
+
+/-- Bits 38 to 63 of `va` are all equal. -/
+def canonical (va : Nat) : Bool := va / 274877906944 == 0 || va / 274877906944 == 67108863
+
+/-- An entry that is not valid, or writable without being readable. -/
+def badPte (pte : Nat) : Bool := !pteBit pte 0 || (!pteBit pte 1 && pteBit pte 2)
+
+/-- A leaf: readable or executable. -/
+def leafPte (pte : Nat) : Bool := pteBit pte 1 || pteBit pte 3
+
+/-- The address a leaf at `level` gives. A leaf at level 2 or 1 is a
+superpage (1 GiB or 2 MiB) and must be aligned: its low page number bits
+are 0. -/
+def leafAddr (pte va level : Nat) (acc : Access) (user : Bool) : Option Nat :=
+  if allows pte acc user && ptePpn pte % 2 ^ (9 * level) == 0 then
+    some (ptePpn pte * 4096 + va % 2 ^ (12 + 9 * level))
+  else none
+
+/-- The walk at `level` (2 for the root) from the table at physical
+address `table`. -/
+def walkLevel (s : State) (va : Nat) (acc : Access) (user : Bool) : Nat → Nat → Option Nat
+  | 0, table =>
+    let pte := s.read (table + vpn va 0 * 8) 8
+    if badPte pte then none else if leafPte pte then leafAddr pte va 0 acc user else none
+  | l + 1, table =>
+    let pte := s.read (table + vpn va (l + 1) * 8) 8
+    if badPte pte then none
+    else if leafPte pte then leafAddr pte va (l + 1) acc user
+    else walkLevel s va acc user l (ptePpn pte * 4096)
+
+/-- Translation under `satp`: mode 8 (bits 60 to 63) is Sv39 with the root
+table at page number `satp % 2^44`; mode 0 is bare (no translation). -/
+def translate (s : State) (satp va : Nat) (acc : Access) (user : Bool) : Option Nat :=
+  if satp / 1152921504606846976 == 0 then some va
+  else if satp / 1152921504606846976 != 8 || !canonical va then none
+  else walkLevel s va acc user 2 (satp % 17592186044416 * 4096)
+
+/-- A page table entry for page number `ppn` with flag bits `flags`
+(V = 1, R = 2, W = 4, X = 8, U = 16). -/
+def pte (ppn flags : Nat) : Nat := ppn * 1024 + flags
+
 end Rv64

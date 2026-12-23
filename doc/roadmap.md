@@ -502,6 +502,7 @@ flowchart LR
 | v0.67 ✅ | trap 不寫記憶體：到期的中斷、取指與資料的分頁錯誤、使用者存取裝置、`ecall` 都保持每個行程的抽象記憶體與擁有權 | M10 作業系統 |
 | v0.68 ✅ | RV64I 的可執行規格（`Models.Rv64`）：64 位元暫存器與位址、字指令（`addiw`、`addw`…）的符號延伸、`ld`／`sd`／`lwu`、6 位元移位量 | M10 作業系統 |
 | v0.69 ✅ | RV64 的 M 擴充：`mul`、`mulh*`、`div*`、`rem*`（64 位元）與字版本 `mulw`、`divw`、`divuw`、`remw`、`remuw` | M10 作業系統 |
+| v0.70 ✅ | Sv39 位址轉換（`Rv64.translate`）：三層頁表、1 GiB 與 2 MiB 超級頁（須對齊）、權限與 `U` 位元、canonical 位址、bare 模式 | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -700,7 +701,8 @@ flowchart LR
 - [x] A 擴充（v0.45）：`State.resv` 是 `lr.w` 保留的位址；`sc.w` 只在位址被保留時寫入（`rd` 得 0），否則 `rd` 得 1，兩種情形都清掉保留（定理 `sc_fails`）；`amo` 的 `swap`、`add`、`xor`、`and`、`or`、`min`、`max`、`minu`、`maxu` 讀出舊值寫回運算結果。只有一個 hart，所以不模擬其他 hart 讓保留失效；aq/rl 位元忽略。`tests/run/riscv_a.rue`
 - [x] RV64I 的可執行規格（v0.68，`lib/Models/Rv64.rue`）：值是小於 $2^{64}$ 的 `Nat`；`aluW` 在低 32 位元上計算再符號延伸（`sextW`）；解碼 OP-IMM-32（27）與 OP-32（59）、`ld`／`sd`／`lwu`，OP-IMM 的移位量是 6 位元；暫存器與記憶體是函數（未寫的位元組為 0），`step`、`run`、`load`；運算種類、分支條件與編碼器沿用 RV32 模型。`tests/run/rv64.rue`（含 kernel 檢查的解碼與溢位例子）
 - [x] RV64 的 M 擴充（v0.69）：`Rv64.mulop`（128 位元乘積的高位、除以零與 $-2^{63}/-1$ 的溢位如規格）、`mulopW`（在低 32 位元上用 RV32 的運算再符號延伸），解碼 OP（`funct7` 1）與 OP-32 的乘除；`divu_remu`
-- [ ] RV64 的 A 擴充、CSR 與特權架構、Sv39；與 QEMU、Spike 比對測試
+- [x] Sv39（v0.70）：`Rv64.translate s satp va acc user`：`satp` 模式 8 時從根表（頁號 `satp % 2^44`）走三層（`walkLevel`，每層 9 位元的 `vpn`，8 位元組的表項）；表項無效或「可寫不可讀」就失敗；葉節點（R 或 X）檢查權限（`allows`：load 要 R、store 要 W、取指要 X，使用者模式要 U）與超級頁的對齊（`leafAddr`）；位址的 38 到 63 位元須相同（`canonical`）；模式 0 不轉換。`tests/run/sv39.rue`
+- [ ] RV64 的 A 擴充、CSR 與特權架構、把 Sv39 接到 `step`；與 QEMU、Spike 比對測試
 - [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.rue`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.rue`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進
 - [x] trap 與計時器中斷（v0.23，`Models.Platform`）：機器模式 CSR（`mstatus` 的 MIE／MPIE、`mie` 的 MTIE、`mtvec`、`mscratch`、`mepc`、`mcause`）與 CLINT 的 `mtimecmp`（MMIO）。`RiscV.decode` 不認得的字由平台處理：`csrrw`／`csrrs`／`csrrc` 與立即數版本、`mret`。每一步先看計時器中斷是否到期且開啟（`pending`），是就 trap：`mepc` 存 pc、關中斷、跳到 `mtvec`（`step_pending`；`step_isa` 多了「沒有待處理的中斷」的前提）。`tests/run/preempt.rue`：兩個從不讓出的工作，各印自己的字母與計數，計時器中斷的 handler 經 `mscratch` 騰出 `t0`，把暫存器與 `mepc` 存進工作的 context、換工作、設下一個期限、`mret`；輸出顯示中斷落在字母與數字之間，而兩個計數都連續。`Rv.assemble` 改為輸出機器字，`Rv.Asm.raw` 放 `Instr` 沒有的指令
 - [x] 使用者模式（v0.29）：`Csr` 加上目前模式 `user` 與 `mstatus.MPP`（`mppUser`，讀寫第 11、12 位元）。trap 一律以 `trapWith m cause` 進入：`mepc` 存 pc、`MPP` 存目前模式、關中斷、切到機器模式；`mret` 回到 `MPP` 的模式並把 `MPP` 設成使用者。使用者模式下 `ecall` 陷入（cause 8，定理 `step_ecall_user`），CSR 指令與 `mret` 是非法指令（2），裝置存取是 access fault（load 5、store 7），機器模式的中斷一律開啟；機器模式的 `ecall` 仍是平台的關機。`tests/run/usermode.rue`：核心經 `mret` 進入使用者程式，使用者以系統呼叫印 `Hi`，試著寫 `mtvec` 與直接寫 UART 都被擋下（印出 `!2!7`），最後以 exit 系統呼叫結束

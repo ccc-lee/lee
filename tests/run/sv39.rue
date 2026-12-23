@@ -1,0 +1,47 @@
+-- Sv39 on the RV64 model: a three-level walk, a 1 GiB superpage, and the
+-- faults (misaligned superpage, missing permission, non-canonical address).
+-- expect: 32768
+-- expect: 32769
+-- expect: 1073742115
+-- expect: none
+-- expect: none
+-- expect: none
+-- expect: none
+-- expect: 8192
+import Models.Rv64
+
+open Rv64
+
+/-- Root table at 0x1000: entry 0 points to a level-1 table at 0x2000,
+whose entry 0 points to a level-0 table at 0x3000, whose entry 2 maps
+the page at virtual 0x2000 to physical 0x8000 (V R W U). Root entry 1 is
+a 1 GiB superpage at physical 1 GiB (V R X U); root entry 2 a misaligned
+one. -/
+def mem : State :=
+  let s : State := ⟨0, fun _ => 0, fun _ => 0⟩
+  let s := s.write (4096 + 0 * 8) (pte 2 1) 8
+  let s := s.write (8192 + 0 * 8) (pte 3 1) 8
+  let s := s.write (12288 + 2 * 8) (pte 8 23) 8
+  let s := s.write (4096 + 1 * 8) (pte 262144 27) 8
+  s.write (4096 + 2 * 8) (pte 5 27) 8
+
+def satp : Nat := 8 * 1152921504606846976 + 1
+
+def show' : Option Nat → String
+  | some a => toString a
+  | none => "none"
+
+def main : IO Unit := do
+  IO.println (show' (translate mem satp 8192 .load true))
+  IO.println (show' (translate mem satp 8193 .store true))
+  IO.println (show' (translate mem satp (1073741824 + 291) .load true))
+  -- the superpage is not writable
+  IO.println (show' (translate mem satp 1073741824 .store true))
+  -- a misaligned superpage
+  IO.println (show' (translate mem satp 2147483648 .load true))
+  -- not canonical: bit 39 set, bit 38 clear
+  IO.println (show' (translate mem satp 549755813888 .load true))
+  -- unmapped
+  IO.println (show' (translate mem satp 4096 .load true))
+  -- bare mode
+  IO.println (show' (translate mem 0 8192 .load true))
