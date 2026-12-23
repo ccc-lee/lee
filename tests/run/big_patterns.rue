@@ -1,0 +1,24 @@
+-- Large numerals in patterns are compared with `==` (when the column holds
+-- only numerals and variables): as constructors they would nest one
+-- `Nat.succ` per unit, past what a C compiler accepts.
+-- expect: 1 2 3 15
+-- expect: 2
+def f : Nat → Nat
+  | 0 => 1
+  | 384 => 2
+  | 1000000 => 3
+  | n => n + 10
+
+example : f 384 = 2 unfolding f := rfl
+example : f 5 = 15 unfolding f := rfl
+
+def csr : Nat → Option Nat
+  | 261 => some 1
+  | 321 => some 2
+  | _ => none
+
+def main : IO Unit := do
+  IO.println s!"{f 0} {f 384} {f 1000000} {f 5}"
+  IO.println (match csr 321 with
+    | some v => toString v
+    | none => "none")

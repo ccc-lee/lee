@@ -504,6 +504,7 @@ flowchart LR
 | v0.69 ✅ | RV64 的 M 擴充：`mul`、`mulh*`、`div*`、`rem*`（64 位元）與字版本 `mulw`、`divw`、`divuw`、`remw`、`remuw` | M10 作業系統 |
 | v0.70 ✅ | Sv39 位址轉換（`Rv64.translate`）：三層頁表、1 GiB 與 2 MiB 超級頁（須對齊）、權限與 `U` 位元、canonical 位址、bare 模式 | M10 作業系統 |
 | v0.71 ✅ | RV64 的監督者與使用者模式（`Rv64.Machine`）：每次取指與存取都經 Sv39 轉換，`stvec`／`sepc`／`scause`／`stval`／`satp`，`csrrw`／`csrrs`、`sret`，分頁錯誤、`ecall` 與非法指令的 trap | M10 作業系統 |
+| v0.72 ✅ | 大數字的樣式以 `==` 比較：`| 384 => …` 不再展開成 384 層 `Nat.succ`（C 後端曾因巢狀過深而失敗） | M4 編譯器 |
 
 ### M0：專案骨架
 
@@ -703,6 +704,7 @@ flowchart LR
 - [x] RV64I 的可執行規格（v0.68，`lib/Models/Rv64.rue`）：值是小於 $2^{64}$ 的 `Nat`；`aluW` 在低 32 位元上計算再符號延伸（`sextW`）；解碼 OP-IMM-32（27）與 OP-32（59）、`ld`／`sd`／`lwu`，OP-IMM 的移位量是 6 位元；暫存器與記憶體是函數（未寫的位元組為 0），`step`、`run`、`load`；運算種類、分支條件與編碼器沿用 RV32 模型。`tests/run/rv64.rue`（含 kernel 檢查的解碼與溢位例子）
 - [x] RV64 的 M 擴充（v0.69）：`Rv64.mulop`（128 位元乘積的高位、除以零與 $-2^{63}/-1$ 的溢位如規格）、`mulopW`（在低 32 位元上用 RV32 的運算再符號延伸），解碼 OP（`funct7` 1）與 OP-32 的乘除；`divu_remu`
 - [x] Sv39（v0.70）：`Rv64.translate s satp va acc user`：`satp` 模式 8 時從根表（頁號 `satp % 2^44`）走三層（`walkLevel`，每層 9 位元的 `vpn`，8 位元組的表項）；表項無效或「可寫不可讀」就失敗；葉節點（R 或 X）檢查權限（`allows`：load 要 R、store 要 W、取指要 X，使用者模式要 U）與超級頁的對齊（`leafAddr`）；位址的 38 到 63 位元須相同（`canonical`）；模式 0 不轉換。`tests/run/sv39.rue`
+- [x] 大數字樣式（v0.72）：一欄裡只有數字與變數、且有數字 ≥ 64 時，match 編譯器以 `BEq` 逐一比較（`compile_lit`，與字串、字元的樣式相同），不再把 `384` 當成 384 層 `Nat.succ` 建構子；小的數字與 `k + 1` 照舊以建構子分解，證明不受影響。v0.71 的 `tests/run/smode.rue`（CSR 編號 261…384）因此能經 C 編譯器。`tests/run/big_patterns.rue`
 - [x] 監督者模式（v0.71）：`Rv64.Machine` 有 S 模式的 CSR 與 `user` 旗標；`Machine.step` 以 `satp` 轉換取指，`exec` 轉換 load／store 的位址（`memAccess`、在實體位址執行的 `memExec`），分頁錯誤以 12／13／15 trap 並把位址放進 `stval`；`ecall`（使用者 8、監督者 9）、使用者模式的 CSR 指令與 `sret`、未知的 CSR 都 trap；`sret` 回到 `sepc` 並進入使用者模式。`tests/run/smode.rue`：小核心設定 `sepc`、`stvec`、`satp` 後 `sret` 進入使用者程式，使用者的 `ecall` 與寫入核心頁（沒有 U）都回到核心
 - [ ] RV64 的 A 擴充、M 模式與中斷（計時器）、`sstatus`；與 QEMU、Spike 比對測試；RV64 上的隔離定理
 - [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.rue`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.rue`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進

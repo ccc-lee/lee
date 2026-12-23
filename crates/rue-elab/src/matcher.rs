@@ -330,13 +330,18 @@ impl<'a> Elab<'a> {
         let same = |p: &Pattern| match (p, &lit) {
             (Pattern::Char(a, _), Pattern::Char(b, _)) => a == b,
             (Pattern::Str(a, _), Pattern::Str(b, _)) => a == b,
+            (Pattern::Num(a, _), Pattern::Num(b, _)) => a == b,
             _ => false,
         };
         let mut yes = Vec::new();
         let mut no = Vec::new();
         for cl in clauses {
             let p = cl.pats[j].clone();
-            match self.classify(strip_as(&p), &ty, pos)? {
+            let class = match strip_as(&p) {
+                Pattern::Num(..) => Class::Lit(strip_as(&p).clone()),
+                q => self.classify(q, &ty, pos)?,
+            };
+            match class {
                 Class::Lit(l) => {
                     if same(&l) {
                         let mut c = cl.clone();
@@ -373,6 +378,10 @@ impl<'a> Elab<'a> {
             Pattern::Str(s, p) => ast::Expr {
                 pos: *p,
                 kind: ast::ExprKind::Str(s.clone()),
+            },
+            Pattern::Num(n, p) => ast::Expr {
+                pos: *p,
+                kind: ast::ExprKind::Num(n.clone()),
             },
             _ => unreachable!(),
         };
@@ -468,6 +477,24 @@ impl<'a> Elab<'a> {
             let ty = self.infer(&vars[j], pos)?;
             if let Class::Lit(lit) = self.classify(strip_as(&first.pats[j]), &ty, pos)? {
                 return self.compile_lit(vars, orig, clauses, goal, used, j, lit, pos);
+            }
+            // Large numerals (`| 384 => …`) compared with `==`: as
+            // constructors they would nest one `Nat.succ` per unit. Only
+            // when the column has nothing but numerals and variables.
+            if let Pattern::Num(..) = strip_as(&first.pats[j]) {
+                let big = |p: &Pattern| matches!(p, Pattern::Num(n, _) if n.parse::<u64>().map_or(true, |k| k >= 64));
+                let simple = |p: &Pattern| {
+                    matches!(
+                        strip_as(p),
+                        Pattern::Num(..) | Pattern::Var(..) | Pattern::Wild(..)
+                    )
+                };
+                if clauses.iter().any(|c| big(strip_as(&c.pats[j])))
+                    && clauses.iter().all(|c| simple(&c.pats[j]))
+                {
+                    let lit = strip_as(&first.pats[j]).clone();
+                    return self.compile_lit(vars, orig, clauses, goal, used, j, lit, pos);
+                }
             }
         }
         let Some(j) = split else {
