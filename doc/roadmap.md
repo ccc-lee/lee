@@ -431,6 +431,20 @@ flowchart LR
 
 **v1.0** 定義為 M7–M14 與 Capstone 全部完成：語言、證明工具、作業系統、硬體、AI 與驗證後端都可用，前端仍是 Rust。M6 在 v1.0 之後，只做 Rue 寫的 tactic 與巨集，不做完整自舉（2026-12-23 決定）。
 
+### 接下來的版本
+
+每版一個 commit，完成時把 `Cargo.toml` 的版本號改成該版（`ruec version` 會印出來）。先做簡單、只需要 Rue 函式庫的部分；順序可以隨時調整。
+
+| 版本 | 內容 | 里程碑 |
+|---|---|---|
+| v0.5 | `Std.Refine`：轉移系統、trace、模擬關係；證明模擬蘊含 trace 包含、精化的遞移與組合 | M8 `lib/logic/refine` |
+| v0.6 | `Std.Hw` 的時間歸納：`Signal` 的不變量原理（`mealy` 的狀態滿足歸納不變量則每個週期都滿足）、`register` 與 `map` 的引理；證明 `counter8` 在每個週期等於 `t mod 256` | M8 `lib/hw/stream` |
+| v0.7 | `requires` / `ensures` 合約：`def f … requires P ensures Q := 本體`，產生 `f` 與定理 `f.spec`（證明義務可用 `proof by …` 給出，預設嘗試 `omega`） | M9 合約語法 |
+| v0.8 | `models/riscv`：RV32I 的可執行規格（解碼、執行一條指令、跑到停止），在 VM 上執行小程式並比對結果；證明幾條指令的語意引理 | M10 `models/riscv` |
+| v0.9 | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
+| v0.10 | FFI 的字串與不透明指標，以及有副作用的 C 函數（結果型別為 `IO α`） | M9 FFI |
+| v0.11 | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
+
 ### M0：專案骨架
 
 - [x] Cargo workspace 與各 crate 空殼；所有 profile 設 `overflow-checks = true`
