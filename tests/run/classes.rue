@@ -1,0 +1,73 @@
+-- Type classes: default methods, priorities, local instances, out-params,
+-- Functor and `<$>`.
+-- expect: "shape"
+-- expect: 9
+-- expect: 2
+-- expect: 42
+-- expect: 5
+-- expect: 3
+-- expect: 9
+-- expect: [2, 3]
+
+class Shape (α : Type) where
+  area : α → Nat
+  name : α → String := fun _ => "shape"
+
+structure Sq where
+  side : Nat
+
+instance : Shape Sq where
+  area s := s.side * s.side
+
+#eval Shape.name (Sq.mk 3)
+#eval Shape.area (Sq.mk 3)
+
+-- Higher priority wins over the later instance.
+class Default' (α : Type) where
+  dflt : α
+
+instance (priority := high) highInst : Default' Nat := ⟨2⟩
+instance lowInst : Default' Nat := ⟨1⟩
+
+#eval (Default'.dflt : Nat)
+
+-- A local instance comes first.
+def withLocal : Nat :=
+  let _inst : Default' Nat := ⟨42⟩
+  Default'.dflt
+#eval withLocal
+
+-- The element type is an out-param, found from the container.
+class Container (c : Type) (e : outParam Type) where
+  elems : c → List e
+
+instance : Container (List Nat) Nat where
+  elems l := l
+
+instance : Container String Char where
+  elems s := s.data
+
+def count {c e : Type} [Container c e] (x : c) : Nat := (Container.elems x).length
+
+#eval count "hello"
+#eval count [1, 2, 3]
+
+inductive Tree (α : Type) where
+  | leaf : Tree α
+  | node : Tree α → α → Tree α → Tree α
+
+def Tree.map {α β : Type} (f : α → β) : Tree α → Tree β
+  | .leaf => .leaf
+  | .node l x r => .node (l.map f) (f x) (r.map f)
+
+instance : Functor Tree where
+  map := Tree.map
+
+def Tree.sum : Tree Nat → Nat
+  | .leaf => 0
+  | .node l x r => l.sum + x + r.sum
+
+#eval ((fun x => x + 1) <$> Tree.node .leaf 3 (.node .leaf 4 .leaf)).sum
+
+-- Every monad is a functor.
+#eval (fun (x : Nat) => x + 1) <$> [1, 2]

@@ -953,6 +953,7 @@ impl<'a> Elab<'a> {
             "×" => ("Prod", false),
             "∘" => ("Function.comp", false),
             ">>=" => ("Bind.bind", false),
+            "<$>" => ("Functor.map", false),
             "|>" => {
                 // a |>.f x  =  a.f x
                 let proj = |n: &str| ast::Expr {
@@ -1861,7 +1862,7 @@ impl<'a> Elab<'a> {
                     continue;
                 }
                 let goal = self.m.instantiate(&p.ty);
-                if self.m.first_unassigned(&goal).is_some() && !force {
+                if self.m.first_unassigned(&self.mask_outs(&goal)).is_some() && !force {
                     self.pending_inst.push(p);
                     continue;
                 }
@@ -2007,6 +2008,36 @@ impl<'a> Elab<'a> {
             class = w.head().const_name().cloned();
         }
         let Some(class) = class else { return Ok(None) };
+        // Out-params: search with fresh holes there, then unify.
+        if let Some(outs) = self.st.out_params.get(&class).cloned() {
+            let (h, args) = goal.unfold_apps();
+            let fresh = outs
+                .iter()
+                .all(|i| args.get(*i).map(is_flex).unwrap_or(true));
+            if !fresh {
+                let mut args2 = args.clone();
+                for i in &outs {
+                    if let Some(a) = args.get(*i) {
+                        let t = self.infer(a, pos)?;
+                        args2[*i] = self.m.new_mvar(t, MOrigin::Natural);
+                    }
+                }
+                let goal2 = Expr::apps(h.clone(), args2);
+                let mk = self.m.mark();
+                return match self.synth(&goal2, ctx, depth, pos)? {
+                    Some(v) => {
+                        let g2 = self.m.instantiate(&goal2);
+                        if self.defeq(&goal, &g2, pos)? {
+                            Ok(Some(v))
+                        } else {
+                            self.m.rollback(mk);
+                            Ok(None)
+                        }
+                    }
+                    None => Ok(None),
+                };
+            }
+        }
         // Local instances.
         for id in ctx.iter().rev() {
             let d = &self.m.locals[id];
@@ -2018,13 +2049,16 @@ impl<'a> Elab<'a> {
                 continue;
             }
             let mk = self.m.mark();
-            if self.defeq(&ty, &goal, pos)? && self.m.instantiate(&goal) == goal {
+            if self.defeq(&ty, &goal, pos)? && self.same_goal(&goal) {
                 return Ok(Some(Expr::fvar(*id)));
             }
             self.m.rollback(mk);
         }
-        let insts = self.st.instances.get(&class).cloned().unwrap_or_default();
-        for inst in insts.iter().rev() {
+        let mut insts = self.st.instances.get(&class).cloned().unwrap_or_default();
+        insts.reverse();
+        // Higher priority first; among equals, the latest first.
+        insts.sort_by_key(|i| std::cmp::Reverse(*self.st.inst_prio.get(i).unwrap_or(&1000)));
+        for inst in insts.iter() {
             let mk = self.m.mark();
             let (mut t, mut ty) = self.const_term(inst, None, pos)?;
             let mut subgoals = Vec::new();
@@ -2036,9 +2070,7 @@ impl<'a> Elab<'a> {
                 t = Expr::app(t, h.clone());
                 ty = body.instantiate1(&h);
             }
-            if self.defeq(&ty, &goal, pos)?
-                && self.m.instantiate(&goal) == goal
-                && self.m.postponed.is_empty()
+            if self.defeq(&ty, &goal, pos)? && self.same_goal(&goal) && self.m.postponed.is_empty()
             {
                 let mut ok = true;
                 for (h, d) in subgoals {
@@ -2061,6 +2093,34 @@ impl<'a> Elab<'a> {
             self.m.rollback(mk);
         }
         Ok(None)
+    }
+}
+
+impl<'a> Elab<'a> {
+    /// The goal was not refined by the search, except in its out-params.
+    fn same_goal(&self, goal: &Expr) -> bool {
+        let g = self.m.instantiate(goal);
+        self.mask_outs(&g) == self.mask_outs(goal)
+    }
+
+    /// The goal with its out-param arguments replaced by `Prop`.
+    pub fn mask_outs(&self, goal: &Expr) -> Expr {
+        let (h, args) = goal.unfold_apps();
+        let Some(outs) = h.const_name().and_then(|c| self.st.out_params.get(c)) else {
+            return goal.clone();
+        };
+        let args: Vec<Expr> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if outs.contains(&i) {
+                    Expr::sort(rue_core::Level::Zero)
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        Expr::apps(h, args)
     }
 }
 

@@ -680,6 +680,12 @@ fn elab_def_main(
     }
     if kind == DefKind::Instance || mods.attrs.iter().any(|a| a == "instance") {
         register_instance(st, &fname, pos)?;
+        if let Some(p) = mods.attrs.iter().find_map(|a| {
+            a.strip_prefix("priority ")
+                .and_then(|n| n.parse::<u32>().ok())
+        }) {
+            st.inst_prio.insert(fname.clone(), p);
+        }
     }
     if mods.attrs.iter().any(|a| a == "class") {
         st.classes.insert(fname);
@@ -1667,6 +1673,19 @@ fn elab_structure(st: &mut State, d: &ast::Decl) -> EResult<()> {
     gen_aux(st, &fname, pos)?;
     if *is_class {
         st.classes.insert(fname.clone());
+        let mut outs = Vec::new();
+        let mut t = st.env.get(&fname).unwrap().ty.clone();
+        let mut i = 0;
+        while let Kind::Pi(_, d, b) = t.kind() {
+            if d.head().const_name().map(|n| &**n) == Some("outParam") {
+                outs.push(i);
+            }
+            i += 1;
+            t = b.clone();
+        }
+        if !outs.is_empty() {
+            st.out_params.insert(fname.clone(), outs);
+        }
     }
     // Projections.
     for (i, f) in field_names.iter().enumerate() {

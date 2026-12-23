@@ -522,7 +522,7 @@ flowchart LR
 - 限制：等式兩邊的建構子欄位互相依賴時（需要 `HEq`）不支援；index 的型別依賴前面的 index 時不支援
 - [ ] Well-founded 遞迴
 - [x] `extends`（結構與 class）：每個父結構是一個欄位 `toP`；繼承的欄位有可歸約的存取函式 `S.g := self.toP.g`；結構實例中的繼承欄位組成父結構的值（含 `with` 與預設值）；class 的 `toP` 是 instance，`Monoid'` 的 `*` 找得到（`tests/run/extends.rue`）。限制：菱形繼承時共同的欄位只取第一個父結構的
-- [ ] 完整的 type class 與 instance 解析
+- [x] Type class：instance 優先序 `(priority := …)`、`outParam`（搜尋時換成新的洞，找到後再 unify）、區域 instance、預設方法；`Functor` 與 `<$>`、`default`（`tests/run/classes.rue`）
 
 ### M8：證明工具
 

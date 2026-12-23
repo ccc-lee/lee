@@ -168,6 +168,10 @@ pub struct State {
     pub opens: Vec<String>,
     pub universes: Vec<String>,
     pub instances: HashMap<Name, Vec<Name>>,
+    /// `instance (priority := n)`; absent means 1000.
+    pub inst_prio: HashMap<Name, u32>,
+    /// The parameters of each class marked `outParam`.
+    pub out_params: HashMap<Name, Vec<usize>>,
     pub classes: HashSet<Name>,
     pub structs: HashMap<Name, StructInfo>,
     /// Groups of the environment before user code (the kernel prelude).
@@ -273,6 +277,8 @@ impl Elaborator {
             opens: vec![],
             universes: vec![],
             instances: HashMap::new(),
+            inst_prio: HashMap::new(),
+            out_params: HashMap::new(),
             classes: HashSet::new(),
             structs: HashMap::new(),
             kernel_groups,

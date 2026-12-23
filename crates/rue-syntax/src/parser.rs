@@ -66,6 +66,7 @@ fn binop_info(t: &Tok) -> Option<(&'static str, u32, bool)> {
         "<=" | "≤" => ("≤", 50, false),
         ">=" | "≥" => ("≥", 50, false),
         ">>=" => (">>=", 55, false),
+        "<$>" => ("<$>", 100, true),
         "|||" => ("|||", 55, false),
         "^^^" => ("^^^", 58, false),
         "&&&" => ("&&&", 60, false),
@@ -1889,7 +1890,34 @@ impl Parser {
         Ok(out)
     }
 
-    fn def_rest(&mut self, kind: DefKind, pos: Pos, mods: Modifiers) -> PResult<Decl> {
+    fn def_rest(&mut self, kind: DefKind, pos: Pos, mut mods: Modifiers) -> PResult<Decl> {
+        // `instance (priority := low) …`
+        if kind == DefKind::Instance
+            && matches!(self.peek(), Tok::Sym(s) if *s == "(")
+            && matches!(self.peek_at(1), Tok::Ident(s) if s == "priority")
+        {
+            self.next();
+            self.next();
+            self.expect_sym(":=")?;
+            let prio = match self.next() {
+                Tok::Ident(s) if s == "low" => 100,
+                Tok::Ident(s) if s == "mid" => 500,
+                Tok::Ident(s) if s == "default" => 1000,
+                Tok::Ident(s) if s == "high" => 10000,
+                Tok::Num(n) => n.parse::<u32>().map_err(|_| ParseError {
+                    pos,
+                    msg: "priority out of range".into(),
+                })?,
+                _ => {
+                    return Err(ParseError {
+                        pos,
+                        msg: "a priority is `low`, `mid`, `default`, `high` or a number".into(),
+                    })
+                }
+            };
+            self.expect_sym(")")?;
+            mods.attrs.push(format!("priority {prio}"));
+        }
         // `instance : C α` has no name; `example` neither.
         let name = if kind == DefKind::Example
             || (kind == DefKind::Instance

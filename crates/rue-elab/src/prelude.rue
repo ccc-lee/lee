@@ -23,6 +23,9 @@ abbrev false : Bool := Bool.false
 
 abbrev id {α : Sort u} (a : α) : α := a
 
+-- A class parameter computed by instance search rather than given.
+abbrev outParam (α : Sort u) : Sort u := α
+
 abbrev Function.comp {α : Sort u} {β : Sort v} {δ : Sort w} (f : β → δ) (g : α → β) : α → δ :=
   fun x => f (g x)
 
@@ -113,6 +116,8 @@ structure Subtype {α : Sort u} (p : α → Prop) where
 
 class Inhabited (α : Sort u) where
   default : α
+
+abbrev default {α : Sort u} [Inhabited α] : α := Inhabited.default
 
 class Add (α : Type u) where
   add : α → α → α
@@ -321,6 +326,14 @@ class Monad (m : Type u → Type v) where
   bind : {α β : Type u} → m α → (α → m β) → m β
 
 abbrev pure {m : Type u → Type v} [Monad m] {α : Type u} (a : α) : m α := Monad.pure a
+
+class Functor (f : Type u → Type v) where
+  map : {α β : Type u} → (α → β) → f α → f β
+
+instance {m : Type u → Type v} [Monad m] : Functor m :=
+  ⟨fun f x => Monad.bind x (fun a => Monad.pure (f a))⟩
+
+instance : Functor List := ⟨List.map⟩
 
 def IO (α : Type) : Type := Unit → α
 
