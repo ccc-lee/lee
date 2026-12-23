@@ -218,6 +218,9 @@ pub struct State {
     /// `#eval e`, in order, for `ruec run`.
     pub evals: Vec<EvalCmd>,
     pub file: String,
+    /// Where each kernel declaration comes from: the file and the position
+    /// of the source declaration that made it.
+    pub decl_pos: HashMap<String, (String, Pos)>,
 }
 
 impl State {
@@ -318,6 +321,7 @@ impl Elaborator {
             lean: None,
             src: String::new(),
             exports: Vec::new(),
+            decl_pos: HashMap::new(),
             vary_hint: std::cell::Cell::new(None),
             importing: Vec::new(),
             messages: vec![],
@@ -353,6 +357,17 @@ impl Elaborator {
                 let m = meta::Meta::new(&self.st.env, vec![]);
                 let ty = pretty::Pretty::new(&m, &self.st.env).show(&d.ty);
                 return Some(format!("{n} : {ty}"));
+            }
+            w = &w[w.find('.')? + 1..];
+        }
+    }
+
+    /// Where a name in the elaborated file is declared: file and position.
+    pub fn locate(&self, word: &str) -> Option<(String, Pos)> {
+        let mut w = word.trim_matches('.');
+        loop {
+            if let Some(n) = self.st.resolve_global(w) {
+                return self.st.decl_pos.get(&n.to_string()).cloned();
             }
             w = &w[w.find('.')? + 1..];
         }

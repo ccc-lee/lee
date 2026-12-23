@@ -93,10 +93,36 @@ fn lsp_session() {
     let m = read_msg(&mut r);
     assert!(m.contains(r#""id":4"#) && m.contains("x : Nat"), "{m}");
 
+    // `x` on the second line is defined on the first.
+    let def = format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"textDocument/definition","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":1,"character":12}}}}}}"#
+    );
+    w.write_all(frame(&def).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(
+        m.contains(r#""id":5"#) && m.contains("a%20b.rue") && m.contains(r#""line":0"#),
+        "{m}"
+    );
+    // `List.reverse` is defined in the core library.
+    let text2 = "def y : List Nat := List.reverse [1]\\n";
+    let open2 = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}2","languageId":"rue","version":1,"text":"{text2}"}}}}}}"#
+    );
+    w.write_all(frame(&open2).as_bytes()).unwrap();
+    let _ = read_msg(&mut r);
+    let def2 = format!(
+        r#"{{"jsonrpc":"2.0","id":6,"method":"textDocument/definition","params":{{"textDocument":{{"uri":"{uri}2"}},"position":{{"line":0,"character":22}}}}}}"#
+    );
+    w.write_all(frame(&def2).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(
+        m.contains(r#""id":6"#) && m.contains("lib/core/List.rue"),
+        "{m}"
+    );
+
     // An unknown request gets an error.
     w.write_all(
-        frame(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{}}"#)
-            .as_bytes(),
+        frame(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/rename","params":{}}"#).as_bytes(),
     )
     .unwrap();
     let m = read_msg(&mut r);

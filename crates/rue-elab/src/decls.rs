@@ -44,7 +44,7 @@ pub fn elab_source_all(st: &mut State, src: &str) -> Vec<Diagnostic> {
     let saved_src = std::mem::replace(&mut st.src, src.to_string());
     let mut out = Vec::new();
     for d in &decls {
-        if let Err(e) = elab_decl(st, d) {
+        if let Err(e) = elab_decl_at(st, d) {
             out.push(Diagnostic {
                 file: st.file.clone(),
                 pos: e.pos,
@@ -93,7 +93,7 @@ fn elab_decls(st: &mut State, decls: &[ast::Decl]) -> Result<(), Diagnostic> {
         .map(|v| v.parse().unwrap_or(100));
     for d in decls {
         let start = std::time::Instant::now();
-        elab_decl(st, d).map_err(|e| Diagnostic {
+        elab_decl_at(st, d).map_err(|e| Diagnostic {
             file: st.file.clone(),
             pos: e.pos,
             msg: e.msg,
@@ -193,6 +193,21 @@ fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
         _ => unreachable!(),
     }
     Some(d)
+}
+
+/// `elab_decl`, recording where the declarations it adds come from.
+fn elab_decl_at(st: &mut State, d: &ast::Decl) -> EResult<()> {
+    let g0 = st.env.groups().len();
+    let r = elab_decl(st, d);
+    let at = (st.file.clone(), d.pos());
+    for g in &st.env.groups()[g0..] {
+        for n in g {
+            st.decl_pos
+                .entry(n.to_string())
+                .or_insert_with(|| at.clone());
+        }
+    }
+    r
 }
 
 pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {

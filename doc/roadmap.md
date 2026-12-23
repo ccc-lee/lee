@@ -466,6 +466,7 @@ flowchart LR
 | v0.31 ✅ | `ruec lsp`：語言伺服器，開檔與存檔時檢查並回報第一個錯誤（JSON-RPC 與 JSON 自己寫，不加外部依賴） | M9 工具 |
 | v0.32 ✅ | LSP 回報檔案中所有的錯誤：失敗的宣告跳過，其餘照樣檢查（`Elaborator::elab_file_all`） | M9 工具 |
 | v0.33 ✅ | LSP hover：游標所在的名稱顯示全名與型別（`Elaborator::describe`） | M9 工具 |
+| v0.34 ✅ | LSP 跳到定義：elaborator 記錄每個 kernel 宣告來自哪個檔案的哪個宣告（`State.decl_pos`），包括匯入的模組與核心函式庫 | M9 工具 |
 
 ### M0：專案骨架
 
@@ -618,7 +619,8 @@ flowchart LR
 - [x] LSP 第一步（v0.31）：`ruec lsp` 在 stdin/stdout 上說 LSP。開檔（`didOpen`）與存檔（`didSave`）時以新的 elaborator 檢查整個檔案（在 1 GB 堆疊的執行緒中，panic 也回報成診斷），把第一個錯誤以 `publishDiagnostics` 送出，檔案通過時送空清單；`didChange` 只記下文字（大檔案每次按鍵都檢查太慢）；`shutdown`／`exit` 照規範，不支援的 request 回 `-32601`。JSON 與 URI 解碼自己寫，`ruec` 仍不需外部套件。`crates/ruec/tests/lsp.rs` 跑完整的一次對話
 - [x] 一個檔案回報多個錯誤（v0.32）：`decls::elab_source_all` 在宣告失敗時記下錯誤、跳過它、繼續下一個宣告（之後用到它的宣告也會失敗）；LSP 用它，`ruec check` 仍在第一個錯誤停下
 - [x] LSP hover（v0.33）：取游標所在的名稱（含點與下標），以目前文字重新 elaborate 後由 `Elaborator::describe` 解析成全名、印出型別；帶點的名稱（`h.symm`、`xs.map`）找不到時逐次去掉前面的部分再試。只認得全域名稱，區域變數與證明目標還沒有
-- [ ] LSP：證明中游標處的目標、區域變數的型別、跳到定義
+- [x] LSP 跳到定義（v0.34）：`elab_decl_at` 比較宣告前後的 kernel 宣告群組，把新加入的名稱（含建構子、recursor 等輔助宣告）記到 `State.decl_pos`：檔案與來源宣告的位置；`Elaborator::locate` 解析名稱後查表。kernel 內建的 prelude（如 `Nat.add`）沒有來源位置
+- [ ] LSP：證明中游標處的目標、區域變數的型別
 - [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中
 
 **驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。

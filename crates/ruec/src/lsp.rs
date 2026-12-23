@@ -3,7 +3,8 @@
 //! It checks a file when it is opened and when it is saved, and publishes
 //! its errors as diagnostics (an empty list when the file checks): a
 //! declaration that fails is skipped and the rest are still checked.
-//! Hovering over a name shows its type. Edits are only recorded: checking a large file on every keystroke would
+//! Hovering over a name shows its type; go-to-definition finds where it is
+//! declared. Edits are only recorded: checking a large file on every keystroke would
 //! be too slow. JSON is parsed here, by hand, to keep `ruec` free of
 //! external dependencies.
 
@@ -284,20 +285,40 @@ fn word_at(text: &str, line: usize, ch: usize) -> Option<String> {
     (!w.is_empty()).then_some(w)
 }
 
-/// Elaborates `text` and describes `word` in it.
-fn describe(path: &str, text: &str, word: &str) -> Option<String> {
-    let (path, text, word) = (path.to_string(), text.to_string(), word.to_string());
+/// Elaborates `text` as the file at `path`, then asks `f`.
+fn with_elaborated<T: Send + 'static>(
+    path: &str,
+    text: &str,
+    f: impl FnOnce(&rue_elab::Elaborator) -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let (path, text) = (path.to_string(), text.to_string());
     std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
             let mut el = rue_elab::Elaborator::new();
             let _ = el.elab_file_all(&path, &text);
-            el.describe(&word)
+            f(&el)
         })
         .expect("spawn")
         .join()
         .ok()
         .flatten()
+}
+
+/// `/a b/c.rue` → `file:///a%20b/c.rue`
+fn path_uri(path: &str) -> String {
+    let abs = std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string());
+    let mut out = String::from("file://");
+    for b in abs.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn diagnostics(uri: &str, text: &str) -> Json {
@@ -427,6 +448,7 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                         ]),
                     ),
                     ("hoverProvider".into(), Json::Bool(true)),
+                    ("definitionProvider".into(), Json::Bool(true)),
                 ]);
                 let info = Json::Obj(vec![
                     ("name".into(), Json::Str("ruec".into())),
@@ -489,7 +511,7 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                 let found = uri.as_ref().and_then(|u| {
                     let text = docs.get(u)?;
                     let w = word_at(text, pos("line"), pos("character"))?;
-                    describe(&uri_path(u), text, &w)
+                    with_elaborated(&uri_path(u), text, move |el| el.describe(&w))
                 });
                 let result = match found {
                     Some(d) => Json::Obj(vec![(
@@ -499,6 +521,38 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                             ("value".into(), Json::Str(format!("```rue\n{d}\n```"))),
                         ]),
                     )]),
+                    None => Json::Null,
+                };
+                send(out, &response(id.unwrap_or(&Json::Null), result))?;
+            }
+            "textDocument/definition" => {
+                let pos = |k: &str| match params.path(&["position", k]) {
+                    Some(Json::Num(n)) => *n as usize,
+                    _ => 0,
+                };
+                let found = uri.as_ref().and_then(|u| {
+                    let text = docs.get(u)?;
+                    let w = word_at(text, pos("line"), pos("character"))?;
+                    let here = uri_path(u);
+                    with_elaborated(&here, text, move |el| el.locate(&w))
+                });
+                let result = match found {
+                    Some((file, p)) => {
+                        let at = Json::Obj(vec![
+                            ("line".into(), Json::Num(p.line.saturating_sub(1) as f64)),
+                            (
+                                "character".into(),
+                                Json::Num(p.col.saturating_sub(1) as f64),
+                            ),
+                        ]);
+                        Json::Obj(vec![
+                            ("uri".into(), Json::Str(path_uri(&file))),
+                            (
+                                "range".into(),
+                                Json::Obj(vec![("start".into(), at.clone()), ("end".into(), at)]),
+                            ),
+                        ])
+                    }
                     None => Json::Null,
                 };
                 send(out, &response(id.unwrap_or(&Json::Null), result))?;
