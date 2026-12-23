@@ -1,0 +1,170 @@
+-- Automatic differentiation of integer expressions, three ways: symbolic
+-- (`deriv`, a program transformation), forward mode (dual numbers) and
+-- reverse mode (backpropagation of adjoints). Both modes are proved to
+-- compute the symbolic derivative.
+import Std.Int
+
+namespace AD
+
+inductive Expr where
+  | const (c : Int)
+  | var (i : Nat)
+  | add (a b : Expr)
+  | mul (a b : Expr)
+  | neg (a : Expr)
+
+def eval (env : Nat → Int) : Expr → Int
+  | .const c => c
+  | .var i => env i
+  | .add a b => eval env a + eval env b
+  | .mul a b => eval env a * eval env b
+  | .neg a => -eval env a
+
+/-- `∂e/∂xᵢ` as an expression. -/
+def deriv (i : Nat) : Expr → Expr
+  | .const _ => .const 0
+  | .var j => .const (if j == i then 1 else 0)
+  | .add a b => .add (deriv i a) (deriv i b)
+  | .mul a b => .add (.mul (deriv i a) b) (.mul a (deriv i b))
+  | .neg a => .neg (deriv i a)
+
+/-! ## Forward mode -/
+
+/-- A value and its derivative. -/
+structure Dual where
+  val : Int
+  dot : Int
+
+def fwd (env : Nat → Int) (i : Nat) : Expr → Dual
+  | .const c => ⟨c, 0⟩
+  | .var j => ⟨env j, if j == i then 1 else 0⟩
+  | .add a b =>
+    let x := fwd env i a
+    let y := fwd env i b
+    ⟨x.val + y.val, x.dot + y.dot⟩
+  | .mul a b =>
+    let x := fwd env i a
+    let y := fwd env i b
+    ⟨x.val * y.val, x.dot * y.val + x.val * y.dot⟩
+  | .neg a =>
+    let x := fwd env i a
+    ⟨-x.val, -x.dot⟩
+
+theorem fwd_val (env : Nat → Int) (i : Nat) : (e : Expr) → (fwd env i e).val = eval env e
+    unfolding fwd eval
+  | .const _ => rfl
+  | .var _ => rfl
+  | .add a b => by
+    show (fwd env i a).val + (fwd env i b).val = eval env a + eval env b
+    rw [fwd_val env i a, fwd_val env i b]
+  | .mul a b => by
+    show (fwd env i a).val * (fwd env i b).val = eval env a * eval env b
+    rw [fwd_val env i a, fwd_val env i b]
+  | .neg a => by
+    show -(fwd env i a).val = -eval env a
+    rw [fwd_val env i a]
+
+/-- Forward mode computes the symbolic derivative. -/
+theorem fwd_dot (env : Nat → Int) (i : Nat) : (e : Expr) → (fwd env i e).dot = eval env (deriv i e)
+    unfolding fwd eval deriv
+  | .const _ => rfl
+  | .var _ => rfl
+  | .add a b => by
+    show (fwd env i a).dot + (fwd env i b).dot = eval env (deriv i a) + eval env (deriv i b)
+    rw [fwd_dot env i a, fwd_dot env i b]
+  | .mul a b => by
+    show (fwd env i a).dot * (fwd env i b).val + (fwd env i a).val * (fwd env i b).dot
+      = eval env (deriv i a) * eval env b + eval env a * eval env (deriv i b)
+    rw [fwd_dot env i a, fwd_dot env i b, fwd_val env i a, fwd_val env i b]
+  | .neg a => by
+    show -(fwd env i a).dot = -eval env (deriv i a)
+    rw [fwd_dot env i a]
+
+/-! ## Reverse mode -/
+
+/-- Adds `adj * ∂e/∂xⱼ` to `g j` for every `j`, walking `e` once from
+the output back to the inputs. -/
+def back (env : Nat → Int) : Expr → Int → (Nat → Int) → (Nat → Int)
+  | .const _, _, g => g
+  | .var i, adj, g => fun j => if i == j then g j + adj else g j
+  | .add a b, adj, g => back env b adj (back env a adj g)
+  | .mul a b, adj, g => back env b (eval env a * adj) (back env a (eval env b * adj) g)
+  | .neg a, adj, g => back env a (-adj) g
+
+/-- The gradient of `e`: entry `j` is `∂e/∂xⱼ`. -/
+def grad (env : Nat → Int) (e : Expr) : Nat → Int := back env e 1 (fun _ => 0)
+
+theorem var_deriv (i j : Nat) (adj g : Int) :
+    (if i == j then g + adj else g) = g + adj * (if i == j then 1 else 0) := by
+  by_cases h : (i == j) = true
+  · rw [h]
+    show g + adj = g + adj * 1
+    rw [Int.mul_one']
+  · rw [Nat.bool_eq_false (i == j) h]
+    show g = g + adj * 0
+    rw [Int.mul_zero', Int.add_zero']
+
+/-- Reverse mode computes the symbolic derivative. -/
+theorem back_spec (env : Nat → Int) :
+    (e : Expr) → (adj : Int) → (g : Nat → Int) → (j : Nat) →
+      back env e adj g j = g j + adj * eval env (deriv j e)
+    unfolding back eval deriv
+  | .const _, adj, g, j => by
+    show g j = g j + adj * 0
+    rw [Int.mul_zero', Int.add_zero']
+  | .var i, adj, g, j => by
+    show (if i == j then g j + adj else g j) = g j + adj * (if i == j then 1 else 0)
+    exact var_deriv i j adj (g j)
+  | .add a b, adj, g, j => by
+    show back env b adj (back env a adj g) j = g j + adj * (eval env (deriv j a) + eval env (deriv j b))
+    rw [back_spec env b, back_spec env a, Int.mul_add', Int.add_assoc']
+  | .mul a b, adj, g, j => by
+    show back env b (eval env a * adj) (back env a (eval env b * adj) g) j
+      = g j + adj * (eval env (deriv j a) * eval env b + eval env a * eval env (deriv j b))
+    rw [back_spec env b, back_spec env a, Int.mul_add', Int.add_assoc']
+    have e1 : eval env b * adj * eval env (deriv j a) = adj * (eval env (deriv j a) * eval env b) := by
+      rw [Int.mul_comm' (eval env b) adj, Int.mul_assoc', Int.mul_comm' (eval env b)]
+    have e2 : eval env a * adj * eval env (deriv j b) = adj * (eval env a * eval env (deriv j b)) := by
+      rw [Int.mul_comm' (eval env a) adj, Int.mul_assoc']
+    rw [e1, e2]
+  | .neg a, adj, g, j => by
+    show back env a (-adj) g j = g j + adj * -eval env (deriv j a)
+    rw [back_spec env a, Int.neg_mul', Int.mul_neg']
+
+theorem grad_spec (env : Nat → Int) (e : Expr) (j : Nat) :
+    grad env e j = eval env (deriv j e) unfolding grad := by
+  unfold grad
+  rw [back_spec env e 1 (fun _ => 0) j]
+  show 0 + 1 * eval env (deriv j e) = eval env (deriv j e)
+  rw [Int.zero_add', Int.one_mul']
+
+/-! ## Printing and simplifying -/
+
+def Expr.toString : Expr → String
+  | .const c => Int.toString c
+  | .var i => "x" ++ Nat.repr i
+  | .add a b => "(" ++ Expr.toString a ++ " + " ++ Expr.toString b ++ ")"
+  | .mul a b => Expr.toString a ++ " * " ++ Expr.toString b
+  | .neg a => "-" ++ Expr.toString a
+
+def isConst (k : Int) : Expr → Bool
+  | .const c => c == k
+  | _ => false
+
+/-- Removes additions of 0 and multiplications by 0 and 1. -/
+def simp : Expr → Expr
+  | .add a b =>
+    let a' := simp a
+    let b' := simp b
+    if isConst 0 a' then b' else if isConst 0 b' then a' else .add a' b'
+  | .mul a b =>
+    let a' := simp a
+    let b' := simp b
+    if isConst 0 a' || isConst 0 b' then .const 0
+    else if isConst 1 a' then b' else if isConst 1 b' then a' else .mul a' b'
+  | .neg a => .neg (simp a)
+  | e => e
+
+end AD
+
+instance : ToString AD.Expr := ⟨AD.Expr.toString⟩

@@ -447,7 +447,7 @@ flowchart LR
 | v0.12 ✅ | `Std.Int`：整數（`ofNat` / `negSucc`）、加減乘、比較、`toString`，環的基本定理 | M13 前置 |
 | v0.13 ✅ | `Std.Tensor`：形狀寫在型別裡的張量（`Tensor α [m, n]`），`map`、`zipWith`、`matmul`、`transpose`；形狀不合在編譯期被拒絕；整數 MLP 前向傳播範例 | M13 `Tensor` |
 | v0.14 ✅ | `ring` tactic：`Nat` 上交換半環的正規化（`Std.Ring`，以反射在 kernel 中檢查）；用它證明 `Int` 的乘法結合律與分配律 | M8 tactic |
-| v0.15 | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
+| v0.15 ✅ | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
 | v0.16 | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
 | v0.17 | `.ir` 的歸納語意：把大步語意寫成歸納關係 `Eval`，證明它是決定性的，並在 Rue 中證明幾個小程式的求值 | M9 `.ir` 語意 |
 | v0.18 | RV32I 單週期 CPU：用 `Std.Hdl` 寫，與 `Models.RiscV` 逐指令比對（模擬），輸出 Verilog 並以 Icarus 驗證 | M12 |
@@ -671,7 +671,8 @@ flowchart LR
 - [x] `Std.Int`（v0.12）：整數 `ofNat n | negSucc n`，運算都經過 `subNatNat a b`（a − b），所以整數的定律化成 `posPart`、`negPart` 上的線性等式，由 `omega` 證明：加法交換群（`add_comm`、`add_assoc`、`add_left_neg`、`neg_neg`）、全序（`le_total`、`le_antisymm`、`add_le_add_right`）、`mul_comm`、`mul_one`、`mul_zero`；`#eval` 印成 `-5`。`tests/accept/int.rue`、`tests/run/int.rue`
 - [x] `Int` 的乘法結合律與分配律（v0.14）：`Int.mul_assoc`、`mul_add`、`add_mul`。證明把假設乘開（展開式由 `ring` 證明），再由 `omega` 把單項式當原子做線性組合
 - [x] `Tensor α [d₀, …, dₙ]` 在編譯期檢查形狀（v0.13，`lib/Std/Tensor.rue`）：`Vec α n` 是長度寫在型別裡的歸納族（模式比對不需要長度的證明），`Matrix α m n`，`Tensor α s` 是對形狀 `s` 遞迴的 `@[reducible]` 型別函數。`Vec.map`／`zipWith`／`dot`／`fromList`／`ofList`、`Matrix.transpose`／`mulVec`／`mul`／`identity`、`Tensor.map`／`zipWith`／`fill`／`flatten`；定理 `map_id`、`map_map`、`zipWith_comm`、`Tensor.map_id`。`tests/run/mlp.rue`：整數權重的兩層感知器算出 XOR；`tests/reject/tensor_shape.rue`：內維不合的矩陣乘法被型別檢查拒絕
-- [ ] 以編譯器轉換實作的自動微分
+- [x] 自動微分（v0.15，`lib/Std/AD.rue`）：整數運算式的符號微分 `deriv`（程式轉換）、前向模式（對偶數 `fwd`）與反向模式（伴隨量的 backprop `back`／`grad`）；定理 `fwd_val`、`fwd_dot`、`back_spec`、`grad_spec`：兩種模式在每一點都算出符號導數（反向模式的證明用到 `Int` 的環定律）。`tests/run/ad.rue` 以梯度方向的整數步長把 `y = wx + b` 擬合到 `w = 3, b = 2`。`Std.Int` 加上運算子形式的定律（`Int.add_assoc'`、`mul_add'`、`neg_mul'`…）
+- [ ] 對 `Tensor` 的自動微分與以編譯器轉換對一般 Rue 函數微分
 - [ ] MLIR（linalg → GPU）後端
 - [ ] 用 HLS 設計 systolic array 加速器
 - [ ] 範例：MLP、小型 Transformer 訓練

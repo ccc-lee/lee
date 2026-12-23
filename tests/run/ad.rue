@@ -1,0 +1,53 @@
+-- Automatic differentiation (Std.AD): symbolic, forward and reverse mode
+-- agree (proved in the library); reverse mode trains a linear model.
+import Std.AD
+
+open AD
+
+def x0 : Expr := .var 0
+def x1 : Expr := .var 1
+
+-- f = x0 * x0 * x1 + 3 * x1
+def f : Expr := .add (.mul (.mul x0 x0) x1) (.mul (.const 3) x1)
+
+def env (i : Nat) : Int := if i == 0 then 2 else 5
+
+-- Fit y = w * x + b to points of y = 3x + 2 by minimizing the squared error.
+def points : List (Int × Int) := [(0, 2), (1, 5), (2, 8), (3, 11)]
+
+def loss : Expr :=
+  points.foldl (fun acc p =>
+    let err : Expr := .add (.add (.mul (.var 0) (.const p.1)) (.var 1)) (.neg (.const p.2))
+    .add acc (.mul err err)) (.const 0)
+
+def sign (a : Int) : Int := if 0 < a then 1 else if a < 0 then -1 else 0
+
+def lossAt (wb : Int × Int) : Int := eval (fun i => if i == 0 then wb.1 else wb.2) loss
+
+/-- Steps of size 1 against the sign of the gradient: both coordinates,
+else the steeper one, else the other; the first that lowers the loss. -/
+def train : Nat → Int × Int → Int × Int
+  | 0, wb => wb
+  | n + 1, (w, b) =>
+    let g := grad (fun i => if i == 0 then w else b) loss
+    let both := (w - sign (g 0), b - sign (g 1))
+    let onlyW := (w - sign (g 0), b)
+    let onlyB := (w, b - sign (g 1))
+    let order := if Int.natAbs (g 1) ≤ Int.natAbs (g 0) then [both, onlyW, onlyB] else [both, onlyB, onlyW]
+    match order.filter (fun c => lossAt c < lossAt (w, b)) with
+    | c :: _ => train n c
+    | [] => (w, b)
+
+def main : IO Unit := do
+  IO.println (toString (simp (deriv 0 f)))
+  IO.println (toString (simp (deriv 1 f)))
+  IO.println (toString [grad env f 0, grad env f 1])
+  IO.println (toString [(fwd env 0 f).dot, (fwd env 1 f).dot, (fwd env 0 f).val])
+  let (w, b) := train 10 (0, 0)
+  IO.println (toString w ++ " " ++ toString b ++ " " ++ toString (lossAt (w, b)))
+
+-- expect: (x0 + x0) * x1
+-- expect: (x0 * x0 + 3)
+-- expect: [20, 7]
+-- expect: [20, 7, 35]
+-- expect: 3 2 0

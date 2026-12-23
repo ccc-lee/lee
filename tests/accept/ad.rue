@@ -1,0 +1,10 @@
+-- The two modes of automatic differentiation compute the symbolic
+-- derivative, for every expression and every point.
+import Std.AD
+
+open AD
+
+example (env : Nat → Int) (e : Expr) (j : Nat) : grad env e j = (fwd env j e).dot := by
+  rw [grad_spec, fwd_dot]
+
+example (env : Nat → Int) (e : Expr) (i : Nat) : (fwd env i e).val = eval env e := fwd_val env i e
