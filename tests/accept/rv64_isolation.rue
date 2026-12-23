@@ -84,3 +84,11 @@ example (m : Machine) (ppc rd csr rs1 : Nat)
      | none => False) := by
   rw [step_csrrw m ppc rd csr rs1 hi hf hd hu]
   exact csrOp_mem _ rd csr _
+
+-- A whole run: if every step from a good machine stays good and keeps
+-- process 2's pages, process 2's bytes are the same after any run.
+example (Good : Machine → Prop)
+    (hs : (m m' : Machine) → Good m → m.step = some m' → Good m' ∧ Agree owns2 m.cpu m'.cpu)
+    (m0 : Machine) (h0 : Good m0) (n b : Nat) (hb : owns2 (b / 4096) = true) :
+    (Machine.run n m0).cpu.mem b = m0.cpu.mem b unfolding Agree :=
+  run_agree Good owns2 hs n m0 h0 b hb

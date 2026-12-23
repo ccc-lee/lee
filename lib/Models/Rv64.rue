@@ -1187,4 +1187,43 @@ theorem step_csrrw (m : Machine) (ppc : Nat) (rd csr rs1 : Nat)
     else some (Machine.csrOp { m with time := m.time + 1 } rd csr (fun _ => m.cpu.reg rs1))) = _
   rw [hu]
 
+/-! ## Whole runs -/
+
+/-- The rest of a run after a step's result `o`. -/
+def runFrom (n : Nat) (m : Machine) : Option Machine → Machine
+  | some m' => Machine.run n m'
+  | none => m
+
+theorem run_step_of (Inv : Machine → Prop)
+    (hs : (m m' : Machine) → Inv m → m.step = some m' → Inv m')
+    (ih : (m : Machine) → Inv m → Inv (Machine.run n m)) (m : Machine) (hm : Inv m) :
+    (o : Option Machine) → m.step = o → Inv (runFrom n m o)
+    unfolding runFrom
+  | none, _ => hm
+  | some m', ho => ih m' (hs m m' hm ho)
+
+/-- An invariant every step keeps holds after any run. -/
+theorem run_invariant (Inv : Machine → Prop)
+    (hs : (m m' : Machine) → Inv m → m.step = some m' → Inv m') :
+    (n : Nat) → (m : Machine) → Inv m → Inv (Machine.run n m)
+    unfolding Machine.run runFrom
+  | 0, _, hm => hm
+  | n + 1, m, hm =>
+    run_step_of Inv hs (run_invariant Inv hs n) m hm m.step rfl
+
+theorem agree_trans (P : Nat → Bool) (r s t : State) (h1 : Agree P r s) (h2 : Agree P s t) :
+    Agree P r t unfolding Agree := fun b hb => by
+  rw [h2 b hb, h1 b hb]
+
+/-- If every step from a `Good` machine reaches a `Good` machine and keeps
+the pages `P` accepts, a whole run from a `Good` machine keeps them. -/
+theorem run_agree (Good : Machine → Prop) (P : Nat → Bool)
+    (hs : (m m' : Machine) → Good m → m.step = some m' → Good m' ∧ Agree P m.cpu m'.cpu)
+    (n : Nat) (m0 : Machine) (h0 : Good m0) : Agree P m0.cpu (Machine.run n m0).cpu
+    unfolding Agree :=
+  (run_invariant (fun m => Good m ∧ Agree P m0.cpu m.cpu)
+    (fun m m' hm st =>
+      ⟨(hs m m' hm.1 st).1, agree_trans P m0.cpu m.cpu m'.cpu hm.2 (hs m m' hm.1 st).2⟩)
+    n m0 ⟨h0, fun _ _ => rfl⟩).2
+
 end Rv64
