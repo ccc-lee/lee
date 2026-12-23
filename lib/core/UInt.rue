@@ -189,3 +189,13 @@ instance : Repr UInt64 := ⟨fun a => toString a.val⟩
 
 def Nat.toUInt64 (n : Nat) : UInt64 := UInt64.ofNat n
 
+
+/-- An address from C (`@[extern_c]` functions take and return `Ptr`s).
+Rue cannot look behind it; `Ptr.null` is address 0. -/
+structure Ptr where
+  addr : UInt64
+
+def Ptr.null : Ptr := ⟨UInt64.ofNat 0⟩
+def Ptr.isNull (p : Ptr) : Bool := p.addr.toNat == 0
+instance : Inhabited Ptr := ⟨Ptr.null⟩
+instance : ToString Ptr := ⟨fun p => if p.isNull then "null" else "ptr"⟩

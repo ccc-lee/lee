@@ -459,48 +459,159 @@ fn contract(
     })
 }
 
-/// The types a C function may take and return: unsigned integers and
-/// `Bool`, passed as `uint64_t`.
-const FFI_TYPES: [&str; 5] = ["UInt8", "UInt16", "UInt32", "UInt64", "Bool"];
+/// The number types a C function may take and return, as `uint64_t`.
+const FFI_NUMS: [&str; 5] = ["UInt8", "UInt16", "UInt32", "UInt64", "Bool"];
 
-/// The argument and result types of `f`, which must be FFI types.
-fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<(Vec<String>, String)> {
+/// How a value crosses to C.
+#[derive(Clone, PartialEq)]
+enum FfiTy {
+    /// `UInt8`…`UInt64`, `Bool`: a `uint64_t`.
+    Num(String),
+    /// `String`: a NUL-terminated `const char *` (copied each way).
+    Str,
+    /// `Ptr`: an address, as a `uint64_t`.
+    Ptr,
+    /// `Unit`: a `void` result of an `IO` function.
+    Unit,
+}
+
+impl FfiTy {
+    fn of(n: &str) -> Option<FfiTy> {
+        Some(match n {
+            "String" => FfiTy::Str,
+            "Ptr" => FfiTy::Ptr,
+            "Unit" => FfiTy::Unit,
+            _ if FFI_NUMS.contains(&n) => FfiTy::Num(n.to_string()),
+            _ => return None,
+        })
+    }
+
+    /// The code in the primitive's name `ffi:CODES:sym`.
+    fn code(&self) -> char {
+        match self {
+            FfiTy::Num(_) | FfiTy::Ptr => 'n',
+            FfiTy::Str => 's',
+            FfiTy::Unit => 'u',
+        }
+    }
+
+    fn rue(&self) -> &str {
+        match self {
+            FfiTy::Num(n) => n,
+            FfiTy::Str => "String",
+            FfiTy::Ptr => "Ptr",
+            FfiTy::Unit => "Unit",
+        }
+    }
+
+    /// The type of the primitive's argument or result.
+    fn raw(&self) -> &str {
+        match self {
+            FfiTy::Num(_) | FfiTy::Ptr => "Nat",
+            FfiTy::Str => "String",
+            FfiTy::Unit => "Unit",
+        }
+    }
+
+    /// `x : self` as the primitive's argument.
+    fn to_c(&self, x: &str) -> String {
+        match self {
+            FfiTy::Num(t) if t == "Bool" => format!("(if {x} then 1 else 0)"),
+            FfiTy::Num(_) => format!("({x}).toNat"),
+            FfiTy::Ptr => format!("({x}).addr.toNat"),
+            FfiTy::Str | FfiTy::Unit => format!("({x})"),
+        }
+    }
+
+    /// The primitive's result `x` as a `self`: numbers masked to the width.
+    fn of_c(&self, x: &str) -> String {
+        match self {
+            FfiTy::Num(t) if t == "Bool" => format!("(({x}) % 256 != 0)"),
+            FfiTy::Num(t) => format!("{t}.ofNat ({x})"),
+            FfiTy::Ptr => format!("Ptr.mk (UInt64.ofNat ({x}))"),
+            FfiTy::Str | FfiTy::Unit => format!("({x})"),
+        }
+    }
+}
+
+/// The signature of a C function: argument types, result type, and
+/// whether the result is an `IO` action (the call is then an effect, made
+/// when the action runs).
+struct FfiSig {
+    args: Vec<FfiTy>,
+    ret: FfiTy,
+    io: bool,
+}
+
+impl FfiSig {
+    /// `nns>n!`: argument codes, `>`, the result's code, `!` for `IO`.
+    fn codes(&self) -> String {
+        let mut c: String = self.args.iter().map(FfiTy::code).collect();
+        c.push('>');
+        c.push(self.ret.code());
+        if self.io {
+            c.push('!');
+        }
+        c
+    }
+}
+
+/// The signature of `f`. `@[extern_c]` takes numbers, strings and `Ptr`s
+/// and returns one, or an `IO` action of one or of `Unit`; `@[export_c]`
+/// only numbers.
+fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
     let d = st.env.get(f).expect("declared");
+    let full = attr == "extern_c";
     let bad = || {
+        let what = if full {
+            format!(
+                "arguments of types {}, `String` or `Ptr`, and a result of one of these or `IO` of one of these or of `Unit`",
+                FFI_NUMS.join(", ")
+            )
+        } else {
+            format!("arguments and a result of types {}", FFI_NUMS.join(", "))
+        };
         err(
             pos,
-            format!(
-                "`@[{attr}]` needs arguments and a result of types {}, and no universe parameters",
-                FFI_TYPES.join(", ")
-            ),
+            format!("`@[{attr}]` needs {what}, and no universe parameters"),
         )
     };
     if !d.lparams.is_empty() {
         return bad();
     }
-    let name_of = |t: &Expr| -> Option<String> {
+    let ty_of = |t: &Expr| -> Option<FfiTy> {
         let n = t.const_name()?;
-        FFI_TYPES.contains(&&**n).then(|| n.to_string())
+        let t = FfiTy::of(n)?;
+        (full || matches!(t, FfiTy::Num(_))).then_some(t)
     };
     let mut ty = d.ty.clone();
     let mut args = Vec::new();
     while let Kind::Pi(_, t, b) = ty.kind() {
-        let Some(n) = name_of(t) else {
-            return bad();
-        };
-        args.push(n);
+        match ty_of(t) {
+            Some(a) if a != FfiTy::Unit => args.push(a),
+            _ => return bad(),
+        }
         ty = b.instantiate1(&Expr::prop());
     }
-    let Some(ret) = name_of(&ty) else {
+    let (h, xs) = ty.unfold_apps();
+    let (ret, io) = match (h.const_name().map(|n| &**n), xs.as_slice()) {
+        (Some("IO"), [t]) if full => (ty_of(t), true),
+        _ => (ty_of(&ty), false),
+    };
+    let Some(ret) = ret else {
         return bad();
     };
-    if args.is_empty() || args.len() > rue_vm_max_args() {
+    if ret == FfiTy::Unit && !io {
+        return bad();
+    }
+    let min = if io { 0 } else { 1 };
+    if args.len() < min || args.len() > rue_vm_max_args() {
         return err(
             pos,
-            format!("`@[{attr}]` needs 1 to {} arguments", rue_vm_max_args()),
+            format!("`@[{attr}]` needs {min} to {} arguments", rue_vm_max_args()),
         );
     }
-    Ok((args, ret))
+    Ok(FfiSig { args, ret, io })
 }
 
 fn rue_vm_max_args() -> usize {
@@ -521,24 +632,6 @@ fn elab_generated(st: &mut State, src: &str, pos: Pos) -> EResult<()> {
     r.or_else(|d| err(pos, format!("in the generated FFI wrapper: {d}\n{src}")))
 }
 
-/// `x : t` as a `Nat` for C.
-fn ffi_to_nat(t: &str, x: &str) -> String {
-    if t == "Bool" {
-        format!("(if {x} then 1 else 0)")
-    } else {
-        format!("({x}).toNat")
-    }
-}
-
-/// A `Nat` from C as a `t`: masked to the type's width.
-fn ffi_of_nat(t: &str, x: &str) -> String {
-    if t == "Bool" {
-        format!("(({x}) % 256 != 0)")
-    } else {
-        format!("{t}.ofNat ({x})")
-    }
-}
-
 /// `@[extern_c "sym"] def f …`: proofs use `f`'s body, running it calls the
 /// C function `sym` (which must agree with the body: see doc/trust.md).
 fn ffi_extern(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
@@ -547,28 +640,43 @@ fn ffi_extern(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
     if st.env.get(&raw).is_some() {
         return Ok(());
     }
-    let (args, ret) = ffi_sig(st, f, "extern_c", pos)?;
-    let n = args.len();
-    let xs: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
-    let call = format!(
-        "{raw} {}",
-        args.iter()
-            .zip(&xs)
-            .map(|(t, x)| ffi_to_nat(t, x))
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    let src = format!(
-        "@[extern \"ffi:{n}:{sym}\"] def {raw} ({} : Nat) : Nat := 0\n\
-         def {f}.ffiImpl {} : {ret} := {}\n",
-        xs.join(" "),
-        args.iter()
-            .zip(&xs)
-            .map(|(t, x)| format!("({x} : {t})"))
-            .collect::<Vec<_>>()
-            .join(" "),
-        ffi_of_nat(&ret, &call)
-    );
+    let sig = ffi_sig(st, f, "extern_c", pos)?;
+    let xs: Vec<String> = (0..sig.args.len()).map(|i| format!("a{i}")).collect();
+    let raw_params: String = sig
+        .args
+        .iter()
+        .zip(&xs)
+        .map(|(t, x)| format!(" ({x} : {})", t.raw()))
+        .collect();
+    let params: String = sig
+        .args
+        .iter()
+        .zip(&xs)
+        .map(|(t, x)| format!(" ({x} : {})", t.rue()))
+        .collect();
+    let call: String = std::iter::once(raw.clone())
+        .chain(sig.args.iter().zip(&xs).map(|(t, x)| t.to_c(x)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let prim = format!("ffi:{}:{sym}", sig.codes());
+    let src = if sig.io {
+        format!(
+            "@[extern \"{prim}\"] opaque {raw}{raw_params} : IO {}\n\
+             def {f}.ffiImpl{params} : IO {} := IO.bind ({call}) (fun r => IO.pure ({}))\n",
+            sig.ret.raw(),
+            sig.ret.rue(),
+            sig.ret.of_c("r")
+        )
+    } else {
+        let default = if sig.ret == FfiTy::Str { "\"\"" } else { "0" };
+        format!(
+            "@[extern \"{prim}\"] def {raw}{raw_params} : {} := {default}\n\
+             def {f}.ffiImpl{params} : {} := {}\n",
+            sig.ret.raw(),
+            sig.ret.rue(),
+            sig.ret.of_c(&format!("({call})"))
+        )
+    };
     elab_generated(st, &src, pos)?;
     st.runtime.insert(
         f.clone(),
@@ -589,23 +697,24 @@ fn ffi_export(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
     if st.env.get(&ex).is_some() {
         return Ok(());
     }
-    let (args, ret) = ffi_sig(st, f, "export_c", pos)?;
-    let xs: Vec<String> = (0..args.len()).map(|i| format!("a{i}")).collect();
+    let sig = ffi_sig(st, f, "export_c", pos)?;
+    let xs: Vec<String> = (0..sig.args.len()).map(|i| format!("a{i}")).collect();
     let call = format!(
         "{f} {}",
-        args.iter()
+        sig.args
+            .iter()
             .zip(&xs)
-            .map(|(t, x)| format!("({})", ffi_of_nat(t, x)))
+            .map(|(t, x)| format!("({})", t.of_c(x)))
             .collect::<Vec<_>>()
             .join(" ")
     );
     let src = format!(
         "def {ex} ({} : Nat) : Nat := {}\n",
         xs.join(" "),
-        ffi_to_nat(&ret, &call)
+        sig.ret.to_c(&call)
     );
     elab_generated(st, &src, pos)?;
-    st.exports.push((sym.to_string(), ex, args.len()));
+    st.exports.push((sym.to_string(), ex, sig.args.len()));
     Ok(())
 }
 

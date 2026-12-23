@@ -20,7 +20,7 @@ ir    ::= xN                          區域變數
         | (panic "…")
 ```
 
-字串的跳脫只有 `\"`、`\\`、`\n` 與 `\u{…}`（其他控制字元）。item 依照從 `main` 第一次到達的順序排列；`prim` 是由 VM 用 Rust 實作的 primitive，後端必須在 `runtime/` 提供同名、同語意的實作（見 [trust.md](trust.md) 的執行一節）。primitive 名稱 `ffi:N:sym` 是 `@[extern_c]` 的 C 函數 `sym`（`N` 個 `uint64_t` 參數），後端產生把 `Nat` 轉成 `uint64_t` 的包裝 `rue_ffi_sym`。`(export "sym" "name" N)` 放在最後（`ruec build` 加上），要後端定義 C 函數 `uint64_t sym(uint64_t…)`，呼叫取 `N` 個 `Nat` 的 `name`。
+字串的跳脫只有 `\"`、`\\`、`\n` 與 `\u{…}`（其他控制字元）。item 依照從 `main` 第一次到達的順序排列；`prim` 是由 VM 用 Rust 實作的 primitive，後端必須在 `runtime/` 提供同名、同語意的實作（見 [trust.md](trust.md) 的執行一節）。primitive 名稱 `ffi:CODES:sym` 是 `@[extern_c]` 的 C 函數 `sym`：`CODES` 是每個參數一個字元（`n` 數字，C 端 `uint64_t`；`s` 字串，C 端 `const char *`）、`>`、結果的字元（`n`、`s`，或 `u` 表示沒有結果），結尾的 `!` 表示 `IO` 動作（primitive 多一個 world 參數）。後端產生做這些轉換的包裝 `rue_ffi_sym`。`(export "sym" "name" N)` 放在最後（`ruec build` 加上），要後端定義 C 函數 `uint64_t sym(uint64_t…)`，呼叫取 `N` 個 `Nat` 的 `name`。
 
 ## 值的表示
 

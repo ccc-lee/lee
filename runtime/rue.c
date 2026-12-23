@@ -1213,3 +1213,19 @@ int rue_main(int argc, char **argv, rv (*run)(void)) {
     fflush(stdout);
     return 0;
 }
+
+/* `@[extern_c]` strings. */
+
+char *rue_ffi_str_arg(rv a) {
+    str_t *t = as_str(a);
+    char *c = xmalloc(t->len + 1);
+    memcpy(c, t->s, t->len);
+    c[t->len] = 0;
+    rue_dec(a);
+    return c;
+}
+
+rv rue_ffi_str_ret(uint64_t p) {
+    const char *c = (const char *)(uintptr_t)p;
+    return c ? mk_str(c, strlen(c)) : mk_str("", 0);
+}

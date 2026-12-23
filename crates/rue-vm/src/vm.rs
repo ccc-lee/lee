@@ -555,20 +555,40 @@ impl Machine {
                 Value::Tag(0)
             }
             Prim::Panic => return Err(format!("panic: {}", self.str_arg(base, 2)?)),
-            Prim::Ffi(i, n) => {
-                let mut args = Vec::with_capacity(n as usize);
-                for k in 0..n as usize {
-                    let v = self.nat_arg(base, k)?;
-                    args.push(v.to_u64().ok_or_else(|| {
-                        format!(
-                            "ffi: an argument of `{}` does not fit in 64 bits",
-                            crate::ffi::symbol(i)
-                        )
-                    })?);
+            Prim::Ffi(i) => {
+                let sig = crate::ffi::sig(i);
+                let mut args = Vec::with_capacity(sig.args.len());
+                for (k, c) in sig.args.iter().enumerate() {
+                    if *c == b's' {
+                        let s = self.str_arg(base, k)?;
+                        let c = std::ffi::CString::new(s).map_err(|_| {
+                            format!(
+                                "ffi: a string passed to `{}` contains a NUL character",
+                                crate::ffi::symbol(i)
+                            )
+                        })?;
+                        args.push(crate::ffi::Arg::Str(c));
+                    } else {
+                        let v = self.nat_arg(base, k)?;
+                        args.push(crate::ffi::Arg::Num(v.to_u64().ok_or_else(|| {
+                            format!(
+                                "ffi: an argument of `{}` does not fit in 64 bits",
+                                crate::ffi::symbol(i)
+                            )
+                        })?));
+                    }
                 }
-                Value::nat(rue_core::bignum::BigNat::from_u64(crate::ffi::call(
-                    i, &args,
-                )?))
+                // An effect may print: what Rue printed comes first.
+                if sig.io {
+                    self.out
+                        .flush()
+                        .map_err(|e| format!("runtime error: {e}"))?;
+                }
+                match crate::ffi::call_with(i, &args)? {
+                    crate::ffi::Ret::Num(r) => Value::nat(rue_core::bignum::BigNat::from_u64(r)),
+                    crate::ffi::Ret::Str(s) => Value::string(&s),
+                    crate::ffi::Ret::Unit => Value::Tag(0),
+                }
             }
         })
     }

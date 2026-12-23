@@ -1,0 +1,5 @@
+-- error: `@[extern_c]` needs arguments of types
+-- A C function returning nothing is only called for its effect: its
+-- result type must be `IO Unit`, not `Unit`.
+@[extern_c "f"]
+def f (x : UInt8) : Unit := ()

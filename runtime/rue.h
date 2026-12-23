@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 
 typedef uintptr_t rv;
 
@@ -61,6 +62,10 @@ int rue_main(int argc, char **argv, rv (*run)(void));
    (consumed; panics if it is larger) and back. */
 uint64_t rue_ffi_arg(rv a);
 rv rue_ffi_ret(uint64_t x);
+/* A string for C: a NUL-terminated copy to free (consumes `a`); and a
+   string from C (copied; NULL is ""). */
+char *rue_ffi_str_arg(rv a);
+rv rue_ffi_str_ret(uint64_t p);
 
 /* Primitives, by their VM names (`.` and `?`, `!` spelled out). */
 rv rue_Nat_add_big(rv a, rv b);

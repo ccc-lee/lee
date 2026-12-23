@@ -442,7 +442,7 @@ flowchart LR
 | v0.7 ✅ | `requires` / `ensures` 合約：`def f … requires P ensures Q := 本體`，產生 `f` 與定理 `f.spec`（證明寫在 `ensures_by …`，預設展開 `f` 後試 `rfl`／`decide`／`omega`／`simp`） | M9 合約語法 |
 | v0.8 ✅ | `models/riscv`：RV32I 的可執行規格（解碼、執行一條指令、跑到停止），在 VM 上執行小程式並比對結果；證明幾條指令的語意引理 | M10 `models/riscv` |
 | v0.9 ✅ | 匯入 Lean `Init` 的 `Nat`、`List`、`Bool` 引理：整批匯入、`rue-check` 重新檢查，拒絕的宣告逐一分類並補上翻譯缺的部分 | M8 Lean 匯入 |
-| v0.10 | FFI 的字串與不透明指標，以及有副作用的 C 函數（結果型別為 `IO α`） | M9 FFI |
+| v0.10 ✅ | FFI 的字串與不透明指標，以及有副作用的 C 函數（結果型別為 `IO α`） | M9 FFI |
 | v0.11 | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
 
 ### M0：專案骨架
@@ -598,7 +598,8 @@ flowchart LR
 - [ ] Freestanding 模式、`#[no_alloc]` 子集、自訂 allocator
 - [ ] `unsafe`、裸指標、`volatile`、inline assembly、`repr(C)`、section、linker script
 - [x] C FFI（雙向），沿用 ruolean 的作法（`@[extern]` 加上把 C 實作包成共享程式庫載入）：`@[extern_c "sym"] def f (a : UInt32) … : UInt64 := 本體`，證明用本體，執行呼叫 C（使用者擔保兩者一致，列在 [trust.md](trust.md)）。參數與結果限 `UInt8`…`UInt64`、`Bool`，C 層一律是 `uint64_t`，Rue 產生的包裝負責轉換與依寬度取模，所以接受較窄無號型別的 C 函數也能正確呼叫。VM 以 `dlopen`／`dlsym` 呼叫（`rue-vm/src/ffi.rs`，不加外部依賴），`ruec run --ffi x.c` 會先把 `.c` 編成共享程式庫；原生後端產生 `rue_ffi_<sym>` 包裝，`ruec build --ffi x.c` 把 C 檔交給 cc。`@[export_c "sym"]` 產生 C 可呼叫的 `uint64_t sym(uint64_t…)`（只在原生執行檔）。測試 `tests/ffi/`（`golden.rs::ffi`，VM 與原生都比對輸出；`callback.rue` 是 Rue → C → Rue），`tests/reject/ffi_types.rue`。順帶修正：非字面值的 `String.mk cs` 在原生執行檔裡是建構子而非字串，`splitOn`、`trim`、`map` 會 panic；erasure 改成呼叫 `String.ofList`（`tests/run/string_mk.rue`）
-- [ ] FFI 的指標、字串與結構參數；effect 追蹤 `IO` / `Alloc` / `Unsafe`（目前 `@[extern_c]` 的 C 函數被當成純函數）
+- [x] FFI 的字串、不透明指標與有副作用的 C 函數（v0.10）：`@[extern_c]` 的參數與結果可以是 `String`（C 端是 NUL 結尾的 `const char *`，兩個方向都複製）與 `Ptr`（`lib/core/UInt.rue` 的不透明位址，`Ptr.null`、`isNull`）；結果型別為 `IO T`（`T` 也可以是 `Unit`）時，呼叫是副作用，在動作執行時才發生，可以沒有參數。primitive 名稱改為 `ffi:CODES:sym`（每個參數一個 `n`／`s`，`>`，結果的 `n`／`s`／`u`，`IO` 加 `!`）。VM 在有副作用的呼叫前後清空 Rue 與 C 的輸出緩衝，輸出順序正確。`tests/ffi/effects.rue`（字串、計數器、C 的輸出、`calloc`／`free` 的記憶體）、`tests/reject/ffi_unit.rue`
+- [ ] FFI 的結構參數；effect 追蹤 `Alloc` / `Unsafe`（`Ptr` 的使用目前完全由使用者負責）
 - [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式（`lower.rs`、`jit.rs`），讓 `ruec run` 與後端的不動點測試不必經 C 編譯器。放在 `rue-vm` 之外的 crate，`rue-core`、`rue-check` 仍無外部依賴。不用於 kernel 歸約（否則要擴大信任基礎）
 - [x] `requires` / `ensures` 合約語法（v0.7）：`def f xs : T requires h : P ensures Q := 本體`，`Q` 裡的 `result` 是 `f xs`；elaborator 產生定理 `f.spec xs (h : P) : Q₁ ∧ Q₂ …`，證明寫在本體後的 `ensures_by tactics`（定理可以展開 `f`），沒寫時預設展開 `f` 後對每個 `ensures` 試 `rfl`、`decide`、`omega`、`simp`。前置條件不在呼叫端檢查：它們是 `f.spec` 的前提（像 Dafny 的 `requires` 但不強制呼叫者）。`tests/accept/contracts.rue`、`tests/reject/contract_false.rue`
 - [ ] `.ir` 的形式語意（寫成 Rue 程式與定義）
