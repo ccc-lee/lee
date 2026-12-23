@@ -1,0 +1,37 @@
+-- The A extension of the RV32 specification: `lr.w`/`sc.w` (a store-
+-- conditional succeeds only on the address the last `lr.w` reserved, and
+-- clears the reservation) and the atomic memory operations.
+-- expect: [5, 0, 1, 1, 7, 12, 4294967293, 7, 4294967293, 5]
+-- expect: 4294967293
+import Models.RiscV
+
+open RiscV
+
+def prog : List Instr := [
+  .opimm .add 1 0 256,              -- x1 := 256 (an address)
+  .opimm .add 2 0 5,                -- x2 := 5
+  .store .w 1 2 0,                  -- mem[256] := 5
+  .opimm .add 3 0 7,                -- x3 := 7
+  .lr 10 1,                         -- x10 := mem[256] = 5, reserve 256
+  .sc 11 1 3,                       -- mem[256] := 7, x11 := 0 (stored)
+  .sc 12 1 2,                       -- no reservation: x12 := 1, no store
+  .opimm .add 4 0 260,              -- x4 := 260
+  .lr 0 4,                          -- reserve 260
+  .sc 13 1 2,                       -- 256 is not reserved: x13 := 1
+  .amo .add 14 1 2,                 -- x14 := 7, mem[256] := 12
+  .amo .swap 15 1 0,                -- x15 := 12, mem[256] := 0
+  .opimm .add 5 0 (minus 3),        -- x5 := -3
+  .amo .min 0 1 5,                  -- mem[256] := min(0, -3) = -3 (signed)
+  .amo .minu 16 1 3,                -- x16 := -3, mem[256] := min(2^32 - 3, 7) = 7 (unsigned)
+  .amo .xor 0 1 3,                  -- mem[256] := 7 xor 7 = 0
+  .amo .max 17 1 5,                 -- x17 := 0, mem[256] := max(0, -3) = 0
+  .amo .or 0 1 3,                   -- mem[256] := 7
+  .amo .and 18 1 2,                 -- x18 := 7, mem[256] := 7 and 5 = 5
+  .amo .maxu 0 1 5,                 -- mem[256] := maxu(5, 2^32 - 3) = 2^32 - 3
+  .load .w false 19 1 0,            -- x19 := mem[256]
+  .ecall]
+
+def main : IO Unit := do
+  let (s, _) := run 100 (load prog)
+  IO.println (toString ([10, 11, 12, 13, 14, 15, 16, 3, 5, 2].map s.reg))
+  IO.println (toString (s.reg 19))

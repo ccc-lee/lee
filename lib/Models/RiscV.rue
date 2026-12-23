@@ -1,5 +1,5 @@
--- An executable specification of RV32IM (the base integer instruction set
--- and the M extension, without fences, CSRs and the privileged
+-- An executable specification of RV32IMA (the base integer instruction
+-- set and the M and A extensions, without fences, CSRs and the privileged
 -- architecture): decoding, the effect of each instruction, and running a
 -- program until `ecall`.
 --
@@ -59,6 +59,11 @@ inductive MulOp where
   | mul | mulh | mulhsu | mulhu | div | divu | rem | remu
   deriving Repr, BEq
 
+/-- The A extension's atomic memory operations. -/
+inductive AmoOp where
+  | swap | add | xor | and | or | min | max | minu | maxu
+  deriving Repr, BEq
+
 inductive Width where
   | b | h | w
   deriving Repr, BEq
@@ -75,6 +80,12 @@ inductive Instr where
   | opimm (op : AluOp) (rd rs1 imm : Nat)
   | op (op : AluOp) (rd rs1 rs2 : Nat)
   | mulop (op : MulOp) (rd rs1 rs2 : Nat)
+  /-- `lr.w`: load a word and reserve its address. -/
+  | lr (rd rs1 : Nat)
+  /-- `sc.w`: store if the address is reserved; `rd` is 0 if it stored. -/
+  | sc (rd rs1 rs2 : Nat)
+  /-- `amo*.w`: `rd` gets the word at `rs1`, which becomes `op old rs2`. -/
+  | amo (op : AmoOp) (rd rs1 rs2 : Nat)
   | ecall
   | ebreak
   deriving Repr, BEq
@@ -127,6 +138,17 @@ theorem divu_remu (a b : Nat) (hb : b ≠ 0) : b * mulop .divu a b + mulop .remu
   rw [e]
   show b * (a / b) + a % b = a
   exact Nat.div_add_mod a b
+
+def amoop : AmoOp → Nat → Nat → Nat
+  | .swap, _, b => b
+  | .add, a, b => add a b
+  | .xor, a, b => Nat.xor a b
+  | .and, a, b => Nat.land a b
+  | .or, a, b => Nat.lor a b
+  | .min, a, b => if slt b a then b else a
+  | .max, a, b => if slt a b then b else a
+  | .minu, a, b => if b < a then b else a
+  | .maxu, a, b => if a < b then b else a
 
 def taken : BranchOp → Nat → Nat → Bool
   | .beq, a, b => a == b
@@ -187,6 +209,22 @@ def decodeMul : Nat → Option MulOp
   | 7 => some .remu
   | _ => none
 
+/-- AMO and LR/SC by `funct5` (bits 27 to 31). -/
+def decodeAmo (f5 rd rs1 rs2 : Nat) : Option Instr :=
+  match f5 with
+  | 2 => if rs2 == 0 then some (.lr rd rs1) else none
+  | 3 => some (.sc rd rs1 rs2)
+  | 1 => some (.amo .swap rd rs1 rs2)
+  | 0 => some (.amo .add rd rs1 rs2)
+  | 4 => some (.amo .xor rd rs1 rs2)
+  | 12 => some (.amo .and rd rs1 rs2)
+  | 8 => some (.amo .or rd rs1 rs2)
+  | 16 => some (.amo .min rd rs1 rs2)
+  | 20 => some (.amo .max rd rs1 rs2)
+  | 24 => some (.amo .minu rd rs1 rs2)
+  | 28 => some (.amo .maxu rd rs1 rs2)
+  | _ => none
+
 def decodeAluImm (f3 : Nat) (b30 : Bool) : Option AluOp :=
   if f3 == 1 || f3 == 5 then decodeAlu f3 b30 else decodeAlu f3 false
 
@@ -219,6 +257,7 @@ def decode (x : Nat) : Option Instr :=
     (if bits x 25 7 == 0 || bits x 25 7 == 32 then (decodeAlu f3 b30).map (fun o => .op o rd rs1 rs2)
      else if bits x 25 7 == 1 then (decodeMul f3).map (fun o => .mulop o rd rs1 rs2)
      else none)
+  else if opc == 47 then (if f3 == 2 then decodeAmo (bits x 27 5) rd rs1 rs2 else none)
   else if x == 115 then some .ecall
   else if x == 1048691 then some .ebreak
   else none
@@ -347,6 +386,8 @@ structure State where
   pc : Nat
   regs : Mem
   mem : Mem
+  /-- The address reserved by `lr.w`, if any. -/
+  resv : Option Nat
 
 /-- Register `r`; `x0` is always zero. -/
 def State.reg (s : State) (r : Nat) : Nat := if r = 0 then 0 else Mem.get s.regs 5 r
@@ -402,8 +443,35 @@ def execute (s : State) (i : Instr) : State :=
   | .opimm op rd rs1 imm => { s.setReg rd (alu op (s.reg rs1) imm) with pc := next }
   | .op op rd rs1 rs2 => { s.setReg rd (alu op (s.reg rs1) (s.reg rs2)) with pc := next }
   | .mulop op rd rs1 rs2 => { s.setReg rd (mulop op (s.reg rs1) (s.reg rs2)) with pc := next }
+  | .lr rd rs1 =>
+    let a := s.reg rs1
+    { s.setReg rd (s.read a 4) with pc := next, resv := some a }
+  | .sc rd rs1 rs2 =>
+    let a := s.reg rs1
+    let fail := { s.setReg rd 1 with pc := next, resv := none }
+    match s.resv with
+    | some r =>
+      if r == a then { (s.write a (s.reg rs2) 4).setReg rd 0 with pc := next, resv := none }
+      else fail
+    | none => fail
+  | .amo op rd rs1 rs2 =>
+    let a := s.reg rs1
+    let old := s.read a 4
+    { (s.write a (amoop op old (s.reg rs2)) 4).setReg rd old with pc := next }
   | .ecall => s
   | .ebreak => s
+
+/-- With no reservation, `sc.w` fails: memory is unchanged and `rd` is 1. -/
+theorem sc_fails (s : State) (rd rs1 rs2 : Nat) (h : s.resv = none) :
+    execute s (.sc rd rs1 rs2) = { s.setReg rd 1 with pc := add s.pc 4, resv := none }
+    unfolding execute := by
+  show (match s.resv with
+    | some r =>
+      if r == s.reg rs1 then
+        { (s.write (s.reg rs1) (s.reg rs2) 4).setReg rd 0 with pc := add s.pc 4, resv := none }
+      else { s.setReg rd 1 with pc := add s.pc 4, resv := none }
+    | none => { s.setReg rd 1 with pc := add s.pc 4, resv := none }) = _
+  rw [h]
 
 /-- What one step does: the next state, or a stop. -/
 inductive Step where
@@ -466,6 +534,10 @@ def mulF3 : MulOp → Nat
   | .mul => 0 | .mulh => 1 | .mulhsu => 2 | .mulhu => 3
   | .div => 4 | .divu => 5 | .rem => 6 | .remu => 7
 
+def amoF5 : AmoOp → Nat
+  | .swap => 1 | .add => 0 | .xor => 4 | .and => 12 | .or => 8
+  | .min => 16 | .max => 20 | .minu => 24 | .maxu => 28
+
 def widthF3 : Width → Nat
   | .b => 0 | .h => 1 | .w => 2
 
@@ -481,6 +553,9 @@ def encode : Instr → Nat
     if o == .sra then encI (i % 32 + 1024) rs1 5 rd 19 else encI i rs1 (aluF3 o) rd 19
   | .op o rd rs1 rs2 => encR (if o == .sub || o == .sra then 32 else 0) rs2 rs1 (aluF3 o) rd 51
   | .mulop o rd rs1 rs2 => encR 1 rs2 rs1 (mulF3 o) rd 51
+  | .lr rd rs1 => encR 8 0 rs1 2 rd 47
+  | .sc rd rs1 rs2 => encR 12 rs2 rs1 2 rd 47
+  | .amo o rd rs1 rs2 => encR (amoF5 o * 4) rs2 rs1 2 rd 47
   | .ecall => 115
   | .ebreak => 1048691
 
@@ -495,7 +570,7 @@ def storeWords (m : Mem) (a : Nat) : List Nat → Mem
     storeWords m4 (a + 4) ws
 
 /-- A machine with the words `words` at address 0, registers and data zero. -/
-def boot (words : List Nat) : State := ⟨0, .leaf 0, storeWords (.leaf 0) 0 words⟩
+def boot (words : List Nat) : State := ⟨0, .leaf 0, storeWords (.leaf 0) 0 words, none⟩
 
 /-- A machine with `prog` at address 0, registers and data zero. -/
 def load (prog : List Instr) : State := boot (prog.map encode)
