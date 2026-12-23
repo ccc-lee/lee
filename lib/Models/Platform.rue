@@ -19,6 +19,17 @@ def mtimeAddr : Nat := 33603576
 /-- `mtimecmp` (in the CLINT): the timer interrupts when `mtime` reaches it. -/
 def mtimecmpAddr : Nat := 33570816
 
+/-- The UART's line status register: bit 0 data ready, bit 5 transmitter
+empty. -/
+def uartLsrAddr : Nat := 268435461
+
+/-- The PLIC's claim/complete register for hart 0 in machine mode: a load
+claims the pending source (10, the UART, or 0), a store completes it. -/
+def plicClaimAddr : Nat := 203423748
+
+/-- The UART's interrupt source number at the PLIC. -/
+def uartIrq : Nat := 10
+
 /-- The machine-mode CSRs the platform has. -/
 structure Csr where
   /-- `mstatus.MIE`, `mstatus.MPIE` -/
@@ -26,6 +37,8 @@ structure Csr where
   pie : Bool
   /-- `mie.MTIE` -/
   mtie : Bool
+  /-- `mie.MEIE`: external interrupts (from the PLIC) -/
+  meie : Bool
   mtvec : Nat
   mscratch : Nat
   mepc : Nat
@@ -36,7 +49,7 @@ structure Csr where
   /-- `mstatus.MPP` is user mode: `mret` goes to user mode. -/
   mppUser : Bool
 
-def Csr.init : Csr := ⟨false, false, false, 0, 0, 0, 0, 0, false, false⟩
+def Csr.init : Csr := ⟨false, false, false, false, 0, 0, 0, 0, 0, false, false⟩
 
 def bit (v k : Nat) : Bool := v / 2 ^ k % 2 == 1
 def ofBit (b : Bool) (k : Nat) : Nat := if b then 2 ^ k else 0
@@ -45,7 +58,7 @@ def ofBit (b : Bool) (k : Nat) : Nat := if b then 2 ^ k else 0
 0x340, `mepc` 0x341, `mcause` 0x342; the others read 0. -/
 def Csr.read (c : Csr) (n : Nat) : Nat :=
   if n == 768 then ofBit c.ie 3 + ofBit c.pie 7 + ofBit (!c.mppUser) 11 + ofBit (!c.mppUser) 12
-  else if n == 772 then ofBit c.mtie 7
+  else if n == 772 then ofBit c.mtie 7 + ofBit c.meie 11
   else if n == 773 then c.mtvec
   else if n == 832 then c.mscratch
   else if n == 833 then c.mepc
@@ -54,7 +67,7 @@ def Csr.read (c : Csr) (n : Nat) : Nat :=
 
 def Csr.write (c : Csr) (n v : Nat) : Csr :=
   if n == 768 then { c with ie := bit v 3, pie := bit v 7, mppUser := !(bit v 11) }
-  else if n == 772 then { c with mtie := bit v 7 }
+  else if n == 772 then { c with mtie := bit v 7, meie := bit v 11 }
   else if n == 773 then { c with mtvec := v }
   else if n == 832 then { c with mscratch := v }
   else if n == 833 then { c with mepc := v }
@@ -67,6 +80,8 @@ structure Machine where
   out : List Nat
   time : Nat
   csr : Csr
+  /-- Bytes the UART has received and not yet read, the next first. -/
+  inp : List Nat
 
 /-- What a device does with an instruction, if it is a device access. -/
 def device (m : Machine) : Instr → Option Machine
@@ -77,16 +92,32 @@ def device (m : Machine) : Instr → Option Machine
     else if add (m.cpu.reg rs1) off == mtimecmpAddr then
       some { m with cpu := { m.cpu with pc := add m.cpu.pc 4 },
                     csr := { m.csr with mtimecmp := m.cpu.reg rs2 }, time := m.time + 1 }
+    else if add (m.cpu.reg rs1) off == plicClaimAddr then
+      some { m with cpu := { m.cpu with pc := add m.cpu.pc 4 }, time := m.time + 1 }
     else none
   | .load _ _ rd rs1 off =>
-    if add (m.cpu.reg rs1) off == mtimeAddr then
-      some { m with cpu := { m.cpu.setReg rd m.time with pc := add m.cpu.pc 4 }, time := m.time + 1 }
+    let a := add (m.cpu.reg rs1) off
+    let rd' := fun (v : Nat) => { m.cpu.setReg rd v with pc := add m.cpu.pc 4 }
+    if a == mtimeAddr then
+      some { m with cpu := rd' m.time, time := m.time + 1 }
+    else if a == uartAddr then
+      some { m with cpu := rd' (m.inp.headD 0), inp := m.inp.tail, time := m.time + 1 }
+    else if a == uartLsrAddr then
+      some { m with cpu := rd' (if m.inp.isEmpty then 32 else 33), time := m.time + 1 }
+    else if a == plicClaimAddr then
+      some { m with cpu := rd' (if m.inp.isEmpty then 0 else uartIrq), time := m.time + 1 }
     else none
   | _ => none
 
-/-- The timer interrupt is enabled and due. In user mode machine-mode
-interrupts are always enabled. -/
-def pending (m : Machine) : Bool := (m.csr.ie || m.csr.user) && m.csr.mtie && m.csr.mtimecmp ≤ m.time
+/-- The UART has input and external interrupts are enabled. -/
+def extPending (m : Machine) : Bool := m.csr.meie && !m.inp.isEmpty
+
+/-- The timer is due and its interrupt enabled. -/
+def timerPending (m : Machine) : Bool := m.csr.mtie && m.csr.mtimecmp ≤ m.time
+
+/-- An interrupt is taken: one is enabled and due, and interrupts are on
+(in user mode machine-mode interrupts are always on). -/
+def pending (m : Machine) : Bool := (m.csr.ie || m.csr.user) && (extPending m || timerPending m)
 
 /-- A trap with the given cause: save pc in `mepc` and the mode in
 `mstatus.MPP`, disable interrupts, go to `mtvec` in machine mode. -/
@@ -96,8 +127,10 @@ def trapWith (m : Machine) (cause : Nat) : Machine :=
                                mppUser := m.csr.user, user := false },
            time := m.time + 1 }
 
-/-- Taking the timer interrupt. -/
-def trap (m : Machine) : Machine := trapWith m 2147483655
+/-- Taking an interrupt: the external one (cause 0x8000000B) before the
+timer (0x80000007). -/
+def trap (m : Machine) : Machine :=
+  trapWith m (if extPending m then 2147483659 else 2147483655)
 
 /-- The cause of a device access from user mode: a load or store access
 fault. -/
@@ -169,7 +202,11 @@ def run : Nat → Machine → Machine × Bool
     | none => (m, true)
 
 /-- A machine with the words `prog` from address 0, interrupts off. -/
-def boot (prog : List Nat) : Machine := ⟨RiscV.boot prog, [], 0, Csr.init⟩
+def boot (prog : List Nat) : Machine := ⟨RiscV.boot prog, [], 0, Csr.init, []⟩
+
+/-- A machine whose UART has already received `input`. -/
+def bootWith (prog : List Nat) (input : String) : Machine :=
+  { boot prog with inp := input.toList.map Char.toNat }
 
 /-- What the UART sent, as text. -/
 def Machine.output (m : Machine) : String := String.ofList (m.out.reverse.map Char.ofNat)
@@ -195,6 +232,18 @@ theorem device_uart (m : Machine) (w : Width) (rs1 rs2 off : Nat)
                     time := m.time + 1 } unfolding device := by
   show (if add (m.cpu.reg rs1) off == uartAddr then _ else _) = _
   rw [h, beq_self]
+
+theorem uart_ne_mtime : (uartAddr == mtimeAddr) = false unfolding uartAddr mtimeAddr := rfl
+
+/-- A load from the UART takes the next received byte (0 if none). -/
+theorem device_uart_read (m : Machine) (w : Width) (u : Bool) (rd rs1 off : Nat)
+    (h : add (m.cpu.reg rs1) off = uartAddr) :
+    device m (.load w u rd rs1 off) =
+      some { m with cpu := { m.cpu.setReg rd (m.inp.headD 0) with pc := add m.cpu.pc 4 },
+                    inp := m.inp.tail, time := m.time + 1 } unfolding device := by
+  show (if add (m.cpu.reg rs1) off == mtimeAddr then _ else
+    if add (m.cpu.reg rs1) off == uartAddr then _ else _) = _
+  rw [h, uart_ne_mtime, beq_self]
 
 /-- Without a due interrupt, instructions that touch no device run as the
 ISA says. -/
