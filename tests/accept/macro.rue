@@ -1,0 +1,33 @@
+-- Tactic macros: `macro "name" params : tactic => `(tactic| tactics)`.
+-- A parameter is `x:term`, `x:ident` or `x:num`; `$x` in the body is the
+-- argument. Macros work in the rest of the file and in importing files.
+import Std.Arith
+
+macro "arith" : tactic => `(tactic| first | omega | decide | rfl)
+
+example (a b : Nat) (h : a < b) : a + 1 ≤ b := by arith
+example : 2 + 2 = 4 := by arith
+
+-- several tactics, one per line
+macro "split_both" : tactic => `(tactic|
+  constructor
+  · arith
+  · arith)
+
+example (n : Nat) : n ≤ n + 1 ∧ 0 < n + 1 := by split_both
+
+-- a term argument (parenthesised where it is used)
+macro "use_twice" h:term : tactic => `(tactic| constructor <;> exact $h)
+
+example (p : Prop) (hp : p) : p ∧ p := by use_twice hp
+example (p q : Prop) (hp : p) (hq : q) : (p ∧ q) ∧ (p ∧ q) := by use_twice ⟨hp, hq⟩
+
+-- an identifier argument (used as a name)
+macro "intro_exact" x:ident : tactic => `(tactic| intro $x; exact $x)
+
+example (p : Prop) : p → p := by intro_exact h
+
+-- a macro using another macro
+macro "arith2" : tactic => `(tactic| (arith))
+
+example (a : Nat) : a * 2 = a + a := by arith2

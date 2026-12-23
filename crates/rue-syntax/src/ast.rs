@@ -336,6 +336,8 @@ pub enum Decl {
     Universe(Vec<String>, Pos),
     Variable(Vec<Binder>, Pos),
     Import(String, Pos),
+    /// `macro "name" … : tactic => …`: registered while parsing.
+    Macro(Pos),
     /// `#eval e`, `#check e`, `#print n`
     Command(String, Expr, Pos),
 }
@@ -356,6 +358,7 @@ impl Decl {
             | Decl::Universe(_, pos)
             | Decl::Variable(_, pos)
             | Decl::Import(_, pos)
+            | Decl::Macro(pos)
             | Decl::Infix { pos, .. }
             | Decl::Command(_, _, pos) => *pos,
         }

@@ -76,3 +76,31 @@ pub fn longest_prefix(rest: &str) -> Option<&'static str> {
         .filter(|s| rest.starts_with(*s))
         .max_by_key(|s| s.chars().count())
 }
+
+/// A tactic macro: `macro "name" x:term : tactic => `(tactic| exact $x)`.
+#[derive(Clone, Debug)]
+pub struct Macro {
+    pub name: String,
+    /// Parameter names and kinds (`term`, `ident`, `num`).
+    pub params: Vec<(String, String)>,
+    /// The expansion, with `$x` for parameter `x`.
+    pub body: Vec<crate::lexer::Token>,
+}
+
+static MACROS: Mutex<Vec<Macro>> = Mutex::new(Vec::new());
+
+/// Adds or replaces the tactic macro `m.name`.
+pub fn register_macro(m: Macro) {
+    let mut v = MACROS.lock().unwrap();
+    v.retain(|x| x.name != m.name);
+    v.push(m);
+}
+
+pub fn lookup_macro(name: &str) -> Option<Macro> {
+    MACROS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|m| m.name == name)
+        .cloned()
+}

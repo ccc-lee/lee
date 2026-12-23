@@ -1,0 +1,5 @@
+-- A macro that expands to itself is stopped.
+-- error: expands without end
+macro "loop" : tactic => `(tactic| loop)
+
+example : True := by loop

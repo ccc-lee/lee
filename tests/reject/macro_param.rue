@@ -1,0 +1,3 @@
+-- Only `term`, `ident` and `num` parameters.
+-- error: a macro parameter is
+macro "m" x:tactic : tactic => `(tactic| skip)

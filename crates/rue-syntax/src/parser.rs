@@ -38,6 +38,9 @@ pub struct Parser {
     frames: Vec<Frame>,
     /// Inside `for x in e do` and `unless c do`: `do` ends `e`.
     no_trailing_do: bool,
+    /// Macro expansions in progress (a bound stops a macro that expands to
+    /// itself).
+    expansions: usize,
 }
 
 const CONT: &[&str] = &["then", "else"];
@@ -94,6 +97,7 @@ impl Parser {
         })?;
         Ok(Parser {
             no_trailing_do: false,
+            expansions: 0,
             toks,
             i: 0,
             frames: vec![Frame {
@@ -1707,11 +1711,93 @@ impl Parser {
                 }
                 k(TacticKind::Calc(steps))
             }
-            _ => Err(ParseError {
-                pos,
-                msg: format!("unknown tactic `{name}`"),
-            }),
+            _ => match crate::notation::lookup_macro(&name) {
+                Some(m) => self.expand_macro(m, pos),
+                None => Err(ParseError {
+                    pos,
+                    msg: format!("unknown tactic `{name}`"),
+                }),
+            },
         }
+    }
+
+    /// The macro `m`, whose name was just read at `pos`: reads its
+    /// arguments, puts `( body )` with them substituted in place of the
+    /// call, and parses that.
+    fn expand_macro(&mut self, m: crate::notation::Macro, pos: Pos) -> PResult<Tactic> {
+        if self.expansions >= 64 {
+            return self.err(format!("macro `{}` expands without end", m.name));
+        }
+        let call = self.i - 1;
+        let mut args: Vec<Vec<Token>> = Vec::new();
+        for (_, kind) in &m.params {
+            let start = self.i;
+            match kind.as_str() {
+                "term" => {
+                    self.term()?;
+                }
+                "ident" => {
+                    self.ident_any()?;
+                }
+                _ => match self.next() {
+                    Tok::Num(_) => {}
+                    t => return self.err(format!("expected a number, found {}", describe(&t))),
+                },
+            }
+            args.push(self.toks[start..self.i].to_vec());
+        }
+        let end = self.i;
+        // The body keeps its layout, moved to the call.
+        let first = m.body.first().map(|t| t.pos).unwrap_or(pos);
+        let moved = |p: Pos| Pos {
+            line: pos.line + (p.line - first.line),
+            col: (p.col + pos.col + 1).saturating_sub(first.col).max(1),
+        };
+        let tok = |tok: Tok, pos: Pos| Token {
+            tok,
+            pos,
+            space_before: true,
+        };
+        let mut out = vec![tok(Tok::Sym("("), pos)];
+        let mut j = 0;
+        while j < m.body.len() {
+            let t = &m.body[j];
+            if let (Tok::Sym("$"), Some(Tok::Ident(x))) =
+                (&t.tok, m.body.get(j + 1).map(|t| &t.tok))
+            {
+                if let Some(k) = m.params.iter().position(|(p, _)| p == x) {
+                    let wrap = m.params[k].1 == "term";
+                    if wrap {
+                        out.push(tok(Tok::Sym("("), moved(t.pos)));
+                    }
+                    out.extend(args[k].iter().cloned());
+                    if wrap {
+                        out.push(tok(Tok::Sym(")"), moved(t.pos)));
+                    }
+                    j += 2;
+                    continue;
+                }
+            }
+            out.push(Token {
+                pos: moved(t.pos),
+                ..t.clone()
+            });
+            j += 1;
+        }
+        let last = out.last().map(|t| t.pos).unwrap_or(pos);
+        out.push(tok(
+            Tok::Sym(")"),
+            Pos {
+                line: last.line,
+                col: last.col + 1,
+            },
+        ));
+        self.toks.splice(call..end, out);
+        self.i = call;
+        self.expansions += 1;
+        let r = self.tactic();
+        self.expansions -= 1;
+        r
     }
 
     // ---- do blocks ------------------------------------------------------------
@@ -2056,6 +2142,68 @@ impl Parser {
         };
         self.next();
         match kw.as_str() {
+            "macro" => {
+                let name = match self.next() {
+                    Tok::Str(s) => s,
+                    t => {
+                        return self.err(format!(
+                            "expected the macro's name as a string, found {}",
+                            describe(&t)
+                        ))
+                    }
+                };
+                let mut params = Vec::new();
+                while matches!(self.raw().tok, Tok::Ident(_))
+                    && matches!(
+                        self.toks.get(self.i + 1).map(|t| &t.tok),
+                        Some(Tok::Sym(":"))
+                    )
+                {
+                    let x = self.ident_any()?;
+                    self.expect_sym(":")?;
+                    let kind = self.ident_any()?;
+                    if !["term", "ident", "num"].contains(&kind.as_str()) {
+                        return self.err(format!(
+                            "a macro parameter is a `term`, `ident` or `num`, not `{kind}`"
+                        ));
+                    }
+                    params.push((x, kind));
+                }
+                self.expect_sym(":")?;
+                if self.ident_any()? != "tactic" {
+                    return self.err("only tactic macros are supported (`: tactic`)");
+                }
+                self.expect_sym("=>")?;
+                self.expect_sym("`(")?;
+                if self.ident_any()? != "tactic" {
+                    return self.err("expected `(tactic| …)");
+                }
+                self.expect_sym("|")?;
+                let mut depth = 1;
+                let mut body = Vec::new();
+                loop {
+                    let t = self.toks[self.i].clone();
+                    match t.tok {
+                        Tok::Eof => return self.err("unclosed macro body"),
+                        Tok::Sym("(") | Tok::Sym("`(") => depth += 1,
+                        Tok::Sym(")") => {
+                            depth -= 1;
+                            if depth == 0 {
+                                self.next();
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    body.push(t);
+                    self.i += 1;
+                }
+                if body.is_empty() {
+                    return self.err("empty macro body");
+                }
+                crate::notation::register_macro(crate::notation::Macro { name, params, body });
+                Ok(Decl::Macro(pos))
+            }
             "infixl" | "infixr" | "infix" | "prefix" => {
                 self.expect_sym(":")?;
                 let prec = match self.next() {

@@ -285,6 +285,7 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             Ok(())
         }
         ast::Decl::Import(m, pos) => import(st, m, *pos),
+        ast::Decl::Macro(_) => Ok(()),
         ast::Decl::Infix {
             sym,
             prec,
