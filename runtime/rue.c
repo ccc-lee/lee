@@ -485,6 +485,15 @@ static rv nat_slow(rv a, rv b, bn_op op) {
     return r;
 }
 
+uint64_t rue_ffi_arg(rv a) {
+    uint64_t x;
+    if (!to_u64(a, &x)) rue_panic("ffi: an argument does not fit in 64 bits");
+    rue_dec(a);
+    return x;
+}
+
+rv rue_ffi_ret(uint64_t x) { return from_u128(x); }
+
 rv rue_Nat_add_big(rv a, rv b) {
     uint64_t x, y;
     if (to_u64(a, &x) && to_u64(b, &y)) {

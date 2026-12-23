@@ -17,6 +17,8 @@ Rue 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明�
 - **小而可信的 kernel**：`rue-check` 是不連結 elaborator 的獨立檢查器，會印出定理的陳述與它依賴的所有公理。
 - **為 AI 作者設計**：elaborator 只接受唯一解、不猜測；錯誤訊息是結構化資料；附有給 AI 讀的寫作指南。
 - **AI**：在型別中檢查 tensor 形狀、編譯期自動微分、GPU 後端。
+- **用 Lean 的定理**：直接讀 Lean 工具鏈的 `.olean`，`import Lean.Init.Data.Nat.Basic` 後用 `Lean.Nat.add_comm`；每個匯入的宣告都由 Rue 的 kernel 重新檢查，不信任 Lean。
+- **C FFI**：`@[extern_c "sym"]` 讓 Rue 定義在執行時呼叫 C 函數（證明仍用 Rue 本體），`@[export_c "sym"]` 讓 C 呼叫 Rue。
 - **實作**：kernel、檢查器與前端用 Rust 撰寫；後端用 Rue 寫，由 VM 直譯執行。不做完整自舉，改為讓使用者用 Rue 寫 tactic 與巨集。
 
 ## 範例（暫定語法）
@@ -58,8 +60,10 @@ theorem counter_spec : ∀ t, (counter (pure true)).at t = Bits.ofNat t := by
 cargo build
 target/debug/ruec check FILE.rue          # 型別檢查
 target/debug/ruec run FILE.rue            # 在 VM 上執行
+target/debug/ruec run --ffi x.c FILE.rue  # 連同 C 程式（@[extern_c]）執行
 target/debug/ruec build -o OUT FILE.rue   # 編譯成原生執行檔（需要 cc）
 target/debug/rue-check FILE.core          # 只用 kernel 重新檢查
+target/debug/rue-lean import Init.Prelude Nat.le_trans -o x.core   # Lean 宣告 → .core
 ```
 
 `ruec build` 把抹除後的程式（`ruec dump --ir`）交給用 Rue 寫的後端 [`compiler/back`](compiler/back/Back.rue)，後端在 VM 上執行並產生 C，再與 [`runtime/rue.c`](runtime/rue.c) 一起編譯。

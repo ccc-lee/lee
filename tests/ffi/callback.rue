@@ -1,0 +1,24 @@
+-- native-only
+-- Both directions: Rue calls the C function `rue_test_apply_n`, which
+-- calls back the Rue function `step`, exported as `rue_step`.
+
+@[export_c "rue_step"]
+def step (x : UInt64) : UInt64 := UInt64.ofNat (x.toNat * 2 + 1)
+
+def iter : Nat → UInt64 → UInt64
+  | 0, x => x
+  | k + 1, x => iter k (step x)
+
+@[extern_c "rue_test_apply_n"]
+def applyN (n x : UInt64) : UInt64 := iter n.toNat x
+
+-- The Rue body is what proofs see.
+theorem applyN_two : applyN (UInt64.ofNat 2) (UInt64.ofNat 0) = UInt64.ofNat 3
+    unfolding applyN iter step UInt64.ofNat UInt64.toNat := rfl
+
+def main : IO Unit := do
+  IO.println (toString (applyN (UInt64.ofNat 5) (UInt64.ofNat 0)).toNat)
+  IO.println (toString (applyN (UInt64.ofNat 64) (UInt64.ofNat 0)).toNat)
+
+-- expect: 31
+-- expect: 18446744073709551615

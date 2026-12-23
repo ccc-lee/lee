@@ -208,6 +208,9 @@ pub struct State {
     pub lean: Option<Box<rue_lean::to_core::Importer>>,
     /// The source of the file being elaborated.
     pub src: String,
+    /// `@[export_c "sym"]`: the C symbol, the Rue function taking and
+    /// returning `Nat`s that it runs, and its arity.
+    pub exports: Vec<(String, String, usize)>,
     pub importing: Vec<String>,
     /// Two-pass elaboration of `partial def` groups: 1 adds the kernel
     /// declarations only, 2 elaborates the runtime bodies only.
@@ -314,6 +317,7 @@ impl Elaborator {
             aliases: HashMap::new(),
             lean: None,
             src: String::new(),
+            exports: Vec::new(),
             vary_hint: std::cell::Cell::new(None),
             importing: Vec::new(),
             messages: vec![],

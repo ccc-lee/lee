@@ -201,6 +201,12 @@ impl<'a> Eraser<'a> {
             if let Some(s) = lit_string(&args[0]) {
                 return Ok(Ir::Str(s));
             }
+            // Strings are not constructor values at run time: the native
+            // runtime's string primitives need the primitive's result.
+            if self.env.get("String.ofList").is_some() {
+                let a = self.args(&args)?;
+                return Ok(Ir::App(Box::new(Ir::Global("String.ofList".into())), a));
+            }
         }
         let Some(decl) = self.env.get(c) else {
             return Err(format!("erasure: unknown constant `{c}`"));

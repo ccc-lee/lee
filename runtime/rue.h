@@ -57,6 +57,11 @@ _Noreturn void rue_panic(const char *msg);
 /* Program entry: runs `run` on a large stack. */
 int rue_main(int argc, char **argv, rv (*run)(void));
 
+/* `@[extern_c]` and `@[export_c]`: a `Nat` below 2^64 as a `uint64_t`
+   (consumed; panics if it is larger) and back. */
+uint64_t rue_ffi_arg(rv a);
+rv rue_ffi_ret(uint64_t x);
+
 /* Primitives, by their VM names (`.` and `?`, `!` spelled out). */
 rv rue_Nat_add_big(rv a, rv b);
 rv rue_Nat_sub_big(rv a, rv b);

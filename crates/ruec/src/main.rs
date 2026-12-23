@@ -15,6 +15,9 @@ commands:
   build [-o OUT] FILE        compile a file to an executable: the Rue backend
                              (compiler/back) turns `dump --ir` into C, then cc
   run --no-eval FILE         run `main` only, without the `#eval` commands
+  --ffi PATH                 (run, build) C code for `@[extern_c]` functions:
+                             a .c file (compiled for `run`), or for `run` a
+                             shared library, for `build` anything cc links
   report --json              list what a run took on trust
   version                    print the version
 
@@ -28,6 +31,8 @@ struct Opts {
     no_eval: bool,
     out: Option<String>,
     files: Vec<String>,
+    /// `--ffi PATH`: C code for `@[extern_c]` functions.
+    ffi: Vec<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -39,6 +44,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         no_eval: false,
         out: None,
         files: vec![],
+        ffi: vec![],
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -46,6 +52,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--no-eval" => o.no_eval = true,
             "-o" => o.out = Some(it.next().ok_or("`-o` needs a file")?.clone()),
             "--json" => o.json = true,
+            "--ffi" => o.ffi.push(it.next().ok_or("`--ffi` needs a file")?.clone()),
             "--core" => o.core = true,
             "--ir" => o.ir = true,
             "--all" => o.all = true,
@@ -160,6 +167,7 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
         no_eval: false,
         out: Some(tmp.to_string_lossy().into_owned()),
         files: vec![src.to_string_lossy().into_owned()],
+        ffi: vec![],
     };
     let c = build_with(&o, home, None);
     if c != ExitCode::SUCCESS {
@@ -217,8 +225,16 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         externs: &el.st.externs,
         inline: &el.st.macro_inline,
     };
-    let ir = match rue_vm::export::export(&src, &["main".into()]) {
-        Ok(t) => t,
+    let mut roots: Vec<rue_core::Name> = vec!["main".into()];
+    roots.extend(el.st.exports.iter().map(|e| e.1.as_str().into()));
+    let ir = match rue_vm::export::export(&src, &roots) {
+        Ok(mut t) => {
+            // `@[export_c]`: the C symbol, the function it runs, its arity.
+            for (sym, f, n) in &el.st.exports {
+                t.push_str(&format!("(export \"{sym}\" \"{f}\" {n})\n"));
+            }
+            t
+        }
         Err(e) => {
             eprintln!("ruec build: {e}");
             return ExitCode::from(1);
@@ -242,6 +258,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
                 all: false,
                 no_eval: true,
                 out: None,
+                ffi: vec![],
                 files: vec![home
                     .join("compiler/back/Back.rue")
                     .to_string_lossy()
@@ -261,6 +278,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         .arg(&rt)
         .arg(&c_path)
         .arg(rt.join("rue.c"))
+        .args(&o.ffi)
         .args(["-o", &out, "-lpthread"])
         .status();
     match status {
@@ -277,11 +295,47 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
 }
 
 /// Runs the `#eval` commands in order, then `main` if there is one.
+/// The shared libraries for `run --ffi`: `.c` files are compiled first.
+fn ffi_libs(o: &Opts) -> Result<Vec<String>, String> {
+    let mut libs = Vec::new();
+    for (i, f) in o.ffi.iter().enumerate() {
+        if !f.ends_with(".c") {
+            libs.push(f.clone());
+            continue;
+        }
+        let ext = if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let lib = std::env::temp_dir().join(format!("rue-ffi-{}-{i}.{ext}", std::process::id()));
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        let ok = std::process::Command::new(&cc)
+            .args(["-shared", "-fPIC", "-O2", "-o"])
+            .arg(&lib)
+            .arg(f)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return Err(format!("cannot compile `{f}` with {cc}"));
+        }
+        libs.push(lib.to_string_lossy().into_owned());
+    }
+    Ok(libs)
+}
+
 fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
     let el = match elaborate(o) {
         Ok(el) => el,
         Err(c) => return c,
     };
+    match ffi_libs(o) {
+        Ok(libs) => rue_vm::ffi::add_libs(&libs),
+        Err(e) => {
+            eprintln!("ruec run: {e}");
+            return ExitCode::from(2);
+        }
+    }
     let defs: std::collections::HashMap<_, _> = el
         .st
         .runtime
@@ -385,11 +439,20 @@ fn main() -> ExitCode {
         "run" => {
             // Arguments after the file go to the program.
             let rest = &args[1..];
-            let split = rest
-                .iter()
-                .position(|a| !a.starts_with('-'))
-                .map(|i| i + 1)
-                .unwrap_or(rest.len());
+            // The file is the first argument that is neither an option nor
+            // an option's value.
+            let mut split = rest.len();
+            let mut i = 0;
+            while i < rest.len() {
+                if rest[i] == "-o" || rest[i] == "--ffi" {
+                    i += 2;
+                } else if rest[i].starts_with('-') {
+                    i += 1;
+                } else {
+                    split = i + 1;
+                    break;
+                }
+            }
             let o = match parse_opts(&rest[..split]) {
                 Ok(o) => o,
                 Err(e) => {

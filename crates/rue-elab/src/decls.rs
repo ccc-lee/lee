@@ -313,6 +313,156 @@ fn search_roots(file: &str) -> Vec<std::path::PathBuf> {
     roots
 }
 
+/// The types a C function may take and return: unsigned integers and
+/// `Bool`, passed as `uint64_t`.
+const FFI_TYPES: [&str; 5] = ["UInt8", "UInt16", "UInt32", "UInt64", "Bool"];
+
+/// The argument and result types of `f`, which must be FFI types.
+fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<(Vec<String>, String)> {
+    let d = st.env.get(f).expect("declared");
+    let bad = || {
+        err(
+            pos,
+            format!(
+                "`@[{attr}]` needs arguments and a result of types {}, and no universe parameters",
+                FFI_TYPES.join(", ")
+            ),
+        )
+    };
+    if !d.lparams.is_empty() {
+        return bad();
+    }
+    let name_of = |t: &Expr| -> Option<String> {
+        let n = t.const_name()?;
+        FFI_TYPES.contains(&&**n).then(|| n.to_string())
+    };
+    let mut ty = d.ty.clone();
+    let mut args = Vec::new();
+    while let Kind::Pi(_, t, b) = ty.kind() {
+        let Some(n) = name_of(t) else {
+            return bad();
+        };
+        args.push(n);
+        ty = b.instantiate1(&Expr::prop());
+    }
+    let Some(ret) = name_of(&ty) else {
+        return bad();
+    };
+    if args.is_empty() || args.len() > rue_vm_max_args() {
+        return err(
+            pos,
+            format!("`@[{attr}]` needs 1 to {} arguments", rue_vm_max_args()),
+        );
+    }
+    Ok((args, ret))
+}
+
+fn rue_vm_max_args() -> usize {
+    8
+}
+
+/// Elaborates generated declarations at the root namespace.
+fn elab_generated(st: &mut State, src: &str, pos: Pos) -> EResult<()> {
+    let saved = (
+        std::mem::take(&mut st.ns),
+        std::mem::take(&mut st.opens),
+        std::mem::take(&mut st.blocks),
+        std::mem::take(&mut st.variables),
+        std::mem::take(&mut st.var_marks),
+    );
+    let r = elab_source(st, src);
+    (st.ns, st.opens, st.blocks, st.variables, st.var_marks) = saved;
+    r.or_else(|d| err(pos, format!("in the generated FFI wrapper: {d}\n{src}")))
+}
+
+/// `x : t` as a `Nat` for C.
+fn ffi_to_nat(t: &str, x: &str) -> String {
+    if t == "Bool" {
+        format!("(if {x} then 1 else 0)")
+    } else {
+        format!("({x}).toNat")
+    }
+}
+
+/// A `Nat` from C as a `t`: masked to the type's width.
+fn ffi_of_nat(t: &str, x: &str) -> String {
+    if t == "Bool" {
+        format!("(({x}) % 256 != 0)")
+    } else {
+        format!("{t}.ofNat ({x})")
+    }
+}
+
+/// `@[extern_c "sym"] def f …`: proofs use `f`'s body, running it calls the
+/// C function `sym` (which must agree with the body: see doc/trust.md).
+fn ffi_extern(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
+    let sym = sym.trim_matches('"');
+    let raw = format!("{f}.ffiRaw");
+    if st.env.get(&raw).is_some() {
+        return Ok(());
+    }
+    let (args, ret) = ffi_sig(st, f, "extern_c", pos)?;
+    let n = args.len();
+    let xs: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+    let call = format!(
+        "{raw} {}",
+        args.iter()
+            .zip(&xs)
+            .map(|(t, x)| ffi_to_nat(t, x))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let src = format!(
+        "@[extern \"ffi:{n}:{sym}\"] def {raw} ({} : Nat) : Nat := 0\n\
+         def {f}.ffiImpl {} : {ret} := {}\n",
+        xs.join(" "),
+        args.iter()
+            .zip(&xs)
+            .map(|(t, x)| format!("({x} : {t})"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        ffi_of_nat(&ret, &call)
+    );
+    elab_generated(st, &src, pos)?;
+    st.runtime.insert(
+        f.clone(),
+        RuntimeDef {
+            lparams: vec![],
+            value: Expr::cnst(format!("{f}.ffiImpl").as_str().into(), vec![]),
+            recursive: false,
+        },
+    );
+    Ok(())
+}
+
+/// `@[export_c "sym"] def f …`: the native build defines the C function
+/// `uint64_t sym(uint64_t, …)`, which runs `f`.
+fn ffi_export(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
+    let sym = sym.trim_matches('"');
+    let ex = format!("{f}.ffiExport");
+    if st.env.get(&ex).is_some() {
+        return Ok(());
+    }
+    let (args, ret) = ffi_sig(st, f, "export_c", pos)?;
+    let xs: Vec<String> = (0..args.len()).map(|i| format!("a{i}")).collect();
+    let call = format!(
+        "{f} {}",
+        args.iter()
+            .zip(&xs)
+            .map(|(t, x)| format!("({})", ffi_of_nat(t, x)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let src = format!(
+        "def {ex} ({} : Nat) : Nat := {}\n",
+        xs.join(" "),
+        ffi_to_nat(&ret, &call)
+    );
+    elab_generated(st, &src, pos)?;
+    st.exports.push((sym.to_string(), ex, args.len()));
+    Ok(())
+}
+
 /// `import Lean.M`: Lean's module `M`, read from the Lean toolchain's
 /// `.olean` files. Every `Lean.n` the file mentions is imported (with what
 /// it needs) and checked by the kernel; a Lean declaration that is the same
@@ -897,6 +1047,12 @@ fn elab_def_main(
         }
         if let Some(prim) = a.strip_prefix("extern ") {
             st.externs.insert(fname.clone(), prim.trim().to_string());
+        }
+        if let Some(sym) = a.strip_prefix("extern_c ") {
+            ffi_extern(st, &fname, sym.trim(), pos)?;
+        }
+        if let Some(sym) = a.strip_prefix("export_c ") {
+            ffi_export(st, &fname, sym.trim(), pos)?;
         }
     }
     if kind == DefKind::Instance || mods.attrs.iter().any(|a| a == "instance") {

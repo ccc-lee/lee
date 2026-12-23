@@ -1,0 +1,4 @@
+-- error: `@[extern_c]` needs arguments and a result of types UInt8, UInt16, UInt32, UInt64, Bool
+-- A C function cannot take a `Nat` (unbounded): use a fixed-width type.
+@[extern_c "f"]
+def f (n : Nat) : Nat := n

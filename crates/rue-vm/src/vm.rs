@@ -555,6 +555,21 @@ impl Machine {
                 Value::Tag(0)
             }
             Prim::Panic => return Err(format!("panic: {}", self.str_arg(base, 2)?)),
+            Prim::Ffi(i, n) => {
+                let mut args = Vec::with_capacity(n as usize);
+                for k in 0..n as usize {
+                    let v = self.nat_arg(base, k)?;
+                    args.push(v.to_u64().ok_or_else(|| {
+                        format!(
+                            "ffi: an argument of `{}` does not fit in 64 bits",
+                            crate::ffi::symbol(i)
+                        )
+                    })?);
+                }
+                Value::nat(rue_core::bignum::BigNat::from_u64(crate::ffi::call(
+                    i, &args,
+                )?))
+            }
         })
     }
 }

@@ -399,3 +399,55 @@ fn lean() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `tests/ffi/X.rue` with its C code `X.c` (`ruec --ffi X.c`): run on the
+/// VM (unless the file says `-- native-only`) and built natively, each
+/// printing the `-- expect:` lines. Skipped without a C compiler.
+#[test]
+fn ffi() {
+    if !has_cc() {
+        eprintln!("no C compiler: tests/ffi skipped");
+        return;
+    }
+    let mut failures = Vec::new();
+    let tmp = std::env::temp_dir().join(format!("rue-ffi-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for f in files("ffi") {
+        let src = std::fs::read_to_string(&f).unwrap();
+        let want: String = directives(&src, "expect")
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let c = f.with_extension("c");
+        let c = c.to_string_lossy().to_string();
+        if !src.lines().any(|l| l.trim() == "-- native-only") {
+            let o = ruec(&["run", "--ffi", &c], &f);
+            let got = String::from_utf8_lossy(&o.stdout);
+            if !o.status.success() || got != want {
+                failures.push(format!(
+                    "{} (VM): got\n{got}{}",
+                    f.display(),
+                    String::from_utf8_lossy(&o.stderr)
+                ));
+            }
+        }
+        let exe = tmp.join(f.file_stem().unwrap());
+        let exe_s = exe.to_string_lossy().to_string();
+        let o = ruec(&["build", "--ffi", &c, "-o", &exe_s], &f);
+        if !o.status.success() {
+            failures.push(format!(
+                "{} (build): {}",
+                f.display(),
+                String::from_utf8_lossy(&o.stderr)
+            ));
+            continue;
+        }
+        let o = Command::new(&exe).output().unwrap();
+        let got = String::from_utf8_lossy(&o.stdout);
+        if got != want {
+            failures.push(format!("{} (native): got\n{got}", f.display()));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

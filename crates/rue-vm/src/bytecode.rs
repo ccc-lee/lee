@@ -56,12 +56,23 @@ pub enum Prim {
     ReadFile,
     WriteFile,
     Panic,
+    /// A C function (`@[extern_c]`): its index in `ffi`'s table and arity.
+    Ffi(u32, u32),
 }
 
 impl Prim {
     /// The primitive behind a constant, with its arity (every argument,
     /// erased ones and the IO world included).
     pub fn lookup(name: &str) -> Option<(Prim, u32)> {
+        // `ffi:N:sym`: the C function `sym` of `N` arguments.
+        if let Some(rest) = name.strip_prefix("ffi:") {
+            let (n, sym) = rest.split_once(':')?;
+            let n: u32 = n.parse().ok()?;
+            if n as usize > crate::ffi::MAX_ARGS || sym.is_empty() {
+                return None;
+            }
+            return Some((Prim::Ffi(crate::ffi::intern(sym), n), n));
+        }
         Some(match name {
             "Nat.add" => (Prim::NatAdd, 2),
             "Nat.sub" => (Prim::NatSub, 2),

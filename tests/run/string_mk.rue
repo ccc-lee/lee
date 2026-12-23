@@ -1,0 +1,10 @@
+-- Strings built from character lists (`⟨cs⟩`) are strings in native code
+-- too: `splitOn`, `trim` and `map` used to panic there.
+def main : IO Unit := do
+  IO.println (toString ("a:b:c".splitOn ':'))
+  IO.println ("  pad  ".trim ++ "|")
+  IO.println ("shout".map Char.toUpper)
+
+-- expect: [a, b, c]
+-- expect: pad|
+-- expect: SHOUT
