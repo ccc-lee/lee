@@ -37,3 +37,21 @@ example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (rs1 rs2 off : Nat) (sat
     Happens (fun m' => Owns m'.cpu ⟨satp, fun f => f / 1024⟩ 2) (Platform.step m) :=
   step_store_owns m ⟨satp, fun f => f / 1024⟩ 1 2 ppc pa wd rs1 rs2 off hp hv hf hd ht hdev hin
     hpa h2 (by decide)
+
+/-- A paged load, and any paged instruction with no memory access, leaves
+the memory of every process as it was. -/
+example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (u : Bool) (rd rs1 off satp : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.load wd u rd rs1 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .load = some pa) (hdev : isDevice pa = false) :
+    Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m) :=
+  step_load_isolated m ppc pa wd u rd rs1 off satp hp hv hf hd ht hdev
+
+example (m : Machine) (ppc rd rs1 imm satp : Nat) (op : RiscV.AluOp)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.opimm op rd rs1 imm)) :
+    Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m)
+    unfolding memAccess :=
+  step_plain_isolated m ppc _ satp hp hv hf hd rfl (fun e => by cases e) (fun e => by cases e)

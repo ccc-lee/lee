@@ -521,6 +521,74 @@ theorem step_paged_mem (m : Machine) (ppc va pa : Nat) (acc : Access) (i : Instr
     else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }) = _
   rw [hdev]
 
+/-- The step of an instruction with no memory access, as `pagedStep`
+takes it. -/
+def plainStep (m : Machine) (i : Instr) : Option Machine :=
+  match i with
+  | .ecall => some (trapWith m 8)
+  | .ebreak => none
+  | _ => some { m with cpu := execute m.cpu i, time := m.time + 1 }
+
+/-- With paging on, an instruction with no memory access (other than
+`ecall` and `ebreak`) executes as in the ISA. -/
+theorem step_paged_plain (m : Machine) (ppc : Nat) (i : Instr)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc) (hd : decode (m.cpu.read ppc 4) = some i)
+    (hm : memAccess m.cpu i = none) (he : i ≠ .ecall) (hb : i ≠ .ebreak) :
+    step m = some { m with cpu := execute m.cpu i, time := m.time + 1 } unfolding step pagedStep plainStep := by
+  show (if pending m then some (trap m) else if paged m then pagedStep m else
+    match decode (m.cpu.read m.cpu.pc 4) with
+    | some i => isaStep m i
+    | none => privStep m (m.cpu.read m.cpu.pc 4)) = _
+  rw [hp, hv]
+  show (match translate m m.cpu.pc .fetch with
+    | none => some (pageFault m .fetch m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none =>
+          match i with
+          | .ecall => some (trapWith m 8)
+          | .ebreak => none
+          | _ => some { m with cpu := execute m.cpu i, time := m.time + 1 }) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => privStep m (m.cpu.read ppc 4)
+      | some i =>
+        match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none =>
+          match i with
+          | .ecall => some (trapWith m 8)
+          | .ebreak => none
+          | _ => some { m with cpu := execute m.cpu i, time := m.time + 1 }) = _
+  rw [hd]
+  show (match memAccess m.cpu i with
+        | some (va, acc) =>
+          match translate m va acc with
+          | none => some (pageFault m acc va)
+          | some pa =>
+            if isDevice pa then some (trapWith m (accessCause i))
+            else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
+        | none => plainStep m i) = _
+  rw [hm]
+  show plainStep m i = _
+  unfold plainStep
+  cases i <;> first | exact absurd rfl he | exact absurd rfl hb | rfl
+
 /-- A store writes only the bytes at its physical address. -/
 theorem store_byte_other (s : State) (pa : Nat) (wd : Width) (rs1 rs2 off b : Nat)
     (h : (k : Nat) → k < bytesOf wd → ¬(wrap (pa + k) = wrap b)) :

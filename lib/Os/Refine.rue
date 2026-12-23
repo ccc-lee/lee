@@ -122,4 +122,57 @@ theorem step_store_owns (m : Machine) (L : Layout) (p q : Nat) (ppc pa : Nat)
   rw [step_paged_mem m ppc (RiscV.add (m.cpu.reg rs1) off) pa .store (.store wd rs1 rs2 off) hp hv hf hd rfl ht hdev]
   exact owns_store m.cpu L p q pa wd rs1 rs2 off (translate_lt m _ pa .store ht) hin hpa hpq hq
 
+/-! ## Instructions that do not write memory -/
+
+/-- Two states with the same memory show every address space alike. -/
+theorem view_of_mem (s t : RiscV.State) (h : t.mem = s.mem) (satp va : Nat) :
+    view t satp va = view s satp va := by
+  have hb : (a : Nat) → t.byte a = s.byte a := fun a => by
+    unfold RiscV.State.byte
+    rw [h]
+  have hr : (a n : Nat) → t.read a n = s.read a n := fun a n =>
+    RiscV.read_congr n s t a (fun k _ => hb (a + k))
+  rw [view_eq, view_eq, walk_congr s t satp va .load (hr _ 4) (hr _ 4)]
+  exact view_congr s t _ (optAll_imp (fun _ => True) _ _ (fun qa _ => hb qa)
+    (optAll_imp _ _ _ (fun _ _ => True.intro) (walk_lt s satp va .load)))
+
+theorem absMem_of_mem (s t : RiscV.State) (h : t.mem = s.mem) (satp : Nat) :
+    absMem t satp = absMem s satp :=
+  funext (fun va => absMem_congr s t satp va (view_of_mem s t h satp va))
+
+/-- A load writes a register and the pc, not memory. -/
+theorem load_mem (s : RiscV.State) (pa : Nat) (wd : RiscV.Width) (u : Bool) (rd rs1 off : Nat) :
+    (memExec s pa (.load wd u rd rs1 off)).mem = s.mem
+    unfolding memExec RiscV.State.setReg := rfl
+
+/-- A paged load leaves the memory of every process as it was. -/
+theorem step_load_isolated (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (u : Bool)
+    (rd rs1 off : Nat) (satp : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.load wd u rd rs1 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .load = some pa) (hdev : isDevice pa = false) :
+    Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m)
+    unfolding memAccess Happens := by
+  rw [step_paged_mem m ppc (RiscV.add (m.cpu.reg rs1) off) pa .load (.load wd u rd rs1 off) hp hv hf hd rfl ht hdev]
+  exact absMem_of_mem m.cpu _ (load_mem m.cpu pa wd u rd rs1 off) satp
+
+/-- An instruction with no memory access changes registers and the pc
+only. -/
+theorem execute_mem (s : RiscV.State) (i : RiscV.Instr) (h : memAccess s i = none) :
+    (RiscV.execute s i).mem = s.mem unfolding RiscV.execute RiscV.State.setReg memAccess := by
+  cases i <;> first | rfl | contradiction
+
+/-- A paged instruction with no memory access, other than `ecall` and
+`ebreak`, leaves the memory of every process as it was. -/
+theorem step_plain_isolated (m : Machine) (ppc : Nat) (i : RiscV.Instr) (satp : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some i) (hm : memAccess m.cpu i = none)
+    (he : i ≠ .ecall) (hb : i ≠ .ebreak) :
+    Happens (fun m' => absMem m'.cpu satp = absMem m.cpu satp) (Platform.step m)
+    unfolding Happens := by
+  rw [step_paged_plain m ppc i hp hv hf hd hm he hb]
+  exact absMem_of_mem m.cpu _ (execute_mem m.cpu i hm) satp
+
 end Os.Refine
