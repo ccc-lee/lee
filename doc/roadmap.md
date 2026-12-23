@@ -544,7 +544,12 @@ flowchart LR
 - [ ] `lib/logic/sep`：分離邏輯；`requires` / `ensures` 產生的證明義務
 - [ ] `lib/hw/stream`：`Signal` 的串流語意與時間歸納
 - [x] `Quot` 與 opt-in 的古典公理：kernel 指令 `init_quot`（`#init_quot`）宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` 並加入歸約規則；prelude 有公理 `Quot.sound` 與由它證出的 `funext`；`import Std.Classical` 加入公理 `propext`、`Classical.choice`，並證出 `Classical.em`（Diaconescu）、`byContradiction`、`not_not`、`choose_spec`（`tests/run/quot.rue`、`tests/accept/classical.rue`、`tests/core/accept/quot.core`）
-- [ ] 匯入 Lean 證明項（`lean4export` → `.core`），由 `rue-check` 檢查
+- [ ] 匯入 Lean 證明項：沿用 ruolean（`/Users/Shared/ccc/project/lean/ruolean`，作者自己的專案）讀取 `.olean` 的程式碼，直接解出宣告的 `Expr`（不必經 `lean4export`），翻成 `.core`，由 Rue 的 kernel 與 `rue-check` 重新檢查。Rue 不信任 Lean：翻譯或 Lean 本身有誤都會被 kernel 拒絕。步驟：
+  - [ ] `crates/rue-lean`：讀 `.olean` 的物件圖，列出宣告（名稱、種類、型別、值）
+  - [ ] Lean `Expr` → Rue `.core`：名稱對應、`mdata` 去除、`proj` 翻成投影、字面值；Rue 的 `Nat`、`Eq`、`Quot` 等內建與 Lean 的對應表（定義不同者如 `Nat.div` 以定理銜接）
+  - [ ] 先匯入 `Init` 的 `Nat`、`List`、`Bool` 引理，`rue-check` 全數通過；拒絕的宣告逐一分類（Rue kernel 缺的功能、翻譯錯誤、或 soundness 問題）
+  - [ ] `import Lean.…` 讓 Rue 程式直接使用匯入的定理
+  - [ ] Rue kernel 尚缺而 Lean 有的功能（structure eta、mutual inductive 的完整支援等）依匯入的需要補上
 - [ ] LSP：顯示目標、型別、跳到定義
 - [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中
 
@@ -556,7 +561,8 @@ flowchart LR
 
 - [ ] Freestanding 模式、`#[no_alloc]` 子集、自訂 allocator
 - [ ] `unsafe`、裸指標、`volatile`、inline assembly、`repr(C)`、section、linker script
-- [ ] C FFI（雙向）；effect 追蹤 `IO` / `Alloc` / `Unsafe`
+- [ ] C FFI（雙向）；effect 追蹤 `IO` / `Alloc` / `Unsafe`。參考 ruolean 的 `@[extern]` 與 `leanffi`（把 C/Rust 實作包成 dylib）的做法
+- [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式（`lower.rs`、`jit.rs`），讓 `ruec run` 與後端的不動點測試不必經 C 編譯器。放在 `rue-vm` 之外的 crate，`rue-core`、`rue-check` 仍無外部依賴。不用於 kernel 歸約（否則要擴大信任基礎）
 - [ ] `requires` / `ensures` 合約語法
 - [ ] `.ir` 的形式語意（寫成 Rue 程式與定義）
 - [ ] RISC-V 64 交叉編譯
