@@ -1226,4 +1226,71 @@ theorem run_agree (Good : Machine → Prop) (P : Nat → Bool)
       ⟨(hs m m' hm.1 st).1, agree_trans P m0.cpu m.cpu m'.cpu hm.2 (hs m m' hm.1 st).2⟩)
     n m0 ⟨h0, fun _ _ => rfl⟩).2
 
+/-! ## Ordinary instructions -/
+
+/-- Instructions that touch neither memory nor supervisor state. -/
+def Instr.plain : Instr → Bool
+  | .lui _ _ => true
+  | .auipc _ _ => true
+  | .jal _ _ => true
+  | .jalr _ _ _ => true
+  | .branch _ _ _ _ => true
+  | .opimm _ _ _ _ => true
+  | .op _ _ _ _ => true
+  | .opimmw _ _ _ _ => true
+  | .opw _ _ _ _ => true
+  | .mulop _ _ _ _ => true
+  | .mulopw _ _ _ _ => true
+  | _ => false
+
+theorem exec_plain (m : Machine) (i : Instr) (h : i.plain = true) :
+    m.exec i = some { m with cpu := execute m.cpu i }
+    unfolding Instr.plain Machine.exec memAccess := by
+  cases i <;> first | rfl | exact absurd h Bool.false_ne_true
+
+/-- An ordinary instruction changes no memory. -/
+theorem execute_plain_mem (s : State) (i : Instr) (h : i.plain = true) : (execute s i).mem = s.mem
+    unfolding Instr.plain execute State.setReg := by
+  cases i <;> first | rfl | exact absurd h Bool.false_ne_true
+
+/-- A step that runs an ordinary instruction. -/
+theorem step_plain (m : Machine) (ppc : Nat) (i : Instr)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some i) (hp : i.plain = true) :
+    m.step = some { m with time := m.time + 1, cpu := execute m.cpu i }
+    unfolding Machine.step := by
+  show (if Machine.interrupt { m with time := m.time + 1 } then
+      some (Machine.trap { m with time := m.time + 1 } (half + 5) 0) else
+    match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hi]
+  show (match translate m.cpu m.satp m.cpu.pc .fetch m.user with
+    | none => some (Machine.trap { m with time := m.time + 1 } 12 m.cpu.pc)
+    | some ppc =>
+      match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hf]
+  show (match decode (m.cpu.read ppc 4) with
+      | none => some (Machine.trap { m with time := m.time + 1 } 2 0)
+      | some i => Machine.exec { m with time := m.time + 1 } i) = _
+  rw [hd]
+  exact exec_plain { m with time := m.time + 1 } i hp
+
+/-- An ordinary step changes no memory. -/
+theorem step_plain_mem (m : Machine) (ppc : Nat) (i : Instr)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some i) (hp : i.plain = true) :
+    (match m.step with
+     | some m' => m'.cpu.mem = m.cpu.mem
+     | none => False) := by
+  rw [step_plain m ppc i hi hf hd hp]
+  exact execute_plain_mem m.cpu i hp
+
 end Rv64

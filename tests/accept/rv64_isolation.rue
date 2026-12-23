@@ -92,3 +92,13 @@ example (Good : Machine → Prop)
     (m0 : Machine) (h0 : Good m0) (n b : Nat) (hb : owns2 (b / 4096) = true) :
     (Machine.run n m0).cpu.mem b = m0.cpu.mem b unfolding Agree :=
   run_agree Good owns2 hs n m0 h0 b hb
+
+-- An `add` step changes no memory.
+example (m : Machine) (ppc rd rs1 rs2 : Nat)
+    (hi : Machine.interrupt { m with time := m.time + 1 } = false)
+    (hf : translate m.cpu m.satp m.cpu.pc .fetch m.user = some ppc)
+    (hd : decode (m.cpu.read ppc 4) = some (.op .add rd rs1 rs2)) :
+    (match m.step with
+     | some m' => m'.cpu.mem = m.cpu.mem
+     | none => False) unfolding Instr.plain :=
+  step_plain_mem m ppc _ hi hf hd rfl

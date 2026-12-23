@@ -514,6 +514,7 @@ flowchart LR
 | v0.79 ✅ | RV64 隔離：`sc` 的步，成功時寫入限於別人頁則不改另一位址空間，失敗時不寫記憶體 | M10 作業系統 |
 | v0.80 ✅ | RV64 隔離：CSR 指令（含切換 `satp`）不改記憶體（`setCsr_cpu`、`csrOp_mem`、`step_csrrw`） | M10 作業系統 |
 | v0.81 ✅ | RV64 整段執行的不變式：每步保持的性質在 `Machine.run` 後仍成立（`run_invariant`），每步保留某些頁則整段保留（`run_agree`） | M10 作業系統 |
+| v0.82 ✅ | RV64 一般指令（ALU、乘除、跳躍、分支）的步不改記憶體（`Instr.plain`、`step_plain_mem`） | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -724,7 +725,8 @@ flowchart LR
 - [x] `sc` 的步（v0.79）：`step_sc`、`step_sc_fail`、`step_sc_isolated`
 - [x] CSR 的步（v0.80）：`cond_cpu`、`setCsr_cpu`（寫 CSR 不動 hart 狀態）、`csrOp_mem`、`step_csrrw`
 - [x] 整段執行（v0.81）：`runFrom`、`run_step_of`、`run_invariant`（對步數歸納）、`agree_trans`、`run_agree`
-- [ ] RV64：證明一個具體核心的每一步都保持 `Good`（把 v0.76–v0.80 的各步引理組起來，含一般 ALU 指令）；M 模式、外部中斷；與 QEMU、Spike 比對測試
+- [x] 一般指令（v0.82）：`Instr.plain`、`exec_plain`、`execute_plain_mem`、`step_plain`、`step_plain_mem`；至此每一種步（一般、載入、儲存、原子、`sc`、CSR、trap）都有對應的引理
+- [ ] RV64：證明一個具體核心的每一步都保持 `Good`；M 模式、外部中斷；與 QEMU、Spike 比對測試
 - [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.rue`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.rue`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進
 - [x] trap 與計時器中斷（v0.23，`Models.Platform`）：機器模式 CSR（`mstatus` 的 MIE／MPIE、`mie` 的 MTIE、`mtvec`、`mscratch`、`mepc`、`mcause`）與 CLINT 的 `mtimecmp`（MMIO）。`RiscV.decode` 不認得的字由平台處理：`csrrw`／`csrrs`／`csrrc` 與立即數版本、`mret`。每一步先看計時器中斷是否到期且開啟（`pending`），是就 trap：`mepc` 存 pc、關中斷、跳到 `mtvec`（`step_pending`；`step_isa` 多了「沒有待處理的中斷」的前提）。`tests/run/preempt.rue`：兩個從不讓出的工作，各印自己的字母與計數，計時器中斷的 handler 經 `mscratch` 騰出 `t0`，把暫存器與 `mepc` 存進工作的 context、換工作、設下一個期限、`mret`；輸出顯示中斷落在字母與數字之間，而兩個計數都連續。`Rv.assemble` 改為輸出機器字，`Rv.Asm.raw` 放 `Instr` 沒有的指令
 - [x] 使用者模式（v0.29）：`Csr` 加上目前模式 `user` 與 `mstatus.MPP`（`mppUser`，讀寫第 11、12 位元）。trap 一律以 `trapWith m cause` 進入：`mepc` 存 pc、`MPP` 存目前模式、關中斷、切到機器模式；`mret` 回到 `MPP` 的模式並把 `MPP` 設成使用者。使用者模式下 `ecall` 陷入（cause 8，定理 `step_ecall_user`），CSR 指令與 `mret` 是非法指令（2），裝置存取是 access fault（load 5、store 7），機器模式的中斷一律開啟；機器模式的 `ecall` 仍是平台的關機。`tests/run/usermode.rue`：核心經 `mret` 進入使用者程式，使用者以系統呼叫印 `Hi`，試著寫 `mtvec` 與直接寫 UART 都被擋下（印出 `!2!7`），最後以 exit 系統呼叫結束
