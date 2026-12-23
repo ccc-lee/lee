@@ -3,6 +3,10 @@
 //! ```text
 //! rue-lean decls <file.olean> [prefix]   declarations, with their types
 //! rue-lean stats <file.olean>            counts by kind
+//! rue-lean import <Module> <name>... [-o out.core]
+//!     translates the named declarations and all they need into Rue's
+//!     kernel, which checks each; prints what became of each one and
+//!     writes the checked ones as `.core`
 //! ```
 //!
 //! `X.olean` is read together with `X.olean.private` when that exists, so
@@ -11,8 +15,74 @@
 use rue_lean::{decl::show, open_module, Reader};
 use std::process::ExitCode;
 
+fn import(args: &[String]) -> ExitCode {
+    use rue_lean::to_core::{Importer, Outcome};
+    let Some(lib) = rue_lean::lean_libdir() else {
+        eprintln!("rue-lean: no Lean toolchain (set LEAN_LIB)");
+        return ExitCode::from(2);
+    };
+    let mut out: Option<String> = None;
+    let mut names = Vec::new();
+    let mut it = args.iter();
+    let Some(module) = it.next() else {
+        eprintln!("usage: rue-lean import <Module> <name>... [-o out.core]");
+        return ExitCode::from(2);
+    };
+    while let Some(a) = it.next() {
+        if a == "-o" {
+            out = it.next().cloned();
+        } else {
+            names.push(a.clone());
+        }
+    }
+    let mut im = Importer::new(lib);
+    if let Err(e) = im.load(module) {
+        eprintln!("rue-lean: {module}: {e}");
+        return ExitCode::FAILURE;
+    }
+    let base = im.env.groups().len();
+    let mut ok = true;
+    for n in &names {
+        if !matches!(im.import(n), Outcome::Added | Outcome::Matched) {
+            ok = false;
+        }
+    }
+    let (mut added, mut matched, mut refused) = (0, 0, 0);
+    for (n, o) in &im.outcomes {
+        match o {
+            Outcome::Added => added += 1,
+            Outcome::Matched => matched += 1,
+            Outcome::Refused(why) => {
+                refused += 1;
+                println!("refused {n}: {why}");
+            }
+        }
+    }
+    println!("added {added}, matched {matched}, refused {refused}");
+    if let Some(path) = out {
+        let mut text =
+            String::from("-- Imported from Lean by rue-lean; recheck with rue-check.\n\n");
+        for g in &im.env.groups()[base..] {
+            text.push_str(&rue_core::print::group_to_string(&im.env, g));
+            text.push('\n');
+        }
+        if let Err(e) = std::fs::write(&path, text) {
+            eprintln!("rue-lean: {path}: {e}");
+            return ExitCode::from(2);
+        }
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("import") {
+        return import(&args[1..]);
+    }
     let (Some(cmd), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!("usage: rue-lean decls <file.olean> [prefix] | rue-lean stats <file.olean>");
         return ExitCode::from(2);

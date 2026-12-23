@@ -61,3 +61,43 @@ fn prelude() {
         Kind::Quot(_)
     ));
 }
+
+#[test]
+fn import_into_rue_kernel() {
+    use rue_lean::to_core::{Importer, Outcome};
+    let Some(lib) = lean_libdir() else {
+        eprintln!("no Lean toolchain: skipped");
+        return;
+    };
+    if !lib.join("Init/Prelude.olean").exists() {
+        eprintln!("no Init.Prelude: skipped");
+        return;
+    }
+    let mut im = Importer::new(lib);
+    im.load("Init.Prelude").expect("load");
+    let base = im.env.groups().len();
+    for n in ["Eq.symm", "congrArg", "Eq.trans", "eq_of_heq"] {
+        assert_eq!(im.import(n), Outcome::Added, "{n}");
+    }
+    // Rue's prelude already has `Nat` and `Nat.rec`; Lean's agree.
+    assert_eq!(im.import("Nat.rec"), Outcome::Matched);
+    assert_eq!(im.outcome("Nat"), Some(&Outcome::Matched));
+    assert_eq!(im.outcome("Eq.rec"), Some(&Outcome::Matched));
+    // A compiler axiom is refused, and so is what rests on it.
+    assert!(matches!(im.import("sorryAx"), Outcome::Refused(_)));
+    assert!(matches!(im.import("lcProof"), Outcome::Refused(_)));
+
+    // The printed `.core` rechecks in a fresh environment.
+    let mut text = String::new();
+    for g in &im.env.groups()[base..] {
+        text.push_str(&rue_core::print::group_to_string(&im.env, g));
+        text.push('\n');
+    }
+    let cmds = rue_core::syntax::parse_file(&text).expect("parse");
+    let mut env = rue_core::prelude::environment();
+    for c in &cmds {
+        rue_core::add_command(&mut env, c)
+            .unwrap_or_else(|e| panic!("`{}` refused on recheck: {e}", c.name()));
+    }
+    assert!(env.get("eq_of_heq").is_some());
+}

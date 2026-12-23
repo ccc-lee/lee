@@ -557,7 +557,9 @@ flowchart LR
 - [x] `Quot` 與 opt-in 的古典公理：kernel 指令 `init_quot`（`#init_quot`）宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` 並加入歸約規則；prelude 有公理 `Quot.sound` 與由它證出的 `funext`；`import Std.Classical` 加入公理 `propext`、`Classical.choice`，並證出 `Classical.em`（Diaconescu）、`byContradiction`、`not_not`、`choose_spec`（`tests/run/quot.rue`、`tests/accept/classical.rue`、`tests/core/accept/quot.core`）
 - [ ] 匯入 Lean 證明項：沿用 ruolean（`/Users/Shared/ccc/project/lean/ruolean`，作者自己的專案）讀取 `.olean` 的程式碼，直接解出宣告的 `Expr`（不必經 `lean4export`），翻成 `.core`，由 Rue 的 kernel 與 `rue-check` 重新檢查。Rue 不信任 Lean：翻譯或 Lean 本身有誤都會被 kernel 拒絕。步驟：
   - [x] `crates/rue-lean`：讀 `.olean` 的物件圖（`olean.rs` 取自 ruolean，改為不用 mmap、無外部依賴），解出 `Name`、`Level`、`Expr`（`mdata` 去除）與 `ConstantInfo` 的八種宣告；共享的子項依位址記憶，解出來仍共享。Lean 4.36 起公開的 `X.olean` 只把定理當公理存，證明在 `X.olean.private`，`open_module` 會改讀它。`rue-lean decls|stats <x.olean>`；工具鏈的 `Init` 與 `Std` 共 1180 個模組、122,564 個宣告全部解碼成功。`Init.Prelude` 裡的公理除了 `Classical.choice`、`Quot.sound` 之外都是編譯器用的（`lcProof`、`sorryAx`、`lcCast`…），匯入時必須拒絕依賴它們的宣告
-  - [ ] Lean `Expr` → Rue `.core`：名稱對應、`mdata` 去除、`proj` 翻成投影、字面值；Rue 的 `Nat`、`Eq`、`Quot` 等內建與 Lean 的對應表（定義不同者如 `Nat.div` 以定理銜接）
+  - [x] Lean 宣告 → Rue kernel（`rue_lean::to_core`、`rue-lean import <模組> <名稱>… -o x.core`）：依賴先匯入（非遞迴的深度優先），每個宣告由 `add_command` 檢查，輸出的 `.core` 由 `rue-check` 重新檢查。名稱中 Rue 讀不了的片段改寫（`0` → `_0`）；Lean 的定義是 `abbrev`、`opaque` 維持不透明；inductive 由型別與建構子宣告，Rue 產生的遞迴子型別須與 Lean 的相同（比較時忽略隱式與次數標記：Lean 沒有次數）；Rue prelude 已有的 `Nat`、`Bool`、`Nat.add`… 只比對型別。字串字面值翻成 `String.mk [Char.ofNat …]`。`Eq.symm`、`congrArg`、`Eq.trans`、`eq_of_heq` 匯入並重新檢查通過；`sorryAx`、`lcProof` 被拒絕
+  - [ ] Kernel 的投影（`Expr.proj`）與 structure eta：Lean 的型別類別、`HAdd.hAdd`、`LE.le`、`Nat.brecOn`（`PProd`）都用投影，目前匯入的大部分宣告因此被拒絕
+  - [ ] Rue 與 Lean 定義不同的內建（`Nat.div`、`Nat.mod`…）以定理銜接
   - [ ] 先匯入 `Init` 的 `Nat`、`List`、`Bool` 引理，`rue-check` 全數通過；拒絕的宣告逐一分類（Rue kernel 缺的功能、翻譯錯誤、或 soundness 問題）
   - [ ] `import Lean.…` 讓 Rue 程式直接使用匯入的定理
   - [ ] Rue kernel 尚缺而 Lean 有的功能（structure eta、mutual inductive 的完整支援等）依匯入的需要補上

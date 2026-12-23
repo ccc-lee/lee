@@ -11,6 +11,7 @@
 | 「商型別是一致的」 | `check.rs` 的 `init_quot`：確認 `Eq` 是通常的等式後，宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind`（型別固定，與 Lean 相同）；`tc.rs` 的 `reduce_quot`：`Quot.lift f h (Quot.mk r a) ↦ f a`、`Quot.ind p (Quot.mk r a) ↦ p a`。公理 `Quot.sound` 由 prelude 宣告，`rue-check` 預設接受，但 `--show` 會列出；`funext` 由它證明 | M8 |
 | 「這個定理說的是這段文字」 | `print.rs`（`--show` 的輸出）；`syntax.rs` 不被信任：kernel 檢查的是它讀出的項，`--show` 印出的也是那個項 | M1 完成 |
 | 「這段文字代表這個定理」 | elaborator（`rue-elab`），**不受任何檢查**；請用 `rue-check --show NAME` 閱讀陳述 | M2 完成 |
+| 「從 Lean 匯入的定理成立」 | 只有 kernel：`rue-lean`（讀 `.olean`、翻譯）**不受信任**，翻出的每個宣告都由 `add_command` 檢查，輸出的 `.core` 可再交給 `rue-check`。Lean 的定義變成 `abbrev`；`unsafe`、`partial` 與 `propext`、`Classical.choice`、`Quot.sound` 以外的公理一律拒絕，依賴它們的宣告也拒絕；Rue prelude 已有的名稱（`Nat`、`Nat.add`…）不重新宣告，只比對型別（忽略隱式與次數標記）。翻譯錯誤只會讓宣告被拒絕，或讓定理說的不是 Lean 的那一條：請用 `rue-check --show` 閱讀陳述 | M8 |
 | 「`by` 區塊證明了目標」 | 只有 kernel：tactic（`tactic.rs`）產生一般的證明項，與手寫的項一樣交給 kernel 檢查；tactic 寫錯只會讓證明被拒絕。`unfold` 會把定義加到宣告的 `unfolding` 清單，`--show` 會列出 | M8 |
 | 「次數 $0$ 的參數在執行期不需要」 | `usage.rs`；但 VM 與後端的抹除只依型別判斷（型別、證明），不依次數，所以違反次數不會產生錯誤的值 | M7 |
 | 「`ruec run` 的結果符合證明」 | 見下方〈執行〉 | M3 完成 |

@@ -5,6 +5,7 @@
 
 pub mod decl;
 pub mod olean;
+pub mod to_core;
 
 pub use decl::{Decl, Expr, Kind, Level, Name, Reader};
 pub use olean::{Olean, OleanError};

@@ -7,3 +7,4 @@ license.workspace = true
 # Reads Lean 4 `.olean` files so their declarations can be translated to
 # `.core` and rechecked by Rue's kernel. Nothing here is trusted.
 [dependencies]
+rue-core = { path = "../rue-core" }

@@ -24,6 +24,9 @@ dependencies = [
 [[package]]
 name = "rue-lean"
 version = "0.0.1"
+dependencies = [
+ "rue-core",
+]
 
 [[package]]
 name = "rue-syntax"
