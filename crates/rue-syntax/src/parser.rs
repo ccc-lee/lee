@@ -1512,6 +1512,7 @@ impl Parser {
             "right" => k(TacticKind::Right),
             "decide" => k(TacticKind::Decide),
             "omega" => k(TacticKind::Omega),
+            "ring" => k(TacticKind::Ring),
             "skip" => k(TacticKind::Skip),
             "split" => k(TacticKind::Split),
             "by_cases" => {

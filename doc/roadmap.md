@@ -446,12 +446,13 @@ flowchart LR
 | v0.11 ✅ | `.ir` 的形式語意：用 Rue 寫 `.ir` 的大步語意求值器，對 `tests/run` 的程式與 VM 比對輸出 | M9 `.ir` 語意 |
 | v0.12 ✅ | `Std.Int`：整數（`ofNat` / `negSucc`）、加減乘、比較、`toString`，環的基本定理 | M13 前置 |
 | v0.13 ✅ | `Std.Tensor`：形狀寫在型別裡的張量（`Tensor α [m, n]`），`map`、`zipWith`、`matmul`、`transpose`；形狀不合在編譯期被拒絕；整數 MLP 前向傳播範例 | M13 `Tensor` |
-| v0.14 | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
-| v0.15 | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
-| v0.16 | `.ir` 的歸納語意：把大步語意寫成歸納關係 `Eval`，證明它是決定性的，並在 Rue 中證明幾個小程式的求值 | M9 `.ir` 語意 |
-| v0.17 | RV32I 單週期 CPU：用 `Std.Hdl` 寫，與 `Models.RiscV` 逐指令比對（模擬），輸出 Verilog 並以 Icarus 驗證 | M12 |
-| v0.18 | RISC-V 後端：`.ir` 的子集（自然數用 32 位元、建構子放在堆積）→ RV32I 組合語言，在 `Models.RiscV` 上執行，與 VM 比對輸出 | M14 原生後端 |
-| v0.19 | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心 | M10 |
+| v0.14 ✅ | `ring` tactic：`Nat` 上交換半環的正規化（`Std.Ring`，以反射在 kernel 中檢查）；用它證明 `Int` 的乘法結合律與分配律 | M8 tactic |
+| v0.15 | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
+| v0.16 | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
+| v0.17 | `.ir` 的歸納語意：把大步語意寫成歸納關係 `Eval`，證明它是決定性的，並在 Rue 中證明幾個小程式的求值 | M9 `.ir` 語意 |
+| v0.18 | RV32I 單週期 CPU：用 `Std.Hdl` 寫，與 `Models.RiscV` 逐指令比對（模擬），輸出 Verilog 並以 Icarus 驗證 | M12 |
+| v0.19 | RISC-V 後端：`.ir` 的子集（自然數用 32 位元、建構子放在堆積）→ RV32I 組合語言，在 `Models.RiscV` 上執行，與 VM 比對輸出 | M14 原生後端 |
+| v0.20 | `models/platform`：UART 與計時器的規格；一個在 `Models.RiscV` 上執行、透過 UART 印字的小核心 | M10 |
 
 ### M0：專案骨架
 
@@ -570,6 +571,7 @@ flowchart LR
 - [x] 條件重寫：有前提的規則（`h : b ≤ a → a - b + b = a`），`simp` 用 `assumption`、`rfl`、`decide`、`omega` 證明前提，證不出就不用這條規則；`rw` 把前提留成新的目標
 - [x] `omega` 處理除以常數與取餘數：`x / k`、`x % k`（`k` 是 ≥ 1 的字面值）自動加入 `k·(x/k) ≤ x < k·(x/k) + k` 與 `x % k = x - k·(x/k)`（`Std.Arith` 的 `Nat.div_mul_le`、`Nat.lt_div_mul_add`，由 kernel 的 `Nat.div` 定義證出）；假設中的 `∧` 會拆開
 - [x] `omega` 的整數性：branch and bound。實數鬆弛可行時，以 Fourier–Motzkin 回代求出有理數解，對非整數的變數分 `x ≤ ⌊v⌋`、`⌊v⌋+1 ≤ x` 兩種情況（`Omega.le_split`）；變數有界時會終止（`2x ≤ 1 ∧ 1 ≤ 2x`、`x < 4 → (x+1) % 4 = …`）。消去順序改成每次選新列最少的變數
+- [x] `ring`（v0.14，`lib/Std/Ring.rue`）：`Nat` 上由 `+`、`*`、`^ 數字`、數字與原子組成的等式。兩邊化成多項式（係數與排序過的原子下標），`Ring.prove ctx a b rfl` 的布林比較由 kernel 計算；健全性 `Ring.norm_sound` 在 Rue 中證明。`tests/accept/ring.rue`、`tests/reject/ring_false.rue`
 - [ ] 完整的 Presburger：無界變數上的整除（`3x = 3y + 1`、`(r+k) % 4 = (r+j) % 4` 而 `r` 無界）需要 Omega test 的等式消去與 dark shadow；`cc`；`simp` 的 congruence
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
@@ -667,7 +669,7 @@ flowchart LR
 ### M13：AI
 
 - [x] `Std.Int`（v0.12）：整數 `ofNat n | negSucc n`，運算都經過 `subNatNat a b`（a − b），所以整數的定律化成 `posPart`、`negPart` 上的線性等式，由 `omega` 證明：加法交換群（`add_comm`、`add_assoc`、`add_left_neg`、`neg_neg`）、全序（`le_total`、`le_antisymm`、`add_le_add_right`）、`mul_comm`、`mul_one`、`mul_zero`；`#eval` 印成 `-5`。`tests/accept/int.rue`、`tests/run/int.rue`
-- [ ] `Int` 的乘法結合律與分配律（需要 `Nat` 上的環正規化，`omega` 不處理乘積）
+- [x] `Int` 的乘法結合律與分配律（v0.14）：`Int.mul_assoc`、`mul_add`、`add_mul`。證明把假設乘開（展開式由 `ring` 證明），再由 `omega` 把單項式當原子做線性組合
 - [x] `Tensor α [d₀, …, dₙ]` 在編譯期檢查形狀（v0.13，`lib/Std/Tensor.rue`）：`Vec α n` 是長度寫在型別裡的歸納族（模式比對不需要長度的證明），`Matrix α m n`，`Tensor α s` 是對形狀 `s` 遞迴的 `@[reducible]` 型別函數。`Vec.map`／`zipWith`／`dot`／`fromList`／`ofList`、`Matrix.transpose`／`mulVec`／`mul`／`identity`、`Tensor.map`／`zipWith`／`fill`／`flatten`；定理 `map_id`、`map_map`、`zipWith_comm`、`Tensor.map_id`。`tests/run/mlp.rue`：整數權重的兩層感知器算出 XOR；`tests/reject/tensor_shape.rue`：內維不合的矩陣乘法被型別檢查拒絕
 - [ ] 以編譯器轉換實作的自動微分
 - [ ] MLIR（linalg → GPU）後端

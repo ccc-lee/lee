@@ -391,6 +391,8 @@ pub enum TacticKind {
     Right,
     Decide,
     Omega,
+    /// An equation of commutative semiring terms over `Nat` (`Std.Ring`).
+    Ring,
     Exists(Vec<Expr>),
     Cases(Expr, Vec<TacAlt>),
     Induction(String, Vec<TacAlt>),

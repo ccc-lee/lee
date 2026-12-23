@@ -23,3 +23,8 @@ example (i j : Int) : i * j = j * i := mul_comm i j
 -- Closed facts compute.
 example : (-4 : Int) * 6 + 30 = 6 unfolding Int.mul Int.add Int.neg Int.subNatNat Int.posPart Int.negPart := rfl
 example : (-3 : Int) < 2 unfolding Int.neg Int.subNatNat Int.posPart Int.negPart := by decide
+
+-- Ring laws, proved with `ring` on the parts.
+example (i j k : Int) : i * j * k = i * (j * k) := mul_assoc i j k
+example (i j k : Int) : i * (j + k) = i * j + i * k := mul_add i j k
+example (i j k : Int) : (i + j) * k = i * k + j * k := add_mul i j k

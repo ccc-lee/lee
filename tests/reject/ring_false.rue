@@ -1,0 +1,4 @@
+-- error: `ring`: the two sides have different normal forms
+import Std.Ring
+
+example (a b : Nat) : (a + b) * (a + b) = a * a + b * b := by ring

@@ -3,6 +3,7 @@
 -- integer a - b, so that laws about integers become linear facts about
 -- the natural numbers `posPart` and `negPart`, which `omega` proves.
 import Std.Arith
+import Std.Ring
 
 inductive Int where
   | ofNat (n : Nat)
@@ -180,6 +181,59 @@ theorem mul_zero (i : Int) : mul i (.ofNat 0) = .ofNat 0 unfolding mul posPart n
   unfold mul
   show subNatNat 0 0 = .ofNat 0
   exact subNatNat_of_le (Nat.zero_le 0)
+
+/-- The arithmetic behind `mul_assoc`: with `P1 - N1 = (a - b)(c - d)`
+and `P2 - N2 = (c - d)(e - f)`. -/
+theorem assoc_core (a b c d e f P1 N1 P2 N2 : Nat)
+    (h1 : P1 + (a * d + b * c) = (a * c + b * d) + N1)
+    (h2 : P2 + (c * f + d * e) = (c * e + d * f) + N2) :
+    P1 * e + N1 * f + (a * N2 + b * P2) = a * P2 + b * N2 + (P1 * f + N1 * e) := by
+  have x1 : (P1 + (a * d + b * c)) * e = ((a * c + b * d) + N1) * e := by rw [h1]
+  have x2 : (P1 + (a * d + b * c)) * f = ((a * c + b * d) + N1) * f := by rw [h1]
+  have x3 : a * (P2 + (c * f + d * e)) = a * ((c * e + d * f) + N2) := by rw [h2]
+  have x4 : b * (P2 + (c * f + d * e)) = b * ((c * e + d * f) + N2) := by rw [h2]
+  have r1 : (P1 + (a * d + b * c)) * e = P1 * e + a * d * e + b * c * e := by ring
+  have r2 : ((a * c + b * d) + N1) * e = a * c * e + b * d * e + N1 * e := by ring
+  have r3 : (P1 + (a * d + b * c)) * f = P1 * f + a * d * f + b * c * f := by ring
+  have r4 : ((a * c + b * d) + N1) * f = a * c * f + b * d * f + N1 * f := by ring
+  have r5 : a * (P2 + (c * f + d * e)) = a * P2 + a * c * f + a * d * e := by ring
+  have r6 : a * ((c * e + d * f) + N2) = a * c * e + a * d * f + a * N2 := by ring
+  have r7 : b * (P2 + (c * f + d * e)) = b * P2 + b * c * f + b * d * e := by ring
+  have r8 : b * ((c * e + d * f) + N2) = b * c * e + b * d * f + b * N2 := by ring
+  omega
+
+theorem mul_assoc (i j k : Int) : mul (mul i j) k = mul i (mul j k) unfolding mul := by
+  unfold mul
+  apply sub_eq
+  exact assoc_core (posPart i) (negPart i) (posPart j) (negPart j) (posPart k) (negPart k) _ _ _ _
+    (posPart_sub (posPart i * posPart j + negPart i * negPart j) (posPart i * negPart j + negPart i * posPart j))
+    (posPart_sub (posPart j * posPart k + negPart j * negPart k) (posPart j * negPart k + negPart j * posPart k))
+
+/-- The arithmetic behind `mul_add`. -/
+theorem distrib_core (a b c d e f P N P1 N1 P3 N3 : Nat)
+    (h : P + (d + f) = (c + e) + N)
+    (h1 : P1 + (a * d + b * c) = (a * c + b * d) + N1)
+    (h3 : P3 + (a * f + b * e) = (a * e + b * f) + N3) :
+    a * P + b * N + (N1 + N3) = P1 + P3 + (a * N + b * P) := by
+  have x1 : a * (P + (d + f)) = a * ((c + e) + N) := by rw [h]
+  have x2 : b * (P + (d + f)) = b * ((c + e) + N) := by rw [h]
+  have r1 : a * (P + (d + f)) = a * P + a * d + a * f := by ring
+  have r2 : a * ((c + e) + N) = a * c + a * e + a * N := by ring
+  have r3 : b * (P + (d + f)) = b * P + b * d + b * f := by ring
+  have r4 : b * ((c + e) + N) = b * c + b * e + b * N := by ring
+  omega
+
+theorem mul_add (i j k : Int) : mul i (add j k) = add (mul i j) (mul i k) unfolding mul add := by
+  unfold mul
+  unfold add
+  apply sub_eq
+  exact distrib_core (posPart i) (negPart i) (posPart j) (negPart j) (posPart k) (negPart k) _ _ _ _ _ _
+    (posPart_sub (posPart j + posPart k) (negPart j + negPart k))
+    (posPart_sub (posPart i * posPart j + negPart i * negPart j) (posPart i * negPart j + negPart i * posPart j))
+    (posPart_sub (posPart i * posPart k + negPart i * negPart k) (posPart i * negPart k + negPart i * posPart k))
+
+theorem add_mul (i j k : Int) : mul (add i j) k = add (mul i k) (mul j k) := by
+  rw [mul_comm, mul_add, mul_comm k i, mul_comm k j]
 
 /-! ## Order -/
 

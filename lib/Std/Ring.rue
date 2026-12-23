@@ -1,0 +1,231 @@
+-- The commutative semiring normal form behind the `ring` tactic: a `Nat`
+-- term built from `+`, `*`, numerals and atoms becomes a polynomial, a
+-- list of (coefficient, monomial) sorted by monomial, where a monomial is
+-- the sorted list of its atoms' indices. Two terms with the same normal
+-- form are equal (`Ring.prove`); `ring` reifies the goal and checks the
+-- normal forms by evaluation in the kernel.
+import Std.Arith
+
+namespace Ring
+
+inductive Term where
+  | num (n : Nat)
+  | var (i : Nat)
+  | add (a b : Term)
+  | mul (a b : Term)
+  | pow (a : Term) (k : Nat)
+
+@[reducible] def Term.denote (ctx : List Nat) : Term → Nat
+  | .num n => n
+  | .var i => Omega.get ctx i
+  | .add a b => Term.denote ctx a + Term.denote ctx b
+  | .mul a b => Term.denote ctx a * Term.denote ctx b
+  | .pow a k => Term.denote ctx a ^ k
+
+/-! ## Monomials -/
+
+@[reducible] def mden (ctx : List Nat) : List Nat → Nat
+  | [] => 1
+  | i :: m => Omega.get ctx i * mden ctx m
+
+@[reducible] def minsert (i : Nat) : List Nat → List Nat
+  | [] => [i]
+  | j :: m => cond (Nat.ble i j) (i :: j :: m) (j :: minsert i m)
+
+@[reducible] def mmul : List Nat → List Nat → List Nat
+  | [], n => n
+  | i :: m, n => minsert i (mmul m n)
+
+@[reducible] def mbeq : List Nat → List Nat → Bool
+  | [], [] => true
+  | i :: m, j :: n => and (Nat.beq i j) (mbeq m n)
+  | _, _ => false
+
+/-- Shorter monomials first, then lexicographic. -/
+@[reducible] def mlt : List Nat → List Nat → Bool
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | i :: m, j :: n => cond (Nat.beq i j) (mlt m n) (Nat.ble (i + 1) j)
+
+/-! ## Polynomials -/
+
+@[reducible] def pden (ctx : List Nat) : List (Nat × List Nat) → Nat
+  | [] => 0
+  | t :: p => t.1 * mden ctx t.2 + pden ctx p
+
+/-- Adds one term, keeping the monomials sorted and distinct. -/
+@[reducible] def pins (c : Nat) (m : List Nat) : List (Nat × List Nat) → List (Nat × List Nat)
+  | [] => [(c, m)]
+  | t :: p => cond (mbeq m t.2) ((c + t.1, t.2) :: p)
+      (cond (mlt m t.2) ((c, m) :: t :: p) (t :: pins c m p))
+
+@[reducible] def padd : List (Nat × List Nat) → List (Nat × List Nat) → List (Nat × List Nat)
+  | [], q => q
+  | t :: p, q => pins t.1 t.2 (padd p q)
+
+/-- `c * x^m` times a polynomial. -/
+@[reducible] def pscale (c : Nat) (m : List Nat) : List (Nat × List Nat) → List (Nat × List Nat)
+  | [] => []
+  | t :: p => pins (c * t.1) (mmul m t.2) (pscale c m p)
+
+@[reducible] def pmul : List (Nat × List Nat) → List (Nat × List Nat) → List (Nat × List Nat)
+  | [], _ => []
+  | t :: p, q => padd (pscale t.1 t.2 q) (pmul p q)
+
+@[reducible] def ppow (p : List (Nat × List Nat)) : Nat → List (Nat × List Nat)
+  | 0 => [(1, [])]
+  | k + 1 => pmul (ppow p k) p
+
+@[reducible] def norm : Term → List (Nat × List Nat)
+  | .num n => cond (Nat.beq n 0) [] [(n, [])]
+  | .var i => [(1, [i])]
+  | .add a b => padd (norm a) (norm b)
+  | .mul a b => pmul (norm a) (norm b)
+  | .pow a k => ppow (norm a) k
+
+/-! ## Soundness -/
+
+theorem beq_eq : (i j : Nat) → Nat.beq i j = true → i = j
+  | 0, 0, _ => rfl
+  | 0, _ + 1, h => False.elim (Bool.false_ne_true h)
+  | _ + 1, 0, h => False.elim (Bool.false_ne_true h)
+  | i + 1, j + 1, h => by
+    have e : i = j := beq_eq i j h
+    rw [e]
+
+theorem mbeq_eq : (m n : List Nat) → mbeq m n = true → m = n
+  | [], [], _ => rfl
+  | [], _ :: _, h => False.elim (Bool.false_ne_true h)
+  | _ :: _, [], h => False.elim (Bool.false_ne_true h)
+  | i :: m, j :: n, h => by
+    have e1 : i = j := beq_eq i j (Omega.and_left h)
+    have e2 : m = n := mbeq_eq m n (Omega.and_right h)
+    rw [e1, e2]
+
+theorem mul_left_comm (a b c : Nat) : a * (b * c) = b * (a * c) := by
+  rw [← Nat.mul_assoc, Nat.mul_comm a b, Nat.mul_assoc]
+
+theorem mden_insert (ctx : List Nat) (i : Nat) :
+    (m : List Nat) → mden ctx (minsert i m) = Omega.get ctx i * mden ctx m
+  | [] => rfl
+  | j :: m => by
+    by_cases h : Nat.ble i j = true
+    · show mden ctx (cond (Nat.ble i j) (i :: j :: m) (j :: minsert i m)) = Omega.get ctx i * mden ctx (j :: m)
+      rw [h]
+    · show mden ctx (cond (Nat.ble i j) (i :: j :: m) (j :: minsert i m)) = Omega.get ctx i * mden ctx (j :: m)
+      rw [Nat.bool_eq_false (Nat.ble i j) h]
+      show Omega.get ctx j * mden ctx (minsert i m) = Omega.get ctx i * (Omega.get ctx j * mden ctx m)
+      rw [mden_insert ctx i m, mul_left_comm]
+
+theorem mden_mul (ctx : List Nat) : (m n : List Nat) → mden ctx (mmul m n) = mden ctx m * mden ctx n
+  | [], n => by
+    show mden ctx n = 1 * mden ctx n
+    rw [Nat.one_mul]
+  | i :: m, n => by
+    show mden ctx (minsert i (mmul m n)) = Omega.get ctx i * mden ctx m * mden ctx n
+    rw [mden_insert, mden_mul ctx m n, Nat.mul_assoc]
+
+theorem pden_ins (ctx : List Nat) (c : Nat) (m : List Nat) :
+    (p : List (Nat × List Nat)) → pden ctx (pins c m p) = c * mden ctx m + pden ctx p
+  | [] => rfl
+  | t :: p => by
+    show pden ctx (cond (mbeq m t.2) ((c + t.1, t.2) :: p)
+        (cond (mlt m t.2) ((c, m) :: t :: p) (t :: pins c m p)))
+      = c * mden ctx m + (t.1 * mden ctx t.2 + pden ctx p)
+    by_cases h1 : mbeq m t.2 = true
+    · rw [h1]
+      show (c + t.1) * mden ctx t.2 + pden ctx p = c * mden ctx m + (t.1 * mden ctx t.2 + pden ctx p)
+      rw [mbeq_eq m t.2 h1, Nat.add_mul, Nat.add_assoc]
+    · rw [Nat.bool_eq_false (mbeq m t.2) h1]
+      by_cases h2 : mlt m t.2 = true
+      · rw [h2]
+      · rw [Nat.bool_eq_false (mlt m t.2) h2]
+        show t.1 * mden ctx t.2 + pden ctx (pins c m p) = c * mden ctx m + (t.1 * mden ctx t.2 + pden ctx p)
+        rw [pden_ins ctx c m p, Nat.add_left_comm]
+
+theorem pden_add (ctx : List Nat) : (p q : List (Nat × List Nat)) → pden ctx (padd p q) = pden ctx p + pden ctx q
+  | [], q => by
+    show pden ctx q = 0 + pden ctx q
+    rw [Nat.zero_add]
+  | t :: p, q => by
+    show pden ctx (pins t.1 t.2 (padd p q)) = t.1 * mden ctx t.2 + pden ctx p + pden ctx q
+    rw [pden_ins, pden_add ctx p q, Nat.add_assoc]
+
+theorem pden_scale (ctx : List Nat) (c : Nat) (m : List Nat) :
+    (p : List (Nat × List Nat)) → pden ctx (pscale c m p) = c * mden ctx m * pden ctx p
+  | [] => by
+    show 0 = c * mden ctx m * 0
+    rw [Nat.mul_zero]
+  | t :: p => by
+    show pden ctx (pins (c * t.1) (mmul m t.2) (pscale c m p))
+      = c * mden ctx m * (t.1 * mden ctx t.2 + pden ctx p)
+    rw [pden_ins, pden_scale ctx c m p, mden_mul, Nat.mul_add]
+    have e : c * t.1 * (mden ctx m * mden ctx t.2) = c * mden ctx m * (t.1 * mden ctx t.2) := by
+      rw [Nat.mul_assoc, Nat.mul_assoc, mul_left_comm t.1 (mden ctx m)]
+    rw [e]
+
+theorem pden_mul (ctx : List Nat) : (p q : List (Nat × List Nat)) → pden ctx (pmul p q) = pden ctx p * pden ctx q
+  | [], q => by
+    show 0 = 0 * pden ctx q
+    rw [Nat.zero_mul]
+  | t :: p, q => by
+    show pden ctx (padd (pscale t.1 t.2 q) (pmul p q)) = (t.1 * mden ctx t.2 + pden ctx p) * pden ctx q
+    rw [pden_add, pden_scale, pden_mul ctx p q, Nat.add_mul]
+
+theorem pow_zero (a : Nat) : a ^ 0 = 1 unfolding Nat.pow := rfl
+theorem pow_succ (a k : Nat) : a ^ (k + 1) = a ^ k * a unfolding Nat.pow := rfl
+
+theorem pden_pow (ctx : List Nat) (p : List (Nat × List Nat)) :
+    (k : Nat) → pden ctx (ppow p k) = pden ctx p ^ k
+  | 0 => by
+    show 1 * 1 + 0 = pden ctx p ^ 0
+    rw [pow_zero]
+  | k + 1 => by
+    show pden ctx (pmul (ppow p k) p) = pden ctx p ^ (k + 1)
+    rw [pden_mul, pden_pow ctx p k, pow_succ]
+
+theorem norm_sound (ctx : List Nat) : (t : Term) → pden ctx (norm t) = Term.denote ctx t
+  | .num n => by
+    by_cases h : Nat.beq n 0 = true
+    · show pden ctx (cond (Nat.beq n 0) [] [(n, [])]) = n
+      rw [h, beq_eq n 0 h]
+    · show pden ctx (cond (Nat.beq n 0) [] [(n, [])]) = n
+      rw [Nat.bool_eq_false (Nat.beq n 0) h]
+      show n * 1 + 0 = n
+      rw [Nat.mul_one]
+  | .var i => by
+    show 1 * (Omega.get ctx i * 1) + 0 = Omega.get ctx i
+    rw [Nat.one_mul, Nat.mul_one]
+  | .add a b => by
+    show pden ctx (padd (norm a) (norm b)) = Term.denote ctx a + Term.denote ctx b
+    rw [pden_add, norm_sound ctx a, norm_sound ctx b]
+  | .mul a b => by
+    show pden ctx (pmul (norm a) (norm b)) = Term.denote ctx a * Term.denote ctx b
+    rw [pden_mul, norm_sound ctx a, norm_sound ctx b]
+  | .pow a k => by
+    show pden ctx (ppow (norm a) k) = Term.denote ctx a ^ k
+    rw [pden_pow, norm_sound ctx a]
+
+@[reducible] def pbeq : List (Nat × List Nat) → List (Nat × List Nat) → Bool
+  | [], [] => true
+  | s :: p, t :: q => and (and (Nat.beq s.1 t.1) (mbeq s.2 t.2)) (pbeq p q)
+  | _, _ => false
+
+theorem pbeq_eq : (p q : List (Nat × List Nat)) → pbeq p q = true → p = q
+  | [], [], _ => rfl
+  | [], _ :: _, h => False.elim (Bool.false_ne_true h)
+  | _ :: _, [], h => False.elim (Bool.false_ne_true h)
+  | (c, m) :: p, (d, n) :: q, h => by
+    have e1 : c = d := beq_eq c d (Omega.and_left (Omega.and_left h))
+    have e2 : m = n := mbeq_eq m n (Omega.and_right (Omega.and_left h))
+    have e3 : p = q := pbeq_eq p q (Omega.and_right h)
+    rw [e1, e2, e3]
+
+/-- The certificate `ring` builds: equal normal forms, compared by a
+boolean the kernel evaluates. -/
+theorem prove (ctx : List Nat) (a b : Term) (h : pbeq (norm a) (norm b) = true) :
+    Term.denote ctx a = Term.denote ctx b := by
+  rw [← norm_sound ctx a, ← norm_sound ctx b, pbeq_eq (norm a) (norm b) h]
+
+end Ring

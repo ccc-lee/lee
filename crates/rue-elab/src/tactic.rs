@@ -738,6 +738,7 @@ impl<'a> Elab<'a> {
             }
             TacticKind::Calc(steps) => self.tac_calc(g, steps, pos),
             TacticKind::Omega => self.tac_omega(g, pos).map(|_| vec![]),
+            TacticKind::Ring => self.tac_ring(g, pos).map(|_| vec![]),
             TacticKind::Focus(_)
             | TacticKind::Paren(_)
             | TacticKind::Then(..)
@@ -2214,6 +2215,83 @@ impl<'a> Elab<'a> {
         }
     }
 
+    /// `ring`: `lhs = rhs` over `Nat` that holds in every commutative
+    /// semiring. Both sides become `Ring.Term`s over shared atoms; the proof
+    /// is `Ring.prove ctx l r rfl`, whose boolean comparison of normal forms
+    /// the kernel evaluates.
+    fn tac_ring(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        if self.st.env.get("Ring.prove").is_none() {
+            return err(pos, "`ring` needs `import Std.Ring`");
+        }
+        self.enter(g);
+        let ty = self.goal_ty(g);
+        let (h, args) = ty.unfold_apps();
+        if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 || !self.is_nat(&args[0]) {
+            return err(pos, "`ring`: the goal is not an equation over `Nat`");
+        }
+        let (l, r) = (self.m.instantiate(&args[1]), self.m.instantiate(&args[2]));
+        let mut atoms: Vec<Expr> = Vec::new();
+        let (tl, tr) = {
+            let mut same = |a: &Expr, b: &Expr| {
+                a == b
+                    || (a.head() == b.head() && {
+                        let mk = self.m.mark();
+                        let ok = matches!(self.defeq(a, b, pos), Ok(true));
+                        if !ok {
+                            self.m.rollback(mk);
+                        }
+                        ok
+                    })
+            };
+            let tl = ring_reify(&l, &mut atoms, &mut same);
+            let tr = ring_reify(&r, &mut atoms, &mut same);
+            (tl, tr)
+        };
+        let nat = Expr::cnst("Nat".into(), vec![]);
+        let mut ctx = Expr::app(
+            Expr::cnst("List.nil".into(), vec![Level::Zero]),
+            nat.clone(),
+        );
+        for a in atoms.iter().rev() {
+            ctx = Expr::apps(
+                Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                [nat.clone(), a.clone(), ctx],
+            );
+        }
+        let bool_ = Expr::cnst("Bool".into(), vec![]);
+        let refl = self.mk_app_const(
+            "Eq.refl",
+            vec![Level::succ(Level::Zero)],
+            vec![bool_, Expr::cnst("Bool.true".into(), vec![])],
+        );
+        // Compare the normal forms here, so that a false equation is a
+        // `ring` error and not a kernel one.
+        let cmp = self.mk_app_const(
+            "Ring.pbeq",
+            vec![],
+            vec![
+                self.mk_app_const("Ring.norm", vec![], vec![tl.clone()]),
+                self.mk_app_const("Ring.norm", vec![], vec![tr.clone()]),
+            ],
+        );
+        let equal = matches!(
+            self.defeq(&cmp, &Expr::cnst("Bool.true".into(), vec![]), pos),
+            Ok(true)
+        );
+        let proof = self.mk_app_const("Ring.prove", vec![], vec![ctx, tl, tr, refl]);
+        let r = if equal {
+            self.close(g, &proof, pos)
+        } else {
+            err(pos, "")
+        };
+        r.or_else(|_| {
+            err(
+                pos,
+                "`ring`: the two sides have different normal forms as polynomials over `Nat` (subtraction, division and `%` are atoms)",
+            )
+        })
+    }
+
     fn tac_omega(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
         if self.st.env.get("Omega.contra").is_none() {
             return err(pos, "`omega` needs `import Std.Arith`");
@@ -2813,6 +2891,63 @@ fn nat_lit(e: &Expr) -> Option<u64> {
             None
         }
     }
+}
+
+/// A Nat term as a `Ring.Term`: `+`, `*`, `succ`, numerals and `^` by a
+/// small numeral are structure; anything else is an atom.
+fn ring_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> Expr {
+    let c = |n: &str| Expr::cnst(n.into(), vec![]);
+    let lit = |k: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(k));
+    if let Some(k) = nat_lit(e) {
+        return Expr::app(c("Ring.Term.num"), lit(k));
+    }
+    let (h, args) = e.unfold_apps();
+    let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+    let is_nat = |x: &Expr| x.const_name().map(|n| &**n) == Some("Nat");
+    let bin = |k: &str, a: &Expr, b: &Expr, atoms: &mut Vec<Expr>, same: Same| {
+        let ta = ring_reify(a, atoms, same);
+        let tb = ring_reify(b, atoms, same);
+        Expr::apps(c(k), [ta, tb])
+    };
+    match (name.as_str(), args.len()) {
+        ("Add.add", 4) if is_nat(&args[0]) => {
+            return bin("Ring.Term.add", &args[2], &args[3], atoms, same)
+        }
+        ("Nat.add", 2) => return bin("Ring.Term.add", &args[0], &args[1], atoms, same),
+        ("Mul.mul", 4) if is_nat(&args[0]) => {
+            return bin("Ring.Term.mul", &args[2], &args[3], atoms, same)
+        }
+        ("Nat.mul", 2) => return bin("Ring.Term.mul", &args[0], &args[1], atoms, same),
+        ("Nat.succ", 1) => {
+            let t = ring_reify(&args[0], atoms, same);
+            return Expr::apps(
+                c("Ring.Term.add"),
+                [t, Expr::app(c("Ring.Term.num"), lit(1))],
+            );
+        }
+        ("Pow.pow", 4) | ("HPow.hPow", 6) | ("Nat.pow", 2) => {
+            let (b, k) = match args.len() {
+                4 if is_nat(&args[0]) => (&args[2], &args[3]),
+                2 => (&args[0], &args[1]),
+                _ => (&args[0], &args[0]),
+            };
+            if !std::ptr::eq(b, k) {
+                if let Some(k) = nat_lit(k).filter(|k| *k <= 64) {
+                    let t = ring_reify(b, atoms, same);
+                    return Expr::apps(c("Ring.Term.pow"), [t, lit(k)]);
+                }
+            }
+        }
+        _ => {}
+    }
+    let i = match atoms.iter().position(|a| same(a, e)) {
+        Some(i) => i,
+        None => {
+            atoms.push(e.clone());
+            atoms.len() - 1
+        }
+    };
+    Expr::app(c("Ring.Term.var"), lit(i as u64))
 }
 
 /// A Nat term as an `Omega.Term` and its coefficients (constant first).

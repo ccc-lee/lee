@@ -1,0 +1,17 @@
+-- `ring` proves equations of commutative semiring terms over `Nat` by
+-- normalizing both sides to polynomials (Std.Ring, checked in the kernel).
+import Std.Ring
+
+example (a b : Nat) : (a + b) * (a + b) = a * a + 2 * a * b + b * b := by ring
+
+example (a b c : Nat) : a * (b * c) = c * b * a := by ring
+
+example (x y : Nat) : (x + 1) ^ 2 = x ^ 2 + 2 * x + 1 := by ring
+
+example (a b c d : Nat) : (a + b) * (c + d) = a * c + a * d + b * c + b * d := by ring
+
+-- Atoms: anything that is not `+`, `*`, `^ k` or a numeral.
+example (f : Nat → Nat) (n : Nat) : f n * (f n + 3) = 3 * f n + f n * f n := by ring
+
+example (a b : Nat) (h : a = b) : a * a = b * a := by
+  rw [h]
