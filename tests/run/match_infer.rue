@@ -1,0 +1,26 @@
+-- A `match` with no expected type (here the value of a `let`) takes its
+-- type from the arms.
+-- expect: "3!"
+def g (b : Bool) : Nat :=
+  let ok := match b with
+    | true => 1
+    | false => 0
+  ok + 1
+
+example : g true = 2 unfolding g := rfl
+
+def h (xs : List Nat) : Nat :=
+  let n := match xs with
+    | [] => 0
+    | x :: _ => x
+  n
+
+example : h [5, 6] = 5 unfolding h := rfl
+
+def k (o : Option Nat) : String :=
+  let s := match o with
+    | some v => toString v
+    | none => "none"
+  s ++ "!"
+
+#eval k (some 3)

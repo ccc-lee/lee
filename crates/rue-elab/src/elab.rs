@@ -559,10 +559,14 @@ impl<'a> Elab<'a> {
             ExprKind::If(c, t, f) => self.elab_if(None, c, t, f, expected, pos),
             ExprKind::IfH(h, c, t, f) => self.elab_if(Some(h), c, t, f, expected, pos),
             ExprKind::Match(discrs, _, arms) => {
-                let Some(exp) = expected.cloned() else {
-                    return err(pos, "`match` needs a known expected type: add a type ascription `(match ... : T)`");
+                // Without an expected type the arms decide it: a
+                // non-dependent match whose type is a metavariable.
+                let exp = match expected.cloned() {
+                    Some(e) => e,
+                    None => self.m.new_type_mvar(),
                 };
                 let r = self.elab_match(discrs, arms, &exp, pos)?;
+                let exp = self.m.instantiate(&exp);
                 Ok((r, exp))
             }
             ExprKind::Anon(items) => self.elab_anon(items, expected, pos),
