@@ -1,0 +1,28 @@
+-- `notation:N x " sym " y => body`: an infix operator (left-associative)
+-- whose meaning is an expression over its operands. The operands are
+-- substituted into the body, and a variable in an operand that has a
+-- parameter's name is not captured.
+-- expect: 73
+-- expect: true
+notation:65 a " ⊞ " b => a * 10 + b
+notation:50 p " ≈≈ " q =>
+  p % 7 = q % 7
+
+def x : Nat := 3
+
+example : 1 ⊞ 2 = 12 := rfl
+example : 1 ⊞ 2 ⊞ 3 = 123 := rfl
+example : 1 ⊞ 2 + 5 = 17 := rfl
+example (a b : Nat) (h : a = 4) (h2 : b = 5) : b ⊞ a = 54 := by
+  rw [h, h2]
+example : 8 ≈≈ 1 := rfl
+-- The goal shows the substituted body.
+example (n : Nat) : n ⊞ 0 = n * 10 := by
+  show n * 10 + 0 = n * 10
+  rfl
+
+def f (n : Nat) : Nat := n ⊞ x
+
+def main : IO Unit := do
+  IO.println (toString (f 7))
+  IO.println (toString (decide (15 ≈≈ 1)))

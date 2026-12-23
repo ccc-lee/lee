@@ -481,6 +481,28 @@ impl<'a> Elab<'a> {
                 let ty = self.infer(&t, pos)?;
                 Ok((t, ty))
             }
+            // A `let` from a `notation` (its type is the sentinel
+            // `✝notation`): the value is substituted, as if the operands
+            // had been written in the body.
+            ExprKind::Let(name, bs, Some(ty), val, body)
+                if bs.is_empty()
+                    && matches!(&ty.kind, ExprKind::Ident(n, None) if n == "✝notation") =>
+            {
+                let (v, vty) = self.elab(val, None)?;
+                let x = self.push_scope_local(name, vty, Some(v.clone()), BinderInfo::Default);
+                let r = self.elab(body, expected);
+                self.pop_scope_local(1);
+                let (b, bty) = r?;
+                let id = Meta::fvar_id(&x);
+                let b = b.abstract_fvars(&[id]).instantiate1(&v);
+                let bty = self.m.instantiate(&bty);
+                let bty = if bty.mentions_fvar(id) {
+                    bty.abstract_fvars(&[id]).instantiate1(&v)
+                } else {
+                    bty
+                };
+                Ok((b, bty))
+            }
             ExprKind::Let(name, bs, ty, val, body) => {
                 let (v, vty) = if bs.is_empty() {
                     match ty {

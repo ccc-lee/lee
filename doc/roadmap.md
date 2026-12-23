@@ -521,6 +521,7 @@ flowchart LR
 | v0.86 ✅ | 在 QEMU `virt` 開機：機器模式程式經 UART 印字、接三次 CLINT 計時器中斷與一次 `ecall` trap，經 test 裝置關機；`cargo test` 的 `qemu_boots` 自動執行 | M10 作業系統 |
 | v0.87 ✅ | RISC-V 64 交叉編譯：`ruec build --target riscv64` 以 `riscv64-unknown-elf-gcc`（newlib）編出 RISC-V 執行檔，在 `spike pk` 上執行；`cargo test` 的 `riscv64_programs_run` 比對輸出 | M7 系統程式 |
 | v0.88 ✅ | Rue 程式在 QEMU `virt` 上裸機執行：`ruec build --target riscv64-virt`（自己的啟動程式、newlib 的系統呼叫走 UART 與 test 裝置），不經 `pk` | M7 系統程式 |
+| v0.89 ✅ | `notation:65 a " ⊞ " b => body`：以運算元的式子定義的中序運算子，運算元代入本體、不被捕捉 | M8 Meta |
 
 ### M0：專案骨架
 
@@ -624,7 +625,8 @@ flowchart LR
 - [x] term 巨集與 tactic 參數（v0.47）：`macro "dbl" x:term : term => `($x + $x)` 在 `app` 開頭展開，引數只讀一個引數（`dbl 3 + 1` 是 `(dbl 3) + 1`），展開後仍可再接引數；tactic 巨集的 `t:tactic` 參數讀一個 tactic，代入時加括號。巨集與同名的定義並存時巨集優先
 - [x] 巨集的關鍵字（v0.48）：參數之間可以寫字串 `"than"`（必須是一個名稱或已有的符號 token）；關鍵字前的參數讀到同一層括號內的那個關鍵字為止（暫時把它換成檔尾再解析），所以 `bigger x + 1 than y` 比較的是 `x + 1`；呼叫處缺少關鍵字時報錯（`tests/reject/macro_keyword.rue`）
 - [x] 後序運算子與 tactic 序列參數（v0.49）：`postfix:N "sym" => f`；`postfix:max` 在 `postfix`（投影那一層）結合，所以 `double 2⁺` 是 `double (2⁺)`，較低的優先順序在二元運算子的迴圈裡處理（`3 + 5 ⇂` 是 `(3 + 5) ⇂`）。運算子的符號不能含 Unicode 的數字字元（`²`、`½`，`tests/reject/notation_digit.rue`）。巨集參數 `t:tacticSeq`（`;` 分隔或每行一個）。代入的引數保留自己的相對排版、移到 `$x` 所在之處，同一行本體後面的 token 依引數的寬度往右移
-- [ ] `syntax`：不以名稱開頭的巨集（中序的 term 巨集）、參數的優先順序
+- [x] `notation`（v0.89）：`notation:N x " sym " y => body`（左結合）。parser 讀到符號就登記，讓逐行預掃描的詞法分析認得它，本體解析後與兩個參數名一起存進登記表；使用處展開成 `let x✝l := lhs; let y✝r := rhs; let x := x✝l; let y := y✝r; body`，型別是哨兵 `✝notation`，elaborator 遇到時直接代入值而不留下 `let`，所以目標裡看到的是代入後的本體，運算元裡同名的變數也不會被捕捉。`tests/run/notation.rue`、`tests/reject/notation_same_names.rue`
+- [ ] `syntax`：前序以外更一般的形式（多個關鍵字、可選部分）、參數的優先順序
 - [ ] 用這個 API 以 Rue 改寫一兩個現有的 tactic（例如 `split`）當驗收，行為與 Rust 版相同
 
 不做（除非日後被 Rust 前端卡住）：用 Rue 改寫 parser 與 elaborator、S4 不動點、`stage0/*.c`、Rust 前端與 VM 退役。

@@ -16,6 +16,9 @@ pub struct Infix {
     /// `postfix`: one operand, before the symbol.
     pub postfix: bool,
     pub func: String,
+    /// `notation:N x " sym " y => body`: the operands' names and the body
+    /// (`func` is then unused).
+    pub body: Option<(String, String, crate::ast::Expr)>,
 }
 
 static INFIX: Mutex<Vec<Infix>> = Mutex::new(Vec::new());
@@ -44,6 +47,7 @@ fn add(sym: &str, prec: u32, right: bool, prefix: bool, postfix: bool, func: &st
         i.prec = prec;
         i.right = right;
         i.func = func.to_string();
+        i.body = None;
         return;
     }
     let sym: &'static str = Box::leak(sym.to_string().into_boxed_str());
@@ -54,7 +58,21 @@ fn add(sym: &str, prec: u32, right: bool, prefix: bool, postfix: bool, func: &st
         prefix,
         postfix,
         func: func.to_string(),
+        body: None,
     });
+}
+
+/// Adds or replaces the infix notation `sym`: `x sym y` means `body` with
+/// `x` and `y` bound to the operands.
+pub fn register_notation(sym: &str, prec: u32, x: &str, y: &str, body: crate::ast::Expr) {
+    add(sym, prec, false, false, false, "");
+    let mut v = INFIX.lock().unwrap();
+    if let Some(i) = v
+        .iter_mut()
+        .find(|i| i.sym == sym && !i.prefix && !i.postfix)
+    {
+        i.body = Some((x.to_string(), y.to_string(), body));
+    }
 }
 
 /// The infix operator `sym`.

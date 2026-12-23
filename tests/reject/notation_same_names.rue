@@ -1,0 +1,3 @@
+-- error: the two operands need different names
+-- The two operands of a notation need different names.
+notation:65 a " ⊠ " a => a + a

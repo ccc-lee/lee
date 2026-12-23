@@ -529,6 +529,31 @@ impl Parser {
             } else {
                 self.expr(if right { prec } else { prec + 1 })?
             };
+            if let Some((x, y, body)) = user.as_ref().and_then(|u| u.body.clone()) {
+                // `let a✝ := lhs; let b✝ := rhs; let x := a✝; let y := b✝;
+                // body`: the operands are bound outside each other's scope,
+                // and the elaborator substitutes each value (no `let` is
+                // left in the term).
+                let (a, b) = (format!("{x}✝l"), format!("{y}✝r"));
+                let var = |n: &str| Expr {
+                    pos,
+                    kind: ExprKind::Ident(n.to_string(), None),
+                };
+                // The sentinel type: the elaborator substitutes the value.
+                let mk = |n: String, v: Expr, k: Expr| Expr {
+                    pos,
+                    kind: ExprKind::Let(
+                        n,
+                        vec![],
+                        Some(Box::new(var("✝notation"))),
+                        Box::new(v),
+                        Box::new(k),
+                    ),
+                };
+                let inner = mk(x, var(&a), mk(y, var(&b), body));
+                lhs = mk(a.clone(), lhs, mk(b.clone(), rhs, inner));
+                continue;
+            }
             if let Some(u) = &user {
                 let f = Expr {
                     pos,
@@ -2392,6 +2417,46 @@ impl Parser {
                 });
                 Ok(Decl::Macro(pos))
             }
+            "notation" => {
+                // `notation:65 x " ⊞ " y => body`: an infix operator whose
+                // meaning is an expression over its operands.
+                self.expect_sym(":")?;
+                let prec = match self.next() {
+                    Tok::Num(n) => n.parse::<u32>().map_err(|_| ParseError {
+                        pos,
+                        msg: "bad precedence".into(),
+                    })?,
+                    t => return self.err(format!("expected a precedence, found {}", describe(&t))),
+                };
+                let x = self.ident()?;
+                let sym = match self.next() {
+                    Tok::Str(s) => s.trim().to_string(),
+                    t => {
+                        return self.err(format!(
+                            "expected the operator as a string, found {}",
+                            describe(&t)
+                        ))
+                    }
+                };
+                if sym.is_empty()
+                    || sym
+                        .chars()
+                        .any(|c| c.is_alphanumeric() || c.is_whitespace())
+                {
+                    return self.err(format!("an operator is made of symbols, not `{sym}`"));
+                }
+                // Known to the lexer at once, even if the body is not on
+                // this line (the file is scanned line by line first).
+                crate::notation::register(&sym, prec, false, "");
+                let y = self.ident()?;
+                if x == y {
+                    return self.err("the two operands need different names");
+                }
+                self.expect_sym("=>")?;
+                let body = self.term()?;
+                crate::notation::register_notation(&sym, prec, &x, &y, body);
+                Ok(Decl::Macro(pos))
+            }
             "infixl" | "infixr" | "infix" | "prefix" | "postfix" => {
                 self.expect_sym(":")?;
                 let prec = match self.next() {
@@ -3038,9 +3103,16 @@ fn tok_text(t: &Tok) -> Option<String> {
 pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
     // Operators declared in this file, before lexing it.
     for line in src.lines() {
-        if ["infixl:", "infixr:", "infix:", "prefix:", "postfix:"]
-            .iter()
-            .any(|k| line.starts_with(k))
+        if [
+            "infixl:",
+            "infixr:",
+            "infix:",
+            "prefix:",
+            "postfix:",
+            "notation:",
+        ]
+        .iter()
+        .any(|k| line.starts_with(k))
         {
             if let Ok(mut p) = Parser::new(line) {
                 let _ = p.decl();
