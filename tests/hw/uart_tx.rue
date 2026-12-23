@@ -1,0 +1,12 @@
+-- The UART transmitter circuit: its Bool run against the simulator's run
+-- of its Verilog. Two frames, 0xA5 then 0x3C.
+import Std.Uart
+
+def vec (n x : Nat) : List Bool := (List.range n).map (fun k => (x >>> k) % 2 == 1)
+
+def stim : List (Bool × Nat) :=
+  [(false, 0), (true, 0xA5)] ++ List.replicate 40 (false, 0) ++ [(true, 0x3C)] ++
+    List.replicate 41 (false, 0)
+
+def main : IO Unit :=
+  Uart.txDesign.check "uart_tx" (stim.map (fun e => [e.1] ++ vec 8 e.2))

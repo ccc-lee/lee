@@ -580,6 +580,8 @@ flowchart LR
 - [x] `Std.Rtl`：一位元閘（`inp`、`reg`、`lit`、`not`、`and`、`or`、`xor`）與暫存器組成的 `Circuit`，週期語意 `Circuit.run : Signal d (List Bool)`，SystemVerilog 輸出 `Circuit.verilog` 與測試平台 `Circuit.testbench`；`tests/hw/`：Icarus Verilog 執行輸出的 Verilog，逐週期與 Rue 的模擬相同（計數器、8 位元加法器；Verilator `-Wall` 無警告）。`Rtl.ripple_eval` 證明 `ripple` 產生的閘計算的正是 `Std.Bits` 的漣波進位加法器，`Rtl.adder_correct` 證明 `adder n` 電路的輸出是和與進位：印成 Verilog 的 netlist 本身有證明，只剩印表機與模擬器被信任
 - [x] `Std.Hdl`：電路只寫一次，對位元運算的 class `Hdl.Bit β` 泛型（`mux`、`addc`、`add`、`incr`、`muxN`、`eqN`）。在 `Bool` 上執行就是模擬，在 `Rtl.Gate` 上執行就得到 netlist；`Hdl.Design`（輸入寬度、初始狀態、泛型的 `step`）產生 `Rtl.Circuit`。`tests/hw/accum.rue`：8 位元累加器的 `Bool` 執行結果與 Icarus Verilog 執行產生的 Verilog 逐週期相同，Yosys 也能合成
 - [x] FIFO（`Std.Fifo`，深度 4、8 位元）：規格是有界佇列 `specStep`；字組層級的控制器（四個槽加計數，pop 時移位）以 `Fifo.step_refines` 證明每個週期都實作佇列，`step_cnt` 證明不變量。位元層級的電路 `Fifo.design` 由 `tests/run/fifo.rue` 逐週期與佇列及控制器比對，`tests/hw/fifo.rue` 與 Icarus Verilog 比對並由 Yosys 合成。尚未證明：位元層級電路等於控制器（目前是測試）
+- [x] UART 傳送端（`Std.Uart`，8N1，每位元 4 個時脈）：規格 `txSpec` 是「待送位元與已停留週期」；控制器 `txStep`（busy、位元索引、計數、資料暫存器）以 `tx_refines` 證明每週期實作規格且輸出同一條線，`tx_ok` 證明不變量。位元層級電路 `txDesign` 由 `tests/run/uart_tx.rue` 與規格、控制器逐週期比對（兩個 frame 0xA5、0x3C），`tests/hw/uart_tx.rue` 與 Icarus Verilog 比對並由 Yosys 合成。`tx_refines` 是 40 個 `rfl` 分支，debug 版檢查約 33 秒
+- [ ] UART 接收端與 TX→RX loopback
 - [ ] 記憶體區塊；編譯器把一般的 Rue 函數（`Bits`、`Signal`）lowering 到 `Rtl.Circuit`（目前用 `Std.Hdl` 的嵌入式寫法）；證明泛型設計在 `Gate` 上的求值等於在 `Bool` 上的執行
 - [ ] 硬體子集檢查與錯誤訊息
 - [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）

@@ -1,0 +1,178 @@
+-- A UART transmitter (8N1), three ways: the frame-level specification
+-- (`Uart.txSpec`), a word-level controller proved to implement it
+-- (`Uart.tx_refines`), and a bit-level circuit (`Uart.txDesign`) checked by
+-- tests. Each bit is held for `div` = 4 clock cycles.
+import Std.Hdl
+
+namespace Uart
+
+def div : Nat := 4
+
+/-- Bit `i` of a frame: start (0), data bits LSB first, stop (1). -/
+def frameBit (d i : Nat) : Bool :=
+  if i = 0 then false else if i = 9 then true else (d >>> (i - 1)) % 2 == 1
+
+def frame (d : Nat) : List Bool := (List.range 10).map (frameBit d)
+
+-- ---- specification: the bits still to send, and cycles spent on the first ----
+
+structure Spec where
+  bits : List Bool
+  cnt : Nat
+
+/-- One cycle: an idle transmitter starts a frame on `send`; a busy one
+holds each bit for `div` cycles. -/
+def txSpec (s : Spec) (send : Bool) (d : Nat) : Spec :=
+  match s.bits with
+  | [] => if send then ⟨frame d, 0⟩ else ⟨[], 0⟩
+  | _ :: rest => if s.cnt + 1 = div then ⟨rest, 0⟩ else ⟨s.bits, s.cnt + 1⟩
+
+/-- The line: the current bit, high when idle. -/
+def Spec.line (s : Spec) : Bool := s.bits.headD true
+
+-- ---- the controller: busy flag, bit index, cycle counter, data register ----
+
+structure Tx where
+  busy : Bool
+  idx : Nat
+  cnt : Nat
+  data : Nat
+
+def txStep (r : Tx) (send : Bool) (d : Nat) : Tx :=
+  if r.busy then
+    if r.cnt + 1 = div then
+      (if r.idx = 9 then ⟨false, 0, 0, r.data⟩ else ⟨true, r.idx + 1, 0, r.data⟩)
+    else ⟨true, r.idx, r.cnt + 1, r.data⟩
+  else if send then ⟨true, 0, 0, d⟩ else ⟨false, 0, 0, r.data⟩
+
+def Tx.line (r : Tx) : Bool := if r.busy then frameBit r.data r.idx else true
+
+/-- The specification state a controller state stands for. -/
+def Tx.abs (r : Tx) : Spec :=
+  if r.busy then ⟨(frame r.data).drop r.idx, r.cnt⟩ else ⟨[], 0⟩
+
+/-- The invariant: a valid index and count; an idle controller has no count. -/
+def Tx.ok (r : Tx) : Prop := r.idx ≤ 9 ∧ r.cnt < 4 ∧ (r.busy = false → r.cnt = 0)
+
+theorem tx_refines_aux (data : Nat) (send : Bool) (d : Nat) : (busy : Bool) → (idx cnt : Nat) →
+    idx ≤ 9 → cnt < 4 → (busy = false → cnt = 0) →
+    (txStep ⟨busy, idx, cnt, data⟩ send d).abs = txSpec (Tx.abs ⟨busy, idx, cnt, data⟩) send d ∧
+      Tx.line ⟨busy, idx, cnt, data⟩ = (Tx.abs ⟨busy, idx, cnt, data⟩).line
+    unfolding txStep txSpec Tx.abs Tx.line Spec.line frame List.drop List.map List.range
+      List.rangeAux List.headD div
+  | false, _, cnt, _, _, hc => by
+      have h0 := hc rfl
+      subst h0
+      cases send <;> exact ⟨rfl, rfl⟩
+  | true, 0, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 0, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 0, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 0, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 1, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 1, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 1, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 1, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 2, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 2, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 2, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 2, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 3, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 3, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 3, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 3, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 4, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 4, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 4, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 4, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 5, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 5, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 5, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 5, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 6, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 6, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 6, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 6, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 7, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 7, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 7, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 7, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 8, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 8, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 8, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 8, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, 9, 0, _, _, _ => ⟨rfl, rfl⟩
+  | true, 9, 1, _, _, _ => ⟨rfl, rfl⟩
+  | true, 9, 2, _, _, _ => ⟨rfl, rfl⟩
+  | true, 9, 3, _, _, _ => ⟨rfl, rfl⟩
+  | true, _ + 10, _, h, _, _ => False.elim (by omega)
+  | true, _, _ + 4, _, h, _ => False.elim (by omega)
+
+/-- The controller implements the specification, and shows the same line. -/
+theorem tx_refines (r : Tx) (h : r.ok) (send : Bool) (d : Nat) :
+    (txStep r send d).abs = txSpec r.abs send d ∧ r.line = r.abs.line unfolding Tx.ok := by
+  cases r with
+  | mk busy idx cnt data => exact tx_refines_aux data send d busy idx cnt h.1 h.2.1 h.2.2
+
+theorem tx_ok_aux (data : Nat) (send : Bool) (d : Nat) : (busy : Bool) → (idx cnt : Nat) →
+    idx ≤ 9 → cnt < 4 → (busy = false → cnt = 0) → (txStep ⟨busy, idx, cnt, data⟩ send d).ok
+    unfolding txStep Tx.ok div := by
+  intro busy idx cnt h1 h2 h3
+  cases busy
+  · cases send
+    · exact ⟨by decide, by decide, fun _ => rfl⟩
+    · exact ⟨by decide, by decide, fun _ => rfl⟩
+  · show Tx.ok (if cnt + 1 = 4 then (if idx = 9 then (⟨false, 0, 0, data⟩ : Tx) else ⟨true, idx + 1, 0, data⟩) else ⟨true, idx, cnt + 1, data⟩)
+    by_cases hc : cnt + 1 = 4
+    · by_cases hi : idx = 9
+      · rw [if_pos hc, if_pos hi]
+        exact ⟨by decide, by decide, fun _ => rfl⟩
+      · rw [if_pos hc, if_neg hi]
+        exact ⟨(show idx + 1 ≤ 9 by omega), by decide, fun h => by cases h⟩
+    · rw [if_neg hc]
+      exact ⟨h1, (show cnt + 1 < 4 by omega), fun h => by cases h⟩
+
+/-- The invariant holds forever. -/
+theorem tx_ok (r : Tx) (h : r.ok) (send : Bool) (d : Nat) : (txStep r send d).ok
+    unfolding Tx.ok := by
+  cases r with
+  | mk busy idx cnt data => exact tx_ok_aux data send d busy idx cnt h.1 h.2.1 h.2.2
+
+-- ---- the circuit: busy (1 bit), index (4), counter (2), data (8) ----
+
+section Circuit
+open Hdl
+variable {β : Type} [Bit β]
+
+def constN (n v : Nat) : List β := (List.range n).map (fun k => Bit.lit ((v >>> k) % 2 == 1))
+
+/-- The frame bit at index `idx`: start, data bits, then stop. -/
+def frameMux (idx data : List β) : β :=
+  (List.range 8).foldr
+    (fun k acc => mux (eqN idx (constN 4 (k + 1))) (data.getD k (Bit.lit false)) acc)
+    (Bit.bnot (eqN idx (zeros 4)))
+
+/-- State: busy, idx (4 bits), cnt (2 bits), data (8 bits). Inputs: send,
+data (8 bits). Outputs: the line, busy. -/
+def txCircuit (s i : List β) : List β × List β :=
+  let busy := s.getD 0 (Bit.lit false)
+  let idx := (s.drop 1).take 4
+  let cnt := (s.drop 5).take 2
+  let data := (s.drop 7).take 8
+  let send := i.getD 0 (Bit.lit false)
+  let d := (i.drop 1).take 8
+  let one := Bit.lit true
+  let wrap := eqN cnt (constN 2 3)
+  let last := eqN idx (constN 4 9)
+  let busy' := mux busy (Bit.bnot (Bit.band wrap last)) send
+  let idx' := muxN busy (muxN wrap (muxN last (zeros 4) (incr one idx)) idx) (zeros 4)
+  let cnt' := muxN busy (incr one cnt) (zeros 2)
+  let data' := muxN (Bit.band (Bit.bnot busy) send) d data
+  let line := mux busy (frameMux idx data) one
+  ([busy'] ++ idx' ++ cnt' ++ data', [line, busy])
+
+end Circuit
+
+def txDesign : Hdl.Design :=
+  { nin := 9, init := List.replicate 15 false, step := fun s i => txCircuit s i }
+
+end Uart

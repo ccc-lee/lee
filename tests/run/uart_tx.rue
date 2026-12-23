@@ -1,0 +1,39 @@
+-- The UART transmitter circuit (bits), the controller (proved to implement
+-- the specification) and the specification show the same line every cycle;
+-- the line, sampled mid-bit, spells the frames.
+import Std.Uart
+
+open Uart
+
+def vec (n x : Nat) : List Bool := (List.range n).map (fun k => (x >>> k) % 2 == 1)
+
+def stim : List (Bool × Nat) :=
+  [(false, 0), (true, 0xA5)] ++ List.replicate 40 (false, 0) ++ [(true, 0x3C)] ++
+    List.replicate 41 (false, 0)
+
+/-- The line each cycle, or `none` when the three disagree. -/
+def lines : List Bool → Tx → Spec → List (Bool × Nat) → List (Option Bool)
+  | s, r, q, (send, d) :: rest =>
+    let o := (txCircuit s ([send] ++ vec 8 d)).2
+    let l := o.getD 0 false
+    let ok := l == r.line && l == q.line && r.abs.bits == q.bits && r.abs.cnt == q.cnt
+    (if ok then some l else none) ::
+      lines (txCircuit s ([send] ++ vec 8 d)).1 (txStep r send d) (txSpec q send d) rest
+  | _, _, _, [] => []
+
+def show1 : Option Bool → String
+  | some true => "1"
+  | some false => "0"
+  | none => "X"
+
+def main : IO Unit := do
+  let ls := lines (List.replicate 15 false) ⟨false, 0, 0, 0⟩ ⟨[], 0⟩ stim
+  IO.println (String.join (ls.map show1))
+  -- each bit cell sampled mid-bit: frame 1 starts at cycle 2, frame 2 at 43
+  let cell := fun (start k : Nat) => ls.getD (start + 4 * k + 2) none
+  IO.println (String.join ((List.range 10).map (fun k => show1 (cell 2 k))))
+  IO.println (String.join ((List.range 10).map (fun k => show1 (cell 43 k))))
+
+-- expect: 110000111100001111000000001111000011111111100000000000011111111111111110000000011111
+-- expect: 0101001011
+-- expect: 0001111001
