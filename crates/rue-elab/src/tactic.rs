@@ -2649,8 +2649,111 @@ impl<'a> Elab<'a> {
     /// Refutes the facts, splitting on `a - b` and on `a ≠ b` when a
     /// linear combination alone does not do.
     fn omega_refute(&mut self, facts: &[(Expr, Expr, Expr)], pos: Pos) -> EResult<Expr> {
+        if let Some(p) = self.omega_mod(facts) {
+            return Ok(p);
+        }
         let nes = self.omega_nes.clone();
         self.omega_search(facts, &nes, &[], 0, pos)
+    }
+
+    /// An equation `l = r` (the facts `l ≤ r` and `r ≤ l`) with no
+    /// solution in `Nat` because, with `g` the gcd of the variables'
+    /// coefficients on both sides, the constants differ modulo `g`
+    /// (`3 * x = 3 * y + 1`). Fourier–Motzkin works over the rationals and
+    /// misses these.
+    fn omega_mod(&mut self, facts: &[(Expr, Expr, Expr)]) -> Option<Expr> {
+        let facts: Vec<(Expr, Expr, Expr)> = facts
+            .iter()
+            .map(|(l, r, p)| (self.m.instantiate(l), self.m.instantiate(r), p.clone()))
+            .collect();
+        for (i, (l, r, p1)) in facts.iter().enumerate() {
+            let Some((_, _, p2)) = facts[i + 1..].iter().find(|(l2, r2, _)| l2 == r && r2 == l)
+            else {
+                continue;
+            };
+            let mut atoms: Vec<Expr> = Vec::new();
+            let mut same = |a: &Expr, b: &Expr| a == b;
+            let (tl, pl) = omega_reify(l, &mut atoms, &mut same);
+            let (tr, pr) = omega_reify(r, &mut atoms, &mut same);
+            if pl.iter().chain(&pr).any(|c| *c < 0) {
+                continue;
+            }
+            let g = pl
+                .iter()
+                .skip(1)
+                .chain(pr.iter().skip(1))
+                .fold(0i128, |g, &c| gcd(g, c));
+            if g < 2 || pl.first().copied().unwrap_or(0) % g == pr.first().copied().unwrap_or(0) % g
+            {
+                continue;
+            }
+            let lit = |k: i128| Expr::nat(rue_core::bignum::BigNat::from_u64(k as u64));
+            let nat = Expr::cnst("Nat".into(), vec![]);
+            let list = |xs: &[i128]| {
+                let mut e = Expr::app(
+                    Expr::cnst("List.nil".into(), vec![Level::Zero]),
+                    nat.clone(),
+                );
+                for x in xs.iter().rev() {
+                    e = Expr::apps(
+                        Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                        [nat.clone(), lit(*x), e],
+                    );
+                }
+                e
+            };
+            let split = |p: &[i128]| {
+                let c = p.first().copied().unwrap_or(0);
+                let mut q: Vec<i128> = p.iter().map(|x| x / g).collect();
+                if q.is_empty() {
+                    q.push(0);
+                }
+                (c % g, q)
+            };
+            let (ra, pa) = split(&pl);
+            let (rb, qb) = split(&pr);
+            let mut ctx = Expr::app(
+                Expr::cnst("List.nil".into(), vec![Level::Zero]),
+                nat.clone(),
+            );
+            for a in atoms.iter().rev() {
+                ctx = Expr::apps(
+                    Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                    [nat.clone(), a.clone(), ctx],
+                );
+            }
+            let bool_ = Expr::cnst("Bool".into(), vec![]);
+            let refl = |b: &str| {
+                self.mk_app_const(
+                    "Eq.refl",
+                    vec![Level::succ(Level::Zero)],
+                    vec![bool_.clone(), Expr::cnst(b.into(), vec![])],
+                )
+            };
+            let (t, f) = (refl("Bool.true"), refl("Bool.false"));
+            return Some(self.mk_app_const(
+                "Omega.mod_contra",
+                vec![],
+                vec![
+                    ctx,
+                    tl,
+                    tr,
+                    lit(g),
+                    lit(ra),
+                    lit(rb),
+                    list(&pa),
+                    list(&qb),
+                    t.clone(),
+                    t.clone(),
+                    t.clone(),
+                    t,
+                    f,
+                    p1.clone(),
+                    p2.clone(),
+                ],
+            ));
+        }
+        None
     }
 
     fn omega_search(

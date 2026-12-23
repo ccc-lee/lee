@@ -1,5 +1,0 @@
--- error: `omega` could not prove the goal
--- Divisibility over unbounded variables needs the full Omega test.
-import Std.Arith
-
-theorem t (x y : Nat) (h : 3 * x = 3 * y + 1) : False := by omega

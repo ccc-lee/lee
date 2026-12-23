@@ -1,0 +1,10 @@
+-- `omega` refutes an equation whose two sides differ modulo the gcd of
+-- the variables' coefficients: over the rationals `3 * x = 3 * y + 1` has
+-- solutions, over `Nat` it has none.
+import Std.Arith
+
+example (x y : Nat) (h : 3 * x = 3 * y + 1) : False := by omega
+example (x y : Nat) : 2 * x ≠ 2 * y + 1 := by omega
+example (a b : Nat) (h : 4 * a + 6 * b = 9) : False := by omega
+example (x : Nat) (h : x + x = 7) : False := by omega
+example (n m : Nat) (h : n + n = 2 * m + 1) : n = 0 := by omega

@@ -1,0 +1,5 @@
+-- `2 * x = 2 * y + 2` has solutions (x = 1, y = 0), so it is not refuted.
+-- error: could not prove
+import Std.Arith
+
+example (x y : Nat) (h : 2 * x = 2 * y + 2) : False := by omega

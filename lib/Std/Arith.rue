@@ -427,3 +427,52 @@ theorem div_add_mod (x y : Nat) : y * (x / y) + x % y = x := by
     omega
 
 end Nat
+
+namespace Omega
+
+/-- Two numbers with different remainders by `g` differ: `ra + g X ≠ rb + g Y`
+when `ra, rb < g` and `ra ≠ rb`. -/
+theorem mod_core (g ra rb X Y : Nat) (ha : ra + 1 ≤ g) (hb : rb + 1 ≤ g) (hne : ra ≠ rb)
+    (h : ra + g * X = rb + g * Y) : False := by
+  cases Nat.le_or_succ_le Y X with
+  | inl yx =>
+    cases Nat.le_or_succ_le X Y with
+    | inl xy =>
+      have e : X = Y := Nat.le_antisymm xy yx
+      rw [e] at h
+      omega
+    | inr lt =>
+      have m := Nat.mul_le_mul_left g lt
+      have e : g * (Y + 1) = g * Y + g := by rw [Nat.mul_add, Nat.mul_one]
+      omega
+  | inr lt =>
+    have m := Nat.mul_le_mul_left g lt
+    have e : g * (X + 1) = g * X + g := by rw [Nat.mul_add, Nat.mul_one]
+    omega
+
+@[reducible] def peq (p q : List Nat) : Bool := and (ple p q) (ple q p)
+
+theorem peq_sound (vs p q : List Nat) (h : peq p q = true) : eval vs p = eval vs q :=
+  Nat.le_antisymm (ple_sound vs p q (and_left h)) (ple_sound vs q p (and_right h))
+
+theorem eval_const (ctx : List Nat) (r : Nat) : eval (1 :: ctx) [r] = r := by
+  show r * 1 + 0 = r
+  rw [Nat.mul_one]
+
+/-- The certificate for an equation with no solution: each side is a
+remainder below `g` plus `g` times a polynomial, and the remainders differ. -/
+theorem mod_contra (ctx : List Nat) (a b : Term) (g ra rb : Nat) (P Q : List Nat)
+    (hp : peq (toPoly a) (padd [ra] (scale g P)) = true)
+    (hq : peq (toPoly b) (padd [rb] (scale g Q)) = true)
+    (ha : ra + 1 ≤ g) (hb : rb + 1 ≤ g) (hne : (ra == rb) = false)
+    (h1 : Term.denote ctx a ≤ Term.denote ctx b) (h2 : Term.denote ctx b ≤ Term.denote ctx a) :
+    False := by
+  have ea := peq_sound (1 :: ctx) _ _ hp
+  have eb := peq_sound (1 :: ctx) _ _ hq
+  rw [eval_toPoly, eval_padd, eval_scale, eval_const] at ea
+  rw [eval_toPoly, eval_padd, eval_scale, eval_const] at eb
+  have e : Term.denote ctx a = Term.denote ctx b := Nat.le_antisymm h1 h2
+  rw [ea, eb] at e
+  exact mod_core g ra rb _ _ ha hb (Nat.ne_of_beq_eq_false hne) e
+
+end Omega
