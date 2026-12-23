@@ -53,7 +53,7 @@ impl Binder {
     }
 }
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq)]
 pub enum Kind {
     BVar(u32),
     FVar(u64),
@@ -76,6 +76,9 @@ struct Node {
     has_level_param: bool,
     /// Contains a term or level metavariable.
     has_mvar: bool,
+    /// A structural hash, computed once from the children's: hashing a
+    /// term with much sharing must not walk it as a tree.
+    hash: u64,
 }
 
 #[derive(Clone)]
@@ -83,15 +86,33 @@ pub struct Expr(Rc<Node>);
 
 impl PartialEq for Expr {
     fn eq(&self, o: &Expr) -> bool {
-        Rc::ptr_eq(&self.0, &o.0) || self.0.kind == o.0.kind
+        Rc::ptr_eq(&self.0, &o.0) || (self.0.hash == o.0.hash && self.0.kind == o.0.kind)
     }
 }
 impl Eq for Expr {}
 
 impl std::hash::Hash for Expr {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        self.0.kind.hash(h)
+        h.write_u64(self.0.hash)
     }
+}
+
+fn kind_hash(kind: &Kind) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match kind {
+        Kind::BVar(i) => (0u8, i).hash(&mut h),
+        Kind::FVar(i) => (1u8, i).hash(&mut h),
+        Kind::Sort(l) => (2u8, l).hash(&mut h),
+        Kind::Const(n, ls) => (3u8, n, ls).hash(&mut h),
+        Kind::App(f, a) => (4u8, f.0.hash, a.0.hash).hash(&mut h),
+        Kind::Lam(b, t, e) => (5u8, b, t.0.hash, e.0.hash).hash(&mut h),
+        Kind::Pi(b, t, e) => (6u8, b, t.0.hash, e.0.hash).hash(&mut h),
+        Kind::Let(n, t, v, e) => (7u8, n, t.0.hash, v.0.hash, e.0.hash).hash(&mut h),
+        Kind::Nat(n) => (8u8, n).hash(&mut h),
+        Kind::MVar(i) => (9u8, i).hash(&mut h),
+    }
+    h.finish()
 }
 
 fn level_has_param(l: &Level) -> bool {
@@ -144,12 +165,14 @@ impl Expr {
             ),
             Kind::Nat(_) => (0, false, false, false),
         };
+        let hash = kind_hash(&kind);
         Expr(Rc::new(Node {
             kind,
             bvar_range,
             has_fvar,
             has_level_param,
             has_mvar,
+            hash,
         }))
     }
 
