@@ -388,13 +388,20 @@ impl Machine {
             }
             Prim::ArrayEmpty => Value::Array(Rc::new(Vec::new())),
             Prim::ArraySize => Value::Nat(self.array_arg(base, 1)?.len() as u64),
-            Prim::ArrayGet | Prim::ArrayGetD => {
+            // get! (α, inst, a, i)
+            Prim::ArrayGet => {
                 let a = self.array_arg(base, 2)?;
-                let i = self.index_arg(base, 3);
-                match i.and_then(|i| a.get(i)) {
+                match self.index_arg(base, 3).and_then(|i| a.get(i)) {
                     Some(v) => v.clone(),
-                    None if p == Prim::ArrayGetD => self.take(base, 1),
                     None => return Err("panic: Array.get!: index out of bounds".into()),
+                }
+            }
+            // getD (α, a, i, d)
+            Prim::ArrayGetD => {
+                let a = self.array_arg(base, 1)?;
+                match self.index_arg(base, 2).and_then(|i| a.get(i)) {
+                    Some(v) => v.clone(),
+                    None => self.take(base, 3),
                 }
             }
             Prim::ArrayGetOpt => {

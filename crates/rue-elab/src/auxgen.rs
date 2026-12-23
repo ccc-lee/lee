@@ -209,8 +209,17 @@ pub fn cases_on(env: &Environment, ind: &Name) -> Result<Vec<Command>, String> {
         binders.extend(new_minors.iter().cloned());
         let cty = m.mk_pi(&binders, codomain);
         let mut val = Expr::apps(Expr::cnst(rec_name.clone(), lv.clone()), ps.iter().cloned());
-        val = Expr::apps(val, motive_vals);
+        val = Expr::apps(val, motive_vals.iter().cloned());
         val = Expr::apps(val, minor_vals);
+        // The minors' hypotheses mention the other types' motives: they
+        // are the constant motives here.
+        for (j, mo) in motives.iter().enumerate() {
+            if j != k {
+                val = val
+                    .abstract_fvars(&[Meta::fvar_id(mo)])
+                    .instantiate1(&motive_vals[j]);
+            }
+        }
         val = Expr::apps(val, is.iter().cloned());
         val = Expr::app(val, major.clone());
         let cval = m.mk_lam(&binders, val);

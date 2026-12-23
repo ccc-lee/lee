@@ -42,6 +42,23 @@ def toDigitsAux : Nat → Nat → List Char → List Char
 
 end Nat
 
+class ShiftLeft (α : Type u) where
+  shiftLeft : α → α → α
+class ShiftRight (α : Type u) where
+  shiftRight : α → α → α
+class AndOp (α : Type u) where
+  and : α → α → α
+class OrOp (α : Type u) where
+  or : α → α → α
+class Xor (α : Type u) where
+  xor : α → α → α
+
+instance : ShiftLeft Nat := ⟨Nat.shiftLeft⟩
+instance : ShiftRight Nat := ⟨Nat.shiftRight⟩
+instance : AndOp Nat := ⟨Nat.land⟩
+instance : OrOp Nat := ⟨Nat.lor⟩
+instance : Xor Nat := ⟨Nat.xor⟩
+
 instance : Ord Nat := ⟨Nat.compare'⟩
 instance : Hashable Nat := ⟨fun n => n⟩
 

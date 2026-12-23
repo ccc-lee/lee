@@ -30,6 +30,9 @@ abbrev compare {α : Type u} [Ord α] (a b : α) : Ordering := Ord.compare a b
 class Hashable (α : Type u) where
   hash : α → Nat
 
+-- Combines hashes, for `deriving Hashable`.
+def mixHash (a b : Nat) : Nat := (a * 1000003 + b) % 18446744073709551557
+
 abbrev hash {α : Type u} [Hashable α] (a : α) : Nat := Hashable.hash a
 
 -- How a value prints in `#eval` style; `deriving Repr` writes these.

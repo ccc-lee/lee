@@ -474,16 +474,22 @@ flowchart LR
 
 **驗收**：`tests/run/lisp.rue`（tokenizer、reader、動態作用域的求值器）在 VM 上正確執行；一百萬次尾呼叫以固定的堆疊空間完成。✅ 「S1 在一小時內完成」移到 M5 驗收，屆時才有 S1 可量。
 
-### M4：標準函式庫與自舉子集
+### M4：標準函式庫與自舉子集 ✅
 
-- [ ] `lib/core`：`Option`、`Except`、`List`、`Nat`、定寬整數、`Char`
-- [ ] `lib/std`：`Array`（線性時原地更新）、`String`、`HashMap`、`IO`、`FS`
-- [ ] `Ord`、`Eq`、`Hash`、`ToString` 等 type class
+- [x] `lib/core`（隨 prelude 自動載入）：`Option`、`Except`（都有 `Monad`）、`List`、`Nat`（含位元運算）、`Char`、`String`、`Array`、定寬整數 `UInt8`–`UInt64`
+- [x] `Array`：kernel 看到的是 `structure Array α where toList : List α`；VM 以向量儲存，`set!`、`push`、`pop` 在沒有其他參照時原地更新。編譯器在變數每條路徑的最後一次使用時把值移出（`Op::Move`），所以 `a := a.set! i v` 是 $O(1)$
+- [x] `lib/Std/HashMap.rue`，以 `import Std.HashMap` 載入；`import A.B` 依序在檔案所在目錄、上層的 `lib/`、`RUE_PATH` 尋找 `A/B.rue`
+- [x] Type class：`Ord`、`Hashable`、`Repr`、`ToString`、`BEq`、`ShiftLeft` 等；`deriving BEq, Repr, Hashable, Inhabited`
+- [x] 前端：互遞迴的 `partial def`、`let mut`、`for`（`break`、`continue`、迴圈內的 `return`，經由 `ForInStep`）、`f do …`、`export`、互遞迴 `inductive`；字元與字串的 pattern；可判定的命題在需要 `Bool` 處變成 `decide p`；期望型別先傳給參數（必要時用一階近似）
+- [x] 結構遞迴：在遞迴呼叫中改變的前置參數（例如 `foldl` 的累加器）放進 motive
+- 延後：nested inductive（`List Json` 出現在 `Json` 的建構子裡；目前要寫成互遞迴的型別，見 `tests/run/json.rue`）移到 M5，後端的 IR 需要它；`extends`、`variable`、`deriving Ord`/`DecidableEq` 移到 M6；`UIntN` 的上界目前由運算維持，`val < 2^n` 放進型別要等 M8 的證明函式庫；`Nat` 字面量 pattern 仍展開成 `succ`，大數字的 pattern 很慢；字串仍是 `List Char`，M5 改成原生字串
 
-**驗收**：用 Rue 寫的 JSON parser 在 VM 上正確執行。
+**驗收**：`tests/run/json.rue`，用 Rue 寫的 JSON parser 與 printer（含錯誤位置、跳脫字元、`HashMap` 統計），在 VM 上正確執行。✅
 
 ### M5：Rue 後端（`compiler/back`）
 
+- [ ] Nested inductive（kernel 把它翻成互遞迴型別再檢查，如 Lean）
+- [ ] 原生字串（取代 `List Char`）
 - [ ] 單態化、unboxing
 - [ ] λ_RC 與 `.ir` 文字格式
 - [ ] Perceus、借用推論、記憶體重用（FBIP）

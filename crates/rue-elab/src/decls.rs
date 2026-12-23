@@ -307,7 +307,14 @@ fn command(st: &mut State, c: &str, e: &ast::Expr, pos: Pos) -> EResult<()> {
             let cmd = {
                 let mut el = Elab::new(st, vec![], pos);
                 el.auto_univ = false;
-                let (t, ty) = el.elab(e, None)?;
+                let (mut t, mut ty) = el.elab(e, None)?;
+                el.synthesize(false)?;
+                // A proposition is evaluated by deciding it.
+                if matches!(el.whnf(&ty, pos)?.kind(), Kind::Sort(l) if l.is_zero()) {
+                    let b = Expr::cnst("Bool".into(), vec![]);
+                    t = el.check(e, &b)?;
+                    ty = b;
+                }
                 el.synthesize(true)?;
                 let t = el.m.instantiate(&t);
                 let ty = el.m.instantiate(&ty);
@@ -1245,7 +1252,9 @@ fn elab_inductives(st: &mut State, ds: &[ast::Decl]) -> EResult<()> {
     for d in ds {
         if let ast::Decl::Inductive { deriving, mods, .. } = d {
             if !deriving.is_empty() {
-                return err(pos, "`deriving` arrives in M4");
+                if let ast::Decl::Inductive { name, binders, .. } = d {
+                    crate::derive::derive(st, name, binders, None, deriving, pos)?;
+                }
             }
             if mods.attrs.iter().any(|a| a == "class") {
                 if let ast::Decl::Inductive { name, .. } = d {
@@ -1534,9 +1543,6 @@ fn elab_structure(st: &mut State, d: &ast::Decl) -> EResult<()> {
     if !extends.is_empty() {
         return err(pos, "`extends` arrives in M4");
     }
-    if !deriving.is_empty() {
-        return err(pos, "`deriving` arrives in M4");
-    }
     let full = st.full_name(name);
     check_fresh(st, &full, pos)?;
     let ctor_short = ctor.clone().unwrap_or_else(|| "mk".into());
@@ -1586,6 +1592,9 @@ fn elab_structure(st: &mut State, d: &ast::Decl) -> EResult<()> {
             defaults,
         },
     );
+    if !deriving.is_empty() {
+        crate::derive::derive(st, name, binders, Some(field_names.clone()), deriving, pos)?;
+    }
     Ok(())
 }
 

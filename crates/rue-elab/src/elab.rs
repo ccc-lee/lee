@@ -535,23 +535,39 @@ impl<'a> Elab<'a> {
                 self.elab(&r, expected)
             }
             ExprKind::List(items) => {
-                let mut r = ast::Expr {
-                    pos,
-                    kind: ExprKind::Ident("List.nil".into(), None),
-                };
-                for it in items.iter().rev() {
-                    r = ast::Expr {
-                        pos: it.pos,
-                        kind: ExprKind::App(
-                            Box::new(ast::Expr {
-                                pos: it.pos,
-                                kind: ExprKind::Ident("List.cons".into(), None),
-                            }),
-                            vec![Arg::Pos(it.clone()), Arg::Pos(r)],
-                        ),
-                    };
+                // The element type first, from the expected type when known;
+                // then the items, those that need it known last.
+                let u = self.m.new_level_mvar();
+                let alpha = self
+                    .m
+                    .new_mvar(Expr::sort(Level::succ(u.clone())), MOrigin::Natural);
+                let list_ty = Expr::app(Expr::cnst("List".into(), vec![u.clone()]), alpha.clone());
+                if let Some(exp) = expected {
+                    let mk = self.m.mark();
+                    if !self.defeq(&list_ty, exp, pos)? {
+                        self.m.rollback(mk);
+                    }
                 }
-                self.elab(&r, expected)
+                let mut vals: Vec<Option<Expr>> = vec![None; items.len()];
+                for pass in 0..2 {
+                    for (i, it) in items.iter().enumerate() {
+                        if vals[i].is_none() && (pass == 1 || !postponable(it)) {
+                            let a = self.m.instantiate(&alpha);
+                            vals[i] = Some(self.check(it, &a)?);
+                        }
+                    }
+                }
+                let nil = Expr::app(
+                    Expr::cnst("List.nil".into(), vec![u.clone()]),
+                    alpha.clone(),
+                );
+                let r = vals.into_iter().rev().fold(nil, |acc, v| {
+                    Expr::apps(
+                        Expr::cnst("List.cons".into(), vec![u.clone()]),
+                        [alpha.clone(), v.unwrap(), acc],
+                    )
+                });
+                Ok((r, list_ty))
             }
             ExprKind::Tuple(items) => {
                 let mut it = items.iter().rev();
@@ -889,6 +905,11 @@ impl<'a> Elab<'a> {
             "=" => ("Eq", false),
             "≠" => ("Ne", false),
             "!=" => ("bne", false),
+            "<<<" => ("ShiftLeft.shiftLeft", false),
+            ">>>" => ("ShiftRight.shiftRight", false),
+            "&&&" => ("AndOp.and", false),
+            "|||" => ("OrOp.or", false),
+            "^^^" => ("Xor.xor", false),
             "==" => ("BEq.beq", false),
             "<" => ("LT.lt", false),
             ">" => ("LT.lt", true),
@@ -1236,6 +1257,42 @@ impl<'a> Elab<'a> {
         Ok((t, ty))
     }
 
+    /// Unifies the type of `f a₁ … aₙ` (`fty` the type of `f`, `n`
+    /// explicit arguments) with `expected` when it does not depend on
+    /// the arguments and no implicit argument comes between them.
+    fn propagate_expected(
+        &mut self,
+        fty: &Expr,
+        n: usize,
+        expected: &Expr,
+        pos: Pos,
+    ) -> EResult<()> {
+        let mut t = fty.clone();
+        for _ in 0..n {
+            let Kind::Pi(b, _, body) = t.kind() else {
+                return Ok(());
+            };
+            if b.info != BinderInfo::Default || !body.is_closed() {
+                return Ok(());
+            }
+            t = body.instantiate1(&Expr::prop());
+        }
+        if matches!(t.kind(), Kind::Pi(b, _, _) if b.info != BinderInfo::Default) {
+            return Ok(());
+        }
+        if self.m.first_unassigned(&t).is_none() && self.m.first_unassigned(expected).is_none() {
+            return Ok(());
+        }
+        let mk = self.m.mark();
+        let saved = std::mem::replace(&mut self.m.approx, true);
+        let r = self.defeq(&t, expected, pos);
+        self.m.approx = saved;
+        if !r? {
+            self.m.rollback(mk);
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn apply_args(
         &mut self,
@@ -1249,6 +1306,7 @@ impl<'a> Elab<'a> {
         pos: Pos,
     ) -> EResult<(Expr, Expr)> {
         let mut postponed: Vec<(Expr, &ast::Expr, Expr)> = Vec::new();
+        let mut propagated = false;
         loop {
             if !matches!(fty.kind(), Kind::Pi(..)) {
                 if args.is_empty() && named.is_empty() && selfarg.is_none() {
@@ -1327,6 +1385,14 @@ impl<'a> Elab<'a> {
                         self.expect_type(se, &sty, &dom, pos)?;
                         v = Some(se.clone());
                         used_self = true;
+                    }
+                }
+                if !used_self && !propagated && named.is_empty() && selfarg.is_none() {
+                    // Learn from the expected type before the arguments,
+                    // when the result does not depend on them.
+                    propagated = true;
+                    if let Some(exp) = expected {
+                        self.propagate_expected(&fty, args.len(), exp, pos)?;
                     }
                 }
                 if used_self {

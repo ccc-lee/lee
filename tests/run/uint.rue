@@ -1,0 +1,16 @@
+-- Fixed-width integers wrap; bitwise operators; #eval decides a Prop.
+-- expect: 4
+-- expect: 254
+-- expect: 18446744073709551615
+-- expect: 4294836225
+-- expect: 9223372036854775808
+-- expect: false
+-- expect: true
+
+#eval (250 + 10 : UInt8)
+#eval (3 - 5 : UInt8)
+#eval (0 - 1 : UInt64)
+#eval (65535 * 65535 : UInt32)
+#eval ((1 : UInt64) <<< 63)
+#eval (200 : UInt8) < 100
+#eval decide ((7 : UInt16) ≤ 7)

@@ -1,0 +1,40 @@
+-- deriving BEq, Repr, Hashable, Inhabited.
+-- expect: "Color.rgb 1 2 3"
+-- expect: true
+-- expect: false
+-- expect: true
+-- expect: true
+-- expect: "Tree.node Tree.leaf 3 (Tree.node Tree.leaf 4 Tree.leaf)"
+-- expect: true
+-- expect: false
+-- expect: "{ x := 1, y := 2 }"
+-- expect: true
+-- expect: "Color.red"
+
+inductive Color where
+  | red
+  | green
+  | rgb (r g b : Nat)
+  deriving BEq, Repr, Hashable, Inhabited
+
+inductive Tree (α : Type) where
+  | leaf
+  | node (l : Tree α) (v : α) (r : Tree α)
+  deriving BEq, Repr, Inhabited
+
+structure Point where
+  x : Nat
+  y : Nat
+  deriving BEq, Repr, Hashable
+
+#eval repr (Color.rgb 1 2 3)
+#eval Color.red == Color.red
+#eval Color.red == Color.green
+#eval Color.rgb 1 2 3 == Color.rgb 1 2 3
+#eval hash Color.green != hash Color.red
+#eval repr (Tree.node .leaf 3 (.node .leaf 4 .leaf))
+#eval Tree.node .leaf 3 .leaf == Tree.node .leaf 3 .leaf
+#eval Tree.node .leaf 3 .leaf == Tree.node .leaf 4 .leaf
+#eval repr ({ x := 1, y := 2 } : Point)
+#eval ({ x := 1, y := 2 } : Point) == ⟨1, 2⟩
+#eval repr (Inhabited.default : Color)

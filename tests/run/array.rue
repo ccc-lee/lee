@@ -7,6 +7,8 @@
 -- expect: 14
 -- expect: #[30, 10, 20]
 -- expect: #[3, 2, 1, 0]
+-- expect: 7
+-- expect: 4
 -- expect: 200010000
 
 def fill (n : Nat) : Array Nat := Id.run do
@@ -29,6 +31,8 @@ def bump (a : Array Nat) : Array Nat := Id.run do
 #eval (fill 4).foldl (· + ·) 0
 #eval [3, 1, 2].toArray.map (· * 10)
 #eval (Array.range 4).reverse
+#eval (fill 5).getD 9 7
+#eval (fill 5).getD 2 7
 
 def sumBig (n : Nat) : Nat := Id.run do
   let mut a := Array.mkArray n 1

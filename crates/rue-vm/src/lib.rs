@@ -216,6 +216,14 @@ fn show(tc: &mut TypeChecker, env: &Environment, v: &Value, ty: &Expr) -> String
             None => "?".into(),
         },
         ("PUnit", _) => "()".into(),
+        ("UInt8" | "UInt16" | "UInt32" | "UInt64", _) => match v.view() {
+            Some((_, f)) => f
+                .first()
+                .and_then(|n| n.to_big())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into()),
+            None => "?".into(),
+        },
         ("List", _) if args.len() == 1 => {
             let mut items = Vec::new();
             let mut cur = v.clone();

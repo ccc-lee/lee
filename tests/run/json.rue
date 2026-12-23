@@ -1,0 +1,218 @@
+-- M4 acceptance: a JSON parser and printer in Rue.
+-- expect: {"name": "rue", "version": 4, "tags": ["fp", "proofs"], "ok": true, "none": null}
+-- expect: rue
+-- expect: 2
+-- expect: error at 9: expected `,` or `]`
+-- expect: error at 0: unexpected end of input
+-- expect: [1, -20, {"a\nb": "q\"uote"}, []]
+-- expect: 1
+-- expect: sum = 15
+import Std.HashMap
+
+-- Rue has no nested inductives yet (`List Json` inside `Json`), so the
+-- lists are their own types in a mutual block.
+mutual
+inductive Json where
+  | null
+  | bool (b : Bool)
+  | num (neg : Bool) (n : Nat)
+  | str (s : String)
+  | arr (xs : JsonList)
+  | obj (kvs : JsonObj)
+  deriving Inhabited
+inductive JsonList where
+  | nil
+  | cons (j : Json) (rest : JsonList)
+inductive JsonObj where
+  | nil
+  | cons (k : String) (v : Json) (rest : JsonObj)
+end
+
+partial def JsonList.toList : JsonList → List Json
+  | .nil => []
+  | .cons j r => j :: r.toList
+
+def JsonList.ofList : List Json → JsonList
+  | [] => .nil
+  | j :: js => .cons j (JsonList.ofList js)
+
+partial def JsonObj.toList : JsonObj → List (String × Json)
+  | .nil => []
+  | .cons k v r => (k, v) :: r.toList
+
+def JsonObj.ofList : List (String × Json) → JsonObj
+  | [] => .nil
+  | (k, v) :: kvs => .cons k v (JsonObj.ofList kvs)
+
+namespace Json
+
+partial def render : Json → String
+  | null => "null"
+  | bool b => toString b
+  | num neg n => (if neg then "-" else "") ++ toString n
+  | str s => s.quote
+  | arr xs => "[" ++ ", ".intercalate (xs.toList.map render) ++ "]"
+  | obj kvs => "{" ++ ", ".intercalate (kvs.toList.map (fun p => p.1.quote ++ ": " ++ render p.2)) ++ "}"
+
+def get? (j : Json) (k : String) : Option Json :=
+  match j with
+  | obj kvs => kvs.toList.lookup k
+  | _ => none
+
+def getIdx? (j : Json) (i : Nat) : Option Json :=
+  match j with
+  | arr xs => xs.toList.get? i
+  | _ => none
+
+end Json
+
+-- The parser works on an array of characters with a position, and fails
+-- with the position and a message.
+structure Input where
+  cs : Array Char
+  pos : Nat
+  deriving Inhabited
+
+abbrev Parser (α : Type) := Input → Except (Nat × String) (α × Input)
+
+def Input.peek? (i : Input) : Option Char := i.cs.get? i.pos
+def Input.next (i : Input) : Input := ⟨i.cs, i.pos + 1⟩
+
+def fail {α : Type} (i : Input) (msg : String) : Except (Nat × String) (α × Input) :=
+  .error (i.pos, msg)
+
+partial def skipWs (i : Input) : Input :=
+  match i.peek? with
+  | some c => if c.isWhitespace then skipWs i.next else i
+  | none => i
+
+def expect (c : Char) (i : Input) : Except (Nat × String) (Unit × Input) :=
+  match i.peek? with
+  | some d => if c == d then .ok ((), i.next) else fail i ("expected `" ++ toString c ++ "`")
+  | none => fail i ("expected `" ++ toString c ++ "`")
+
+partial def digits (i : Input) (n : Nat) (any : Bool) : Except (Nat × String) (Nat × Input) :=
+  match i.peek? with
+  | some c =>
+    if c.isDigit then digits i.next (10 * n + (c.val - 48)) true
+    else if any then .ok (n, i) else fail i "expected a digit"
+  | none => if any then .ok (n, i) else fail i "expected a digit"
+
+def escape (c : Char) : Option Char :=
+  if c == 'n' then some '\n' else if c == 't' then some '\t'
+  else if c == '"' then some '"' else if c == '\\' then some '\\'
+  else if c == '/' then some '/' else none
+
+partial def strBody (i : Input) (acc : List Char) : Except (Nat × String) (String × Input) :=
+  match i.peek? with
+  | none => fail i "unterminated string"
+  | some c =>
+    if c == '"' then .ok (String.ofList acc.reverse, i.next)
+    else if c == '\\' then
+      match i.next.peek? with
+      | some e =>
+        match escape e with
+        | some d => strBody i.next.next (d :: acc)
+        | none => fail i.next "bad escape"
+      | none => fail i "unterminated string"
+    else strBody i.next (c :: acc)
+
+def word (w : String) (v : Json) (i : Input) : Except (Nat × String) (Json × Input) :=
+  if w.data.enum.all (fun p => i.cs.get? (i.pos + p.1) == some p.2) then
+    .ok (v, ⟨i.cs, i.pos + w.length⟩)
+  else fail i "unexpected input"
+
+mutual
+
+partial def value (i : Input) : Except (Nat × String) (Json × Input) :=
+  let i := skipWs i
+  match i.peek? with
+  | none => fail i "unexpected end of input"
+  | some c =>
+    if c == '{' then object (skipWs i.next) []
+    else if c == '[' then array (skipWs i.next) []
+    else if c == '"' then do
+      let (s, i) ← strBody i.next []
+      pure (.str s, i)
+    else if c == 't' then word "true" (.bool true) i
+    else if c == 'f' then word "false" (.bool false) i
+    else if c == 'n' then word "null" .null i
+    else if c == '-' then do
+      let (n, i) ← digits i.next 0 false
+      pure (.num true n, i)
+    else if c.isDigit then do
+      let (n, i) ← digits i 0 false
+      pure (.num false n, i)
+    else fail i ("unexpected `" ++ toString c ++ "`")
+
+partial def array (i : Input) (acc : List Json) : Except (Nat × String) (Json × Input) :=
+  if i.peek? == some ']' && acc.isEmpty then .ok (.arr .nil, i.next) else do
+    let (v, i) ← value i
+    let i := skipWs i
+    match i.peek? with
+    | some ',' => array i.next (v :: acc)
+    | some ']' => pure (.arr (JsonList.ofList (v :: acc).reverse), i.next)
+    | _ => fail i "expected `,` or `]`"
+
+partial def object (i : Input) (acc : List (String × Json)) : Except (Nat × String) (Json × Input) :=
+  if i.peek? == some '}' && acc.isEmpty then .ok (.obj .nil, i.next) else do
+    let i := skipWs i
+    let ((), i) ← expect '"' i
+    let (k, i) ← strBody i []
+    let ((), i) ← expect ':' (skipWs i)
+    let (v, i) ← value i
+    let i := skipWs i
+    match i.peek? with
+    | some ',' => object i.next ((k, v) :: acc)
+    | some '}' => pure (.obj (JsonObj.ofList ((k, v) :: acc).reverse), i.next)
+    | _ => fail i "expected `,` or `}`"
+
+end
+
+def parse (s : String) : Except String Json :=
+  match value ⟨s.data.toArray, 0⟩ with
+  | .ok (j, rest) =>
+    if (skipWs rest).peek?.isNone then .ok j else .error "trailing input"
+  | .error (p, msg) => .error ("error at " ++ toString p ++ ": " ++ msg)
+
+def showResult (r : Except String Json) : String :=
+  match r with
+  | .ok j => j.render
+  | .error e => e
+
+def doc := "{ \"name\": \"rue\", \"version\": 4,\n  \"tags\": [\"fp\", \"proofs\"], \"ok\": true, \"none\": null }"
+
+-- Counts the keys of every object, by name.
+partial def keyCounts (j : Json) (m : HashMap String Nat) : HashMap String Nat :=
+  match j with
+  | .obj kvs => kvs.toList.foldl (fun m p => keyCounts p.2 (m.insert p.1 (m.findD p.1 0 + 1))) m
+  | .arr xs => xs.toList.foldl (fun m x => keyCounts x m) m
+  | _ => m
+
+def main : IO Unit := do
+  IO.println (showResult (parse doc))
+  match parse doc with
+  | .ok j =>
+    match j.get? "name" with
+    | some (.str s) => IO.println s
+    | _ => IO.println "?"
+    match (j.get? "tags").map (fun t => match t with | .arr xs => xs.toList.length | _ => 0) with
+    | some n => IO.println (toString n)
+    | none => IO.println "?"
+  | .error e => IO.println e
+  IO.println (showResult (parse "[1, 2, 3 4]"))
+  IO.println (showResult (parse ""))
+  IO.println (showResult (parse "[1,-20,{\"a\\nb\":\"q\\\"uote\"},[]]"))
+  let nested := "[{\"k\": 1}, {\"k\": 2, \"j\": [ {\"k\": 3} ]}]"
+  match parse nested with
+  | .ok j => IO.println (toString ((keyCounts j HashMap.empty).findD "j" 0))
+  | .error e => IO.println e
+  let mut total := 0
+  match parse "[1, 2, 3, 4, 5]" with
+  | .ok (.arr xs) =>
+    for x in xs.toList do
+      match x with
+      | .num false n => total := total + n
+      | _ => pure ()
+  | _ => pure ()
+  IO.println ("sum = " ++ toString total)

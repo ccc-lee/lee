@@ -1,0 +1,63 @@
+-- Hash maps: an array of buckets, separate chaining, doubling when the
+-- load passes 3/4. Imported with `import Std.HashMap`.
+
+structure HashMap (κ : Type) (ν : Type) where
+  buckets : Array (List (κ × ν))
+  size : Nat
+
+namespace HashMap
+
+def empty {κ ν : Type} : HashMap κ ν := ⟨Array.mkArray 8 [], 0⟩
+
+def idx {κ ν : Type} [Hashable κ] (m : HashMap κ ν) (k : κ) : Nat :=
+  hash k % m.buckets.size
+
+def find? {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : Option ν :=
+  (m.buckets.getD (m.idx k) []).lookup k
+
+def contains {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : Bool :=
+  (m.find? k).isSome
+
+def findD {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (d : ν) : ν :=
+  (m.find? k).getD d
+
+def eraseFrom {κ ν : Type} [BEq κ] (k : κ) : List (κ × ν) → List (κ × ν)
+  | [] => []
+  | p :: ps => if p.1 == k then ps else p :: eraseFrom k ps
+
+-- Puts a pair in its bucket; does not count or grow.
+def putRaw {κ ν : Type} [BEq κ] [Hashable κ] (bs : Array (List (κ × ν))) (k : κ) (v : ν) :
+    Array (List (κ × ν)) :=
+  let i := hash k % bs.size
+  let b := bs.getD i []
+  bs.set! i ((k, v) :: eraseFrom k b)
+
+def toList {κ ν : Type} (m : HashMap κ ν) : List (κ × ν) :=
+  m.buckets.foldl (fun acc b => b ++ acc) []
+
+def grow {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) : HashMap κ ν :=
+  let start : Array (List (κ × ν)) := Array.mkArray (2 * m.buckets.size) []
+  ⟨m.toList.foldl (fun bs p => putRaw bs p.1 p.2) start, m.size⟩
+
+def insert {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (v : ν) : HashMap κ ν :=
+  let n := if m.contains k then m.size else m.size + 1
+  let m' : HashMap κ ν := ⟨putRaw m.buckets k v, n⟩
+  if 4 * n > 3 * m'.buckets.size then grow m' else m'
+
+def erase {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : HashMap κ ν :=
+  if m.contains k then
+    let i := m.idx k
+    ⟨m.buckets.set! i (eraseFrom k (m.buckets.getD i [])), m.size - 1⟩
+  else m
+
+def ofList {κ ν : Type} [BEq κ] [Hashable κ] (ps : List (κ × ν)) : HashMap κ ν :=
+  ps.foldl (fun m p => m.insert p.1 p.2) empty
+
+def isEmpty {κ ν : Type} (m : HashMap κ ν) : Bool := m.size == 0
+
+def fold {κ ν β : Type} (f : β → κ → ν → β) (init : β) (m : HashMap κ ν) : β :=
+  m.toList.foldl (fun b p => f b p.1 p.2) init
+
+end HashMap
+
+instance {κ ν : Type} : Inhabited (HashMap κ ν) := ⟨HashMap.empty⟩

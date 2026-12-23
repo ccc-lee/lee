@@ -23,6 +23,8 @@ struct Clause<'s> {
 enum Class {
     Var(Option<String>),
     Ctor(Name, Vec<Pattern>),
+    /// A character or string literal, tested with `==`.
+    Lit(Pattern),
 }
 
 fn subst(e: &Expr, ids: &[u64], vals: &[Expr]) -> Expr {
@@ -119,7 +121,29 @@ impl<'a> Elab<'a> {
             }
         }
         for c in cands {
-            if let Some(d) = self.st.env.get(&c) {
+            let mut d = self.st.env.get(&c);
+            // `abbrev Unit.unit := PUnit.unit`: through abbreviations whose
+            // body is a constructor.
+            for _ in 0..8 {
+                match d.map(|d| &d.kind) {
+                    Some(DeclKind::Def {
+                        value,
+                        transparency: rue_core::env::Transparency::Abbrev,
+                        ..
+                    }) => {
+                        let mut v = value.clone();
+                        while let Kind::Lam(_, _, b) = v.kind() {
+                            v = b.clone();
+                        }
+                        match v.head().const_name() {
+                            Some(n) => d = self.st.env.get(n),
+                            None => break,
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if let Some(d) = d {
                 if let DeclKind::Ctor { induct, .. } = &d.kind {
                     if induct == ind {
                         return Some(d.name.clone());
@@ -209,9 +233,7 @@ impl<'a> Elab<'a> {
                 }
                 Class::Ctor(ctors[0].clone(), items.clone())
             }
-            Pattern::Str(_, ppos) | Pattern::Char(_, ppos) => {
-                return err(*ppos, "string and character patterns arrive in M4")
-            }
+            Pattern::Str(..) | Pattern::Char(..) => return Ok(Class::Lit(p.clone())),
         })
     }
 
@@ -284,7 +306,93 @@ impl<'a> Elab<'a> {
             .collect())
     }
 
+    /// Column `j` starts with the literal `lit`: `cond (x == lit) yes no`,
+    /// `yes` from the rows that match it, `no` from the rest.
     #[allow(clippy::too_many_arguments)]
+    fn compile_lit(
+        &mut self,
+        vars: Vec<Expr>,
+        orig: Vec<Expr>,
+        clauses: Vec<Clause>,
+        goal: Expr,
+        used: &mut [bool],
+        j: usize,
+        lit: Pattern,
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let x = self.m.instantiate(&vars[j]);
+        let ty = self.infer(&x, pos)?;
+        let same = |p: &Pattern| match (p, &lit) {
+            (Pattern::Char(a, _), Pattern::Char(b, _)) => a == b,
+            (Pattern::Str(a, _), Pattern::Str(b, _)) => a == b,
+            _ => false,
+        };
+        let mut yes = Vec::new();
+        let mut no = Vec::new();
+        for cl in clauses {
+            let p = cl.pats[j].clone();
+            match self.classify(strip_as(&p), &ty, pos)? {
+                Class::Lit(l) => {
+                    if same(&l) {
+                        let mut c = cl.clone();
+                        bind_as(&p, &x, &mut c.binds);
+                        c.pats.remove(j);
+                        yes.push(c);
+                    } else {
+                        no.push(cl);
+                    }
+                }
+                Class::Var(v) => {
+                    let mut c = cl.clone();
+                    bind_as(&p, &x, &mut c.binds);
+                    if let Some(v) = v {
+                        c.binds.push((v, x.clone()));
+                    }
+                    c.pats.remove(j);
+                    yes.push(c);
+                    no.push(cl);
+                }
+                Class::Ctor(..) => {
+                    return err(
+                        p.pos(),
+                        "a constructor pattern cannot be mixed with literal patterns in one column",
+                    )
+                }
+            }
+        }
+        let lit_e = match &lit {
+            Pattern::Char(c, p) => ast::Expr {
+                pos: *p,
+                kind: ast::ExprKind::Char(*c),
+            },
+            Pattern::Str(s, p) => ast::Expr {
+                pos: *p,
+                kind: ast::ExprKind::Str(s.clone()),
+            },
+            _ => unreachable!(),
+        };
+        let lv = self.check(&lit_e, &ty)?;
+        let mut vars2 = vars.clone();
+        vars2.remove(j);
+        let yes_e = self.compile(vars2, orig.clone(), yes, goal.clone(), used, pos)?;
+        let no_e = self.compile(vars, orig, no, goal.clone(), used, pos)?;
+        // `BEq (α : Type u)`: one level below the sort of `α`.
+        let u = match crate::meta::simp_level(&merr(pos, self.m.sort_level(&ty))?) {
+            rue_core::Level::Succ(l) => (*l).clone(),
+            _ => return err(pos, "literal patterns need a type in `Type`"),
+        };
+        let beq_ty = self.mk_app_const("BEq", vec![u.clone()], vec![ty.clone()]);
+        let Some(inst) = self.synth(&beq_ty, &self.m.live.clone(), 0, pos)? else {
+            return err(
+                pos,
+                format!("literal patterns need `BEq {}`", self.show(&ty)),
+            );
+        };
+        let test = self.mk_app_const("BEq.beq", vec![u], vec![ty, inst, x, lv]);
+        let gl = merr(pos, self.m.sort_level(&goal))?;
+        Ok(self.mk_app_const("cond", vec![gl], vec![goal, test, yes_e, no_e]))
+    }
+
     fn compile(
         &mut self,
         vars: Vec<Expr>,
@@ -306,9 +414,15 @@ impl<'a> Elab<'a> {
         for (j, p) in first.pats.iter().enumerate() {
             let p = strip_as(p);
             let ty = self.infer(&vars[j], pos)?;
-            if let Class::Ctor(..) = self.classify(p, &ty, pos)? {
+            if let Class::Ctor(..) | Class::Lit(..) = self.classify(p, &ty, pos)? {
                 split = Some(j);
                 break;
+            }
+        }
+        if let Some(j) = split {
+            let ty = self.infer(&vars[j], pos)?;
+            if let Class::Lit(lit) = self.classify(strip_as(&first.pats[j]), &ty, pos)? {
+                return self.compile_lit(vars, orig, clauses, goal, used, j, lit, pos);
             }
         }
         let Some(j) = split else {
@@ -352,6 +466,12 @@ impl<'a> Elab<'a> {
                         }
                         cl.pats
                             .splice(j..j + 1, fields.iter().map(|_| Pattern::Wild(pos)));
+                    }
+                    Class::Lit(_) => {
+                        return err(
+                            p.pos(),
+                            "a literal pattern cannot be mixed with constructor patterns here",
+                        );
                     }
                 }
                 out.push(cl);
@@ -595,6 +715,12 @@ impl<'a> Elab<'a> {
                         }
                         cl.pats
                             .splice(j..j + 1, fields.iter().map(|_| Pattern::Wild(pos)));
+                    }
+                    Class::Lit(_) => {
+                        return err(
+                            p.pos(),
+                            "a literal pattern cannot be mixed with constructor patterns in one column",
+                        );
                     }
                 }
                 cl2.push(cl);

@@ -12,6 +12,7 @@
 
 pub mod auxgen;
 pub mod decls;
+pub mod derive;
 pub mod elab;
 pub mod matcher;
 pub mod meta;
@@ -52,6 +53,10 @@ pub const CORE: &[(&str, &str)] = &[
     (
         "lib/core/Array.rue",
         include_str!("../../../lib/core/Array.rue"),
+    ),
+    (
+        "lib/core/UInt.rue",
+        include_str!("../../../lib/core/UInt.rue"),
     ),
 ];
 

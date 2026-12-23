@@ -103,3 +103,13 @@ instance : Ord String := ⟨String.compare'⟩
 instance : Hashable String := ⟨String.hash⟩
 instance : Repr String := ⟨String.quote⟩
 
+
+-- An argument in `Repr` output: parenthesized when it has spaces, for
+-- `deriving Repr`.
+def Repr.arg (s : String) : String :=
+  match s.data with
+  | c :: _ =>
+    if s.contains ' ' && !(c == '(' || c == '[' || c == '"' || c == '#' || c == '{') then
+      "(" ++ s ++ ")"
+    else s
+  | [] => s
