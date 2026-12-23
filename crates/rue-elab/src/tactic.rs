@@ -3155,19 +3155,29 @@ fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> (Expr, Vec<i128>)
             } else {
                 (&args[0], &args[1])
             };
-            if let Some(k) = nat_lit(a).filter(|k| *k < (1u64 << 31)) {
+            // k · p, unless a coefficient would overflow (then an atom)
+            let scale = |p: &[i128], k: u64| -> Option<Vec<i128>> {
+                p.iter()
+                    .map(|v| {
+                        v.checked_mul(k as i128)
+                            .filter(|w| w.abs() < (1i128 << 100))
+                    })
+                    .collect()
+            };
+            if let Some(k) = nat_lit(a).filter(|k| *k < (1u64 << 62)) {
+                let n = atoms.len();
                 let (t, p) = omega_reify(b, atoms, same);
-                return (
-                    Expr::apps(c("Omega.Term.mul"), [lit(k), t]),
-                    p.iter().map(|v| v * k as i128).collect(),
-                );
-            }
-            if let Some(k) = nat_lit(b).filter(|k| *k < (1u64 << 31)) {
+                if let Some(p) = scale(&p, k) {
+                    return (Expr::apps(c("Omega.Term.mul"), [lit(k), t]), p);
+                }
+                atoms.truncate(n);
+            } else if let Some(k) = nat_lit(b).filter(|k| *k < (1u64 << 62)) {
+                let n = atoms.len();
                 let (t, p) = omega_reify(a, atoms, same);
-                return (
-                    Expr::apps(c("Omega.Term.mulr"), [t, lit(k)]),
-                    p.iter().map(|v| v * k as i128).collect(),
-                );
+                if let Some(p) = scale(&p, k) {
+                    return (Expr::apps(c("Omega.Term.mulr"), [t, lit(k)]), p);
+                }
+                atoms.truncate(n);
             }
         }
         _ => {}
@@ -3215,14 +3225,23 @@ fn fourier_motzkin(mut cons: Vec<(Vec<i128>, Vec<i128>)>, n: usize) -> Option<Ve
         for nc in &neg {
             for pc in &pos {
                 let (a, b) = (pc.0[j], -nc.0[j]);
-                let mut d: Vec<i128> = nc.0.iter().zip(&pc.0).map(|(x, y)| a * x + b * y).collect();
-                let mut l: Vec<i128> = nc.1.iter().zip(&pc.1).map(|(x, y)| a * x + b * y).collect();
+                // a·x + b·y, or `None` on overflow (the row is dropped)
+                let comb = |xs: &[i128], ys: &[i128]| -> Option<Vec<i128>> {
+                    xs.iter()
+                        .zip(ys)
+                        .map(|(x, y)| a.checked_mul(*x)?.checked_add(b.checked_mul(*y)?))
+                        .collect()
+                };
+                let (Some(mut d), Some(mut l)) = (comb(&nc.0, &pc.0), comb(&nc.1, &pc.1)) else {
+                    continue;
+                };
                 let g = d.iter().chain(l.iter()).fold(0, |g, v| gcd(g, *v));
                 if g > 1 {
                     d.iter_mut().for_each(|v| *v /= g);
                     l.iter_mut().for_each(|v| *v /= g);
                 }
-                if l.iter().any(|v| *v > (1i128 << 40)) {
+                // keep coefficients small enough to combine again
+                if l.iter().chain(d.iter()).any(|v| v.abs() > (1i128 << 100)) {
                     continue;
                 }
                 // Implied by nonnegativity alone: useless.
@@ -3333,15 +3352,18 @@ fn fm_witness(rows: &[Vec<i128>], n: usize) -> Option<Vec<Rat>> {
                 )?;
             }
             let b = rat(-rest.0, rest.1.checked_mul(c[j])?)?;
-            let le = |x: Rat, y: Rat| x.0 * y.1 <= y.0 * x.1;
+            let le = |x: Rat, y: Rat| match (x.0.checked_mul(y.1), y.0.checked_mul(x.1)) {
+                (Some(l), Some(r)) => Some(l <= r),
+                _ => None,
+            };
             if c[j] > 0 {
                 hi = Some(match hi {
-                    Some(h) if le(h, b) => h,
+                    Some(h) if le(h, b)? => h,
                     _ => b,
                 });
             } else {
                 lo = Some(match lo {
-                    Some(l) if le(b, l) => l,
+                    Some(l) if le(b, l)? => l,
                     _ => b,
                 });
             }
@@ -3349,7 +3371,7 @@ fn fm_witness(rows: &[Vec<i128>], n: usize) -> Option<Vec<Rat>> {
         let lo = lo.unwrap_or((0, 1));
         let ceil = lo.0.div_euclid(lo.1) + i128::from(lo.0.rem_euclid(lo.1) != 0);
         val[j] = match hi {
-            Some(h) if ceil * h.1 <= h.0 => (ceil, 1),
+            Some(h) if ceil.checked_mul(h.1)? <= h.0 => (ceil, 1),
             _ => lo,
         };
         known[j] = true;

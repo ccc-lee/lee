@@ -8,3 +8,9 @@ example (x : Nat) : x % 4294967296 < 4294967296 := by omega
 example (x : Nat) : x ≤ x + 4294967296 := by omega
 example (x : Nat) : x + 70000 = Nat.succ (x + 69999) := rfl
 example (x y : Nat) : x + (y + 70000) = (x + y) + 70000 := rfl
+
+-- Multiplication by a literal up to 2^62 is linear (it was an atom from
+-- 2^31 on), so these need the quotient's integrality.
+example (x : Nat) (h : x < 4294967296) : x % 4294967296 = x := by omega
+example (x : Nat) (h : x < 2 * 4294967296) (h2 : 4294967296 ≤ x) : x / 4294967296 = 1 := by omega
+example (x y : Nat) (h : 4294967296 * x + y < 4294967296) : x = 0 := by omega
