@@ -33,3 +33,21 @@ example : ♯♯1 = 4 unfolding double := rfl
 prefix:60 "♮" => double
 
 example : ♮1 + 2 = 6 unfolding double := rfl
+
+-- `postfix`: one operand before the symbol. `postfix:max` binds like a
+-- projection, so `double 2⁺` is `double (2⁺)`.
+def succ (n : Nat) : Nat := n + 1
+
+postfix:max "⁺" => succ
+
+example : 3⁺ = 4 unfolding succ := rfl
+example : 2⁺ * 2 = 6 unfolding succ := rfl
+example : double 2⁺ = 6 unfolding succ double := rfl
+example : 2⁺⁺ = 4 unfolding succ := rfl
+
+-- a lower precedence takes the whole sum before it
+def half (n : Nat) : Nat := n / 2
+
+postfix:60 " ⇂" => half
+
+example : 3 + 5 ⇂ = 4 unfolding half := rfl

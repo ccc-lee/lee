@@ -64,3 +64,12 @@ example : bigger 1 than (2 * 2) = false := rfl
 macro "from" h:term "get" "left" : tactic => `(tactic| exact $h.1)
 
 example (p q : Prop) (h : p ∧ q) : p := by from h get left
+
+-- a tactic sequence: `;`-separated tactics, or one per line
+macro "on_both" t:tacticSeq : tactic => `(tactic| constructor <;> ($t))
+
+example (a b : Nat) (h : a < b) : a ≤ b ∧ a + 1 ≤ b := by on_both skip; omega
+
+macro "attempt" t:tacticSeq "else" u:tactic : tactic => `(tactic| first | ($t) | $u)
+
+example (p : Prop) (hp : p) : p := by attempt omega; rfl else exact hp

@@ -481,6 +481,7 @@ flowchart LR
 | v0.46 ✅ | tactic 巨集：`macro "名稱" x:term : tactic => `(tactic| …)`，參數可以是 `term`、`ident`、`num` | M6 巨集 |
 | v0.47 ✅ | term 巨集（`macro "dbl" x:term : term => `($x + $x)`）與 tactic 參數（`t:tactic`） | M6 巨集 |
 | v0.48 ✅ | 巨集的關鍵字（mixfix）：`macro "bigger" a:term "than" b:term : term => …` | M6 巨集 |
+| v0.49 ✅ | 後序運算子（`postfix:max "⁺" => succ`）與巨集的 `t:tacticSeq` 參數；代入的引數重新定位，排版不再互相干擾 | M6 巨集 |
 
 ### M0：專案骨架
 
@@ -583,7 +584,8 @@ flowchart LR
 - [x] tactic 巨集（v0.46）：`macro "name" x:term h:ident n:num : tactic => `(tactic| tactics)`。parser 解析時登記（與運算子同一套全域登記，匯入的檔案也能用）；呼叫處讀入引數，把本體裡的 `$x` 換成引數的 token（`term` 加上括號），整段包成 `( … )` 放回 token 流再解析，所以巨集可以呼叫巨集，多行的本體保留相對排版；巢狀展開超過 64 層就報錯（`tests/reject/macro_loop.rue`）。`tests/accept/macro.rue`
 - [x] term 巨集與 tactic 參數（v0.47）：`macro "dbl" x:term : term => `($x + $x)` 在 `app` 開頭展開，引數只讀一個引數（`dbl 3 + 1` 是 `(dbl 3) + 1`），展開後仍可再接引數；tactic 巨集的 `t:tactic` 參數讀一個 tactic，代入時加括號。巨集與同名的定義並存時巨集優先
 - [x] 巨集的關鍵字（v0.48）：參數之間可以寫字串 `"than"`（必須是一個名稱或已有的符號 token）；關鍵字前的參數讀到同一層括號內的那個關鍵字為止（暫時把它換成檔尾再解析），所以 `bigger x + 1 than y` 比較的是 `x + 1`；呼叫處缺少關鍵字時報錯（`tests/reject/macro_keyword.rue`）
-- [ ] `syntax`：不以名稱開頭的寫法（中序、後序）、新的符號 token、參數的優先順序；巨集參數可以是 tactic 序列
+- [x] 後序運算子與 tactic 序列參數（v0.49）：`postfix:N "sym" => f`；`postfix:max` 在 `postfix`（投影那一層）結合，所以 `double 2⁺` 是 `double (2⁺)`，較低的優先順序在二元運算子的迴圈裡處理（`3 + 5 ⇂` 是 `(3 + 5) ⇂`）。運算子的符號不能含 Unicode 的數字字元（`²`、`½`，`tests/reject/notation_digit.rue`）。巨集參數 `t:tacticSeq`（`;` 分隔或每行一個）。代入的引數保留自己的相對排版、移到 `$x` 所在之處，同一行本體後面的 token 依引數的寬度往右移
+- [ ] `syntax`：不以名稱開頭的巨集（中序的 term 巨集）、參數的優先順序
 - [ ] 用這個 API 以 Rue 改寫一兩個現有的 tactic（例如 `split`）當驗收，行為與 Rust 版相同
 
 不做（除非日後被 Rust 前端卡住）：用 Rue 改寫 parser 與 elaborator、S4 不動點、`stage0/*.c`、Rust 前端與 VM 退役。

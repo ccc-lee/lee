@@ -1,0 +1,5 @@
+-- An operator is made of symbols; `²` is a digit to Unicode.
+-- error: an operator is made of symbols
+def sq (n : Nat) : Nat := n * n
+
+postfix:max "²" => sq

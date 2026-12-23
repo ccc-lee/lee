@@ -493,6 +493,24 @@ impl Parser {
                 };
                 continue;
             }
+            // A postfix operator below `max` (those bind in `postfix`).
+            if let Tok::Sym(s) = self.peek() {
+                if let Some(op) = crate::notation::lookup_postfix(s) {
+                    if op.prec >= min_prec {
+                        self.next();
+                        let f = Expr {
+                            pos,
+                            kind: ExprKind::Ident(op.func.clone(), None),
+                        };
+                        lhs = Expr {
+                            pos,
+                            kind: ExprKind::App(Box::new(f), vec![Arg::Pos(lhs)]),
+                        };
+                        continue;
+                    }
+                    break;
+                }
+            }
             let user = match self.peek() {
                 Tok::Sym(s) if binop_info(self.peek()).is_none() => crate::notation::lookup(s),
                 _ => None,
@@ -1149,6 +1167,22 @@ impl Parser {
                 }
                 continue;
             }
+            // `postfix:max`: binds like a projection (`f x²` is `f (x²)`).
+            if let Tok::Sym(s) = self.peek() {
+                if let Some(op) = crate::notation::lookup_postfix(s).filter(|o| o.prec >= 1024) {
+                    let pos = self.pos();
+                    self.next();
+                    let f = Expr {
+                        pos,
+                        kind: ExprKind::Ident(op.func.clone(), None),
+                    };
+                    e = Expr {
+                        pos,
+                        kind: ExprKind::App(Box::new(f), vec![Arg::Pos(e)]),
+                    };
+                    continue;
+                }
+            }
             break;
         }
         Ok(e)
@@ -1798,6 +1832,7 @@ impl Parser {
                 let saved = std::mem::replace(&mut self.toks[k].tok, Tok::Eof);
                 let r = match kind.as_str() {
                     "tactic" => self.tactic().map(|_| ()),
+                    "tacticSeq" => self.tactic_seq().map(|_| ()),
                     _ => self.term().map(|_| ()),
                 };
                 self.toks[k].tok = saved;
@@ -1822,6 +1857,9 @@ impl Parser {
                 "tactic" => {
                     self.tactic()?;
                 }
+                "tacticSeq" => {
+                    self.tactic_seq()?;
+                }
                 "ident" => {
                     self.ident_any()?;
                 }
@@ -1845,35 +1883,71 @@ impl Parser {
             space_before: true,
         };
         let mut out = vec![tok(Tok::Sym("("), pos)];
+        // Columns taken by arguments on the current body line push the
+        // body's later tokens on that line to the right.
+        let mut shift = 0u32;
+        let mut shift_line = 0u32;
         let mut j = 0;
         while j < m.body.len() {
             let t = &m.body[j];
+            if t.pos.line != shift_line {
+                shift = 0;
+                shift_line = t.pos.line;
+            }
+            let at = |p: Pos, shift: u32| {
+                let q = moved(p);
+                Pos {
+                    line: q.line,
+                    col: q.col + shift,
+                }
+            };
             if let (Tok::Sym("$"), Some(Tok::Ident(x))) =
                 (&t.tok, m.body.get(j + 1).map(|t| &t.tok))
             {
                 if let Some(k) = m.params.iter().position(|(p, kd)| p == x && kd != "lit") {
-                    let wrap = m.params[k].1 == "term" || m.params[k].1 == "tactic";
+                    let wrap = ["term", "tactic", "tacticSeq"].contains(&m.params[k].1.as_str());
+                    let here = at(t.pos, shift);
+                    let mut col = here.col;
                     if wrap {
-                        out.push(tok(Tok::Sym("("), moved(t.pos)));
+                        out.push(tok(Tok::Sym("("), here));
+                        col += 1;
                     }
-                    out.extend(args[k].iter().cloned());
+                    // The argument keeps its own layout, moved here.
+                    let a0 = args[k].first().map(|a| a.pos).unwrap_or(here);
+                    let mut end = Pos {
+                        line: here.line,
+                        col,
+                    };
+                    for a in &args[k] {
+                        let p = Pos {
+                            line: here.line + (a.pos.line - a0.line),
+                            col: (a.pos.col + col).saturating_sub(a0.col).max(1),
+                        };
+                        let len = tok_text(&a.tok).map_or(1, |w| w.chars().count() as u32);
+                        end = Pos {
+                            line: p.line,
+                            col: p.col + len + 1,
+                        };
+                        out.push(Token {
+                            pos: p,
+                            ..a.clone()
+                        });
+                    }
                     if wrap {
-                        // After the argument, so layout sees it inside.
-                        let p = args[k].last().map(|a| a.pos).unwrap_or(moved(t.pos));
-                        out.push(tok(
-                            Tok::Sym(")"),
-                            Pos {
-                                line: p.line,
-                                col: p.col + 1,
-                            },
-                        ));
+                        out.push(tok(Tok::Sym(")"), end));
+                        end.col += 2;
+                    }
+                    // `$x` took 1 + len(x) columns in the body.
+                    let used = 1 + x.chars().count() as u32;
+                    if end.line == here.line {
+                        shift += end.col.saturating_sub(here.col + used);
                     }
                     j += 2;
                     continue;
                 }
             }
             out.push(Token {
-                pos: moved(t.pos),
+                pos: at(t.pos, shift),
                 ..t.clone()
             });
             j += 1;
@@ -2268,9 +2342,9 @@ impl Parser {
                     let x = self.ident_any()?;
                     self.expect_sym(":")?;
                     let kind = self.ident_any()?;
-                    if !["term", "ident", "num", "tactic"].contains(&kind.as_str()) {
+                    if !["term", "ident", "num", "tactic", "tacticSeq"].contains(&kind.as_str()) {
                         return self.err(format!(
-                            "a macro parameter is a `term`, `ident`, `num` or `tactic`, not `{kind}`"
+                            "a macro parameter is a `term`, `ident`, `num`, `tactic` or `tacticSeq`, not `{kind}`"
                         ));
                     }
                     params.push((x, kind));
@@ -2318,7 +2392,7 @@ impl Parser {
                 });
                 Ok(Decl::Macro(pos))
             }
-            "infixl" | "infixr" | "infix" | "prefix" => {
+            "infixl" | "infixr" | "infix" | "prefix" | "postfix" => {
                 self.expect_sym(":")?;
                 let prec = match self.next() {
                     // `max`: the operand is an argument (`√x`, `√(a + b)`)
@@ -2349,7 +2423,10 @@ impl Parser {
                 let func = self.ident()?;
                 let right = kw == "infixr";
                 let prefix = kw == "prefix";
-                if prefix {
+                let postfix = kw == "postfix";
+                if postfix {
+                    crate::notation::register_postfix(&sym, prec, &func);
+                } else if prefix {
                     crate::notation::register_prefix(&sym, prec, &func);
                 } else {
                     crate::notation::register(&sym, prec, right, &func);
@@ -2359,6 +2436,7 @@ impl Parser {
                     prec,
                     right,
                     prefix,
+                    postfix,
                     func,
                     pos,
                 })
@@ -2960,7 +3038,7 @@ fn tok_text(t: &Tok) -> Option<String> {
 pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
     // Operators declared in this file, before lexing it.
     for line in src.lines() {
-        if ["infixl:", "infixr:", "infix:", "prefix:"]
+        if ["infixl:", "infixr:", "infix:", "prefix:", "postfix:"]
             .iter()
             .any(|k| line.starts_with(k))
         {

@@ -291,6 +291,7 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             prec,
             right,
             prefix,
+            postfix,
             func,
             pos,
         } => {
@@ -302,7 +303,9 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
                     format!("unknown function `{func}` for the operator `{sym}`"),
                 );
             };
-            if *prefix {
+            if *postfix {
+                rue_syntax::notation::register_postfix(sym, *prec, full.as_ref());
+            } else if *prefix {
                 rue_syntax::notation::register_prefix(sym, *prec, full.as_ref());
             } else {
                 rue_syntax::notation::register(sym, *prec, *right, full.as_ref());

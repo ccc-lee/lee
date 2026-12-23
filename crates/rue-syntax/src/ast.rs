@@ -280,6 +280,7 @@ pub enum Decl {
         prec: u32,
         right: bool,
         prefix: bool,
+        postfix: bool,
         func: String,
         pos: Pos,
     },

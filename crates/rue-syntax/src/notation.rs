@@ -13,6 +13,8 @@ pub struct Infix {
     pub right: bool,
     /// `prefix`: one operand, after the symbol.
     pub prefix: bool,
+    /// `postfix`: one operand, before the symbol.
+    pub postfix: bool,
     pub func: String,
 }
 
@@ -20,17 +22,25 @@ static INFIX: Mutex<Vec<Infix>> = Mutex::new(Vec::new());
 
 /// Adds or replaces the infix operator `sym`.
 pub fn register(sym: &str, prec: u32, right: bool, func: &str) {
-    add(sym, prec, right, false, func)
+    add(sym, prec, right, false, false, func)
+}
+
+/// Adds or replaces the postfix operator `sym`.
+pub fn register_postfix(sym: &str, prec: u32, func: &str) {
+    add(sym, prec, false, false, true, func)
 }
 
 /// Adds or replaces the prefix operator `sym`.
 pub fn register_prefix(sym: &str, prec: u32, func: &str) {
-    add(sym, prec, false, true, func)
+    add(sym, prec, false, true, false, func)
 }
 
-fn add(sym: &str, prec: u32, right: bool, prefix: bool, func: &str) {
+fn add(sym: &str, prec: u32, right: bool, prefix: bool, postfix: bool, func: &str) {
     let mut v = INFIX.lock().unwrap();
-    if let Some(i) = v.iter_mut().find(|i| i.sym == sym && i.prefix == prefix) {
+    if let Some(i) = v
+        .iter_mut()
+        .find(|i| i.sym == sym && i.prefix == prefix && i.postfix == postfix)
+    {
         i.prec = prec;
         i.right = right;
         i.func = func.to_string();
@@ -42,6 +52,7 @@ fn add(sym: &str, prec: u32, right: bool, prefix: bool, func: &str) {
         prec,
         right,
         prefix,
+        postfix,
         func: func.to_string(),
     });
 }
@@ -52,7 +63,17 @@ pub fn lookup(sym: &str) -> Option<Infix> {
         .lock()
         .unwrap()
         .iter()
-        .find(|i| i.sym == sym && !i.prefix)
+        .find(|i| i.sym == sym && !i.prefix && !i.postfix)
+        .cloned()
+}
+
+/// The postfix operator `sym`.
+pub fn lookup_postfix(sym: &str) -> Option<Infix> {
+    INFIX
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|i| i.sym == sym && i.postfix)
         .cloned()
 }
 
