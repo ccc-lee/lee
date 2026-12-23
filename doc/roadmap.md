@@ -495,6 +495,7 @@ flowchart LR
 | v0.60 ✅ | LSP 在 tactic 那一行同時顯示執行後的目標 | M9 工具 |
 | v0.61 ✅ | `requires` 成為呼叫端的證明義務：前置條件是函數最後的參數，每次呼叫由 elaborator 從脈絡證明 | M9 合約語法 |
 | v0.62 ✅ | `omega` 的巢狀餘數：`x % a % b = x % b`（`b` 整除 `a`）；比較原子時不再展開 `Nat.mod` | M7 自動化 |
+| v0.63 ✅ | 精化 ① 的記憶體隔離：Sv32 機器上的 store 不改其他行程的抽象記憶體（`Os.Refine`） | M10 作業系統 |
 
 ### M0：專案骨架
 
@@ -707,7 +708,8 @@ flowchart LR
 - [x] 頁框隔離（v0.56）：`Platform.translate_offset`（以 `keepsOffset` 表示：轉換的結果與虛擬位址有相同的 4 KiB 頁內位移，superpage 亦同）、`frame_ne`、`step_store_frame`（store 的位元組都在自己的實體頁框內時，其他頁框的位元組不變）。`Std.Arith` 加上 `div_unique`、`mod_unique`、`mod_lt`、`mod_mod_of_mul`、`mod_add_mul_left`。順帶修正：`x * k`（`k` 為大字面量）在 kernel 與 elaborator 都會逐一展開乘法而堆疊溢位或超過步數上限（`omega` 證 `a * 4194304 = 4096 * (a * 1024)` 失敗）：kernel 的同字面量 `Nat.rec` 先比較引數；`reduce_nat` 先看非算術的引數，不是字面量就不再正規化另一個；同一個函數的兩個應用若有一對引數明顯不同（不同的字面量、字面量對上沒有值的區域變數）就不再比較其他引數；`omega` 也看 `≠` 假設中的 `/`、`%`。`tests/accept/paging_frames.rue`、`tests/accept/nat_mul_big.rue`、`tests/core/accept/nat_mul_big.core`
 - [x] 規格的行程建立與結束（v0.57，`Os.Spec`）：`Proc.alive`、`Sys.next`（下一個行程 id，id 不重複使用：`step_next`）；`spawn r` 建立 id 為 `next` 的子行程（複製父行程的記憶體、暫存器為零），父行程的 `r` 得到子行程 id（`step_spawn`）；`exit` 結束目前的行程（`step_exit`）。`step_other`、`run_other` 改為「已存在的（id 小於 `next`）其他行程不變」；`step_agree`、`run_agree` 多了兩個系統的 `next` 相同的前提：`spawn` 回傳的 id 是行程唯一看得到的全域狀態。`tests/accept/os_spec.rue`
 - [x] 位址空間的隔離（v0.58）：`translate` 拆成任意 `satp` 的表格查詢 `walk`（`walk1`、`walk0`，表項位址 `l1Addr`、`l0Addr`）；`RiscV.read_congr`；`walk_congr`（查詢只讀路徑上的兩個表項）、`store_read_other`、`view`（位址空間在 `va` 看到的位元組）與 `store_view_other`／`step_view_other`：留在自己頁框內的 store，不改另一個位址空間在 `va` 看到的內容，只要 `va` 路徑上的表項與資料頁都不在那個頁框。`tests/accept/address_spaces.rue` 以「另一個行程擁有的頁框」表述：store 寫到它不擁有的頁框時，它看到的一切不變
-- [ ] 把 Sv32 的頁表不相交性連到規格（精化 ①）
+- [x] 把 Sv32 的頁表不相交性連到規格（v0.63，`lib/Os/Refine.rue`）：`Layout` 給每個行程的 `satp` 與每個頁框的擁有者；行程的抽象記憶體 `absMem cpu satp`（`Os.Spec` 的 `Proc.mem`，未對應的位址讀成 0）是它的位址空間看到的內容；`Owns` 表示行程擁有它轉換時讀到的每個頁框（兩層表項與資料頁）。`step_store_isolated`：行程 `p` 在分頁模式下、寫入自己擁有的頁框時，其他擁有自己頁框的行程 `q` 的抽象記憶體不變，也就是 `Os.step_other` 的記憶體部分。`tests/accept/os_refine.rue`
+- [ ] 精化 ① 的其餘部分：暫存器與 trap 進出、`satp` 切換（`switch`）、`Owns` 在 store 之後仍成立（頁表不被寫）
 - [ ] 證明實作精化抽象規格 ①：頁表 `map` / `unmap`、trap 進出、系統呼叫
 - [ ] inline assembly 的合約以 ISA 規格證明
 

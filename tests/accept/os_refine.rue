@@ -1,0 +1,25 @@
+-- Refinement ① for isolation: on the Sv32 machine, a store by process `p`
+-- inside a frame it owns leaves the abstract memory of every other
+-- process that owns its frames unchanged, as `Os.step_other` says of the
+-- specification.
+import Os.Refine
+
+open Os.Refine
+open Platform
+
+/-- With frames owned by process id `f / 1024` (1024 frames each, 4 MiB
+per process), a store by process 1 into its own region leaves process 2's
+memory as it was. -/
+example (m : Machine) (ppc pa : Nat) (wd : RiscV.Width) (rs1 rs2 off : Nat) (satp : Nat → Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : pa / 4096 / 1024 = 1)
+    (h2 : Owns m.cpu ⟨satp, fun f => f / 1024⟩ 2) :
+    (match Platform.step m with
+     | some m' => absMem m'.cpu (satp 2) = absMem m.cpu (satp 2)
+     | none => False) :=
+  step_store_isolated m ⟨satp, fun f => f / 1024⟩ 1 2 ppc pa wd rs1 rs2 off hp hv hf hd ht hdev hin
+    hpa h2 (by decide)

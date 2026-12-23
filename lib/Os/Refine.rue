@@ -1,0 +1,92 @@
+-- Refinement ① for memory isolation: the Sv32 machine (Models.Platform)
+-- against the specification (Os.Spec). A process's abstract memory is what
+-- its address space shows (`absMem`); if each process owns the frames of
+-- its page tables and pages, a store by the running process leaves the
+-- abstract memory of every other process unchanged, the memory half of
+-- `Os.step_other`.
+import Models.Platform
+import Os.Spec
+
+namespace Os.Refine
+
+open Platform
+
+/-- How processes sit in physical memory: each process's `satp` and the
+owner of each 4 KiB frame. -/
+structure Layout where
+  satp : Nat → Nat
+  owner : Nat → Nat
+
+/-- The memory process `q` sees: unmapped addresses read as 0. -/
+def absMem (cpu : RiscV.State) (satp va : Nat) : Nat :=
+  match view cpu satp va with
+  | some b => b
+  | none => 0
+
+/-- Process `q` owns every frame its translation reads: both table
+entries on each path, and each page it maps. -/
+def Owns (cpu : RiscV.State) (L : Layout) (q : Nat) : Prop :=
+  (va : Nat) → L.owner (l1Addr (L.satp q) va / 4096) = q ∧
+    L.owner (l0Addr (cpu.read (l1Addr (L.satp q) va) 4) va / 4096) = q ∧
+    OptAll (fun qa => L.owner (qa / 4096) = q) (walk cpu (L.satp q) va .load)
+
+theorem absMem_congr (s t : RiscV.State) (satp va : Nat) (h : view t satp va = view s satp va) :
+    absMem t satp va = absMem s satp va unfolding absMem := by
+  show (match view t satp va with
+    | some b => b
+    | none => 0) = (match view s satp va with
+    | some b => b
+    | none => 0)
+  rw [h]
+
+/-- A frame owned by `q` is not a frame owned by `p ≠ q`. -/
+theorem owned_ne (L : Layout) (f g p q : Nat) (hf : L.owner f = q) (hg : L.owner g = p)
+    (hpq : q ≠ p) : ¬(f = g) := fun e => by
+  rw [e, hg] at hf
+  exact hpq hf.symm
+
+/-- `o` is `some x` with `P x`. -/
+def Happens {α : Type} (P : α → Prop) : Option α → Prop
+  | some x => P x
+  | none => False
+
+/-- `P x va` for every `va`, on a step that happens. -/
+theorem happens_forall {α : Type} (o : Option α) (P : α → Nat → Prop)
+    (h : (va : Nat) → Happens (fun x => P x va) o) :
+    Happens (fun x => (va : Nat) → P x va) o unfolding Happens := by
+  cases o with
+  | none => exact h 0
+  | some x => exact h
+
+theorem happens_mono {α : Type} (o : Option α) (A B : α → Prop) (h : Happens A o)
+    (f : (x : α) → A x → B x) : Happens B o unfolding Happens := by
+  cases o with
+  | none => exact h
+  | some x => exact f x h
+
+/-- Refinement of isolation for a store: process `p` runs and stores,
+with paging on, inside a frame it owns. Every other process `q` that owns
+its frames sees the same memory afterwards. -/
+theorem step_store_isolated (m : Machine) (L : Layout) (p q : Nat) (ppc pa : Nat)
+    (wd : RiscV.Width) (rs1 rs2 off : Nat)
+    (hp : pending m = false) (hv : paged m = true)
+    (hf : translate m m.cpu.pc .fetch = some ppc)
+    (hd : RiscV.decode (m.cpu.read ppc 4) = some (.store wd rs1 rs2 off))
+    (ht : translate m (RiscV.add (m.cpu.reg rs1) off) .store = some pa) (hdev : isDevice pa = false)
+    (hin : pa % 4096 + RiscV.bytesOf wd ≤ 4096)
+    (hpa : L.owner (pa / 4096) = p) (hq : Owns m.cpu L q) (hpq : q ≠ p) :
+    (match Platform.step m with
+     | some m' => absMem m'.cpu (L.satp q) = absMem m.cpu (L.satp q)
+     | none => False) unfolding Owns Happens := by
+  have each : (va : Nat) →
+      Happens (fun m' => view m'.cpu (L.satp q) va = view m.cpu (L.satp q) va) (Platform.step m) :=
+    fun va => by
+      obtain ⟨a1, a0, ad⟩ := hq va
+      exact step_view_other m ppc pa wd rs1 rs2 off (L.satp q) va hp hv hf hd ht hdev hin
+        (owned_ne L _ _ p q a1 hpa hpq) (owned_ne L _ _ p q a0 hpa hpq)
+        (optAll_imp _ _ _ (fun qa h => owned_ne L _ _ p q h hpa hpq) ad)
+  exact happens_mono (Platform.step m) _ _
+    (happens_forall (Platform.step m) (fun m' va => view m'.cpu (L.satp q) va = view m.cpu (L.satp q) va) each)
+    (fun m' h => funext (fun va => absMem_congr m.cpu m'.cpu (L.satp q) va (h va)))
+
+end Os.Refine
