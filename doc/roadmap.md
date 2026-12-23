@@ -519,6 +519,7 @@ flowchart LR
 | v0.84 ✅ | RV64 模型與 Spike 比對：同一支程式（I、M、A、字運算、載入儲存、跳躍）在兩邊寫到的 31 個暫存器全部相同 | M10 作業系統 |
 | v0.85 ✅ | 監督者模式與 Sv39 分頁的 Spike 比對（`smode.S`：建頁表、`sret` 到使用者、`ecall` 回 handler），並以 `cargo test` 的 `spike_agrees` 自動執行 | M10 作業系統 |
 | v0.86 ✅ | 在 QEMU `virt` 開機：機器模式程式經 UART 印字、接三次 CLINT 計時器中斷與一次 `ecall` trap，經 test 裝置關機；`cargo test` 的 `qemu_boots` 自動執行 | M10 作業系統 |
+| v0.87 ✅ | RISC-V 64 交叉編譯：`ruec build --target riscv64` 以 `riscv64-unknown-elf-gcc`（newlib）編出 RISC-V 執行檔，在 `spike pk` 上執行；`cargo test` 的 `riscv64_programs_run` 比對輸出 | M7 系統程式 |
 
 ### M0：專案骨架
 
@@ -707,7 +708,8 @@ flowchart LR
 - [x] `.ir` 的形式語意（v0.11）：`compiler/back/Sem.rue` 是用 Rue 寫的大步語意求值器（值：自然數、字串、陣列、建構子、閉包、部分套用的 primitive；`case` 對 `Nat`、`String`、`Array` 的看法與 VM 相同），每個 primitive 由證明看到的程式庫定義計算（`String.extract`、`Nat.land`、`Array.setAux`…）。解析器拆到 `compiler/back/Ir.rue`，後端與求值器共用。golden 測試 `ir_semantics` 要求每個有 `main` 的 `tests/run` 程式，Sem.rue 印出的與 VM 相同（19 個程式），所以 VM 的 primitive 也與它們的規格比對過
 - [x] `.ir` 核心的模型語意（v0.17，`lib/Models/Ir.rue`）：`Ir`（變數、全域定義、自然數、`lam`、`app`、`let`、建構子、`case`、primitive）與 `Val`（自然數、建構子、閉包）。`evalN fuel g env e` 對燃料遞迴所以是全函式；`evalN_mono` 證明多給燃料結果不變，所以「某個燃料算出 `v`」的關係 `Eval` 是決定性的（`eval_det`）。`tests/accept/ir_model.rue` 在模型裡跑一個遞迴的全域定義並證明結果唯一。選燃料而不選歸納關係：同一個定義既能 `rfl` 計算，也能拿來證明
 - [ ] 證明 `Sem.rue` 的求值在核心子集上與 `Models.Ir` 一致（定理 ② 的起點）
-- [ ] RISC-V 64 交叉編譯
+- [x] RISC-V 64 交叉編譯（v0.87）：`ruec build --target riscv64`（編譯器 `riscv64-unknown-elf-gcc`，可用 `RUE_TARGET_CC` 換掉；後端本身仍以主機的 `cc` 建置）；newlib 沒有執行緒，執行時期以 `RUE_NO_THREADS` 在主堆疊上執行 `main`，不連結 `-lpthread`。`crates/ruec/tests/cross.rs` 把 `tests/run` 的五支程式（含 RV64 模型本身）交叉編譯後在 `spike pk` 上執行，比對 `-- expect:` 行
+- [ ] 交叉編譯的程式在 QEMU 上以裸機執行（不經 `pk`：自己的 `_start`、UART 輸出的 `write`）
 
 ### M10：驗證作業系統（`examples/os`）
 

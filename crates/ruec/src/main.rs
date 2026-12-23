@@ -16,6 +16,9 @@ commands:
   run FILE                   check and run a file on the VM
   build [-o OUT] FILE        compile a file to an executable: the Rue backend
                              (compiler/back) turns `dump --ir` into C, then cc
+  build --target riscv64 FILE  cross-compile for bare RISC-V 64 with
+                             riscv64-unknown-elf-gcc (or $RUE_TARGET_CC);
+                             run it with `spike pk OUT`
   run --no-eval FILE         run `main` only, without the `#eval` commands
   --ffi PATH                 (run, build) C code for `@[extern_c]` functions:
                              a .c file (compiled for `run`), or for `run` a
@@ -37,6 +40,8 @@ struct Opts {
     files: Vec<String>,
     /// `--ffi PATH`: C code for `@[extern_c]` functions.
     ffi: Vec<String>,
+    /// `--target riscv64`: build for bare RISC-V 64 (newlib).
+    target: Option<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -49,6 +54,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         out: None,
         files: vec![],
         ffi: vec![],
+        target: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -57,6 +63,13 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "-o" => o.out = Some(it.next().ok_or("`-o` needs a file")?.clone()),
             "--json" => o.json = true,
             "--ffi" => o.ffi.push(it.next().ok_or("`--ffi` needs a file")?.clone()),
+            "--target" => {
+                let t = it.next().ok_or("`--target` needs a target")?;
+                if t != "riscv64" {
+                    return Err(format!("unknown target `{t}` (known: riscv64)"));
+                }
+                o.target = Some(t.clone());
+            }
             "--core" => o.core = true,
             "--ir" => o.ir = true,
             "--all" => o.all = true,
@@ -173,6 +186,7 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
         out: Some(tmp.to_string_lossy().into_owned()),
         files: vec![src.to_string_lossy().into_owned()],
         ffi: vec![],
+        target: None,
     };
     let c = build_with(&o, home, None);
     if c != ExitCode::SUCCESS {
@@ -264,6 +278,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
                 no_eval: true,
                 out: None,
                 ffi: vec![],
+                target: None,
                 files: vec![home
                     .join("compiler/back/Back.rue")
                     .to_string_lossy()
@@ -277,14 +292,24 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         return ExitCode::from(1);
     }
     let rt = home.join("runtime");
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    // `--target riscv64` builds with a bare-metal cross compiler (newlib,
+    // run it with `spike pk`): no threads, so the runtime runs `main` on
+    // the main stack.
+    let bare = o.target.is_some();
+    let cc = if bare {
+        std::env::var("RUE_TARGET_CC").unwrap_or_else(|_| "riscv64-unknown-elf-gcc".into())
+    } else {
+        std::env::var("CC").unwrap_or_else(|_| "cc".into())
+    };
     let status = std::process::Command::new(&cc)
         .args(["-std=gnu11", "-O2", "-w", "-I"])
         .arg(&rt)
+        .args(if bare { &["-DRUE_NO_THREADS"][..] } else { &[] })
         .arg(&c_path)
         .arg(rt.join("rue.c"))
         .args(&o.ffi)
-        .args(["-o", &out, "-lpthread"])
+        .args(["-o", &out])
+        .args(if bare { &[][..] } else { &["-lpthread"] })
         .status();
     match status {
         Ok(s) if s.success() => ExitCode::SUCCESS,

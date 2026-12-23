@@ -1,7 +1,9 @@
 /* The Rue runtime; see rue.h. */
 #include "rue.h"
 
+#ifndef RUE_NO_THREADS
 #include <pthread.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1204,12 +1206,18 @@ int rue_main(int argc, char **argv, rv (*run)(void)) {
     g_run = run;
     static char outbuf[1 << 16];
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+#ifdef RUE_NO_THREADS
+    /* Bare targets (newlib, `riscv64-unknown-elf`): no threads, the main
+       stack. */
+    run_thread(NULL);
+#else
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, (size_t)1 << 30);
     pthread_t t;
     if (pthread_create(&t, &attr, run_thread, NULL) != 0) rue_panic("cannot start the main thread");
     pthread_join(t, NULL);
+#endif
     fflush(stdout);
     return 0;
 }

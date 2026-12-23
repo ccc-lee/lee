@@ -16,6 +16,7 @@ Status: programs run on the VM and compile to native code (`ruec build`); proofs
 ruec check FILE.rue          # elaborate and kernel-check
 ruec run FILE.rue            # run #eval commands and `main` on the VM
 ruec build -o OUT FILE.rue   # native executable through C
+ruec build --target riscv64 -o OUT FILE.rue   # bare RISC-V 64 (newlib); run with `spike pk OUT`
 ruec dump --core FILE.rue    # the checked terms; --ir for the erased program
 rue-check FILE.core          # recheck core terms with the kernel alone
 ```
