@@ -448,7 +448,7 @@ flowchart LR
 | v0.13 ✅ | `Std.Tensor`：形狀寫在型別裡的張量（`Tensor α [m, n]`），`map`、`zipWith`、`matmul`、`transpose`；形狀不合在編譯期被拒絕；整數 MLP 前向傳播範例 | M13 `Tensor` |
 | v0.14 ✅ | `ring` tactic：`Nat` 上交換半環的正規化（`Std.Ring`，以反射在 kernel 中檢查）；用它證明 `Int` 的乘法結合律與分配律 | M8 tactic |
 | v0.15 ✅ | `Std.AD`：以程式轉換做自動微分（運算式樹的符號微分與反向模式），證明對多項式的微分規則；以整數梯度下降訓練一個小模型 | M13 自動微分 |
-| v0.16 | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
+| v0.16 ✅ | `Std.Sep`：分離邏輯。有限堆積、points-to、分離合取、一個小指令語言的 Hoare 三元組與 frame 規則；證明 swap 與串列反轉 | M8 `lib/logic/sep` |
 | v0.17 | `.ir` 的歸納語意：把大步語意寫成歸納關係 `Eval`，證明它是決定性的，並在 Rue 中證明幾個小程式的求值 | M9 `.ir` 語意 |
 | v0.18 | RV32I 單週期 CPU：用 `Std.Hdl` 寫，與 `Models.RiscV` 逐指令比對（模擬），輸出 Verilog 並以 Icarus 驗證 | M12 |
 | v0.19 | RISC-V 後端：`.ir` 的子集（自然數用 32 位元、建構子放在堆積）→ RV32I 組合語言，在 `Models.RiscV` 上執行，與 VM 比對輸出 | M14 原生後端 |
@@ -576,7 +576,8 @@ flowchart LR
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [x] `lib/logic/refine`（v0.5，`lib/Std/Refine.rue`）：帶標籤的轉移系統 `Refine.System`、`Run`、`Trace`、`Reachable`、`Refines`；`sim_refines`（前向模擬蘊含 trace 包含）、`sim_trans`、`mapping_refines`（精化映射）、`Inductive` 不變量與 `inductive_reachable`、`sim_with_invariant`、同步積 `prod` 與 `sim_prod`（精化可組合）。範例 `tests/accept/refine.rue`：十進位兩位數計數器精化一般計數器。順帶修正：`induction … with` 的名稱只給明確欄位（與 `cases` 一致）；`show 5 < 10` 中型別未定的數字能與目標的 `Nat` 字面值統一
-- [ ] `lib/logic/sep`：分離邏輯；`requires` / `ensures` 產生的證明義務
+- [x] `lib/logic/sep`（v0.16，`lib/Std/Sep.rue`）：堆積是 `Nat → Option Nat`，小指令語言（賦值、`x := [y]`、`[x] := e`、`if`、`while`）的大步語意 `Exec`，存取未配置位址會 abort。`frame`（小堆積上安全的執行延伸到加上不相交部分的堆積）與 `safe_mono`（大堆積上 abort 則小堆積上也 abort）對推導做歸納；由它們證明 frame rule `triple_frame`（旁側條件：框住的斷言不讀 `mods c`），以及 `triple_seq`、`triple_conseq`、`triple_while`（不變量）、`assign_rule`、`load_rule`、`store_rule`、`star_comm`。`swap_spec`：交換兩格的程式對任何內容都正確。`tests/accept/sep.rue`
+- [ ] 分離邏輯：配置與釋放、串列述詞與串列反轉；`requires` / `ensures` 產生的證明義務
 - [x] `lib/hw/stream`（v0.6，`lib/Std/Hw.rue`）：`Signal` 的串流語意與時間歸納。`Signal.ext`、`pure_at`、`map_at`、`map2_at`、`register_zero`／`register_succ`、`mealy_at`；`mealy_invariant`（狀態不變量對每個週期成立）、`mealy_related`、`mealy_equiv`（以狀態間的關係證明兩個 Mealy 機產生相同訊號：等價檢查，例如狀態編碼不同或暫存器複製的電路）；`Hw.counter8_spec`：一直致能的 8 位元計數器在第 `t` 個週期是 `t mod 256`。範例 `tests/accept/hw_time.rue`
 - [x] `Quot` 與 opt-in 的古典公理：kernel 指令 `init_quot`（`#init_quot`）宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind` 並加入歸約規則；prelude 有公理 `Quot.sound` 與由它證出的 `funext`；`import Std.Classical` 加入公理 `propext`、`Classical.choice`，並證出 `Classical.em`（Diaconescu）、`byContradiction`、`not_not`、`choose_spec`（`tests/run/quot.rue`、`tests/accept/classical.rue`、`tests/core/accept/quot.core`）
 - [ ] 匯入 Lean 證明項：沿用 ruolean（`/Users/Shared/ccc/project/lean/ruolean`，作者自己的專案）讀取 `.olean` 的程式碼，直接解出宣告的 `Expr`（不必經 `lean4export`），翻成 `.core`，由 Rue 的 kernel 與 `rue-check` 重新檢查。Rue 不信任 Lean：翻譯或 Lean 本身有誤都會被 kernel 拒絕。步驟：

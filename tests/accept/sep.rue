@@ -1,0 +1,22 @@
+-- Separation logic (Std.Sep): the frame rule, a swap of two cells, and a
+-- loop proved with an invariant while a cell it never touches is framed.
+import Std.Sep
+
+open Sep
+
+-- Swapping two cells, for all their contents.
+example (va vb : Nat) : Triple (star (pts 0 va) (pts 1 vb)) swap (star (pts 0 vb) (pts 1 va)) :=
+  swap_spec va vb
+
+-- `while x do x := x - 1` ends with `x = 0`, and the cell `[5] ↦ 7` is
+-- untouched.
+def countdown : Cmd := .while (.var 0) (.assign 0 (.sub (.var 0) (.num 1)))
+
+example : Triple (pts 5 7) countdown (fun s h => pts 5 7 s h ∧ s 0 = 0) unfolding countdown Exp.eval := by
+  unfold countdown
+  refine triple_while (triple_conseq assign_rule ?_ (fun _ _ q => q))
+  intro s h p
+  have e5 : supd s 0 (s 0 - 1) 5 = s 5 := supd_other rfl
+  show h (supd s 0 (s 0 - 1) 5) = some 7 ∧ ((a : Nat) → ¬(a = supd s 0 (s 0 - 1) 5) → h a = none)
+  rw [e5]
+  exact p.1

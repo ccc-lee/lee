@@ -1,0 +1,718 @@
+-- Separation logic for a small heap-manipulating language: heaps are
+-- partial maps, a command that touches an unallocated address aborts,
+-- and a Hoare triple promises no abort. The frame rule holds because
+-- executions on a part of the heap extend to the whole heap.
+import Std.Arith
+import Std.Ring
+import Std.Classical
+
+namespace Sep
+
+/-! ## Heaps -/
+
+abbrev Heap : Type := Nat → Option Nat
+abbrev Stack : Type := Nat → Nat
+
+def Heap.empty : Heap := fun _ => none
+
+/-- The cells of `h1`, then those of `h2`. -/
+def union (h1 h2 : Heap) : Heap := fun a =>
+  match h1 a with
+  | some v => some v
+  | none => h2 a
+
+abbrev Disjoint (h1 h2 : Heap) : Prop := (a : Nat) → h1 a = none ∨ h2 a = none
+
+def hupd (h : Heap) (l v : Nat) : Heap := fun a => if a == l then some v else h a
+
+def supd (s : Stack) (x v : Nat) : Stack := fun y => if y == x then v else s y
+
+/-! ## The language -/
+
+inductive Exp where
+  | num (n : Nat)
+  | var (x : Nat)
+  | add (a b : Exp)
+  | sub (a b : Exp)
+
+def Exp.eval (s : Stack) : Exp → Nat
+  | .num n => n
+  | .var x => s x
+  | .add a b => Exp.eval s a + Exp.eval s b
+  | .sub a b => Exp.eval s a - Exp.eval s b
+
+inductive Cmd where
+  | skip
+  | seq (c1 c2 : Cmd)
+  /-- `x := e` -/
+  | assign (x : Nat) (e : Exp)
+  /-- `x := [y]` -/
+  | load (x y : Nat)
+  /-- `[x] := e` -/
+  | store (x : Nat) (e : Exp)
+  | ite (e : Exp) (c1 c2 : Cmd)
+  | while (e : Exp) (c : Cmd)
+
+/-- Big-step execution; `none` is an abort (an unallocated address). -/
+inductive Exec : Cmd → Stack → Heap → Option (Stack × Heap) → Prop where
+  | skip {s : Stack} {h : Heap} : Exec .skip s h (some (s, h))
+  | assign {s : Stack} {h : Heap} {x : Nat} {e : Exp} :
+      Exec (.assign x e) s h (some (supd s x (e.eval s), h))
+  | load {s : Stack} {h : Heap} {x y v : Nat} (hv : h (s y) = some v) :
+      Exec (.load x y) s h (some (supd s x v, h))
+  | load_err {s : Stack} {h : Heap} {x y : Nat} (hv : h (s y) = none) :
+      Exec (.load x y) s h none
+  | store {s : Stack} {h : Heap} {x v : Nat} {e : Exp} (hv : h (s x) = some v) :
+      Exec (.store x e) s h (some (s, hupd h (s x) (e.eval s)))
+  | store_err {s : Stack} {h : Heap} {x : Nat} {e : Exp} (hv : h (s x) = none) :
+      Exec (.store x e) s h none
+  | seq {s : Stack} {h : Heap} {c1 c2 : Cmd} {s1 : Stack} {h1 : Heap} {r : Option (Stack × Heap)}
+      (e1 : Exec c1 s h (some (s1, h1))) (e2 : Exec c2 s1 h1 r) : Exec (.seq c1 c2) s h r
+  | seq_err {s : Stack} {h : Heap} {c1 c2 : Cmd} (e1 : Exec c1 s h none) : Exec (.seq c1 c2) s h none
+  | ite_t {s : Stack} {h : Heap} {e : Exp} {c1 c2 : Cmd} {r : Option (Stack × Heap)}
+      (hc : ¬(e.eval s = 0)) (e1 : Exec c1 s h r) : Exec (.ite e c1 c2) s h r
+  | ite_f {s : Stack} {h : Heap} {e : Exp} {c1 c2 : Cmd} {r : Option (Stack × Heap)}
+      (hc : e.eval s = 0) (e2 : Exec c2 s h r) : Exec (.ite e c1 c2) s h r
+  | while_t {s : Stack} {h : Heap} {e : Exp} {c : Cmd} {r : Option (Stack × Heap)}
+      (hc : ¬(e.eval s = 0)) (e1 : Exec (.seq c (.while e c)) s h r) : Exec (.while e c) s h r
+  | while_f {s : Stack} {h : Heap} {e : Exp} {c : Cmd}
+      (hc : e.eval s = 0) : Exec (.while e c) s h (some (s, h))
+
+/-! ## Heap lemmas -/
+
+theorem opt_cases : (o : Option Nat) → o = none ∨ Exists (fun v => o = some v)
+  | none => Or.inl rfl
+  | some v => Or.inr ⟨v, rfl⟩
+
+theorem union_some {h1 h2 : Heap} {a v : Nat} (hv : h1 a = some v) : union h1 h2 a = some v
+    unfolding union := by
+  unfold union
+  rw [hv]
+
+theorem union_none {h1 h2 : Heap} {a : Nat} (hv : h1 a = none) : union h1 h2 a = h2 a
+    unfolding union := by
+  unfold union
+  rw [hv]
+
+@[reducible] def isSomeP : Option Nat → Prop
+  | some _ => True
+  | none => False
+
+theorem some_ne_none {v : Nat} (h : some v = none) : False :=
+  @Eq.subst (Option Nat) isSomeP (some v) none h True.intro
+
+@[reducible] def oget (d : Nat) : Option Nat → Nat
+  | some v => v
+  | none => d
+
+theorem some_inj {v w : Nat} (h : some v = some w) : v = w :=
+  @Eq.subst (Option Nat) (fun o => v = oget v o) (some v) (some w) h rfl
+
+theorem none_of_union {h1 h2 : Heap} {a : Nat} (hv : union h1 h2 a = none) : h1 a = none := by
+  cases opt_cases (h1 a) with
+  | inl e => exact e
+  | inr e =>
+    obtain ⟨v, e⟩ := e
+    have e : h1 a = some v := e
+    rw [union_some e] at hv
+    exact False.elim (some_ne_none hv)
+
+theorem some_of_union {h1 h2 : Heap} {a v w : Nat} (hv : union h1 h2 a = some v) (hw : h1 a = some w) :
+    h1 a = some v := by
+  rw [union_some hw] at hv
+  rw [hw, hv]
+
+theorem hupd_eq {h : Heap} {l v a : Nat} (e : (a == l) = true) : hupd h l v a = some v unfolding hupd := by
+  show (if a == l then some v else h a) = some v
+  rw [e]
+
+theorem hupd_ne {h : Heap} {l v a : Nat} (e : ¬((a == l) = true)) : hupd h l v a = h a unfolding hupd := by
+  show (if a == l then some v else h a) = h a
+  rw [Nat.bool_eq_false (a == l) e]
+
+theorem union_hupd {h1 h2 : Heap} {l v w : Nat} (hw : h1 l = some w) :
+    hupd (union h1 h2) l v = union (hupd h1 l v) h2 := by
+  apply funext
+  intro a
+  by_cases e : (a == l) = true
+  · rw [hupd_eq e, union_some (hupd_eq e)]
+  · rw [hupd_ne e]
+    cases opt_cases (h1 a) with
+    | inl e2 =>
+      have s1 : hupd h1 l v a = none := by
+        rw [hupd_ne e, e2]
+      rw [union_none e2, union_none s1]
+    | inr e2 =>
+      obtain ⟨u, e2⟩ := e2
+      have e2 : h1 a = some u := e2
+      have s1 : hupd h1 l v a = some u := by
+        rw [hupd_ne e, e2]
+      rw [union_some e2, union_some s1]
+
+theorem disjoint_hupd {h1 h2 : Heap} {l v w : Nat} (d : Disjoint h1 h2) (hw : h1 l = some w) :
+    Disjoint (hupd h1 l v) h2 := by
+  intro a
+  by_cases e : (a == l) = true
+  · right
+    have al : a = l := Ring.beq_eq a l e
+    cases d a with
+    | inl h =>
+      rw [al, hw] at h
+      exact False.elim (some_ne_none h)
+    | inr h => exact h
+  · cases d a with
+    | inl h =>
+      left
+      rw [hupd_ne e, h]
+    | inr h =>
+      right
+      exact h
+
+@[reducible] def ogetA {α : Type} (d : α) : Option α → α
+  | some v => v
+  | none => d
+
+theorem some_inj' {α : Type} {a b : α} (h : some a = some b) : a = b :=
+  @Eq.subst (Option α) (fun o => a = ogetA a o) (some a) (some b) h rfl
+
+@[reducible] def isSomeA {α : Type} : Option α → Prop
+  | some _ => True
+  | none => False
+
+theorem none_ne_some {α : Type} {a : α} (h : none = some a) : False :=
+  @Eq.subst (Option α) isSomeA (some a) none (Eq.symm h) True.intro
+
+theorem pair_inj {α β : Type} {a a' : α} {b b' : β} (h : (a, b) = (a', b')) : a = a' ∧ b = b' :=
+  ⟨congrArg Prod.fst h, congrArg Prod.snd h⟩
+
+/-! ## Executions on a bigger heap -/
+
+/-- A safe execution on `h1` runs the same on `h1` with a disjoint `h2`
+added, and leaves `h2` alone. -/
+theorem frame {c : Cmd} {s : Stack} {H : Heap} {r : Option (Stack × Heap)} (ex : Exec c s H r) :
+    (s' : Stack) → (H' : Heap) → r = some (s', H') → (h1 h2 : Heap) → H = union h1 h2 →
+    Disjoint h1 h2 → ¬(Exec c s h1 none) →
+    Exists (fun h1' => H' = union h1' h2 ∧ Disjoint h1' h2 ∧ Exec c s h1 (some (s', h1'))) := by
+  induction ex with
+  | skip =>
+    intro s' H' hr h1 h2 hH d _
+    obtain ⟨es, eh⟩ := pair_inj (some_inj' hr)
+    rw [← es, ← eh]
+    exact ⟨h1, ⟨hH, ⟨d, .skip⟩⟩⟩
+  | assign =>
+    intro s' H' hr h1 h2 hH d _
+    obtain ⟨es, eh⟩ := pair_inj (some_inj' hr)
+    rw [← es, ← eh]
+    exact ⟨h1, ⟨hH, ⟨d, .assign⟩⟩⟩
+  | load hv =>
+    intro s' H' hr h1 h2 hH d safe
+    obtain ⟨es, eh⟩ := pair_inj (some_inj' hr)
+    rw [← es, ← eh]
+    rw [hH] at hv
+    cases opt_cases (h1 _) with
+    | inl e => exact False.elim (safe (.load_err e))
+    | inr e =>
+      obtain ⟨w, e⟩ := e
+      have e : h1 _ = some w := e
+      have vw := some_inj (Eq.trans (Eq.symm hv) (union_some e))
+      rw [vw]
+      exact ⟨h1, ⟨hH, ⟨d, .load e⟩⟩⟩
+  | load_err hv =>
+    intro s' H' hr
+    exact False.elim (none_ne_some hr)
+  | store hv =>
+    intro s' H' hr h1 h2 hH d safe
+    obtain ⟨es, eh⟩ := pair_inj (some_inj' hr)
+    rw [← es, ← eh]
+    rw [hH] at hv
+    cases opt_cases (h1 _) with
+    | inl e => exact False.elim (safe (.store_err e))
+    | inr e =>
+      obtain ⟨w, e⟩ := e
+      have e : h1 _ = some w := e
+      rw [hH]
+      exact ⟨hupd h1 _ _, ⟨union_hupd e, ⟨disjoint_hupd d e, .store e⟩⟩⟩
+  | store_err hv =>
+    intro s' H' hr
+    exact False.elim (none_ne_some hr)
+  | seq e1 e2 ih1 ih2 =>
+    intro s' H' hr h1 h2 hH d safe
+    have safe1 : ¬(Exec _ _ h1 none) := fun ab => safe (.seq_err ab)
+    obtain ⟨k, hk⟩ := ih1 _ _ rfl h1 h2 hH d safe1
+    obtain ⟨mk, dk, ek⟩ := hk
+    have safe2 : ¬(Exec _ _ k none) := fun ab => safe (.seq ek ab)
+    obtain ⟨k2, hk2⟩ := ih2 s' H' hr k h2 mk dk safe2
+    obtain ⟨mk2, dk2, ek2⟩ := hk2
+    exact ⟨k2, ⟨mk2, ⟨dk2, .seq ek ek2⟩⟩⟩
+  | seq_err e1 ih1 =>
+    intro s' H' hr
+    exact False.elim (none_ne_some hr)
+  | ite_t hc e1 ih =>
+    intro s' H' hr h1 h2 hH d safe
+    have safe1 : ¬(Exec _ _ h1 none) := fun ab => safe (.ite_t hc ab)
+    obtain ⟨k, hk⟩ := ih s' H' hr h1 h2 hH d safe1
+    obtain ⟨mk, dk, ek⟩ := hk
+    exact ⟨k, ⟨mk, ⟨dk, .ite_t hc ek⟩⟩⟩
+  | ite_f hc e2 ih =>
+    intro s' H' hr h1 h2 hH d safe
+    have safe1 : ¬(Exec _ _ h1 none) := fun ab => safe (.ite_f hc ab)
+    obtain ⟨k, hk⟩ := ih s' H' hr h1 h2 hH d safe1
+    obtain ⟨mk, dk, ek⟩ := hk
+    exact ⟨k, ⟨mk, ⟨dk, .ite_f hc ek⟩⟩⟩
+  | while_t hc e1 ih =>
+    intro s' H' hr h1 h2 hH d safe
+    have safe1 : ¬(Exec _ _ h1 none) := fun ab => safe (.while_t hc ab)
+    obtain ⟨k, hk⟩ := ih s' H' hr h1 h2 hH d safe1
+    obtain ⟨mk, dk, ek⟩ := hk
+    exact ⟨k, ⟨mk, ⟨dk, .while_t hc ek⟩⟩⟩
+  | while_f hc =>
+    intro s' H' hr h1 h2 hH d _
+    obtain ⟨es, eh⟩ := pair_inj (some_inj' hr)
+    rw [← es, ← eh]
+    exact ⟨h1, ⟨hH, ⟨d, .while_f hc⟩⟩⟩
+
+/-- An execution that aborts on `h1` with `h2` added aborts on `h1`. -/
+theorem safe_mono {c : Cmd} {s : Stack} {H : Heap} {r : Option (Stack × Heap)} (ex : Exec c s H r) :
+    r = none → (h1 h2 : Heap) → H = union h1 h2 → Disjoint h1 h2 → Exec c s h1 none := by
+  induction ex with
+  | skip =>
+    intro hr
+    exact False.elim (none_ne_some (Eq.symm hr))
+  | assign =>
+    intro hr
+    exact False.elim (none_ne_some (Eq.symm hr))
+  | load hv =>
+    intro hr
+    exact False.elim (none_ne_some (Eq.symm hr))
+  | load_err hv =>
+    intro _ h1 h2 hH _
+    rw [hH] at hv
+    exact .load_err (none_of_union hv)
+  | store hv =>
+    intro hr
+    exact False.elim (none_ne_some (Eq.symm hr))
+  | store_err hv =>
+    intro _ h1 h2 hH _
+    rw [hH] at hv
+    exact .store_err (none_of_union hv)
+  | seq e1 e2 ih1 ih2 =>
+    intro hr h1 h2 hH d
+    cases Classical.em (Exec _ _ h1 none) with
+    | inl ab => exact .seq_err ab
+    | inr safe1 =>
+      obtain ⟨k, hk⟩ := frame e1 _ _ rfl h1 h2 hH d safe1
+      obtain ⟨mk, dk, ek⟩ := hk
+      exact .seq ek (ih2 hr k h2 mk dk)
+  | seq_err e1 ih1 =>
+    intro hr h1 h2 hH d
+    exact .seq_err (ih1 rfl h1 h2 hH d)
+  | ite_t hc e1 ih =>
+    intro hr h1 h2 hH d
+    exact .ite_t hc (ih hr h1 h2 hH d)
+  | ite_f hc e2 ih =>
+    intro hr h1 h2 hH d
+    exact .ite_f hc (ih hr h1 h2 hH d)
+  | while_t hc e1 ih =>
+    intro hr h1 h2 hH d
+    exact .while_t hc (ih hr h1 h2 hH d)
+  | while_f hc =>
+    intro hr
+    exact False.elim (none_ne_some (Eq.symm hr))
+
+/-! ## Modified variables -/
+
+@[reducible] def occurs (y : Nat) : List Nat → Bool
+  | [] => false
+  | x :: xs => or (Nat.beq y x) (occurs y xs)
+
+/-- The variables `c` may assign. -/
+def mods : Cmd → List Nat
+  | .skip => []
+  | .seq c1 c2 => mods c1 ++ mods c2
+  | .assign x _ => [x]
+  | .load x _ => [x]
+  | .store _ _ => []
+  | .ite _ c1 c2 => mods c1 ++ mods c2
+  | .while _ c => mods c
+
+theorem or_false_left {a b : Bool} (h : or a b = false) : a = false := by
+  cases a with
+  | false => rfl
+  | true => exact h
+
+theorem or_false_right {a b : Bool} (h : or a b = false) : b = false := by
+  cases a with
+  | false => exact h
+  | true => exact False.elim (Bool.true_ne_false h)
+
+theorem occurs_append (y : Nat) (xs ys : List Nat) (h : occurs y (xs ++ ys) = false) :
+    occurs y xs = false ∧ occurs y ys = false unfolding List.append := by
+  induction xs with
+  | nil => exact ⟨rfl, h⟩
+  | cons x xs ih =>
+    have h' : or (Nat.beq y x) (occurs y (xs ++ ys)) = false := h
+    have r := ih (or_false_right h')
+    refine ⟨?_, r.2⟩
+    show or (Nat.beq y x) (occurs y xs) = false
+    rw [or_false_left h', r.1]
+
+theorem occurs_append_intro (y : Nat) (xs ys : List Nat) (h1 : occurs y xs = false)
+    (h2 : occurs y ys = false) : occurs y (xs ++ ys) = false unfolding List.append := by
+  induction xs with
+  | nil => exact h2
+  | cons x xs ih =>
+    have h' : or (Nat.beq y x) (occurs y xs) = false := h1
+    show or (Nat.beq y x) (occurs y (xs ++ ys)) = false
+    rw [or_false_left h', ih (or_false_right h')]
+
+theorem supd_other {s : Stack} {x v y : Nat} (h : Nat.beq y x = false) : supd s x v y = s y unfolding supd := by
+  show (if y == x then v else s y) = s y
+  have h' : (y == x) = false := h
+  rw [h']
+
+/-- Variables outside `mods c` keep their values. -/
+theorem exec_mods {c : Cmd} {s : Stack} {H : Heap} {r : Option (Stack × Heap)} (ex : Exec c s H r) :
+    (s' : Stack) → (H' : Heap) → r = some (s', H') → (y : Nat) → occurs y (mods c) = false → s' y = s y
+    unfolding mods := by
+  induction ex with
+  | skip =>
+    intro s' H' hr y _
+    rw [← (pair_inj (some_inj' hr)).1]
+  | assign =>
+    intro s' H' hr y hy
+    rw [← (pair_inj (some_inj' hr)).1]
+    exact supd_other (or_false_left hy)
+  | load hv =>
+    intro s' H' hr y hy
+    rw [← (pair_inj (some_inj' hr)).1]
+    exact supd_other (or_false_left hy)
+  | load_err hv =>
+    intro s' H' hr
+    exact False.elim (none_ne_some hr)
+  | store hv =>
+    intro s' H' hr y _
+    rw [← (pair_inj (some_inj' hr)).1]
+  | store_err hv =>
+    intro s' H' hr
+    exact False.elim (none_ne_some hr)
+  | seq e1 e2 ih1 ih2 =>
+    intro s' H' hr y hy
+    have hs := occurs_append y _ _ hy
+    rw [ih2 s' H' hr y hs.2, ih1 _ _ rfl y hs.1]
+  | seq_err e1 ih1 =>
+    intro s' H' hr
+    exact False.elim (none_ne_some hr)
+  | ite_t hc e1 ih =>
+    intro s' H' hr y hy
+    exact ih s' H' hr y (occurs_append y _ _ hy).1
+  | ite_f hc e2 ih =>
+    intro s' H' hr y hy
+    exact ih s' H' hr y (occurs_append y _ _ hy).2
+  | while_t hc e1 ih =>
+    intro s' H' hr y hy
+    exact ih s' H' hr y (occurs_append_intro y _ _ hy hy)
+  | while_f hc =>
+    intro s' H' hr y _
+    rw [← (pair_inj (some_inj' hr)).1]
+
+/-! ## Assertions and triples -/
+
+abbrev Assn : Type := Stack → Heap → Prop
+
+/-- `P ⋆ Q`: the heap splits into disjoint parts satisfying `P` and `Q`. -/
+abbrev star (P Q : Assn) : Assn := fun s h =>
+  Exists (fun h1 => Exists (fun h2 => Disjoint h1 h2 ∧ h = union h1 h2 ∧ P s h1 ∧ Q s h2))
+
+/-- `[x] ↦ v`: the heap is one cell, at the address `x` holds, containing `v`. -/
+abbrev pts (x v : Nat) : Assn := fun s h => h (s x) = some v ∧ ((a : Nat) → ¬(a = s x) → h a = none)
+
+/-- From a state satisfying `P`, `c` does not abort, and ends in `Q`. -/
+abbrev Triple (P : Assn) (c : Cmd) (Q : Assn) : Prop :=
+  (s : Stack) → (h : Heap) → P s h →
+    ¬(Exec c s h none) ∧ ((s' : Stack) → (h' : Heap) → Exec c s h (some (s', h')) → Q s' h')
+
+/-- `R` does not read the variables `xs`. -/
+abbrev Indep (R : Assn) (xs : List Nat) : Prop :=
+  (s s' : Stack) → (h : Heap) → ((y : Nat) → occurs y xs = false → s' y = s y) → R s h → R s' h
+
+/-! ## Rules -/
+
+/-- The frame rule: what `c` does not touch stays true. -/
+theorem triple_frame {P Q R : Assn} {c : Cmd} (t : Triple P c Q) (ind : Indep R (mods c)) :
+    Triple (star P R) c (star Q R) := by
+  intro s h hp
+  obtain ⟨h1, hp⟩ := hp
+  obtain ⟨h2, hp⟩ := hp
+  obtain ⟨d, hh, p, r⟩ := hp
+  have t1 := t s h1 p
+  refine ⟨?_, ?_⟩
+  · intro ab
+    exact t1.1 (safe_mono ab rfl h1 h2 hh d)
+  · intro s' h' ex
+    obtain ⟨k, hk⟩ := frame ex s' h' rfl h1 h2 hh d t1.1
+    obtain ⟨mk, dk, ek⟩ := hk
+    exact ⟨k, ⟨h2, ⟨dk, ⟨mk, ⟨t1.2 s' k ek, ind s s' h2 (exec_mods ex s' h' rfl) r⟩⟩⟩⟩⟩
+
+theorem triple_seq {P Q R : Assn} {c1 c2 : Cmd} (t1 : Triple P c1 Q) (t2 : Triple Q c2 R) :
+    Triple P (.seq c1 c2) R := by
+  intro s h p
+  have a1 := t1 s h p
+  refine ⟨?_, ?_⟩
+  · intro ab
+    cases ab with
+    | seq e1 e2 => exact (t2 _ _ (a1.2 _ _ e1)).1 e2
+    | seq_err e1 => exact a1.1 e1
+  · intro s' h' ex
+    cases ex with
+    | seq e1 e2 => exact (t2 _ _ (a1.2 _ _ e1)).2 s' h' e2
+
+theorem triple_conseq {P P' Q Q' : Assn} {c : Cmd} (t : Triple P c Q)
+    (hp : (s : Stack) → (h : Heap) → P' s h → P s h) (hq : (s : Stack) → (h : Heap) → Q s h → Q' s h) :
+    Triple P' c Q' := by
+  intro s h p
+  have a := t s h (hp s h p)
+  exact ⟨a.1, fun s' h' ex => hq s' h' (a.2 s' h' ex)⟩
+
+theorem beq_ne {a b : Nat} (h : ¬(a = b)) : Nat.beq a b = false := by
+  by_cases e : Nat.beq a b = true
+  · exact False.elim (h (Ring.beq_eq a b e))
+  · exact Nat.bool_eq_false (Nat.beq a b) e
+
+theorem beq_refl : (a : Nat) → Nat.beq a a = true
+  | 0 => rfl
+  | a + 1 => beq_refl a
+
+theorem supd_same {s : Stack} {x v : Nat} : supd s x v x = v unfolding supd := by
+  show (if x == x then v else s x) = v
+  have e : (x == x) = true := beq_refl x
+  rw [e]
+
+/-- `x := [y]` reads the cell `y` points to. -/
+theorem load_rule {x y v : Nat} (hxy : ¬(y = x)) :
+    Triple (pts y v) (.load x y) (fun s h => pts y v s h ∧ s x = v) := by
+  intro s h p
+  obtain ⟨hv, rest⟩ := p
+  refine ⟨?_, ?_⟩
+  · intro ab
+    cases ab with
+    | load_err e =>
+      rw [hv] at e
+      exact some_ne_none e
+  · intro s' h' ex
+    cases ex with
+    | load e =>
+      have wv := some_inj (Eq.trans (Eq.symm e) hv)
+      have sy : supd s x _ y = s y := supd_other (beq_ne hxy)
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · rw [sy]
+        exact hv
+      · intro a ha
+        rw [sy] at ha
+        exact rest a ha
+      · rw [supd_same, wv]
+
+/-- `[x] := e` overwrites the cell `x` points to; facts `F` about the
+stack stay true. -/
+theorem store_rule {x w : Nat} {e : Exp} (F : Stack → Prop) :
+    Triple (fun s h => pts x w s h ∧ F s) (.store x e) (fun s h => pts x (e.eval s) s h ∧ F s) := by
+  intro s h p
+  obtain ⟨pt, f⟩ := p
+  obtain ⟨hv, rest⟩ := pt
+  refine ⟨?_, ?_⟩
+  · intro ab
+    cases ab with
+    | store_err e =>
+      rw [hv] at e
+      exact some_ne_none e
+  · intro s' h' ex
+    cases ex with
+    | store e =>
+      refine ⟨⟨?_, ?_⟩, f⟩
+      · exact hupd_eq (beq_refl (s x))
+      · intro a ha
+        rw [hupd_ne (fun hb => ha (Ring.beq_eq a (s x) hb))]
+        exact rest a ha
+
+theorem triple_skip {P : Assn} : Triple P .skip P := by
+  intro s h p
+  refine ⟨fun ab => by cases ab, ?_⟩
+  intro s' h' ex
+  cases ex with
+  | skip => exact p
+
+/-- `x := e`: the postcondition, with `x` replaced by the value of `e`. -/
+theorem assign_rule {x : Nat} {e : Exp} {Q : Assn} :
+    Triple (fun s h => Q (supd s x (e.eval s)) h) (.assign x e) Q := by
+  intro s h q
+  refine ⟨fun ab => by cases ab, ?_⟩
+  intro s' h' ex
+  cases ex with
+  | assign => exact q
+
+abbrev WhilePost (I : Assn) (e : Exp) (r : Option (Stack × Heap)) : Prop :=
+  ¬(r = none) ∧ ((s' : Stack) → (h' : Heap) → r = some (s', h') → I s' h' ∧ e.eval s' = 0)
+
+theorem while_aux {I : Assn} {e : Exp} {c : Cmd} (t : Triple (fun s h => I s h ∧ ¬(e.eval s = 0)) c I)
+    {cmd : Cmd} {s : Stack} {h : Heap} {r : Option (Stack × Heap)} (ex : Exec cmd s h r) :
+    (cmd = .while e c → I s h → WhilePost I e r) ∧
+    (cmd = .seq c (.while e c) → I s h → ¬(e.eval s = 0) → WhilePost I e r) := by
+  induction ex with
+  | skip => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | assign => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | load hv => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | load_err hv => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | store hv => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | store_err hv => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | seq e1 e2 ih1 ih2 =>
+    refine ⟨fun hc => by cases hc, ?_⟩
+    intro hc hi hcond
+    cases hc
+    have i1 := (t _ _ ⟨hi, hcond⟩).2 _ _ e1
+    exact ih2.1 rfl i1
+  | seq_err e1 ih1 =>
+    refine ⟨fun hc => by cases hc, ?_⟩
+    intro hc hi hcond
+    cases hc
+    exact False.elim ((t _ _ ⟨hi, hcond⟩).1 e1)
+  | ite_t hc e1 ih => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | ite_f hc e2 ih => exact ⟨fun hc => by cases hc, fun hc => by cases hc⟩
+  | while_t hcond e1 ih =>
+    refine ⟨?_, fun hc => by cases hc⟩
+    intro hc hi
+    cases hc
+    exact ih.2 rfl hi hcond
+  | while_f hcond =>
+    refine ⟨?_, fun hc => by cases hc⟩
+    intro hc hi
+    cases hc
+    refine ⟨fun hr => none_ne_some (Eq.symm hr), ?_⟩
+    intro s' h' hr
+    obtain ⟨es, eh⟩ := pair_inj (some_inj' hr)
+    rw [← es, ← eh]
+    exact ⟨hi, hcond⟩
+
+/-- The loop rule: an invariant kept by the body holds when the loop ends. -/
+theorem triple_while {I : Assn} {e : Exp} {c : Cmd} (t : Triple (fun s h => I s h ∧ ¬(e.eval s = 0)) c I) :
+    Triple I (.while e c) (fun s h => I s h ∧ e.eval s = 0) := by
+  intro s h hi
+  refine ⟨fun ab => ((while_aux t ab).1 rfl hi).1 rfl, ?_⟩
+  intro s' h' ex
+  exact ((while_aux t ex).1 rfl hi).2 s' h' rfl
+
+/-! ## Reasoning about `⋆` -/
+
+theorem union_comm {h1 h2 : Heap} (d : Disjoint h1 h2) : union h1 h2 = union h2 h1 := by
+  apply funext
+  intro a
+  cases opt_cases (h1 a) with
+  | inl e1 =>
+    rw [union_none e1]
+    cases opt_cases (h2 a) with
+    | inl e2 => rw [union_none e2, e1, e2]
+    | inr e2 =>
+      obtain ⟨v, e2⟩ := e2
+      have e2 : h2 a = some v := e2
+      rw [union_some e2, e2]
+  | inr e1 =>
+    obtain ⟨v, e1⟩ := e1
+    have e1 : h1 a = some v := e1
+    rw [union_some e1]
+    cases d a with
+    | inl e =>
+      rw [e1] at e
+      exact False.elim (some_ne_none e)
+    | inr e2 => rw [union_none e2, e1]
+
+theorem star_comm {P Q : Assn} {s : Stack} {h : Heap} (hp : star P Q s h) : star Q P s h := by
+  obtain ⟨h1, hp⟩ := hp
+  obtain ⟨h2, hp⟩ := hp
+  obtain ⟨d, hh, p, q⟩ := hp
+  have d' : Disjoint h2 h1 := fun a => match d a with
+    | Or.inl e => Or.inr e
+    | Or.inr e => Or.inl e
+  rw [union_comm d] at hh
+  exact ⟨h2, ⟨h1, ⟨d', ⟨hh, ⟨q, p⟩⟩⟩⟩⟩
+
+theorem star_mono {P P' Q Q' : Assn} {s : Stack} {h : Heap} (hp : (h : Heap) → P s h → P' s h)
+    (hq : (h : Heap) → Q s h → Q' s h) (pq : star P Q s h) : star P' Q' s h := by
+  obtain ⟨h1, pq⟩ := pq
+  obtain ⟨h2, pq⟩ := pq
+  obtain ⟨d, hh, p, q⟩ := pq
+  exact ⟨h1, ⟨h2, ⟨d, ⟨hh, ⟨hp h1 p, hq h2 q⟩⟩⟩⟩⟩
+
+/-- A fact about the stack inside the left part holds outright. -/
+theorem star_pure_left {P Q : Assn} {F : Stack → Prop} {s : Stack} {h : Heap}
+    (pq : star (fun s h => P s h ∧ F s) Q s h) : F s := by
+  obtain ⟨h1, pq⟩ := pq
+  obtain ⟨h2, pq⟩ := pq
+  obtain ⟨_, _, p, _⟩ := pq
+  exact p.2
+
+theorem indep_pts {x v : Nat} {xs : List Nat} (hx : occurs x xs = false) : Indep (pts x v) xs := by
+  intro s s' h same p
+  show h (s' x) = some v ∧ ((a : Nat) → ¬(a = s' x) → h a = none)
+  rw [same x hx]
+  exact p
+
+theorem indep_and {P : Assn} {z k : Nat} {xs : List Nat} (ip : Indep P xs) (hz : occurs z xs = false) :
+    Indep (fun s h => P s h ∧ s z = k) xs := by
+  intro s s' h same p
+  refine ⟨ip s s' h same p.1, ?_⟩
+  rw [same z hz]
+  exact p.2
+
+/-! ## Example: swapping two cells -/
+
+/-- `t := [a]; u := [b]; [a] := u; [b] := t` with `a, b, t, u` the
+variables 0, 1, 2, 3. -/
+def swap : Cmd :=
+  .seq (.load 2 0) (.seq (.load 3 1) (.seq (.store 0 (.var 3)) (.store 1 (.var 2))))
+
+theorem swap_spec (va vb : Nat) :
+    Triple (star (pts 0 va) (pts 1 vb)) swap (star (pts 0 vb) (pts 1 va)) unfolding swap mods Exp.eval := by
+  unfold swap
+  -- t := [a]
+  have s1 : Triple (star (pts 0 va) (pts 1 vb)) (.load 2 0)
+      (star (fun s h => pts 0 va s h ∧ s 2 = va) (pts 1 vb)) :=
+    triple_frame (load_rule (by decide)) (indep_pts (x := 1) (v := vb) rfl)
+  -- u := [b], framing the first cell
+  have s2 : Triple (star (fun s h => pts 0 va s h ∧ s 2 = va) (pts 1 vb)) (.load 3 1)
+      (star (fun s h => pts 0 va s h ∧ s 2 = va) (fun s h => pts 1 vb s h ∧ s 3 = vb)) :=
+    triple_conseq (triple_frame (load_rule (by decide))
+        (indep_and (z := 2) (k := va) (indep_pts (x := 0) (v := va) rfl) rfl))
+      (fun _ _ p => star_comm p) (fun _ _ p => star_comm p)
+  -- [a] := u
+  have s3 : Triple (star (fun s h => pts 0 va s h ∧ s 2 = va) (fun s h => pts 1 vb s h ∧ s 3 = vb))
+      (.store 0 (.var 3))
+      (star (fun s h => pts 0 (Exp.eval s (.var 3)) s h ∧ s 2 = va) (fun s h => pts 1 vb s h ∧ s 3 = vb)) :=
+    triple_frame (store_rule (fun s => s 2 = va))
+      (indep_and (z := 3) (k := vb) (indep_pts (x := 1) (v := vb) rfl) rfl)
+  -- [b] := t
+  have s4 : Triple (star (fun s h => pts 0 (Exp.eval s (.var 3)) s h ∧ s 2 = va) (fun s h => pts 1 vb s h ∧ s 3 = vb))
+      (.store 1 (.var 2))
+      (star (fun s h => pts 1 (Exp.eval s (.var 2)) s h ∧ s 3 = vb) (fun s h => pts 0 (Exp.eval s (.var 3)) s h ∧ s 2 = va)) :=
+    triple_conseq (triple_frame (store_rule (fun s => s 3 = vb)) (by
+        intro s s' h same p
+        have e0 : s' 0 = s 0 := same 0 rfl
+        have e2 : s' 2 = s 2 := same 2 rfl
+        have e3 : s' 3 = s 3 := same 3 rfl
+        show (h (s' 0) = some (s' 3) ∧ ((a : Nat) → ¬(a = s' 0) → h a = none)) ∧ s' 2 = va
+        rw [e0, e2, e3]
+        exact p))
+      (fun _ _ p => star_comm p) (fun _ _ p => p)
+  refine triple_seq s1 (triple_seq s2 (triple_seq s3 (triple_conseq s4 (fun _ _ p => p) ?_)))
+  intro s h p
+  have f3 : s 3 = vb := star_pure_left p
+  have f2 : s 2 = va := star_pure_left (star_comm p)
+  have q := star_comm p
+  refine star_mono ?_ ?_ q
+  · intro h p
+    have e : Exp.eval s (.var 3) = s 3 := rfl
+    rw [e, f3] at p
+    exact p.1
+  · intro h p
+    have e : Exp.eval s (.var 2) = s 2 := rfl
+    rw [e, f2] at p
+    exact p.1
+
+end Sep
