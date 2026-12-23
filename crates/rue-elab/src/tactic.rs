@@ -3249,6 +3249,62 @@ impl<'a> Elab<'a> {
                 vec![a.clone(), b.clone(), p.clone(), fls, l1, l2],
             ));
         }
+        // Variables the inequalities pin to one value (`1 ≤ a % 2 ≤ 1`)
+        // become equations, and equality elimination runs again: `a = 2 * b`
+        // with `a % 2 = 1` then has no solution.
+        if !self.omega_pinning {
+            let rows = self.omega_rows.clone();
+            let n = atoms.len();
+            if let Some(w) = fm_witness(&rows, n) {
+                let mut pins = Vec::new();
+                for j in 0..n {
+                    let (p, q) = w[j];
+                    if q != 1 || p < 0 || nat_lit(&atoms[j]).is_some() {
+                        continue;
+                    }
+                    let infeasible = |extra: Vec<i128>| {
+                        let mut cons: Vec<(Vec<i128>, Vec<i128>)> =
+                            rows.iter().map(|d| (d.clone(), vec![])).collect();
+                        cons.push((extra, vec![]));
+                        fourier_motzkin(cons, n).is_some()
+                    };
+                    // x ≥ p + 1: p + 1 - x ≤ 0; x ≤ p - 1: x - p + 1 ≤ 0
+                    let mut up = vec![0i128; n + 1];
+                    up[0] = p + 1;
+                    up[j + 1] = -1;
+                    let mut down = vec![0i128; n + 1];
+                    down[0] = 1 - p;
+                    down[j + 1] = 1;
+                    if infeasible(up) && (p == 0 || infeasible(down)) {
+                        pins.push((atoms[j].clone(), p as u64));
+                    }
+                }
+                if !pins.is_empty() {
+                    self.omega_pinning = true;
+                    let mut fs = facts.to_vec();
+                    let mut ok = true;
+                    for (x, v) in pins {
+                        let c = Expr::nat(rue_core::bignum::BigNat::from_u64(v));
+                        let r1 = self.omega_le(facts, &x, &c, pos);
+                        let r2 = self.omega_le(facts, &c, &x, pos);
+                        match (r1, r2) {
+                            (Ok(p1), Ok(p2)) => {
+                                fs.push((x.clone(), c.clone(), p1));
+                                fs.push((c, x, p2));
+                            }
+                            _ => ok = false,
+                        }
+                    }
+                    self.omega_pinning = false;
+                    self.omega_rows = rows.clone();
+                    if ok {
+                        if let Some(p) = self.omega_elim(&fs) {
+                            return Ok(p);
+                        }
+                    }
+                }
+            }
+        }
         // Branch and bound: the rational relaxation has a solution; split
         // on a variable whose value there is not an integer.
         if self.st.env.get("Omega.le_split").is_some() {

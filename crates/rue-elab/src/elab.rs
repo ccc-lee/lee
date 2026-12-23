@@ -114,6 +114,8 @@ pub struct Elab<'a> {
     pub rw_side: Vec<crate::tactic::Goal>,
     /// The last `omega` problem's rows `d₀ + Σ dⱼ xⱼ ≤ 0`, for branching.
     pub omega_rows: Vec<Vec<i128>>,
+    /// Inside `omega`'s search for pinned variables (no nested search).
+    pub omega_pinning: bool,
     /// Termination goals of well-founded calls, proved after the body.
     pub wf_pending: Vec<(crate::tactic::Goal, Option<Vec<ast::Tactic>>, Pos)>,
     /// `omega`: the disequalities of the context.
@@ -169,6 +171,7 @@ impl<'a> Elab<'a> {
             rw_discharge: false,
             rw_side: Vec::new(),
             omega_rows: Vec::new(),
+            omega_pinning: false,
             wf_pending: Vec::new(),
             omega_nes: Vec::new(),
         }

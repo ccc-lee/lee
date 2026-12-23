@@ -10,3 +10,9 @@ theorem elim_or (x y : Nat) (h : 3 * x + 2 = 5 * y) : x % 5 ≠ 0 ∨ y % 3 ≠ 
 theorem elim_chain (a b c : Nat) (h1 : a = b + 1) (h2 : b = c + 1) (h3 : a = c) : False := by
   omega
 theorem mul_mod (n : Nat) : (4 * n) % 4 = 0 := by omega
+
+-- A variable the inequalities pin to one value (`1 ≤ a % 2 ≤ 1` from the
+-- negated goal) becomes an equation for the elimination.
+theorem pin_even (a b : Nat) (h1 : a = 2 * b) : a % 2 = 0 := by omega
+theorem pin_shift (x : Nat) (h : x % 4 = 1) : (x + 3) % 4 = 0 := by omega
+theorem pin_affine (a b : Nat) (h : a = 6 * b + 4) : a % 3 = 1 := by omega

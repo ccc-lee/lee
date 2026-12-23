@@ -525,6 +525,7 @@ flowchart LR
 | v0.90 ✅ | `cc`：等式假設的同餘閉包，證明以 `congr`、`Eq.trans`、`Eq.symm` 重建，交給核心檢查 | M8 自動化 |
 | v0.91 ✅ | `omega` 處理平移後的餘數：`(r + 4) % 4 = r % 4`、`(r+1) % 4 = (r+3) % 4` 的矛盾在 `r` 無界時也能證明 | M8 自動化 |
 | v0.92 ✅ | `omega` 的等式消去：多條等式以整數係數組合，消去係數為 ±1 的變數，直到 gcd 不整除常數（`x = 3 * y` 與 `x % 3 = 1` 矛盾） | M8 自動化 |
+| v0.93 ✅ | `omega` 把被不等式釘在單一值的變數變成等式再消去：`a = 2 * b → a % 2 = 0`、`a = 6 * b + 4 → a % 3 = 1` | M8 自動化 |
 
 ### M0：專案骨架
 
@@ -664,7 +665,8 @@ flowchart LR
 - [x] `cc`（v0.90）：目標的兩邊與等式假設的兩邊的子項登記成節點（函數型別不相依的應用才拆成函數與引數，否則當作原子），union-find 合併假設，再反覆加上同餘的合併直到不動；解釋時在合併的邊上找路徑，同餘邊以更早的邊遞迴解釋（保證終止），證明以 `Eq.refl`、`Eq.symm`、`Eq.trans`、`congr` 組成。`tests/accept/cc.rue`、`tests/reject/cc_unproved.rue`
 - [x] 平移後的餘數（v0.91）：`omega_div_facts` 遇到 `(t + c) % k`（`c`、`k` 是字面值）時加上 `(t % k + c) % k = (t + c) % k`（`Nat.mod_add_mod`），新餘數的商有界；branch and bound 先分割有上界的分數變數（`fm_bounded`：以 Fourier–Motzkin 檢查 $x_j \ge 2^{40}$ 不可行），不再在無界的商上無止境地分割。`tests/accept/omega_shift.rue`
 - [x] 等式消去（v0.92）：`omega_elim` 對等式列做整數消去（樞軸取係數 ±1 的變數），找到變數係數的 gcd 不整除常數的組合時，以兩個加總與 `Omega.mod_contra_common`（消去兩邊共同部分 `C` 後的 `mod_contra`）作為證書；也加了 `(k * t) % k = 0`（`Nat.mul_mod_self`）。`tests/accept/omega_elim.rue`、`tests/reject/omega_elim_sat.rue`
-- [ ] 完整的 Presburger：消去等式後把代換帶進不等式並收緊（`a = 2 * b → a % 2 = 0`）、係數都不是 ±1 時的消去（Omega test 的 σ 技巧）與 dark shadow
+- [x] 釘住的變數（v0.93）：branch and bound 之前，以 Fourier–Motzkin 檢查有理解中取整數值 `v` 的變數是否只能等於 `v`（`x ≥ v+1` 與 `x ≤ v-1` 都不可行），是的話以 `omega_le` 證明兩個方向，加成等式後再做 `omega_elim`。`tests/accept/omega_elim.rue`
+- [ ] 完整的 Presburger：區間大於一點的變數消去後的收緊、係數都不是 ±1 時的消去（Omega test 的 σ 技巧）與 dark shadow
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [x] `lib/logic/refine`（v0.5，`lib/Std/Refine.rue`）：帶標籤的轉移系統 `Refine.System`、`Run`、`Trace`、`Reachable`、`Refines`；`sim_refines`（前向模擬蘊含 trace 包含）、`sim_trans`、`mapping_refines`（精化映射）、`Inductive` 不變量與 `inductive_reachable`、`sim_with_invariant`、同步積 `prod` 與 `sim_prod`（精化可組合）。範例 `tests/accept/refine.rue`：十進位兩位數計數器精化一般計數器。順帶修正：`induction … with` 的名稱只給明確欄位（與 `cases` 一致）；`show 5 < 10` 中型別未定的數字能與目標的 `Nat` 字面值統一
