@@ -8,7 +8,7 @@ use crate::meta::{nat_lit_to_ctor, MOrigin, Meta};
 use rue_core::env::DeclKind;
 use rue_core::expr::{BinderInfo, Expr, Kind};
 use rue_core::level::{Level, Name};
-use rue_syntax::ast::{self, Pattern, Pos, RPat, TacAlt, Tactic, TacticKind};
+use rue_syntax::ast::{self, Arg, ExprKind, Pattern, Pos, RPat, TacAlt, Tactic, TacticKind};
 
 #[derive(Clone, Debug)]
 pub struct Goal {
@@ -516,6 +516,30 @@ impl<'a> Elab<'a> {
             TacticKind::Constructor => self.tac_constructor(g, None, pos),
             TacticKind::Left => self.tac_constructor(g, Some(0), pos),
             TacticKind::Right => self.tac_constructor(g, Some(1), pos),
+            TacticKind::ByCases(name, e) => {
+                let h = name.clone().unwrap_or_else(|| "h".into());
+                self.tac_dite(g, e.clone(), &h, None, pos)
+            }
+            TacticKind::Split => {
+                let ty = self.goal_ty(g);
+                let Some((dep, c)) = find_ite(&ty) else {
+                    return err(
+                        pos,
+                        format!("`split`: no `if` in the goal\n{}", self.show_goal(g)),
+                    );
+                };
+                // Name the condition so the `dite` below can refer to it.
+                let cname = "c✝split".to_string();
+                self.enter(g);
+                self.scope.push((cname.clone(), c));
+                let cond = ast::Expr {
+                    pos,
+                    kind: ExprKind::Ident(cname, None),
+                };
+                let r = self.tac_dite(g, cond, "h", Some(dep), pos);
+                self.scope.retain(|(n, _)| n != "c✝split");
+                r
+            }
             TacticKind::Exfalso => {
                 let (f, fty) = self.const_term(&"False.elim".into(), None, pos)?;
                 self.apply_term(g, f, fty, pos)
@@ -727,6 +751,70 @@ impl<'a> Elab<'a> {
         gs.into_iter()
             .filter(|g| crate::meta::is_flex(&self.m.instantiate(&g.hole)))
             .collect()
+    }
+
+    /// `refine dite c (fun h => ?_) (fun h => ?_)`; with `split`, then
+    /// rewrites each branch with `if_pos h` / `if_neg h` (`dif_…` for a
+    /// dependent `if`).
+    fn tac_dite(
+        &mut self,
+        g: &Goal,
+        c: ast::Expr,
+        h: &str,
+        split: Option<bool>,
+        pos: Pos,
+    ) -> EResult<Vec<Goal>> {
+        let mk = |kind: ExprKind| ast::Expr { pos, kind };
+        let ident = |n: &str| mk(ExprKind::Ident(n.into(), None));
+        let lam = |body: ast::Expr| {
+            mk(ExprKind::Lam(
+                vec![ast::Binder {
+                    name: h.to_string(),
+                    ty: None,
+                    kind: ast::BinderKind::Explicit,
+                    mult: ast::Mult::Many,
+                    pos,
+                }],
+                Box::new(body),
+            ))
+        };
+        let hole = || mk(ExprKind::NamedHole("_".into()));
+        let app = mk(ExprKind::App(
+            Box::new(ident("dite")),
+            vec![Arg::Pos(c), Arg::Pos(lam(hole())), Arg::Pos(lam(hole()))],
+        ));
+        let refine = Tactic {
+            kind: TacticKind::Refine(app),
+            pos,
+        };
+        let goals = self.run_one(&refine, g)?;
+        let Some(dep) = split else {
+            return Ok(goals);
+        };
+        let rules = if dep {
+            ["dif_pos", "dif_neg"]
+        } else {
+            ["if_pos", "if_neg"]
+        };
+        let mut out = Vec::new();
+        for (sub, rule) in goals.iter().zip(rules) {
+            self.enter(sub);
+            let rw = Tactic {
+                kind: TacticKind::Rw(
+                    vec![ast::RwRule {
+                        rev: false,
+                        e: mk(ExprKind::App(
+                            Box::new(ident(rule)),
+                            vec![Arg::Pos(ident(h))],
+                        )),
+                    }],
+                    None,
+                ),
+                pos,
+            };
+            out.extend(self.run_one(&rw, sub)?);
+        }
+        Ok(out)
     }
 
     fn intro1(&mut self, g: &Goal, name: Option<&String>, pos: Pos) -> EResult<Goal> {
@@ -2634,4 +2722,27 @@ fn fourier_motzkin(mut cons: Vec<(Vec<i128>, Vec<i128>)>, n: usize) -> Option<Ve
         cons = next;
     }
     cons.into_iter().find(|c| done(c)).map(|c| c.1)
+}
+
+/// The first `ite c …` / `dite c …` in `e` outside binders: (dependent, c).
+fn find_ite(e: &Expr) -> Option<(bool, Expr)> {
+    let (h, args) = e.unfold_apps();
+    if let Some(n) = h.const_name() {
+        if (&**n == "ite" || &**n == "dite") && args.len() >= 5 && args[1].bvar_range() == 0 {
+            // A condition inside the branches comes later.
+            if let Some(r) = find_ite(&args[1]) {
+                return Some(r);
+            }
+            return Some((&**n == "dite", args[1].clone()));
+        }
+    }
+    match e.kind() {
+        Kind::App(..) => {
+            if let Some(r) = find_ite(&h) {
+                return Some(r);
+            }
+            args.iter().find_map(find_ite)
+        }
+        _ => None,
+    }
 }

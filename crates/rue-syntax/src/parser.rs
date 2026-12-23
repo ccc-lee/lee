@@ -1513,6 +1513,19 @@ impl Parser {
             "decide" => k(TacticKind::Decide),
             "omega" => k(TacticKind::Omega),
             "skip" => k(TacticKind::Skip),
+            "split" => k(TacticKind::Split),
+            "by_cases" => {
+                // `by_cases h : p` or `by_cases p`
+                let name = match (self.peek().clone(), self.peek_at(1).clone()) {
+                    (Tok::Ident(n), Tok::Sym(":")) => {
+                        self.next();
+                        self.next();
+                        Some(n)
+                    }
+                    _ => None,
+                };
+                k(TacticKind::ByCases(name, self.term()?))
+            }
             "exists" => {
                 let mut es = vec![self.term()?];
                 while self.eat_sym(",") {

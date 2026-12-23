@@ -404,6 +404,10 @@ pub enum TacticKind {
     /// `(tacs)`
     Paren(Vec<Tactic>),
     Skip,
+    /// `split`: cases on the first `if` in the goal
+    Split,
+    /// `by_cases h : p`
+    ByCases(Option<String>, Expr),
     /// `calc a = b := p _ = c := q`
     Calc(Vec<(Expr, Expr)>),
 }
