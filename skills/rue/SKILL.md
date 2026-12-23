@@ -8,7 +8,7 @@ license: MIT
 
 Rue is a dependently typed functional language with Lean-like syntax. It is not Lean: elaboration never guesses, definitions are opaque unless unfolded, and multiplicities (`0`, `1`, ω) decide what survives to run time.
 
-Status: programs run on the VM and compile to native code (`ruec build`); proofs are terms or `by` tactic blocks (M8, no `omega` yet).
+Status: programs run on the VM and compile to native code (`ruec build`); proofs are terms or `by` tactic blocks (M8).
 
 ## Loop
 
@@ -25,7 +25,7 @@ Exit status: 0 accepted, 1 refused, 2 wrong call or unreadable file, 3 a limit w
 ## Where Rue differs from Lean
 
 - **Definitions are opaque.** A proof that needs a `def` to compute names it: `theorem t : double 2 = 4 unfolding double := rfl`. `abbrev`, `instance` and `@[reducible]` definitions unfold everywhere.
-- **Tactics** build ordinary proof terms the kernel checks. Available: `intro`, `intros`, `exact`, `apply`, `refine` (with `?_`), `rfl`, `assumption`, `constructor`, `left`, `right`, `exists`, `exfalso`, `contradiction`, `trivial`, `decide`, `cases x with | c a b => …`, `rcases`/`obtain ⟨a, b⟩ | c := h`, `induction n with | zero => … | succ k ih => …`, `rw [h, ← h'] at h2`, `unfold f`, `simp [h]` (with `@[simp]` theorems), `have`, `show`, `subst`, `specialize`, `revert`, `clear`, `calc`, and `·`, `<;>`, `first | … | …`, `try`, `repeat`, `all_goals`, `next a b => …`. Not yet: `omega`, `simp` with side conditions. `unfold f` (or `rw [f]`) inside a proof makes the theorem unfold `f`, as if written in `unfolding`.
+- **Tactics** build ordinary proof terms the kernel checks. Available: `intro`, `intros`, `exact`, `apply`, `refine` (with `?_`), `rfl`, `assumption`, `constructor`, `left`, `right`, `exists`, `exfalso`, `contradiction`, `trivial`, `decide`, `cases x with | c a b => …`, `rcases`/`obtain ⟨a, b⟩ | c := h`, `induction n with | zero => … | succ k ih => …`, `rw [h, ← h'] at h2`, `unfold f`, `simp [h]` (with `@[simp]` theorems), `have`, `show`, `subst`, `specialize`, `revert`, `clear`, `calc`, and `·`, `<;>`, `first | … | …`, `try`, `repeat`, `all_goals`, `next a b => …`. `omega` needs `import Std.Arith` and proves linear goals over `Nat` (`≤ < =`, from `≤ < = ¬` hypotheses; `-`, `/`, `%`, `≠` are opaque to it). `Std.Arith` also has `Nat.add_comm`, `mul_comm`, `mul_add`, `le_trans`, `le_antisymm`, …. Not yet: `simp` with side conditions. `unfold f` (or `rw [f]`) inside a proof makes the theorem unfold `f`, as if written in `unfolding`.
 - `cases … with` names the constructor's explicit fields; implicit ones (such as a `Vec` length) stay inaccessible (`n✝`).
 - **Recursion** is structural (Rue tries explicit arguments first, then implicit ones) or `partial def`, which needs an `Inhabited` result type and cannot be unfolded in proofs.
 - **Multiplicities.** `(0 n : Nat)` is erased: it may appear only in types, proofs and other erased positions. `(1 x : T)` is linear: used exactly once on every path (both arms of an `if` or `match` count as one path each). Unannotated binders are unrestricted. An implicit argument the body never uses at run time is given multiplicity 0 automatically. Types, type families and proofs are always erased. The fields of a matched linear value are not themselves linear.

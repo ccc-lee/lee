@@ -426,7 +426,13 @@ impl<'a> Elab<'a> {
                         None => return Ok(vec![]),
                     }
                 }
-                if at.is_none() {
+                // Like Lean, only a goal that is literally `=` or `↔`.
+                let ty = self.goal_ty(&cur);
+                let literal_eq = matches!(
+                    ty.head().const_name().map(|n| &**n),
+                    Some("Eq") | Some("Iff")
+                );
+                if at.is_none() && literal_eq {
                     self.enter(&cur);
                     let mk = self.m.mark();
                     if self.tac_rfl(&cur, pos).is_ok() {
@@ -1384,7 +1390,7 @@ impl<'a> Elab<'a> {
     }
 
     /// Finds the first instance of `pat` in `e` (assigning its holes).
-    fn find_instance(&mut self, e: &Expr, pat: &Expr, pos: Pos) -> EResult<bool> {
+    fn find_instance(&mut self, e: &Expr, pat: &Expr, pos: Pos) -> EResult<Option<Expr>> {
         let pat_i = self.m.instantiate(pat);
         let (ph, pargs) = pat_i.unfold_apps();
         if crate::meta::is_flex(&ph) {
@@ -1402,7 +1408,7 @@ impl<'a> Elab<'a> {
                 if same_head && targs.len() == pargs.len() {
                     let mk = self.m.mark();
                     if self.defeq(&t, pat, pos)? {
-                        return Ok(true);
+                        return Ok(Some(t));
                     }
                     self.m.rollback(mk);
                 }
@@ -1429,7 +1435,7 @@ impl<'a> Elab<'a> {
                 stack.push(k);
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// Rewrites the goal (or hypothesis `at`) with one rule. `None`: the
@@ -1467,7 +1473,7 @@ impl<'a> Elab<'a> {
             }
             None => (self.goal_ty(g), None),
         };
-        if !self.find_instance(&target, &lhs, pos)? {
+        let Some(found) = self.find_instance(&target, &lhs, pos)? else {
             return err(
                 pos,
                 format!(
@@ -1475,9 +1481,10 @@ impl<'a> Elab<'a> {
                     self.pp(&lhs)
                 ),
             );
-        }
+        };
         self.synthesize(false)?;
-        let lhs = self.m.instantiate(&lhs);
+        // The subterm found, which may differ from the pattern up to defeq.
+        let lhs = found;
         let rhs = self.m.instantiate(&rhs);
         let heq = self.m.instantiate(&heq);
         if self.m.first_unassigned(&heq).is_some() {
@@ -1864,7 +1871,431 @@ impl<'a> Elab<'a> {
         }
     }
 
-    fn tac_omega(&mut self, _g: &Goal, pos: Pos) -> EResult<()> {
-        err(pos, "`omega` is not implemented yet")
+    fn tac_omega(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        if self.st.env.get("Omega.contra").is_none() {
+            return err(pos, "`omega` needs `import Std.Arith`");
+        }
+        // Introduce hypotheses and negations.
+        let mut cur = g.clone();
+        loop {
+            self.enter(&cur);
+            let ty = self.goal_ty(&cur);
+            let head = ty.head().const_name().map(|n| n.to_string());
+            let intro = match ty.kind() {
+                Kind::Pi(..) => true,
+                _ => matches!(head.as_deref(), Some("Not") | Some("Ne")),
+            };
+            if !intro {
+                break;
+            }
+            cur = self.intro1(&cur, None, pos)?;
+        }
+        self.enter(&cur);
+        let mut facts = Vec::new();
+        for id in cur.live.clone() {
+            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+            facts.extend(self.omega_facts(&ty, Expr::fvar(id), pos)?);
+        }
+        let ty = self.goal_ty(&cur);
+        let (h, args) = ty.unfold_apps();
+        let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+        let one = |s: &Self, a: &Expr| s.nat_add1(a);
+        let proof = match (name.as_str(), args.len()) {
+            ("False", 0) => self.omega_refute(&facts, pos)?,
+            ("LE.le", 4) if self.is_nat(&args[0]) => {
+                self.omega_le(&facts, &args[2], &args[3], pos)?
+            }
+            ("LT.lt", 4) if self.is_nat(&args[0]) => {
+                let a1 = one(self, &args[2]);
+                self.omega_le(&facts, &a1, &args[3], pos)?
+            }
+            ("Eq", 3) if self.is_nat(&args[0]) => {
+                let p1 = self.omega_le(&facts, &args[1], &args[2], pos)?;
+                let p2 = self.omega_le(&facts, &args[2], &args[1], pos)?;
+                self.mk_app_const(
+                    "Nat.le_antisymm",
+                    vec![],
+                    vec![args[1].clone(), args[2].clone(), p1, p2],
+                )
+            }
+            _ => {
+                return err(
+                    pos,
+                    "`omega`: the goal is not `False`, `≤`, `<` or `=` over `Nat`",
+                )
+            }
+        };
+        self.close(&cur, &proof, pos)
     }
+
+    fn is_nat(&self, e: &Expr) -> bool {
+        e.const_name().map(|n| &**n) == Some("Nat")
+    }
+
+    fn nat_add1(&self, a: &Expr) -> Expr {
+        self.mk_app_const(
+            "Add.add",
+            vec![Level::Zero],
+            vec![
+                Expr::cnst("Nat".into(), vec![]),
+                Expr::cnst("instAddNat".into(), vec![]),
+                a.clone(),
+                Expr::nat(rue_core::bignum::BigNat::from_u64(1)),
+            ],
+        )
+    }
+
+    /// `a ≤ b` by refuting `b + 1 ≤ a`.
+    fn omega_le(
+        &mut self,
+        facts: &[(Expr, Expr, Expr)],
+        a: &Expr,
+        b: &Expr,
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let b1 = self.nat_add1(b);
+        let hty = self.mk_app_const(
+            "LE.le",
+            vec![Level::Zero],
+            vec![
+                Expr::cnst("Nat".into(), vec![]),
+                Expr::cnst("instLENat".into(), vec![]),
+                b1.clone(),
+                a.clone(),
+            ],
+        );
+        let h = self.m.push_local("h✝", hty, None, BinderInfo::Default);
+        let mut fs = facts.to_vec();
+        fs.push((b1, a.clone(), h.clone()));
+        let r = self.omega_refute(&fs, pos);
+        let lam = r.map(|p| self.m.mk_lam(std::slice::from_ref(&h), p));
+        self.m.pop_locals(1);
+        Ok(self.mk_app_const(
+            "Omega.by_contra_le",
+            vec![],
+            vec![a.clone(), b.clone(), lam?],
+        ))
+    }
+
+    /// The facts `lhs ≤ rhs` a hypothesis of type `ty` gives, with proofs.
+    fn omega_facts(&mut self, ty: &Expr, h: Expr, pos: Pos) -> EResult<Vec<(Expr, Expr, Expr)>> {
+        let (hd, args) = ty.unfold_apps();
+        let name = hd.const_name().map(|n| n.to_string()).unwrap_or_default();
+        Ok(match (name.as_str(), args.len()) {
+            ("LE.le", 4) if self.is_nat(&args[0]) => vec![(args[2].clone(), args[3].clone(), h)],
+            ("LT.lt", 4) if self.is_nat(&args[0]) => {
+                vec![(self.nat_add1(&args[2]), args[3].clone(), h)]
+            }
+            ("Eq", 3) if self.is_nat(&args[0]) => {
+                let (a, b) = (args[1].clone(), args[2].clone());
+                let symm = self.mk_app_const(
+                    "Eq.symm",
+                    vec![Level::succ(Level::Zero)],
+                    vec![args[0].clone(), a.clone(), b.clone(), h.clone()],
+                );
+                vec![
+                    (
+                        a.clone(),
+                        b.clone(),
+                        self.mk_app_const("Nat.le_of_eq", vec![], vec![a.clone(), b.clone(), h]),
+                    ),
+                    (
+                        b.clone(),
+                        a.clone(),
+                        self.mk_app_const("Nat.le_of_eq", vec![], vec![b, a, symm]),
+                    ),
+                ]
+            }
+            ("Not", 1) => self.omega_not(&args[0], h)?,
+            _ => match ty.kind() {
+                Kind::Pi(_, p, body)
+                    if body.const_name().map(|n| &**n) == Some("False") && body.is_closed() =>
+                {
+                    self.omega_not(p, h)?
+                }
+                _ => {
+                    let _ = pos;
+                    vec![]
+                }
+            },
+        })
+    }
+
+    fn omega_not(&mut self, p: &Expr, h: Expr) -> EResult<Vec<(Expr, Expr, Expr)>> {
+        let (hd, args) = p.unfold_apps();
+        let name = hd.const_name().map(|n| n.to_string()).unwrap_or_default();
+        Ok(match (name.as_str(), args.len()) {
+            ("LE.le", 4) if self.is_nat(&args[0]) => {
+                let (a, b) = (args[2].clone(), args[3].clone());
+                let pf = self.mk_app_const(
+                    "Nat.succ_le_of_not_le",
+                    vec![],
+                    vec![a.clone(), b.clone(), h],
+                );
+                vec![(self.nat_add1(&b), a, pf)]
+            }
+            ("LT.lt", 4) if self.is_nat(&args[0]) => {
+                let (a, b) = (args[2].clone(), args[3].clone());
+                let pf =
+                    self.mk_app_const("Nat.le_of_not_lt", vec![], vec![a.clone(), b.clone(), h]);
+                vec![(b, a, pf)]
+            }
+            _ => vec![],
+        })
+    }
+
+    /// A proof of `False` from the facts, by a nonnegative combination
+    /// whose two sides differ coefficientwise (Fourier–Motzkin search).
+    fn omega_refute(&mut self, facts: &[(Expr, Expr, Expr)], pos: Pos) -> EResult<Expr> {
+        let mut atoms: Vec<Expr> = Vec::new();
+        let mut rows: Vec<(Expr, Expr, Vec<i128>, Vec<i128>)> = Vec::new();
+        for (l, r, _) in facts {
+            let (tl, pl) = omega_reify(&self.m.instantiate(l), &mut atoms);
+            let (tr, pr) = omega_reify(&self.m.instantiate(r), &mut atoms);
+            rows.push((tl, tr, pl, pr));
+        }
+        let n = atoms.len();
+        let mut cons: Vec<(Vec<i128>, Vec<i128>)> = Vec::new();
+        for (i, (_, _, pl, pr)) in rows.iter().enumerate() {
+            let mut d = vec![0i128; n + 1];
+            for (k, v) in pl.iter().enumerate() {
+                d[k] += v;
+            }
+            for (k, v) in pr.iter().enumerate() {
+                d[k] -= v;
+            }
+            let mut lam = vec![0i128; rows.len()];
+            lam[i] = 1;
+            cons.push((d, lam));
+        }
+        let Some(lam) = fourier_motzkin(cons, n) else {
+            return err(
+                pos,
+                "`omega` could not prove the goal from the linear facts in the context",
+            );
+        };
+        // The combination, as a proof and as reflected terms.
+        let mut acc: Option<(Expr, Expr, Expr, Expr, Expr)> = None; // L, R, tL, tR, proof
+        for (i, k) in lam.iter().enumerate() {
+            if *k == 0 {
+                continue;
+            }
+            let (l, r, p) = facts[i].clone();
+            let (tl, tr) = (rows[i].0.clone(), rows[i].1.clone());
+            let item = if *k == 1 {
+                (l, r, tl, tr, p)
+            } else {
+                let kk = Expr::nat(rue_core::bignum::BigNat::from_u64(*k as u64));
+                let mul = |s: &Self, x: &Expr| {
+                    s.mk_app_const(
+                        "Mul.mul",
+                        vec![Level::Zero],
+                        vec![
+                            Expr::cnst("Nat".into(), vec![]),
+                            Expr::cnst("instMulNat".into(), vec![]),
+                            kk.clone(),
+                            x.clone(),
+                        ],
+                    )
+                };
+                let pf = self.mk_app_const(
+                    "Nat.mul_le_mul_left",
+                    vec![],
+                    vec![l.clone(), r.clone(), kk.clone(), p],
+                );
+                let tm = |t: Expr| {
+                    Expr::apps(Expr::cnst("Omega.Term.mul".into(), vec![]), [kk.clone(), t])
+                };
+                (mul(self, &l), mul(self, &r), tm(tl), tm(tr), pf)
+            };
+            acc = Some(match acc {
+                None => item,
+                Some((l0, r0, tl0, tr0, p0)) => {
+                    let add = |s: &Self, a: &Expr, b: &Expr| {
+                        s.mk_app_const(
+                            "Add.add",
+                            vec![Level::Zero],
+                            vec![
+                                Expr::cnst("Nat".into(), vec![]),
+                                Expr::cnst("instAddNat".into(), vec![]),
+                                a.clone(),
+                                b.clone(),
+                            ],
+                        )
+                    };
+                    let pf = self.mk_app_const(
+                        "Nat.add_le_add",
+                        vec![],
+                        vec![
+                            l0.clone(),
+                            r0.clone(),
+                            item.0.clone(),
+                            item.1.clone(),
+                            p0,
+                            item.4,
+                        ],
+                    );
+                    let tadd = |a: Expr, b: Expr| {
+                        Expr::apps(Expr::cnst("Omega.Term.add".into(), vec![]), [a, b])
+                    };
+                    (
+                        add(self, &l0, &item.0),
+                        add(self, &r0, &item.1),
+                        tadd(tl0, item.2),
+                        tadd(tr0, item.3),
+                        pf,
+                    )
+                }
+            });
+        }
+        let (_, _, tl, tr, pf) = acc.expect("a certificate uses some fact");
+        let nat = Expr::cnst("Nat".into(), vec![]);
+        let mut ctx = Expr::app(
+            Expr::cnst("List.nil".into(), vec![Level::Zero]),
+            nat.clone(),
+        );
+        for a in atoms.iter().rev() {
+            ctx = Expr::apps(
+                Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                [nat.clone(), a.clone(), ctx],
+            );
+        }
+        let bool_ = Expr::cnst("Bool".into(), vec![]);
+        let refl = self.mk_app_const(
+            "Eq.refl",
+            vec![Level::succ(Level::Zero)],
+            vec![bool_, Expr::cnst("Bool.true".into(), vec![])],
+        );
+        Ok(self.mk_app_const("Omega.contra", vec![], vec![ctx, tl, tr, refl, pf]))
+    }
+}
+
+fn nat_lit(e: &Expr) -> Option<u64> {
+    match e.kind() {
+        Kind::Nat(n) => n.to_u64(),
+        _ => {
+            let (h, args) = e.unfold_apps();
+            if h.const_name().map(|n| &**n) == Some("OfNat.ofNat") && args.len() == 3 {
+                if let Kind::Nat(n) = args[1].kind() {
+                    return n.to_u64();
+                }
+            }
+            if h.const_name().map(|n| &**n) == Some("Nat.zero") && args.is_empty() {
+                return Some(0);
+            }
+            None
+        }
+    }
+}
+
+/// A Nat term as an `Omega.Term` and its coefficients (constant first).
+fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>) -> (Expr, Vec<i128>) {
+    let c = |n: &str| Expr::cnst(n.into(), vec![]);
+    let lit = |k: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(k));
+    let add = |(ta, pa): (Expr, Vec<i128>), (tb, pb): (Expr, Vec<i128>)| {
+        let n = pa.len().max(pb.len());
+        let mut p = vec![0; n];
+        for (i, v) in pa.iter().enumerate() {
+            p[i] += v;
+        }
+        for (i, v) in pb.iter().enumerate() {
+            p[i] += v;
+        }
+        (Expr::apps(c("Omega.Term.add"), [ta, tb]), p)
+    };
+    if let Some(k) = nat_lit(e).filter(|k| *k < (1u64 << 62)) {
+        return (Expr::app(c("Omega.Term.num"), lit(k)), vec![k as i128]);
+    }
+    let (h, args) = e.unfold_apps();
+    let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+    let is_nat = |x: &Expr| x.const_name().map(|n| &**n) == Some("Nat");
+    match (name.as_str(), args.len()) {
+        ("Add.add", 4) if is_nat(&args[0]) => {
+            return add(omega_reify(&args[2], atoms), omega_reify(&args[3], atoms));
+        }
+        ("Nat.add", 2) => return add(omega_reify(&args[0], atoms), omega_reify(&args[1], atoms)),
+        ("Nat.succ", 1) => {
+            return add(
+                omega_reify(&args[0], atoms),
+                (Expr::app(c("Omega.Term.num"), lit(1)), vec![1]),
+            )
+        }
+        ("Mul.mul", 4) | ("Nat.mul", 2) if name == "Nat.mul" || is_nat(&args[0]) => {
+            let (a, b) = if args.len() == 4 {
+                (&args[2], &args[3])
+            } else {
+                (&args[0], &args[1])
+            };
+            if let Some(k) = nat_lit(a).filter(|k| *k < (1u64 << 31)) {
+                let (t, p) = omega_reify(b, atoms);
+                return (
+                    Expr::apps(c("Omega.Term.mul"), [lit(k), t]),
+                    p.iter().map(|v| v * k as i128).collect(),
+                );
+            }
+            if let Some(k) = nat_lit(b).filter(|k| *k < (1u64 << 31)) {
+                let (t, p) = omega_reify(a, atoms);
+                return (
+                    Expr::apps(c("Omega.Term.mulr"), [t, lit(k)]),
+                    p.iter().map(|v| v * k as i128).collect(),
+                );
+            }
+        }
+        _ => {}
+    }
+    let i = match atoms.iter().position(|a| a == e) {
+        Some(i) => i,
+        None => {
+            atoms.push(e.clone());
+            atoms.len() - 1
+        }
+    };
+    let mut p = vec![0; i + 2];
+    p[i + 1] = 1;
+    (Expr::app(c("Omega.Term.var"), lit(i as u64)), p)
+}
+
+fn gcd(a: i128, b: i128) -> i128 {
+    let (mut a, mut b) = (a.abs(), b.abs());
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// Nonnegative multipliers making every atom coefficient `≥ 0` and the
+/// constant `≥ 1` (each row is `lhs - rhs` of a fact `lhs ≤ rhs`).
+fn fourier_motzkin(mut cons: Vec<(Vec<i128>, Vec<i128>)>, n: usize) -> Option<Vec<i128>> {
+    let done = |c: &(Vec<i128>, Vec<i128>)| c.0[0] >= 1 && c.0[1..].iter().all(|v| *v >= 0);
+    for j in 1..=n {
+        if let Some(c) = cons.iter().find(|c| done(c)) {
+            return Some(c.1.clone());
+        }
+        let (neg, keep): (Vec<_>, Vec<_>) = cons.into_iter().partition(|c| c.0[j] < 0);
+        let pos: Vec<_> = keep.iter().filter(|c| c.0[j] > 0).cloned().collect();
+        let mut next = keep;
+        for nc in &neg {
+            for pc in &pos {
+                let (a, b) = (pc.0[j], -nc.0[j]);
+                let mut d: Vec<i128> = nc.0.iter().zip(&pc.0).map(|(x, y)| a * x + b * y).collect();
+                let mut l: Vec<i128> = nc.1.iter().zip(&pc.1).map(|(x, y)| a * x + b * y).collect();
+                let g = d.iter().chain(l.iter()).fold(0, |g, v| gcd(g, *v));
+                if g > 1 {
+                    d.iter_mut().for_each(|v| *v /= g);
+                    l.iter_mut().for_each(|v| *v /= g);
+                }
+                if l.iter().any(|v| *v > (1i128 << 40)) {
+                    continue;
+                }
+                if !next.iter().any(|c| c.0 == d) {
+                    next.push((d, l));
+                }
+            }
+        }
+        if next.len() > 4000 {
+            return None;
+        }
+        cons = next;
+    }
+    cons.into_iter().find(|c| done(c)).map(|c| c.1)
 }

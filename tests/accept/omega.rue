@@ -1,0 +1,12 @@
+import Std.Arith
+
+theorem o1 (n : Nat) : n < n + 1 := by omega
+theorem o2 (a b : Nat) (h : a ≤ b) : a < b + 1 := by omega
+theorem o3 (a b c : Nat) (h1 : a < b) (h2 : b < c) : a + 2 ≤ c := by omega
+theorem o4 (x y : Nat) (h : x + y = 10) (h2 : x = 3) : y = 7 := by omega
+theorem o5 (n : Nat) (h : n ≠ 0) : True := by trivial
+theorem o6 (a b : Nat) (h : ¬ a ≤ b) : b < a := by omega
+theorem o7 (a : Nat) : 2 * a + 3 ≤ 3 * a + 3 := by omega
+theorem o8 (a b : Nat) (h : 2 * a + 1 ≤ b) (h2 : b ≤ a) : False := by omega
+theorem o9 (n m : Nat) : n + m = m + n := by omega
+theorem o10 (a b : Nat) (h : a * 3 ≤ b) : a ≤ b := by omega

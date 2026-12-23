@@ -148,8 +148,9 @@ impl<'a> Elab<'a> {
         }
     }
 
+    /// A term in surface syntax, for messages.
     pub fn show(&self, e: &Expr) -> String {
-        self.m.show(e)
+        self.pp(e)
     }
 
     pub fn whnf(&mut self, e: &Expr, pos: Pos) -> EResult<Expr> {

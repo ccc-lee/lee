@@ -1,0 +1,4 @@
+-- error: `omega` could not prove the goal
+import Std.Arith
+
+theorem t (a b : Nat) : a ≤ b := by omega

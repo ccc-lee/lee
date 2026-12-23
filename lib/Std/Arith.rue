@@ -1,0 +1,287 @@
+-- Laws of Nat arithmetic and order, and the reflection behind `omega`.
+
+namespace Nat
+
+theorem zero_add (n : Nat) : 0 + n = n := by
+  induction n with
+  | zero => rfl
+  | succ k ih => rw [add_succ, ih]
+
+theorem succ_add (n m : Nat) : (n + 1) + m = (n + m) + 1 := by
+  induction m with
+  | zero => rfl
+  | succ k ih => rw [add_succ, ih, add_succ]
+
+theorem add_comm (n m : Nat) : n + m = m + n := by
+  induction m with
+  | zero => rw [zero_add]
+  | succ k ih => rw [add_succ, ih, succ_add]
+
+theorem add_assoc (a b c : Nat) : a + b + c = a + (b + c) := by
+  induction c with
+  | zero => rfl
+  | succ k ih => rw [add_succ, add_succ, ih, add_succ]
+
+theorem add_left_comm (a b c : Nat) : a + (b + c) = b + (a + c) := by
+  rw [← add_assoc, ← add_assoc, add_comm a b]
+
+theorem add_add_add_comm (a b c d : Nat) : (a + b) + (c + d) = (a + c) + (b + d) := by
+  rw [add_assoc, add_assoc, add_left_comm b c d]
+
+theorem mul_zero (n : Nat) : n * 0 = 0 := rfl
+theorem mul_succ (n m : Nat) : n * (m + 1) = n * m + n := rfl
+
+theorem zero_mul (n : Nat) : 0 * n = 0 := by
+  induction n with
+  | zero => rfl
+  | succ k ih => rw [mul_succ, ih]
+
+theorem succ_mul (n m : Nat) : (n + 1) * m = n * m + m := by
+  induction m with
+  | zero => rfl
+  | succ k ih =>
+    rw [mul_succ, ih, mul_succ, add_assoc, add_assoc, add_left_comm k n 1]
+
+theorem mul_comm (n m : Nat) : n * m = m * n := by
+  induction m with
+  | zero => rw [zero_mul]
+  | succ k ih => rw [mul_succ, ih, succ_mul]
+
+theorem mul_one (n : Nat) : n * 1 = n := by
+  rw [mul_succ, mul_zero, zero_add]
+
+theorem one_mul (n : Nat) : 1 * n = n := by
+  rw [mul_comm, mul_one]
+
+theorem mul_add (k a b : Nat) : k * (a + b) = k * a + k * b := by
+  induction b with
+  | zero => rfl
+  | succ j ih => rw [add_succ, mul_succ, ih, mul_succ, add_assoc]
+
+theorem add_mul (a b k : Nat) : (a + b) * k = a * k + b * k := by
+  rw [mul_comm, mul_add, mul_comm k a, mul_comm k b]
+
+theorem mul_assoc (a b c : Nat) : a * b * c = a * (b * c) := by
+  induction c with
+  | zero => rfl
+  | succ k ih => rw [mul_succ, ih, mul_succ, mul_add]
+
+-- Order: `a ≤ b` is `Nat.ble a b = true`.
+
+theorem le_refl (n : Nat) : n ≤ n := by
+  induction n with
+  | zero => rfl
+  | succ k ih => exact ih
+
+theorem zero_le (n : Nat) : 0 ≤ n := rfl
+
+theorem succ_le_succ {n m : Nat} (h : n ≤ m) : n + 1 ≤ m + 1 := h
+
+theorem le_of_succ_le_succ {n m : Nat} (h : n + 1 ≤ m + 1) : n ≤ m := h
+
+theorem not_succ_le_zero (n : Nat) (h : n + 1 ≤ 0) : False := Bool.false_ne_true h
+
+theorem le_trans : {a b c : Nat} → a ≤ b → b ≤ c → a ≤ c
+  | 0, _, _, _, _ => rfl
+  | _ + 1, 0, _, h, _ => False.elim (Bool.false_ne_true h)
+  | _ + 1, _ + 1, 0, _, h => False.elim (Bool.false_ne_true h)
+  | a + 1, b + 1, c + 1, h1, h2 => @le_trans a b c h1 h2
+
+theorem le_succ (n : Nat) : n ≤ n + 1 := by
+  induction n with
+  | zero => rfl
+  | succ k ih => exact ih
+
+theorem not_succ_le_self (n : Nat) (h : n + 1 ≤ n) : False := by
+  induction n with
+  | zero => exact Bool.false_ne_true h
+  | succ k ih => exact ih h
+
+theorem le_add_right (a b : Nat) : a ≤ a + b := by
+  induction b with
+  | zero => exact le_refl a
+  | succ k ih => exact le_trans ih (le_succ (a + k))
+
+theorem le_of_eq {a b : Nat} (h : a = b) : a ≤ b := by
+  subst h
+  exact le_refl a
+
+theorem le_antisymm : {a b : Nat} → a ≤ b → b ≤ a → a = b
+  | 0, 0, _, _ => rfl
+  | 0, _ + 1, _, h => False.elim (Bool.false_ne_true h)
+  | _ + 1, 0, h, _ => False.elim (Bool.false_ne_true h)
+  | a + 1, b + 1, h1, h2 => congrArg Nat.succ (@le_antisymm a b h1 h2)
+
+theorem le_or_succ_le : (a b : Nat) → Or (a ≤ b) (b + 1 ≤ a)
+  | 0, _ => Or.inl rfl
+  | _ + 1, 0 => Or.inr rfl
+  | a + 1, b + 1 => le_or_succ_le a b
+
+theorem add_le_add_left {a b : Nat} (h : a ≤ b) (k : Nat) : k + a ≤ k + b := by
+  induction k with
+  | zero => rw [zero_add, zero_add]; exact h
+  | succ j ih => rw [succ_add, succ_add]; exact ih
+
+theorem add_le_add {a b c d : Nat} (h1 : a ≤ b) (h2 : c ≤ d) : a + c ≤ b + d := by
+  apply le_trans (add_le_add_left h2 a)
+  rw [add_comm a d, add_comm b d]
+  exact add_le_add_left h1 d
+
+theorem mul_le_mul_left {a b : Nat} (k : Nat) (h : a ≤ b) : k * a ≤ k * b := by
+  induction k with
+  | zero => rw [zero_mul, zero_mul]; exact le_refl 0
+  | succ j ih => rw [succ_mul, succ_mul]; exact add_le_add ih h
+
+theorem mul_le_mul_right {a b : Nat} (k : Nat) (h : a ≤ b) : a * k ≤ b * k := by
+  rw [mul_comm a k, mul_comm b k]
+  exact mul_le_mul_left k h
+
+theorem succ_le_of_not_le {a b : Nat} (h : ¬a ≤ b) : b + 1 ≤ a := by
+  cases le_or_succ_le a b with
+  | inl h1 => exact absurd h1 h
+  | inr h2 => exact h2
+
+theorem le_of_not_lt {a b : Nat} (h : ¬a < b) : b ≤ a := by
+  cases le_or_succ_le b a with
+  | inl h1 => exact h1
+  | inr h2 => exact absurd h2 h
+
+end Nat
+
+-- `omega`: linear facts over Nat are normalized by reflection. A term is
+-- read as a list of coefficients: the constant, then one per atom.
+
+namespace Omega
+
+inductive Term where
+  | num (n : Nat)
+  | var (i : Nat)
+  | add (a b : Term)
+  | mul (k : Nat) (a : Term)
+  | mulr (a : Term) (k : Nat)
+
+@[reducible] def hd : List Nat → Nat
+  | [] => 0
+  | x :: _ => x
+
+@[reducible] def tl : List Nat → List Nat
+  | [] => []
+  | _ :: xs => xs
+
+@[reducible] def get : List Nat → Nat → Nat
+  | xs, 0 => hd xs
+  | xs, i + 1 => get (tl xs) i
+
+@[reducible] def Term.denote (ctx : List Nat) : Term → Nat
+  | .num n => n
+  | .var i => get ctx i
+  | .add a b => Term.denote ctx a + Term.denote ctx b
+  | .mul k a => k * Term.denote ctx a
+  | .mulr a k => Term.denote ctx a * k
+
+@[reducible] def eval : List Nat → List Nat → Nat
+  | _, [] => 0
+  | vs, c :: cs => c * hd vs + eval (tl vs) cs
+
+@[reducible] def padd : List Nat → List Nat → List Nat
+  | [], q => q
+  | a :: p, [] => a :: p
+  | a :: p, b :: q => (a + b) :: padd p q
+
+@[reducible] def scale (k : Nat) : List Nat → List Nat
+  | [] => []
+  | a :: p => (k * a) :: scale k p
+
+@[reducible] def mono : Nat → List Nat
+  | 0 => [1]
+  | i + 1 => 0 :: mono i
+
+@[reducible] def toPoly : Term → List Nat
+  | .num n => [n]
+  | .var i => 0 :: mono i
+  | .add a b => padd (toPoly a) (toPoly b)
+  | .mul k a => scale k (toPoly a)
+  | .mulr a k => scale k (toPoly a)
+
+@[reducible] def ple : List Nat → List Nat → Bool
+  | [], _ => true
+  | a :: p, [] => and (Nat.ble a 0) (ple p [])
+  | a :: p, b :: q => and (Nat.ble a b) (ple p q)
+
+theorem and_left {a b : Bool} (h : and a b = true) : a = true := by
+  cases a with
+  | false => exact h
+  | true => rfl
+
+theorem and_right {a b : Bool} (h : and a b = true) : b = true := by
+  cases a with
+  | false => exact False.elim (Bool.false_ne_true h)
+  | true => exact h
+
+theorem eval_padd : (vs p q : List Nat) → eval vs (padd p q) = eval vs p + eval vs q
+  | _, [], _ => by rw [Nat.zero_add]
+  | _, _ :: _, [] => rfl
+  | vs, a :: p, b :: q => by
+    show (a + b) * hd vs + eval (tl vs) (padd p q) = (a * hd vs + eval (tl vs) p) + (b * hd vs + eval (tl vs) q)
+    rw [Nat.add_mul, eval_padd (tl vs) p q, Nat.add_add_add_comm]
+
+theorem eval_scale (k : Nat) : (vs p : List Nat) → eval vs (scale k p) = k * eval vs p
+  | _, [] => rfl
+  | vs, a :: p => by
+    show k * a * hd vs + eval (tl vs) (scale k p) = k * (a * hd vs + eval (tl vs) p)
+    rw [eval_scale k (tl vs) p, Nat.mul_add, Nat.mul_assoc]
+
+theorem eval_mono : (vs : List Nat) → (i : Nat) → eval vs (mono i) = get vs i
+  | vs, 0 => by
+    show 1 * hd vs + 0 = hd vs
+    rw [Nat.one_mul]
+  | vs, i + 1 => by
+    show 0 * hd vs + eval (tl vs) (mono i) = get (tl vs) i
+    rw [Nat.zero_mul, Nat.zero_add, eval_mono (tl vs) i]
+
+theorem eval_toPoly (ctx : List Nat) : (t : Term) → eval (1 :: ctx) (toPoly t) = Term.denote ctx t
+  | .num n => by
+    show n * 1 + 0 = n
+    rw [Nat.mul_one]
+  | .var i => by
+    show 0 * 1 + eval ctx (mono i) = get ctx i
+    rw [Nat.zero_mul, Nat.zero_add, eval_mono]
+  | .add a b => by
+    show eval (1 :: ctx) (padd (toPoly a) (toPoly b)) = Term.denote ctx a + Term.denote ctx b
+    rw [eval_padd, eval_toPoly ctx a, eval_toPoly ctx b]
+  | .mul k a => by
+    show eval (1 :: ctx) (scale k (toPoly a)) = k * Term.denote ctx a
+    rw [eval_scale, eval_toPoly ctx a]
+  | .mulr a k => by
+    show eval (1 :: ctx) (scale k (toPoly a)) = Term.denote ctx a * k
+    rw [eval_scale, eval_toPoly ctx a, Nat.mul_comm]
+
+theorem eval_nil (vs : List Nat) (p : List Nat) (h : ple p [] = true) : eval vs p ≤ 0 :=
+  match p, h with
+  | [], _ => rfl
+  | a :: p, h => by
+    show a * hd vs + eval (tl vs) p ≤ 0 + 0
+    have h1 := Nat.mul_le_mul_right (hd vs) (and_left h)
+    rw [Nat.zero_mul] at h1
+    exact Nat.add_le_add h1 (eval_nil (tl vs) p (and_right h))
+
+theorem ple_sound : (vs p q : List Nat) → ple p q = true → eval vs p ≤ eval vs q
+  | _, [], _, _ => Nat.zero_le _
+  | vs, a :: p, [], h => eval_nil vs (a :: p) h
+  | vs, a :: p, b :: q, h =>
+    Nat.add_le_add (Nat.mul_le_mul_right (hd vs) (and_left h)) (ple_sound (tl vs) p q (and_right h))
+
+-- The certificate `omega` builds: `b + 1 ≤ a` coefficientwise, and `a ≤ b`.
+theorem contra (ctx : List Nat) (a b : Term)
+    (hc : ple (padd (toPoly b) [1]) (toPoly a) = true)
+    (h : Term.denote ctx a ≤ Term.denote ctx b) : False := by
+  have h1 := ple_sound (1 :: ctx) (padd (toPoly b) [1]) (toPoly a) hc
+  rw [eval_padd, eval_toPoly, eval_toPoly] at h1
+  exact Nat.not_succ_le_self (Term.denote ctx b) (Nat.le_trans h1 h)
+
+theorem by_contra_le {a b : Nat} (h : b + 1 ≤ a → False) : a ≤ b := by
+  cases Nat.le_or_succ_le a b with
+  | inl h1 => exact h1
+  | inr h2 => exact False.elim (h h2)
+
+end Omega
