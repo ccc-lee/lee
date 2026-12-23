@@ -1,0 +1,5 @@
+-- error: the contract of `half` does not hold
+import Std.Arith
+
+def half (n : Nat) : Nat
+    ensures result + result = n := n / 2

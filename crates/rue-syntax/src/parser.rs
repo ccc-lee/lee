@@ -1944,6 +1944,7 @@ impl Parser {
             attrs: vec![],
             termination: None,
             decreasing: None,
+            ..Default::default()
         };
         self.with_frame(
             Frame {
@@ -2288,12 +2289,48 @@ impl Parser {
             self.ident()?
         };
         let lparams = self.level_params()?;
+        let sig_start = self.pos();
         let binders = self.binder_groups(false)?;
+        let sig_end = self.pos();
         let ty = if self.eat_sym(":") {
             Some(self.term()?)
         } else {
             None
         };
+        // Contracts: `requires [h :] P`, `ensures Q` (about `result`).
+        loop {
+            let req = self.is_kw("requires");
+            if !req && !self.is_kw("ensures") {
+                break;
+            }
+            self.next();
+            let mut name = None;
+            if req {
+                if let (Tok::Ident(n), Tok::Sym(":")) =
+                    (&self.toks[self.i].tok, &self.toks[self.i + 1].tok)
+                {
+                    if !KEYWORDS.contains(&n.as_str()) {
+                        name = Some(n.clone());
+                        self.i += 2;
+                    }
+                }
+            }
+            let start = self.pos();
+            let expr = self.term()?;
+            let end = self.toks[self.i].pos;
+            let c = Clause {
+                name,
+                expr,
+                start,
+                end,
+            };
+            if req {
+                mods.requires.push(c);
+            } else {
+                mods.ensures.push(c);
+            }
+            mods.sig = Some((sig_start, sig_end));
+        }
         let mut unfold = Vec::new();
         if self.eat_kw("unfolding") {
             while let Tok::Ident(n) = self.peek().clone() {
@@ -2397,6 +2434,7 @@ impl Parser {
                             attrs: vec![],
                             termination: None,
                             decreasing: None,
+                            ..Default::default()
                         },
                         pos: wpos,
                     })
@@ -2424,7 +2462,11 @@ impl Parser {
     fn termination(&mut self, mods: &mut Modifiers) -> PResult<()> {
         loop {
             let raw = match &self.toks[self.i].tok {
-                Tok::Ident(w) if w == "termination_by" || w == "decreasing_by" => w.clone(),
+                Tok::Ident(w)
+                    if w == "termination_by" || w == "decreasing_by" || w == "ensures_by" =>
+                {
+                    w.clone()
+                }
                 _ => return Ok(()),
             };
             let col = self.toks[self.i].pos.col;
@@ -2454,6 +2496,12 @@ impl Parser {
                     Ok((names, p.term()?))
                 })?;
                 mods.termination = Some(r);
+            } else if raw == "ensures_by" {
+                // Checked when `f.spec` is elaborated; kept as source text.
+                let start = self.pos();
+                self.with_frame(f, |p| p.tactic_seq())?;
+                let end = self.toks[self.i].pos;
+                mods.ensures_by = Some((start, end));
             } else {
                 let t = self.with_frame(f, |p| p.tactic_seq())?;
                 mods.decreasing = Some(t);

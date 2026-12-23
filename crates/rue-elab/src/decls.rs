@@ -313,6 +313,152 @@ fn search_roots(file: &str) -> Vec<std::path::PathBuf> {
     roots
 }
 
+/// The source text from `a` up to `b` (lines and columns from 1).
+fn slice(src: &str, a: Pos, b: Pos) -> String {
+    let mut out = String::new();
+    for (i, line) in src.lines().enumerate() {
+        let ln = i as u32 + 1;
+        if ln < a.line || ln > b.line {
+            continue;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let from = if ln == a.line { a.col as usize - 1 } else { 0 };
+        let to = if ln == b.line {
+            (b.col as usize - 1).min(chars.len())
+        } else {
+            chars.len()
+        };
+        if ln == a.line && ln != b.line {
+            // Keep the first line's column, so that a tactic block's
+            // indentation still lines up.
+            out.extend(std::iter::repeat_n(' ', from));
+        }
+        if from < to {
+            out.extend(&chars[from..to]);
+        }
+        if ln != b.line {
+            out.push('\n');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// `text` with every identifier `result` replaced by `by`.
+fn subst_result(text: &str, by: &str) -> String {
+    let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '\'' || c == '?';
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if ident(chars[i]) {
+            let j = (i..chars.len())
+                .find(|&j| !ident(chars[j]))
+                .unwrap_or(chars.len());
+            let w: String = chars[i..j].iter().collect();
+            // `result.length` is `(f xs).length`; `p.result` is a field.
+            let field = i > 0 && chars[i - 1] == '.';
+            out.push_str(if w == "result" && !field { by } else { &w });
+            i = j;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `def f xs : T requires h : P ensures Q := body`: the theorem
+/// `f.spec xs (h : P) : Q[result := f xs]`, proved by the `ensures_by`
+/// tactics (with `f` unfoldable), or by default by unfolding `f` and trying
+/// `rfl`, `decide`, `omega` and `simp` on each `ensures` clause.
+fn contract(
+    st: &mut State,
+    f: &Name,
+    binders: &[ast::Binder],
+    mods: &ast::Modifiers,
+    pos: Pos,
+) -> EResult<()> {
+    let spec = format!("{f}.spec");
+    let short = f.rsplit('.').next().unwrap_or(f);
+    if st.env.get(&spec).is_some() {
+        return Ok(());
+    }
+    if mods.ensures.is_empty() {
+        return err(
+            pos,
+            "`requires` without `ensures`: say what the definition guarantees",
+        );
+    }
+    let src = st.src.clone();
+    let sig = mods.sig.map(|(a, b)| slice(&src, a, b)).unwrap_or_default();
+    let args: Vec<&str> = binders
+        .iter()
+        .filter(|b| matches!(b.kind, ast::BinderKind::Explicit))
+        .map(|b| b.name.as_str())
+        .collect();
+    if args.contains(&"_") || args.contains(&"result") {
+        return err(
+            pos,
+            "a definition with a contract names its explicit arguments, none of them `result`",
+        );
+    }
+    let call = if args.is_empty() {
+        format!("({f})")
+    } else {
+        format!("({f} {})", args.join(" "))
+    };
+    let mut hyps = String::new();
+    for (i, c) in mods.requires.iter().enumerate() {
+        let n = c.name.clone().unwrap_or_else(|| format!("pre{}", i + 1));
+        hyps.push_str(&format!(" ({n} : {})", slice(&src, c.start, c.end)));
+    }
+    let goals: Vec<String> = mods
+        .ensures
+        .iter()
+        .map(|c| format!("({})", subst_result(&slice(&src, c.start, c.end), &call)))
+        .collect();
+    let proof = match mods.ensures_by {
+        Some((a, b)) => format!("by\n{}", slice(&src, a, b)),
+        None => {
+            let holes = vec!["?_"; goals.len()].join(", ");
+            format!(
+                "by\n  unfold {f}\n  refine ⟨{holes}⟩\n  all_goals first | rfl | decide | omega | simp"
+            )
+        }
+    };
+    let proof = if goals.len() == 1 && mods.ensures_by.is_none() {
+        proof.replace("\n  refine ⟨?_⟩", "")
+    } else {
+        proof
+    };
+    let text = format!(
+        "theorem {short}.spec {sig}{hyps} : {} unfolding {f} := {proof}\n",
+        goals.join(" ∧ ")
+    );
+    // In the definition's namespace, with its `open`s and `variable`s.
+    let r = rue_syntax::parse_file(&text)
+        .map_err(|e| Diagnostic {
+            file: st.file.clone(),
+            pos: e.pos,
+            msg: e.msg,
+        })
+        .and_then(|decls| {
+            let saved_src = std::mem::replace(&mut st.src, text.clone());
+            let r = elab_decls(st, &decls);
+            st.src = saved_src;
+            r
+        });
+    r.or_else(|d| {
+        err(
+            pos,
+            format!(
+                "the contract of `{f}` does not hold, or its proof failed: {}\n-- generated:\n{text}",
+                d.msg
+            ),
+        )
+    })
+}
+
 /// The types a C function may take and return: unsigned integers and
 /// `Bool`, passed as `uint64_t`.
 const FFI_TYPES: [&str; 5] = ["UInt8", "UInt16", "UInt32", "UInt64", "Bool"];
@@ -1054,6 +1200,9 @@ fn elab_def_main(
         if let Some(sym) = a.strip_prefix("export_c ") {
             ffi_export(st, &fname, sym.trim(), pos)?;
         }
+    }
+    if !mods.requires.is_empty() || !mods.ensures.is_empty() {
+        contract(st, &fname, binders, mods, pos)?;
     }
     if kind == DefKind::Instance || mods.attrs.iter().any(|a| a == "instance") {
         register_instance(st, &fname, pos)?;

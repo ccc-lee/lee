@@ -242,7 +242,17 @@ pub enum DefKind {
     Opaque,
 }
 
+/// A contract clause: `requires [h :] P` or `ensures Q`, kept as the source
+/// text between `start` and `end` (the elaborator generates `f.spec` from it).
 #[derive(Clone, Debug)]
+pub struct Clause {
+    pub name: Option<String>,
+    pub expr: Expr,
+    pub start: Pos,
+    pub end: Pos,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Modifiers {
     pub private: bool,
     pub protected: bool,
@@ -252,6 +262,14 @@ pub struct Modifiers {
     pub termination: Option<(Vec<String>, Expr)>,
     /// `decreasing_by tactics`.
     pub decreasing: Option<Vec<Tactic>>,
+    /// `requires` clauses: hypotheses of `f.spec`.
+    pub requires: Vec<Clause>,
+    /// `ensures` clauses about `result`, the value of `f`.
+    pub ensures: Vec<Clause>,
+    /// `ensures_by tactics`: the source span of the tactics proving `f.spec`.
+    pub ensures_by: Option<(Pos, Pos)>,
+    /// With a contract: the source span of the binders.
+    pub sig: Option<(Pos, Pos)>,
 }
 
 #[derive(Clone, Debug)]

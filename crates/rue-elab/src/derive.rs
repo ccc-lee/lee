@@ -254,6 +254,7 @@ fn no_mods() -> Modifiers {
         attrs: vec![],
         termination: None,
         decreasing: None,
+        ..Default::default()
     }
 }
 
