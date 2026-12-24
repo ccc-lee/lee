@@ -59,17 +59,6 @@ fn same_version(a: &str, b: &str) -> bool {
     nums(a) == nums(b)
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn same_version() {
-        assert!(super::same_version("v0.137", "v0.137.0"));
-        assert!(super::same_version("v1.0", "v1.0.0"));
-        assert!(!super::same_version("v0.138", "v0.137.0"));
-        assert!(!super::same_version("v1.0.1", "v1.0.0"));
-    }
-}
-
 fn update(check_only: bool) -> Result<String, String> {
     let exe = std::env::current_exe()
         .and_then(|e| e.canonicalize())
@@ -139,5 +128,16 @@ pub fn main(args: &[String]) -> ExitCode {
             eprintln!("lee self update: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn same_version() {
+        assert!(super::same_version("v0.137", "v0.137.0"));
+        assert!(super::same_version("v1.0", "v1.0.0"));
+        assert!(!super::same_version("v0.138", "v0.137.0"));
+        assert!(!super::same_version("v1.0.1", "v1.0.0"));
     }
 }
