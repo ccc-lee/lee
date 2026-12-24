@@ -1,0 +1,8 @@
+-- error: the proposition is false
+-- x ∨ y, ¬x: satisfiable (y), so no certificate checks.
+import Std.Sat
+
+open Sat
+
+theorem bogus : ∀ a, evalF a [[⟨0, true⟩, ⟨1, true⟩], [⟨0, false⟩]] = false :=
+  unsat 10 _ [[]] (by decide)

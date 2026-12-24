@@ -1,0 +1,29 @@
+-- Unsatisfiability certificates checked by a Rue checker proved sound
+-- (`Sat.unsat`): RUP clauses ending with the empty clause.
+import Std.Sat
+
+open Sat
+
+@[reducible] def p (v : Nat) : Lit := ⟨v, true⟩
+@[reducible] def n (v : Nat) : Lit := ⟨v, false⟩
+
+-- x, ¬x ∨ y, ¬y: unit propagation alone.
+theorem chain_unsat : ∀ a, evalF a [[p 0], [n 0, p 1], [n 1]] = false :=
+  unsat 10 _ [[]] (by decide)
+
+-- All four clauses over x, y: needs the learned clause x.
+theorem square_unsat :
+    ∀ a, evalF a [[p 0, p 1], [p 0, n 1], [n 0, p 1], [n 0, n 1]] = false :=
+  unsat 10 _ [[p 0], []] (by decide)
+
+-- Three pigeons, two holes: variable 2i + j says pigeon i is in hole j.
+def php : List (List Lit) :=
+  [[p 0, p 1], [p 2, p 3], [p 4, p 5],
+   [n 0, n 2], [n 0, n 4], [n 2, n 4],
+   [n 1, n 3], [n 1, n 5], [n 3, n 5]]
+
+theorem php_unsat : ∀ a, evalF a php = false :=
+  unsat 20 php [[n 0], [n 1], []] (by unfold php; decide)
+
+-- What it means for a concrete assignment.
+example (a : Nat → Bool) : evalF a [[p 0], [n 0]] = false := unsat 5 _ [[]] (by decide) a

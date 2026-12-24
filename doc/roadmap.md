@@ -533,6 +533,7 @@ flowchart LR
 | v0.98 ✅ | Meta API 的組合：統一與型別推導經由程式回傳的內建 tactic（`apply`、`have … ; run_tac k`），多目標用 `all_goals run_tac`；`Meta.applyHyps` | M6 擴充 |
 | v0.99 ✅ | `run_tac` 的程式在 VM 上執行（`rue-elab` 依賴 `rue-vm`），程式含 local 或 VM 無法執行時才退回 whnf | M6 擴充 |
 | v0.100 ✅ | 深層求值不再讓 `ruec` 崩潰：`whnf` 巢狀超過 20000 層時回報錯誤；所有命令都在 1 GiB 堆疊的執行緒中執行 | 穩健性 |
+| v0.101 ✅ | `lib/Std/Sat.rue`：RUP 證書檢查器以 Rue 寫成並證明正確（`Sat.unsat`），`decide` 求值；`bv_decide` 不再需要外部的 LRAT 求解器 | M8 自動化 |
 
 ### M0：專案骨架
 
@@ -678,6 +679,7 @@ flowchart LR
 - [x] 釘住的變數（v0.93）：branch and bound 之前，以 Fourier–Motzkin 檢查有理解中取整數值 `v` 的變數是否只能等於 `v`（`x ≥ v+1` 與 `x ≤ v-1` 都不可行），是的話以 `omega_le` 證明兩個方向，加成等式後再做 `omega_elim`。`tests/accept/omega_elim.rue`
 - [ ] 完整的 Presburger：區間大於一點的變數消去後的收緊、係數都不是 ±1 時的消去（Omega test 的 σ 技巧）與 dark shadow
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
+- [x] SAT 證書檢查器（v0.101）：`lib/Std/Sat.rue` 的 `Sat.check` 檢查 RUP 子句序列（每個子句由公式與先前子句經單元傳播推出，以空子句結尾），`Sat.check_sound`／`Sat.unsat` 證明檢查通過時公式沒有模型；檢查由 kernel 以 `decide` 求值，求解器不受信任。改變計劃：不等 cadical 的 LRAT，接下來由 Rust 端自己的求解器產生 RUP 證書。`tests/accept/sat_check.rue`（含鴿籠 PHP(3,2)）、`tests/reject/sat_bad_certificate.rue`
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [x] `lib/logic/refine`（v0.5，`lib/Std/Refine.rue`）：帶標籤的轉移系統 `Refine.System`、`Run`、`Trace`、`Reachable`、`Refines`；`sim_refines`（前向模擬蘊含 trace 包含）、`sim_trans`、`mapping_refines`（精化映射）、`Inductive` 不變量與 `inductive_reachable`、`sim_with_invariant`、同步積 `prod` 與 `sim_prod`（精化可組合）。範例 `tests/accept/refine.rue`：十進位兩位數計數器精化一般計數器。順帶修正：`induction … with` 的名稱只給明確欄位（與 `cases` 一致）；`show 5 < 10` 中型別未定的數字能與目標的 `Nat` 字面值統一
 - [x] `lib/logic/sep`（v0.16，`lib/Std/Sep.rue`）：堆積是 `Nat → Option Nat`，小指令語言（賦值、`x := [y]`、`[x] := e`、`if`、`while`）的大步語意 `Exec`，存取未配置位址會 abort。`frame`（小堆積上安全的執行延伸到加上不相交部分的堆積）與 `safe_mono`（大堆積上 abort 則小堆積上也 abort）對推導做歸納；由它們證明 frame rule `triple_frame`（旁側條件：框住的斷言不讀 `mods c`），以及 `triple_seq`、`triple_conseq`、`triple_while`（不變量）、`assign_rule`、`load_rule`、`store_rule`、`star_comm`。`swap_spec`：交換兩格的程式對任何內容都正確。`tests/accept/sep.rue`

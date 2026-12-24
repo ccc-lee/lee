@@ -1,0 +1,396 @@
+-- A checker for propositional unsatisfiability certificates, proved sound.
+--
+-- A formula is a list of clauses, a clause a list of literals. A
+-- certificate is a list of clauses, each a RUP consequence (reverse unit
+-- propagation) of the formula and the clauses before it, ending with the
+-- empty clause. `check_sound`: if `check fuel f p = true`, no assignment
+-- satisfies `f`. The solver that finds `p` is not trusted; the kernel
+-- evaluates `check` (`decide`), so the definitions here are reducible.
+
+import Std.Arith
+
+namespace Sat
+
+structure Lit where
+  var : Nat
+  pos : Bool
+
+@[reducible] def Lit.neg (l : Lit) : Lit := ⟨l.var, not l.pos⟩
+
+@[reducible] def bxor : Bool → Bool → Bool
+  | true, b => not b
+  | false, b => b
+
+/-- `a` makes `l` true. -/
+@[reducible] def Lit.eval (a : Nat → Bool) (l : Lit) : Bool := not (bxor (a l.var) l.pos)
+
+@[reducible] def same (x y : Lit) : Bool := and (Nat.beq x.var y.var) (not (bxor x.pos y.pos))
+
+@[reducible] def mem (l : Lit) : List Lit → Bool
+  | [] => false
+  | x :: xs => or (same l x) (mem l xs)
+
+@[reducible] def evalC (a : Nat → Bool) : List Lit → Bool
+  | [] => false
+  | l :: c => or (Lit.eval a l) (evalC a c)
+
+@[reducible] def evalF (a : Nat → Bool) : List (List Lit) → Bool
+  | [] => true
+  | c :: f => and (evalC a c) (evalF a f)
+
+/-- The literals of `c` that `σ` does not falsify, or `none` if `σ` makes a
+literal of `c` true. -/
+@[reducible] def reduce (σ : List Lit) : List Lit → Option (List Lit)
+  | [] => some []
+  | l :: c =>
+    cond (mem l σ) none
+      (Option.casesOn (motive := fun _ => Option (List Lit)) (reduce σ c) none
+        (fun r => cond (mem (Lit.neg l) σ) (some r) (some (l :: r))))
+
+inductive Step where
+  | conflict
+  | unit (l : Lit)
+  | stuck
+
+/-- The first clause of `f` that `σ` falsifies or makes unit. -/
+@[reducible] def scan (σ : List Lit) : List (List Lit) → Step
+  | [] => .stuck
+  | c :: f =>
+    Option.casesOn (motive := fun _ => Step) (reduce σ c) (scan σ f)
+      (fun r => List.casesOn (motive := fun _ => Step) r .conflict
+        (fun l rest => List.casesOn (motive := fun _ => Step) rest (.unit l)
+          (fun _ _ => scan σ f)))
+
+/-- Unit propagation from `σ`, at most `fuel` steps: `true` on a conflict. -/
+@[reducible] def prop (f : List (List Lit)) : Nat → List Lit → Bool
+  | 0, _ => false
+  | k + 1, σ =>
+    Step.casesOn (motive := fun _ => Bool) (scan σ f) true (fun l => prop f k (l :: σ)) false
+
+@[reducible] def negAll : List Lit → List Lit
+  | [] => []
+  | l :: c => Lit.neg l :: negAll c
+
+/-- `c` follows from `f` by reverse unit propagation. -/
+@[reducible] def rup (fuel : Nat) (f : List (List Lit)) (c : List Lit) : Bool :=
+  prop f fuel (negAll c)
+
+@[reducible] def isNil : List Lit → Bool
+  | [] => true
+  | _ :: _ => false
+
+/-- Each clause of `p` is RUP from `f` and the clauses before it; the
+certificate ends at its first empty clause. -/
+@[reducible] def check (fuel : Nat) : List (List Lit) → List (List Lit) → Bool
+  | _, [] => false
+  | f, c :: p => and (rup fuel f c) (or (isNil c) (check fuel (c :: f) p))
+
+-- ---- soundness ----------------------------------------------------------
+
+/-- `a` makes every literal of `σ` true. -/
+def Holds (a : Nat → Bool) (σ : List Lit) : Prop := ∀ l, mem l σ = true → Lit.eval a l = true
+
+theorem none_ne_some {α : Type} {x : α} (h : (none : Option α) = some x) : False := by
+  have t : Option.casesOn (motive := fun _ => Prop) (none : Option α) True (fun _ => False) =
+      Option.casesOn (motive := fun _ => Prop) (some x) True (fun _ => False) := by rw [h]
+  show Option.casesOn (motive := fun _ => Prop) (some x) True (fun _ => False)
+  rw [← t]
+  exact True.intro
+
+theorem and_true_left {a b : Bool} (h : and a b = true) : a = true := by
+  cases a with
+  | true => rfl
+  | false => exact h
+
+theorem and_true_right {a b : Bool} (h : and a b = true) : b = true := by
+  cases a with
+  | true => exact h
+  | false => exact False.elim (Bool.false_ne_true h)
+
+theorem or_cases {a b : Bool} (h : or a b = true) : a = true ∨ b = true := by
+  cases a with
+  | true => exact Or.inl rfl
+  | false => exact Or.inr h
+
+theorem eval_neg (a : Nat → Bool) (l : Lit) : Lit.eval a (Lit.neg l) = not (Lit.eval a l) := by
+  show not (bxor (a l.var) (not l.pos)) = not (not (bxor (a l.var) l.pos))
+  cases a l.var <;> cases l.pos <;> rfl
+
+theorem eq_of_xnor {a b : Bool} : not (bxor a b) = true → a = b := by
+  cases a <;> cases b <;> intro h <;> first | rfl | exact False.elim (Bool.false_ne_true h)
+
+theorem lit_ext : (x y : Lit) → x.var = y.var → x.pos = y.pos → x = y
+  | ⟨xv, xp⟩, ⟨yv, yp⟩, e1, e2 => by
+    have e1' : xv = yv := e1
+    have e2' : xp = yp := e2
+    rw [e1', e2']
+
+theorem lit_eq (x y : Lit) (h : same x y = true) : x = y := by
+  have h1 : Nat.beq x.var y.var = true := and_true_left h
+  have h2 : not (bxor x.pos y.pos) = true := and_true_right h
+  have e1 : x.var = y.var := Nat.eq_of_beq_eq_true x.var y.var h1
+  have e2 : x.pos = y.pos := eq_of_xnor h2
+  exact lit_ext x y e1 e2
+
+theorem holds_mem {a : Nat → Bool} {σ : List Lit} (h : Holds a σ) (l : Lit)
+    (hl : mem l σ = true) : Lit.eval a l = true := by
+  unfold Holds at h
+  exact h l hl
+
+theorem holds_cons (a : Nat → Bool) (l : Lit) (σ : List Lit) (hl : Lit.eval a l = true)
+    (h : Holds a σ) : Holds a (l :: σ) := by
+  unfold Holds
+  intro x hx
+  cases or_cases hx with
+  | inl e =>
+    have e' : x = l := lit_eq x l e
+    rw [e']
+    exact hl
+  | inr e => exact holds_mem h x e
+
+theorem not_true_false {b : Bool} (h : not b = true) : b = false := by
+  cases b with
+  | true => exact False.elim (Bool.false_ne_true h)
+  | false => rfl
+
+theorem false_of_ne_true {b : Bool} (h : ¬(b = true)) : b = false := by
+  cases b with
+  | true => exact False.elim (h rfl)
+  | false => rfl
+
+/-- Under `σ`, `c` and its reduction agree. -/
+theorem reduce_sound (a : Nat → Bool) (σ : List Lit) (h : Holds a σ) :
+    (c : List Lit) → (r : List Lit) → reduce σ c = some r → evalC a c = evalC a r := by
+  intro c
+  induction c with
+  | nil =>
+    intro r e
+    have e' : some [] = some r := e
+    cases e'
+    rfl
+  | cons l c ih0 =>
+    intro r
+    show cond (mem l σ) none
+      (Option.casesOn (motive := fun _ => Option (List Lit)) (reduce σ c) none
+        (fun r => cond (mem (Lit.neg l) σ) (some r) (some (l :: r)))) = some r →
+      or (Lit.eval a l) (evalC a c) = evalC a r
+    by_cases hm : mem l σ = true
+    · rw [hm]
+      intro e
+      exact False.elim (none_ne_some e)
+    · rw [false_of_ne_true hm]
+      have ih := ih0
+      revert ih
+      cases reduce σ c with
+      | none => intro _ e; exact False.elim (none_ne_some e)
+      | some r' =>
+        intro ih
+        have ec : evalC a c = evalC a r' := ih r' rfl
+        by_cases hn : mem (Lit.neg l) σ = true
+        · rw [hn]
+          intro e
+          have e' : some r' = some r := e
+          cases e'
+          have hf : Lit.eval a (Lit.neg l) = true := holds_mem h (Lit.neg l) hn
+          rw [eval_neg] at hf
+          rw [not_true_false hf, ec]
+        · rw [false_of_ne_true hn]
+          intro e
+          have e' : some (l :: r') = some r := e
+          cases e'
+          rw [ec]
+
+@[reducible] def isConflict : Step → Bool
+  | .conflict => true
+  | _ => false
+
+@[reducible] def isUnit : Step → Bool
+  | .unit _ => true
+  | _ => false
+
+theorem and_false_right (b : Bool) : and b false = false := by
+  cases b <;> rfl
+
+theorem or_false_left {a b : Bool} (h : or a b = false) : a = false := by
+  cases a with
+  | true => exact False.elim (Bool.true_ne_false h)
+  | false => rfl
+
+theorem or_false_right {a b : Bool} (h : or a b = false) : b = false := by
+  cases a with
+  | true => exact False.elim (Bool.true_ne_false h)
+  | false => exact h
+
+/-- A conflict means `σ` falsifies `f`. -/
+theorem scan_conflict (a : Nat → Bool) (σ : List Lit) (h : Holds a σ) :
+    (f : List (List Lit)) → scan σ f = .conflict → evalF a f = false := by
+  intro f
+  induction f with
+  | nil =>
+    intro e
+    have e' : Step.stuck = Step.conflict := e
+    have t : isConflict Step.stuck = isConflict Step.conflict := by rw [e']
+    exact False.elim (Bool.false_ne_true t)
+  | cons c f ih =>
+    show Option.casesOn (motive := fun _ => Step) (reduce σ c) (scan σ f)
+      (fun r => List.casesOn (motive := fun _ => Step) r .conflict
+        (fun l rest => List.casesOn (motive := fun _ => Step) rest (.unit l)
+          (fun _ _ => scan σ f))) = .conflict → and (evalC a c) (evalF a f) = false
+    have rs := reduce_sound a σ h c
+    revert rs
+    cases reduce σ c with
+    | none =>
+      intro _ e
+      rw [ih e, and_false_right]
+    | some r =>
+      intro rs
+      have ec : evalC a c = evalC a r := rs r rfl
+      rw [ec]
+      cases r with
+      | nil => intro _; rfl
+      | cons l rest =>
+        cases rest with
+        | nil =>
+          intro e
+          have e' : (Step.unit l) = Step.conflict := e
+          have t : isConflict (Step.unit l) = isConflict Step.conflict := by rw [e']
+          exact False.elim (Bool.false_ne_true t)
+        | cons x xs =>
+          intro e
+          rw [ih e, and_false_right]
+
+/-- A unit literal is true in every model of `f` that makes `σ` true. -/
+theorem scan_unit (a : Nat → Bool) (σ : List Lit) (h : Holds a σ) :
+    (f : List (List Lit)) → (l : Lit) → scan σ f = .unit l → evalF a f = true →
+      Lit.eval a l = true := by
+  intro f
+  induction f with
+  | nil =>
+    intro l e
+    have e' : Step.stuck = (Step.unit l) := e
+    have t : isUnit Step.stuck = isUnit (Step.unit l) := by rw [e']
+    exact False.elim (Bool.false_ne_true t)
+  | cons c f ih =>
+    intro u
+    show Option.casesOn (motive := fun _ => Step) (reduce σ c) (scan σ f)
+      (fun r => List.casesOn (motive := fun _ => Step) r .conflict
+        (fun l rest => List.casesOn (motive := fun _ => Step) rest (.unit l)
+          (fun _ _ => scan σ f))) = .unit u → and (evalC a c) (evalF a f) = true →
+        Lit.eval a u = true
+    have rs := reduce_sound a σ h c
+    revert rs
+    cases reduce σ c with
+    | none =>
+      intro _ e hf
+      exact ih u e (and_true_right hf)
+    | some r =>
+      intro rs
+      have ec : evalC a c = evalC a r := rs r rfl
+      rw [ec]
+      cases r with
+      | nil =>
+        intro e
+        have e' : Step.conflict = (Step.unit u) := e
+        have t : isUnit Step.conflict = isUnit (Step.unit u) := by rw [e']
+        exact False.elim (Bool.false_ne_true t)
+      | cons l rest =>
+        cases rest with
+        | nil =>
+          intro e hf
+          have t : Step.unit l = Step.unit u := e
+          cases t
+          have hc : or (Lit.eval a l) false = true := and_true_left hf
+          cases or_cases hc with
+          | inl x => exact x
+          | inr x => exact False.elim (Bool.false_ne_true x)
+        | cons x xs =>
+          intro e hf
+          exact ih u e (and_true_right hf)
+
+/-- Propagation reaching a conflict refutes every model of `f` and `σ`. -/
+theorem prop_sound (a : Nat → Bool) (f : List (List Lit)) (hf : evalF a f = true) :
+    (k : Nat) → (σ : List Lit) → Holds a σ → prop f k σ = true → False := by
+  intro k
+  induction k with
+  | zero =>
+    intro σ _ e
+    exact Bool.false_ne_true e
+  | succ k ih =>
+    intro σ h
+    show Step.casesOn (motive := fun _ => Bool) (scan σ f) true
+      (fun l => prop f k (l :: σ)) false = true → False
+    have sc := scan_conflict a σ h f
+    have su := scan_unit a σ h f
+    revert sc su
+    cases scan σ f with
+    | conflict =>
+      intro sc _ _
+      have t : evalF a f = false := sc rfl
+      rw [hf] at t
+      exact Bool.true_ne_false t
+    | unit l =>
+      intro _ su e
+      exact ih (l :: σ) (holds_cons a l σ (su l rfl hf) h) e
+    | stuck =>
+      intro _ _ e
+      exact Bool.false_ne_true e
+
+theorem holds_negAll (a : Nat → Bool) :
+    (c : List Lit) → evalC a c = false → Holds a (negAll c) := by
+  intro c
+  induction c with
+  | nil =>
+    intro _
+    unfold Holds
+    intro l hl
+    exact False.elim (Bool.false_ne_true hl)
+  | cons l c ih =>
+    intro e
+    have hl : Lit.eval a l = false := or_false_left e
+    have hc : evalC a c = false := or_false_right e
+    have hn : Lit.eval a (Lit.neg l) = true := by
+      rw [eval_neg, hl]
+    exact holds_cons a (Lit.neg l) (negAll c) hn (ih hc)
+
+/-- A RUP clause holds in every model of `f`. -/
+theorem rup_sound (a : Nat → Bool) (k : Nat) (f : List (List Lit)) (c : List Lit)
+    (e : rup k f c = true) (hf : evalF a f = true) : evalC a c = true := by
+  by_cases hc : evalC a c = true
+  · exact hc
+  · exact False.elim (prop_sound a f hf k (negAll c) (holds_negAll a c (false_of_ne_true hc)) e)
+
+theorem evalC_nil (a : Nat → Bool) : (c : List Lit) → isNil c = true → evalC a c = false
+  | [], _ => rfl
+  | _ :: _, e => False.elim (Bool.false_ne_true e)
+
+/-- A certificate that checks refutes every assignment. -/
+theorem check_sound (k : Nat) (a : Nat → Bool) :
+    (p f : List (List Lit)) → check k f p = true → evalF a f = false := by
+  intro p
+  induction p with
+  | nil =>
+    intro f e
+    exact False.elim (Bool.false_ne_true e)
+  | cons c p ih =>
+    intro f e
+    have r : rup k f c = true := and_true_left e
+    have rest : or (isNil c) (check k (c :: f) p) = true := and_true_right e
+    by_cases hf : evalF a f = true
+    · have hc : evalC a c = true := rup_sound a k f c r hf
+      cases or_cases rest with
+      | inl n =>
+        have t : evalC a c = false := evalC_nil a c n
+        rw [hc] at t
+        exact False.elim (Bool.true_ne_false t)
+      | inr r2 =>
+        have t : and (evalC a c) (evalF a f) = false := ih (c :: f) r2
+        rw [hc, hf] at t
+        exact False.elim (Bool.true_ne_false t)
+    · exact false_of_ne_true hf
+
+/-- The certificate theorem: `f` has no model. -/
+theorem unsat (k : Nat) (f p : List (List Lit)) (h : check k f p = true) :
+    ∀ a : Nat → Bool, evalF a f = false :=
+  fun a => check_sound k a p f h
+
+end Sat
