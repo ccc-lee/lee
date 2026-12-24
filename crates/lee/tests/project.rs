@@ -405,3 +405,98 @@ fn lee_doc() {
     assert!(index.contains("Geo.Area.html#area") && index.contains("Lib.html#double"));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// `lee publish` to a registry file, `lee search`, and `lee add NAME` from
+/// the registry: the package's git tag `vVERSION`.
+#[test]
+fn registry() {
+    let tmp = scratch("registry");
+    let data = tmp.join("data");
+    let index = tmp.join("index.toml");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lee = |dir: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_lee"))
+            .args(args)
+            .current_dir(dir)
+            .env("LEE_PATH", root.join("lib"))
+            .env("LEE_HOME", &root)
+            .env("LEE_DATA_DIR", &data)
+            .env("LEE_REGISTRY", &index)
+            .output()
+            .expect("run lee")
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let o = Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    // The package, with a bare repository as `origin`.
+    git(&tmp, &["init", "-q", "--bare", "shapes.git"]);
+    ok(&lee(&tmp, &["new", "--lib", "shapes"]));
+    let pkg = tmp.join("shapes");
+    let lib = std::fs::read_to_string(pkg.join("src/Lib.lee")).unwrap();
+    std::fs::write(
+        pkg.join("src/Lib.lee"),
+        lib + "\ndef sq (n : Nat) : Nat := n * n\n",
+    )
+    .unwrap();
+    let toml = std::fs::read_to_string(pkg.join("lee.toml")).unwrap();
+    // No description yet: refused.
+    git(&pkg, &["init", "-q"]);
+    git(&pkg, &["add", "-A"]);
+    git(&pkg, &["commit", "-qm", "v0.1.0"]);
+    git(
+        &pkg,
+        &[
+            "remote",
+            "add",
+            "origin",
+            tmp.join("shapes.git").to_str().unwrap(),
+        ],
+    );
+    let o = lee(&pkg, &["publish"]);
+    assert!(
+        !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("description"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    std::fs::write(
+        pkg.join("lee.toml"),
+        toml.replace(
+            "[package]\n",
+            "[package]\ndescription = \"Squares of numbers\"\n",
+        ),
+    )
+    .unwrap();
+    git(&pkg, &["commit", "-qam", "description"]);
+    let dry = ok(&lee(&pkg, &["publish", "--dry-run"]));
+    assert!(dry.contains("ready to publish") && !index.exists(), "{dry}");
+    assert!(ok(&lee(&pkg, &["publish"])).contains("published shapes 0.1.0"));
+    // The same version again: refused.
+    let o = lee(&pkg, &["publish"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("already published"));
+    let found = ok(&lee(&tmp, &["search", "square"]));
+    assert!(
+        found.contains("shapes") && found.contains("0.1.0"),
+        "{found}"
+    );
+    // An application uses it by name.
+    ok(&lee(&tmp, &["new", "app"]));
+    let app = tmp.join("app");
+    ok(&lee(&app, &["add", "shapes"]));
+    let manifest = std::fs::read_to_string(app.join("lee.toml")).unwrap();
+    assert!(manifest.contains("tag = \"v0.1.0\""), "{manifest}");
+    std::fs::write(
+        app.join("src/Main.lee"),
+        "import shapes\n\ndef main : IO Unit := IO.println s!\"{sq 7}\"\n",
+    )
+    .unwrap();
+    assert_eq!(ok(&lee(&app, &["run"])), "49\n");
+    let o = lee(&app, &["add", "nothing"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("no package `nothing`"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -101,6 +101,9 @@ lee run -- a b       # 傳參數給程式
 lee check            # 型別檢查整個專案（從主程式 import 到的模組）
 lee build            # 編譯成 build/hello
 lee doc --open       # 產生 HTML 文件（build/doc/）
+lee search json       # 搜尋套件登錄
+lee add NAME          # 加上登錄中的套件
+lee publish           # 發佈（打標籤、列入登錄）
 lee fmt              # 格式化（--check 給 CI 用）
 lee test             # 執行 tests/ 中的測試（`-- expect:` 比對輸出、`-- error:` 預期錯誤）
 lee init             # 在目前的目錄建立專案

@@ -5,6 +5,7 @@ mod doc;
 mod fmt;
 mod lsp;
 mod project;
+mod registry;
 mod selfupdate;
 mod test;
 mod toolchain;
@@ -23,11 +24,15 @@ projects:
   new [--lib] NAME           create the project NAME in a new directory
                              (--lib: a library, src/Lib.lee, no main)
   init [--lib] [NAME]        create a project in the current directory
+  add NAME [--version V]     depend on a registry package (its git tag)
   add NAME --path DIR        depend on a project: `import NAME` (its main
   add NAME --git URL [--tag T | --rev R | --branch B]
                              file), `import NAME.Module`; git commits are
                              kept in lee.lock
   remove NAME                drop a dependency
+  search [QUERY]             list registry packages matching QUERY
+  publish [--dry-run]        check the package, tag vVERSION and push it,
+                             and list it in the registry (LEE_REGISTRY)
   update [NAME...]           move git dependencies to their newest commit
   tree                       print the dependencies
 
@@ -668,6 +673,20 @@ fn real_main() -> ExitCode {
         "test" => test::main(&args[1..]),
         "fmt" => fmt::main(&args[1..]),
         "self" => selfupdate::main(&args[1..]),
+        "search" | "publish" => {
+            let r = if args[0] == "search" {
+                registry::search(&args[1..])
+            } else {
+                registry::publish(&args[1..])
+            };
+            match r {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("lee {}: {e}", args[0]);
+                    ExitCode::from(1)
+                }
+            }
+        }
         "doc" => {
             let a = args[1..].to_vec();
             let h = std::thread::Builder::new()

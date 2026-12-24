@@ -1,0 +1,12 @@
+# The Lee package registry: one [[package]] per published version.
+#
+# `lee search` and `lee add NAME` read this file. To list a package, run
+# `lee publish` in it (it checks the package and pushes the tag vVERSION),
+# then add the entry it prints here in a pull request. A version is the git
+# tag vVERSION of the repository; an entry is never changed or removed.
+#
+# [[package]]
+# name = "shapes"
+# version = "0.1.0"
+# git = "https://github.com/someone/shapes"
+# description = "Areas of shapes"

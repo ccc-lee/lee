@@ -269,7 +269,7 @@ fn in_project() -> Result<Project, String> {
 
 /// `lee add NAME --path P | --git URL [--tag T | --rev R | --branch B]`.
 pub fn add(args: &[String]) -> Result<(), String> {
-    let usage = "usage: lee add NAME --path DIR | --git URL [--tag T | --rev R | --branch B]";
+    let usage = "usage: lee add NAME [--version V] | NAME --path DIR | NAME --git URL [--tag T | --rev R | --branch B]";
     let [name, rest @ ..] = args else {
         return Err(usage.into());
     };
@@ -280,12 +280,13 @@ pub fn add(args: &[String]) -> Result<(), String> {
     }
     let p = in_project()?;
     let mut it = rest.iter();
-    let (mut path, mut url, mut spec) = (None, None, None);
+    let (mut path, mut url, mut spec, mut version) = (None, None, None, None);
     while let Some(a) = it.next() {
         let v = it.next().ok_or(usage)?.clone();
         match a.as_str() {
             "--path" => path = Some(v),
             "--git" => url = Some(v),
+            "--version" => version = Some(v),
             "--tag" | "--rev" | "--branch" if spec.is_none() => {
                 spec = Some((a[2..].to_string(), v))
             }
@@ -293,6 +294,8 @@ pub fn add(args: &[String]) -> Result<(), String> {
         }
     }
     let source = match (path, url) {
+        (None, None) if spec.is_none() => crate::registry::lookup(name, version.as_deref())?,
+        _ if version.is_some() => return Err(usage.into()),
         (Some(p), None) if spec.is_none() => Source::Path(p),
         (None, Some(url)) => Source::Git { url, spec },
         _ => return Err(usage.into()),

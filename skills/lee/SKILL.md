@@ -20,6 +20,9 @@ lee clean [--cache]         # remove the project's build/; --cache also clears t
 lee fmt [--check] [PATH]    # conservative formatter: trailing spaces, blank lines, a missing space around := => ← → and after `,`; never indentation; --check exits 1 if anything would change
 lee doc [--open]            # HTML docs in build/doc/: every declaration's type and its /-- doc comment -/ (Markdown: `code`, **bold**, ``` blocks); /-! module doc -/
 lee self update [--check]   # replace lee with the latest GitHub release (install.sh installs it)
+lee search [QUERY]          # registry packages (registry/index.toml; LEE_REGISTRY)
+lee add NAME [--version V]  # a registry package: git dependency on its tag vVERSION
+lee publish [--dry-run]     # needs version X.Y.Z + description in lee.toml, clean git tree, passing check/test; tags and pushes vVERSION
 lee new --lib NAME          # a library: src/Lib.lee, no main
 lee add NAME --path DIR | --git URL [--tag T|--rev R|--branch B]   # a dependency: `import NAME` is its main file, `import NAME.A.B` its A/B.lee; git commits go to lee.lock; also lee remove / update / tree
 lee run | check | build     # without FILE: the project's main file (lee.toml here or above); `lee run -- ARGS`; build → build/NAME

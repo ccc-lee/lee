@@ -21,6 +21,11 @@ pub struct Project {
     pub root: PathBuf,
     pub name: String,
     pub main: String,
+    /// `version`, `description` and `repository` under `[package]`: what
+    /// `lee publish` puts in the registry.
+    pub version: String,
+    pub description: String,
+    pub repository: Option<String>,
     /// `[dependencies]`, in file order.
     pub deps: Vec<Dep>,
 }
@@ -219,7 +224,8 @@ fn load(root: &Path) -> Result<Project, String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut section = String::new();
-    let (mut name, mut main) = (None, None);
+    let (mut name, mut main, mut version, mut description, mut repository) =
+        (None, None, None, None, None);
     let mut deps = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -255,6 +261,9 @@ fn load(root: &Path) -> Result<Project, String> {
         match k.trim() {
             "name" => name = Some(v),
             "main" => main = Some(v),
+            "version" => version = Some(v),
+            "description" => description = Some(v),
+            "repository" => repository = Some(v),
             _ => {}
         }
     }
@@ -263,6 +272,9 @@ fn load(root: &Path) -> Result<Project, String> {
         root: root.to_path_buf(),
         name,
         main: main.unwrap_or_else(|| "src/Main.lee".into()),
+        version: version.unwrap_or_else(|| "0.1.0".into()),
+        description: description.unwrap_or_default(),
+        repository,
         deps,
     })
 }

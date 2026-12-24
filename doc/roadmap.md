@@ -587,6 +587,7 @@ flowchart LR
 | v0.135 ✅ | MT/T7 `lee doc [--open] [-o DIR] [FILE]`：專案（或檔案）的 HTML 文件，寫到 `build/doc/`：每個模組一頁，列出宣告的種類（def、theorem、structure、field、class、instance…）、完整名稱、型別、`/-- -/` 註解（段落、`code`、粗體、程式碼區塊），歸納型別附建構子，`/-! -/` 是模組說明；首頁可即時搜尋所有名稱；深淺色主題。匯入的模組有錯時，錯誤顯示在該模組的位置並附上 `note: imported as … by …` | 工具 |
 | v0.136 ✅ | MT/T8 編輯器：`lee lsp` 加上補全（`List.rev` → `List.reverse`，取代整個帶點的前綴、附型別；名稱的最後一段也能比對；關鍵字），原有診斷、hover（型別與證明目標）、跳到定義。VS Code 擴充套件 `editors/vscode/`：語法高亮（TextMate grammar）、括號與註解設定、啟動 `lee lsp`（`lee.path` 設定） | 工具 |
 | v0.137 ✅ | MT/T9 安裝：GitHub Actions `release.yml`，推送 `vX.Y.Z` 標籤時為 macOS（arm64、x86_64）與 Linux（x86_64、arm64）建置 `lee`，打包成 `lee-vX.Y.Z-TARGET.tar.gz` 附在 release 上（標準函式庫與 runtime 都嵌在執行檔裡）；`install.sh`（`curl … \| sh`，裝到 `~/.lee/bin`，`LEE_VERSION`、`LEE_INSTALL_DIR`）；`lee self update [--check]` 下載最新 release、先執行確認再原子替換（cargo 安裝的請用 `cargo install lee`） | 工具 |
+| v0.138 ✅ | MT/T10 套件登錄：`registry/index.toml` 是以 git 管理的索引（每個版本一筆 `[[package]]`：name、version、git、description；版本就是套件 repo 的 `vX.Y.Z` 標籤），`LEE_REGISTRY` 可換成別的檔案或 URL（URL 的副本快取在 `~/.lee/registry/`）。`lee search [QUERY]`；`lee add NAME [--version V]` 從索引加上 git 依賴（該版本的標籤）；`lee publish [--dry-run]` 檢查（`lee.toml` 有 X.Y.Z 版本與 description、沒有 path 依賴、git 工作區乾淨、`lee check` 與 `lee test` 通過、名稱屬於同一個 repo、版本沒發佈過）後打標籤並推到 origin，索引是本機檔案時直接加入，否則印出要以 PR 加入的項目。macOS 的 release 改由 `scripts/release-mac.sh` 在 Mac 上建置上傳（GitHub 的 macOS runner 不可用）；`lee self update` 以數字比較版本。**MT 工具鏈完成** | 工具 |
 
 ### M0：專案骨架
 
@@ -792,7 +793,7 @@ flowchart LR
 - [x] T7 `lee doc`（v0.135）：從 doc comment 產生 HTML（定義、定理與型別），`--open`
 - [x] T8 編輯器（v0.136）：VS Code 擴充套件（語法高亮、啟動 `lee lsp`）；LSP 加上 hover 型別、跳到定義、補全
 - [x] T9 （v0.137）發佈與安裝：預先編好的執行檔（GitHub Releases，macOS／Linux），`curl … | sh` 安裝腳本，`lee self update`
-- [ ] T10 套件登錄：`lee publish` 發佈 Lee 套件、`lee search`（先用 git 倉庫當索引）
+- [x] T10（v0.138） 套件登錄：`lee publish` 發佈 Lee 套件、`lee search`（先用 git 倉庫當索引）
 
 **驗收**：在沒有 repo 的機器上，`cargo install lee`（或安裝腳本）之後，`lee new demo && cd demo && lee add <git 套件> && lee test && lee build` 都能用；第二次 `lee check` 因為快取而明顯變快。
 
