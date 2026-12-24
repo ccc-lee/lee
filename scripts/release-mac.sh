@@ -1,0 +1,20 @@
+#!/bin/sh
+# Builds lee for macOS on this Mac and attaches it to the GitHub release of
+# a tag (GitHub's hosted macOS runners are not available to this
+# repository; release.yml builds Linux). Usage: scripts/release-mac.sh vX.Y
+# Builds every macOS target that rustup has installed.
+set -eu
+tag="$1"
+cd "$(dirname "$0")/.."
+for target in aarch64-apple-darwin x86_64-apple-darwin; do
+  rustup target list --installed | grep -qx "$target" || { echo "skip $target (not installed)"; continue; }
+  cargo build --release -p lee --target "$target"
+  name="lee-$tag-$target"
+  tmp=$(mktemp -d)
+  mkdir "$tmp/$name"
+  cp "target/$target/release/lee" README.md LICENSE "$tmp/$name/"
+  tar czf "$tmp/$name.tar.gz" -C "$tmp" "$name"
+  gh release upload "$tag" "$tmp/$name.tar.gz" --clobber
+  rm -rf "$tmp"
+  echo "uploaded $name.tar.gz"
+done

@@ -42,13 +42,41 @@ fn latest() -> Result<String, String> {
     Ok(rest[a..b].to_string())
 }
 
+/// `v0.137` and `v0.137.0` are the same version: compare the numbers,
+/// missing ones being 0.
+fn same_version(a: &str, b: &str) -> bool {
+    let nums = |s: &str| -> Vec<u64> {
+        let mut v: Vec<u64> = s
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.parse().unwrap_or(u64::MAX))
+            .collect();
+        while v.len() < 3 {
+            v.push(0);
+        }
+        v
+    };
+    nums(a) == nums(b)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn same_version() {
+        assert!(super::same_version("v0.137", "v0.137.0"));
+        assert!(super::same_version("v1.0", "v1.0.0"));
+        assert!(!super::same_version("v0.138", "v0.137.0"));
+        assert!(!super::same_version("v1.0.1", "v1.0.0"));
+    }
+}
+
 fn update(check_only: bool) -> Result<String, String> {
     let exe = std::env::current_exe()
         .and_then(|e| e.canonicalize())
         .map_err(|e| format!("cannot find this executable: {e}"))?;
     let current = format!("v{}", env!("CARGO_PKG_VERSION"));
     let tag = latest()?;
-    if tag == current {
+    if same_version(&tag, &current) {
         return Ok(format!("lee {current} is the latest"));
     }
     if check_only {

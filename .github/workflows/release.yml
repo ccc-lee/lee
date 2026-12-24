@@ -1,4 +1,5 @@
-# A tag vX.Y.Z builds `lee` for macOS and Linux and attaches the archives
+# A tag vX.Y.Z builds `lee` for Linux (macOS: scripts/release-mac.sh, run
+# on a Mac, since hosted macOS runners are not available here) and attaches the archives
 # to the GitHub release of that tag: lee-vX.Y.Z-TARGET.tar.gz, each with
 # the `lee` executable (the standard library and runtime are inside it).
 # install.sh and `lee self update` download these.
@@ -24,8 +25,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, target: aarch64-apple-darwin }
-          - { os: macos-15, target: x86_64-apple-darwin, cross: true }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
@@ -36,7 +35,6 @@ jobs:
           targets: ${{ matrix.target }}
       - run: cargo build --release -p lee --target ${{ matrix.target }}
       - name: Check the executable outside the repository
-        if: ${{ !matrix.cross }}
         run: |
           mkdir -p /tmp/lee-check && cp target/${{ matrix.target }}/release/lee /tmp/lee-check/
           cd /tmp/lee-check && LEE_DATA_DIR=/tmp/lee-check/data ./lee new demo && cd demo && LEE_DATA_DIR=/tmp/lee-check/data ../lee run
