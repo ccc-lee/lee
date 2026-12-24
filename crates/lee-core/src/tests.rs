@@ -220,3 +220,18 @@ fn level_printing_roundtrips() {
     assert!(text.contains("(max (u+1) (v+1))"), "{text}");
     crate::syntax::parse_file(&text).unwrap();
 }
+
+/// A constructor whose short name is a `.core` keyword (`RiscV.AmoOp.max`)
+/// prints as `_root_.T.max`, which parses back.
+#[test]
+fn keyword_constructor_roundtrip() {
+    let src =
+        "inductive Op : Type\n  | _root_.Op.max : Op\n  | _root_.Op.imax : Op\n  | add : Op\n";
+    let env = load(src).unwrap();
+    assert!(env.get("Op.max").is_some());
+    let g = env.groups().last().unwrap().clone();
+    let text = group_to_string(&env, &g);
+    assert!(text.contains("_root_.Op.max"), "{text}");
+    let env2 = load(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert_eq!(group_to_string(&env2, env2.groups().last().unwrap()), text);
+}

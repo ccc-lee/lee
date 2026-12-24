@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
 description = "Independent checker for Lee's .core files, depending on the Lee kernel alone"
 
 # lee-check must depend on lee-core alone: it is the independent checker,

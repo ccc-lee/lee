@@ -51,5 +51,5 @@ M14 用經過驗證的後端取代這一節的大部分內容。
 1. **整數溢位**：所有 profile 都開啟 `overflow-checks`（見根目錄 `Cargo.toml`）。kernel 中的計數器使用 `u64` 或 checked 運算。
 2. **`lee-check` 只依賴 `lee-core`**：它的 `Cargo.toml` 不得加入其他相依套件。
 3. **`lee-core` 不使用外部 crate。**
-4. **快取**（實作後適用）：以內容雜湊為 key；先寫暫存檔再 rename；正式驗證用空的快取目錄或 `--no-cache`。
+4. **快取**：證明快取（`lee_elab::cache`，`~/.lee/cache/proofs/`，v0.130）以 版本＋定理名稱＋原始碼 的 SHA-256 為 key，內容是定理的 `.core` 文字，先寫暫存檔再 rename。它只省下 elaboration：命中時仍重新 elaborate 敘述並要求與快取的敘述逐字相同，證明照常交給 kernel 檢查；任一項不符就當作沒有快取。所以快取被竄改或過期只會變慢，**不會讓錯的定理通過**，信任基礎不變。要完全不用快取：`LEE_CACHE_DIR=` （空字串）。
 5. **公理**：只能由專案以名稱開啟，並出現在 `lee report --json` 與 `lee-check --show` 的輸出中。唯一的例外是 `Quot.sound`（標準的商型別公理）：`lee-check` 預設接受它，`--show` 仍會列出。`propext` 與 `Classical.choice` 在 `lib/Std/Classical.lee`，要 `import Std.Classical` 才有，`lee-check` 需要 `--allow-axioms propext,Classical.choice`。

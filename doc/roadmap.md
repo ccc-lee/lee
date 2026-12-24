@@ -403,7 +403,7 @@ Rust 程式碼寫成**容易翻譯成 Lee** 的風格：以 `enum` + `match` + �
 
 ## 11. 里程碑
 
-**v0.129 起的順序（2026-12-24 調整）**：先完成工具鏈 MT，讓 `lee` 用起來像 `cargo`、`uv`：一個指令安裝、建立專案、加相依套件、測試、格式化、發佈；之後再回到語言與驗證（M9–M14、Capstone）。
+**v0.129 起的順序（2026-12-24 調整）**：MT 工具鏈 → MS 標準函式庫 → MF 語法凍結 → v1.0。作業系統、證明、電路等（M9–M14、Capstone）延到 v1.x。
 
 ```mermaid
 flowchart LR
@@ -421,10 +421,11 @@ flowchart LR
   CAP --> M14[M14 驗證後端]
   M7 --> M13[M13 AI]
   M5 --> MT[MT 工具鏈]
-  MT --> M9
-  M14 --> V1[v1.0]
-  M13 --> V1
-  V1 --> M6[M6 Lee 寫的 tactic]
+  MT --> MS[MS 標準函式庫] --> MF[MF 語法凍結] --> V1[v1.0]
+  V1 --> M9
+  M14 --> V1X[v1.x]
+  M13 --> V1X
+  V1X --> M6[M6 Lee 寫的 tactic]
 ```
 
 | 階段 | 里程碑 | 語言 |
@@ -438,7 +439,14 @@ flowchart LR
 | 七、AI | M13 | Lee（可以和四、五平行） |
 | 八、可擴充的證明工具 | M6（在 v1.0 之後；不做完整自舉） | Lee |
 
-**v1.0** 定義為 M7–M14 與 Capstone 全部完成：語言、證明工具、作業系統、硬體、AI 與驗證後端都可用，前端仍是 Rust。M6 在 v1.0 之後，只做 Lee 寫的 tactic 與巨集，不做完整自舉（2026-12-23 決定）。
+**v1.0**（2026-12-24 重新定義）：一個好用、穩定的語言與工具鏈。依序完成：
+
+1. **MT 工具鏈**：`lee` 像 `cargo`、`uv` 一樣好用。
+2. **MS 標準函式庫**：日常程式需要的資料結構、字串、檔案、行程、時間、JSON 等。
+3. **MF 語法凍結**：先修正需要改的語法，再固定下來；v1.x 只增加、不破壞。
+4. 發佈 v1.0 到 crates.io。
+
+作業系統（M9、M10）、硬體與 CPU（M11、M12）、AI（M13）、驗證後端（M14）與 Capstone 延到 **v1.x**。M6 在之後，只做 Lee 寫的 tactic 與巨集，不做完整自舉（2026-12-23 決定）。
 
 ### 接下來的版本
 
@@ -571,6 +579,7 @@ flowchart LR
 | v0.127 ✅ | CPU 的 xor／or／and 對 ISA 已證明；`Std.NatBits`：`Nat` 位元運算逐位元的定理 | M12 |
 | v0.128 ✅ | 指令改名為 `lee`（`leec` → `lee`），像 git／cargo 一樣的子指令：`lee new`／`lee init` 建立專案（`lee.toml`、`src/Main.lee`），不給檔案的 `lee run`／`check`／`build` 用專案的主程式；crate 可以發佈到 crates.io（版本寫在 `[workspace.dependencies]`，`lib/core` 移進 `lee-elab`，原處留 symlink） | 工具 |
 | v0.129 ✅ | MT/T1 獨立安裝：`lib/`、`compiler/`、`runtime/` 移到 `crates/lee/dist/`（原處留 symlink），`build.rs` 把它們嵌入 `lee` 執行檔；不在 repo 裡時，第一次執行把它們展開到 `~/.lee/toolchains/版本-雜湊/`（`LEE_DATA_DIR` 可改），標準函式庫自動加入模組搜尋路徑，`lee build` 的 runtime 與後端也從那裡來；`lee env` 印出用到的路徑。`cargo install lee` 之後不需要 repo | 工具 |
+| v0.130 ✅ | MT/T2 證明快取：定理的 kernel 項存在 `~/.lee/cache/proofs/`（key 是版本、名稱與原始碼的 SHA-256），再次檢查時只 elaborate 敘述、證明直接交給 kernel；敘述不同、kernel 拒絕或檔案損壞就重新 elaborate（快取不影響信任）。`lee clean [--cache]`、`lee env` 顯示快取位置、`LEE_CACHE_STATS=1`。修正：建構子短名稱是 `.core` 關鍵字（`RiscV.AmoOp.max`）時 `dump --core --all` 印出的檔案無法重新讀入。每個 crate 有 README（crates.io 頁面）。新的 v1.0 定義：工具鏈 → 標準函式庫 → 語法凍結 | 工具 |
 
 ### M0：專案骨架
 
@@ -768,7 +777,7 @@ flowchart LR
 
 - [x] 一個指令、git 式子指令（v0.128）：`lee new`／`init`／`run`／`check`／`build`／`dump`／`report`／`lsp`／`help`／`version`；`lee.toml` 專案，不給檔案時用專案的主程式，`build` 輸出 `build/NAME`；crate 可發佈到 crates.io
 - [x] T1 獨立安裝（v0.129）：`cargo install lee` 之後不需要 repo。標準函式庫（`lib/`）、後端（`compiler/`）、runtime（`runtime/`）嵌入執行檔，第一次用到時展開到 `~/.lee/toolchains/<版本>/`；`LEE_HOME`／`LEE_PATH` 只用來覆寫。`lee env` 印出用到的路徑
-- [ ] T2 模組快取：檢查過的模組存成 `.core`（鍵是原始碼與所有相依模組的雜湊），`import` 時讀快取、只讓 kernel 重新檢查，不再重新 elaborate；`lee clean` 清除。信任不變：快取的項一樣經過 kernel
+- [x] T2 證明快取（v0.130；以定理為單位而不是模組，見 doc/trust.md 規則 4）：原計畫的 模組快取：檢查過的模組存成 `.core`（鍵是原始碼與所有相依模組的雜湊），`import` 時讀快取、只讓 kernel 重新檢查，不再重新 elaborate；`lee clean` 清除。信任不變：快取的項一樣經過 kernel
 - [ ] T3 `lee test`：專案的 `tests/*.lee`（以及 `src/` 中的 `#eval`、`theorem`）逐檔檢查並執行，以 `-- expect:` 註解比對輸出（golden 測試的機制給使用者用），平行執行、失敗時印差異；`lee test NAME` 篩選
 - [ ] T4 相依套件：`lee.toml` 的 `[dependencies]`（`path`、`git` 加 `rev`／`tag`），`lee.lock` 鎖定版本，`lee add`／`remove`／`update`／`tree`；git 相依快取在 `~/.lee/git/`；相依套件的模組以套件名稱為前綴匯入
 - [ ] T5 錯誤訊息：像 rustc 一樣印出原始碼片段與底線，`lee check` 的輸出有顏色（終端機時）；常見錯誤附上建議
@@ -779,6 +788,23 @@ flowchart LR
 - [ ] T10 套件登錄：`lee publish` 發佈 Lee 套件、`lee search`（先用 git 倉庫當索引）
 
 **驗收**：在沒有 repo 的機器上，`cargo install lee`（或安裝腳本）之後，`lee new demo && cd demo && lee add <git 套件> && lee test && lee build` 都能用；第二次 `lee check` 因為快取而明顯變快。
+
+### MS：標準函式庫（v1.0）
+
+**用 Lee 寫，少量原語用 Rust 與 C。** `lee run` 在 VM（Rust）上執行，`lee build` 產生 C，所以標準函式庫用 Lee 寫才能兩邊都用，也才能寫定理證明它；只有作業系統介面（檔案、行程、時間、環境變數）與需要速度的部分是原語：VM 中用 Rust 實作、原生程式中用 C（`runtime/lee.c`）實作，兩邊行為相同（`tests/run` 同時跑 VM 與原生）。
+
+- [ ] 核心型別整理：`Option`、`Except`／`Result`、`List`、`Array`、`String`、`Char`、整數型別的完整 API（命名與 Lean 相容）
+- [ ] 集合：`HashMap`、`HashSet`、`RBMap`（有序）、`Deque`
+- [ ] 字串：切割、搜尋、取代、格式化、`toString`／`parse`
+- [ ] IO：檔案（讀寫、目錄、路徑）、標準輸入、行程（引數、環境變數、結束碼、執行子行程）、時間
+- [ ] 資料格式：JSON（解析與輸出）
+- [ ] 文件：每個模組有 doc comment 與範例（`lee doc`），`skills/lee/SKILL.md` 列出 API
+
+### MF：語法凍結（v1.0）
+
+- [ ] 檢視語法：與 Lean 4 不同而容易出錯的地方、不一致的關鍵字、錯誤訊息差的寫法；先修改再凍結
+- [ ] `doc/syntax.md`：完整的語法參考（文法與範例）
+- [ ] 相容性測試：v1.0 的語法測試集，v1.x 必須全部通過
 
 ### M9：系統程式
 

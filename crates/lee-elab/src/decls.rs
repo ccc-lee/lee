@@ -43,7 +43,8 @@ pub fn elab_source_all(st: &mut State, src: &str) -> Vec<Diagnostic> {
     };
     let saved_src = std::mem::replace(&mut st.src, src.to_string());
     let mut out = Vec::new();
-    for d in &decls {
+    for (i, d) in decls.iter().enumerate() {
+        st.decl_text = decl_text(src, &decls, i);
         if let Err(e) = elab_decl_at(st, d) {
             out.push(Diagnostic {
                 file: st.file.clone(),
@@ -91,8 +92,10 @@ fn elab_decls(st: &mut State, decls: &[ast::Decl]) -> Result<(), Diagnostic> {
     let timings: Option<u128> = std::env::var("LEE_TIMINGS")
         .ok()
         .map(|v| v.parse().unwrap_or(100));
-    for d in decls {
+    let src = st.src.clone();
+    for (i, d) in decls.iter().enumerate() {
         let start = std::time::Instant::now();
+        st.decl_text = decl_text(&src, decls, i);
         elab_decl_at(st, d).map_err(|e| Diagnostic {
             file: st.file.clone(),
             pos: e.pos,
@@ -107,6 +110,43 @@ fn elab_decls(st: &mut State, decls: &[ast::Decl]) -> Result<(), Diagnostic> {
         }
     }
     Ok(())
+}
+
+/// A cached proof of the theorem `spec`, if the cache has one whose
+/// statement is the one the source elaborates to now (the statement is
+/// elaborated, the proof is not): universe parameters, statement, proof
+/// and the definitions it unfolds. The kernel still checks the proof.
+fn cached_proof(
+    st: &State,
+    spec: &DefSpec,
+    key: &str,
+    full: &str,
+) -> Option<(Vec<Name>, Expr, Expr, Vec<Name>)> {
+    let Command::Theorem {
+        lparams,
+        ty,
+        value,
+        unfold,
+        ..
+    } = crate::cache::load(key, full)?
+    else {
+        return None;
+    };
+    let (lps, t, _) = elab_defn(st, spec, Mode::Header).ok()?;
+    // As the full elaboration leaves it.
+    let t = crate::meta::clean(&t);
+    let show = |e: &Expr| lee_core::print::expr_to_string(e, &[]);
+    (lps == lparams && show(&t) == show(&ty)).then_some((lps, t, value, unfold))
+}
+
+/// The source text of `decls[i]`: up to the next declaration.
+fn decl_text(src: &str, decls: &[ast::Decl], i: usize) -> String {
+    let a = decls[i].pos();
+    let b = decls.get(i + 1).map(|d| d.pos()).unwrap_or(Pos {
+        line: u32::MAX,
+        col: 1,
+    });
+    slice(src, a, b)
 }
 
 fn add(st: &mut State, cmd: &Command, pos: Pos) -> EResult<()> {
@@ -1260,6 +1300,18 @@ fn elab_def_main(
     }
     let recursive = mentions(body, &[name, full, &short_last]);
     let mut wf = false;
+    // The proof cache, for theorems that are not recursive, while goals are
+    // not recorded (the language server shows them).
+    let cache_key = (kind == DefKind::Theorem
+        && !recursive
+        && ty.is_some()
+        && !st.cache_off.get()
+        && st.goal_log.borrow().is_none()
+        && !st.decl_text.is_empty()
+        && crate::cache::dir().is_some())
+    .then(|| crate::cache::key(full, &st.decl_text));
+    let msgs_before = st.messages.len();
+    let mut from_cache = false;
     let (lps, kty, kval, runtime) = if kind == DefKind::Partial || kind == DefKind::Opaque {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Partial)?;
         let rt = if kind == DefKind::Partial && st.phase == 0 {
@@ -1269,7 +1321,17 @@ fn elab_def_main(
         };
         (lps, t, v, rt)
     } else if !recursive {
-        let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
+        let cached = cache_key
+            .as_deref()
+            .and_then(|k| cached_proof(st, &spec, k, full));
+        let (lps, t, v) = match cached {
+            Some((lps, t, v, unfold)) => {
+                from_cache = true;
+                st.tac_unfold.borrow_mut().extend(unfold);
+                (lps, t, v)
+            }
+            None => elab_defn(st, &spec, Mode::Plain)?,
+        };
         (lps, t, v, None)
     } else if spec.termination.is_some() {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Wf)?;
@@ -1431,7 +1493,38 @@ fn elab_def_main(
             });
     }
     unsafe_check(st, &fname, kind, mods, &kval, runtime.as_ref(), pos)?;
-    add(st, &cmd, pos)?;
+    if let Err(e) = add(st, &cmd, pos) {
+        if !from_cache {
+            return Err(e);
+        }
+        // The kernel refused the cached proof: elaborate it.
+        if std::env::var("LEE_DEBUG").is_ok() {
+            eprintln!(
+                "cache: kernel refused the cached proof of {full}: {}",
+                e.msg
+            );
+        }
+        if st.simp_lemmas.last().map(|s| s.as_str()) == Some(full) {
+            st.simp_lemmas.pop();
+        }
+        st.cache_off.set(true);
+        let r = elab_def_main(
+            st, kind, full, name, lparams, binders, ty, unfold, body, mods, pos,
+        );
+        st.cache_off.set(false);
+        return r;
+    }
+    if from_cache {
+        crate::cache::HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    } else if let Some(k) = &cache_key {
+        // Only proofs that said nothing (no warning to repeat) and took no
+        // axiom from a tactic.
+        if axioms.is_empty() && st.messages.len() == msgs_before {
+            if let Some(d) = st.env.get(full) {
+                crate::cache::store(k, &lee_core::print::decl_to_string(d));
+            }
+        }
+    }
     if let Some(rt) = runtime {
         // Recursive calls name the definition with its final universe list.
         let ls: Vec<Level> = lps.iter().map(|p| Level::Param(p.clone())).collect();

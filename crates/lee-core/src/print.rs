@@ -342,9 +342,10 @@ fn inductive_to_string(env: &Environment, d: &Decl) -> String {
             let body = body.clone();
             cty = body;
         }
+        // A short name that is a keyword (`max`) would not parse back.
         let short = match c.strip_prefix(&format!("{}.", d.name)) {
-            Some(s) => s.to_string(),
-            None => format!("_root_.{c}"),
+            Some(s) if !KEYWORDS.contains(&s) => s.to_string(),
+            _ => format!("_root_.{c}"),
         };
         out.push_str(&format!(
             "  | {} : {}\n",

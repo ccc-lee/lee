@@ -127,3 +127,83 @@ fn standalone() {
     assert_eq!(ok(&run(&p, &["run"])), "5\n");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// The proof cache: a second check takes proofs from it; a cached proof
+/// the kernel refuses, or a corrupt entry, is elaborated afresh; a changed
+/// definition is noticed.
+#[test]
+fn proof_cache() {
+    let tmp = scratch("cache");
+    let cache = tmp.join("cache");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let check = |file: &str| {
+        Command::new(env!("CARGO_BIN_EXE_lee"))
+            .args(["check", file])
+            .current_dir(&tmp)
+            .env("LEE_PATH", root.join("lib"))
+            .env("LEE_CACHE_DIR", &cache)
+            .env("LEE_CACHE_STATS", "1")
+            .output()
+            .expect("run lee")
+    };
+    let hits = |o: &Output| {
+        let e = String::from_utf8_lossy(&o.stderr);
+        let l = e.lines().find(|l| l.starts_with("cache: ")).unwrap_or("");
+        l.split_whitespace()
+            .nth(1)
+            .unwrap_or("0")
+            .parse::<usize>()
+            .unwrap()
+    };
+    std::fs::write(
+        tmp.join("t.lee"),
+        "theorem a : 2 + 2 = 4 := by decide\n\ntheorem b : 3 + 3 = 6 := by decide\n",
+    )
+    .unwrap();
+    let first = check("t.lee");
+    ok(&first);
+    let second = check("t.lee");
+    ok(&second);
+    assert!(hits(&second) >= hits(&first) + 2, "no hits for a and b");
+    // b's entry: b's statement with a's proof; a's entry: garbage.
+    let entries: Vec<PathBuf> = walk(&cache.join("proofs"));
+    let find = |head: &str| {
+        entries
+            .iter()
+            .find(|p| std::fs::read_to_string(p).unwrap().starts_with(head))
+            .unwrap()
+            .clone()
+    };
+    let (a, b) = (find("theorem a "), find("theorem b "));
+    let a_text = std::fs::read_to_string(&a).unwrap();
+    let (_, a_value) = a_text.split_once(":=").unwrap();
+    let b_text = std::fs::read_to_string(&b).unwrap();
+    let (b_stmt, _) = b_text.split_once(":=").unwrap();
+    std::fs::write(&b, format!("{b_stmt}:={a_value}")).unwrap();
+    std::fs::write(&a, "garbage").unwrap();
+    ok(&check("t.lee"));
+    // The statement reads the same but means something else now.
+    std::fs::write(tmp.join("D.lee"), "def f (n : Nat) : Nat := n\n").unwrap();
+    std::fs::write(
+        tmp.join("u.lee"),
+        "import D\n\ntheorem c : f 2 = 2 := by unfold f; rfl\n",
+    )
+    .unwrap();
+    ok(&check("u.lee"));
+    std::fs::write(tmp.join("D.lee"), "def f (n : Nat) : Nat := n + 1\n").unwrap();
+    assert_eq!(check("u.lee").status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn walk(d: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(d).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}

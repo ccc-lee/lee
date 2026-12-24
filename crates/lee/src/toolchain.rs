@@ -105,9 +105,24 @@ pub fn home() -> Result<&'static (PathBuf, Source), &'static String> {
     HOME.get_or_init(find).as_ref()
 }
 
-/// Appends the home's `lib/` to `LEE_PATH`. Called before any thread
-/// starts.
+/// The proof cache (`lee_elab::cache`): `~/.lee/cache`, unless
+/// `LEE_CACHE_DIR` is set (empty turns it off).
+pub fn cache_dir() -> Option<PathBuf> {
+    match std::env::var_os("LEE_CACHE_DIR") {
+        Some(d) if d.is_empty() => None,
+        Some(d) => Some(PathBuf::from(d)),
+        None => data_dir().map(|d| d.join("cache")),
+    }
+}
+
+/// Appends the home's `lib/` to `LEE_PATH` and turns the proof cache on.
+/// Called before any thread starts.
 pub fn setup_path() {
+    if std::env::var_os("LEE_CACHE_DIR").is_none() {
+        if let Some(d) = cache_dir() {
+            std::env::set_var("LEE_CACHE_DIR", d);
+        }
+    }
     let Ok((h, _)) = home() else {
         return;
     };

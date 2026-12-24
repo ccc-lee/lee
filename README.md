@@ -4,9 +4,14 @@ A Programming Language like Lean but Run Very Fast.
 
 Lee 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫作業系統、應用程式、AI 程式，也可以當作高階綜合（HLS）語言設計電路，並且**證明作業系統與電路的正確性**。
 
-> **狀態：規劃階段。** 目前還沒有可以執行的編譯器，請先看 [路線圖](doc/roadmap.md)。
+> **狀態：v0.x，朝 v1.0 前進。** `lee` 可以檢查證明、在 VM 上執行程式、編譯成原生執行檔；v1.0 之前的重點是工具鏈、標準函式庫與固定語法，見 [路線圖](doc/roadmap.md)。
 
-## 特色（規劃中）
+```sh
+cargo install lee
+lee new hello && cd hello && lee run
+```
+
+## 特色
 
 - **證明零成本**：以 Quantitative Type Theory (QTT) 為核心，標成 `0` 次的證明、型別與索引在編譯後完全刪除。
 - **不用 GC**：Perceus 精確參考計數，搭配 FBIP 記憶體重用；`1` 次（線性）的值對應 Rust 的 ownership。

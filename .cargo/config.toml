@@ -1,0 +1,4 @@
+# Tests (and `cargo run`) keep the proof cache under target/, not in
+# ~/.lee/cache.
+[env]
+LEE_CACHE_DIR = { value = "target/lee-cache", relative = true }

@@ -11,6 +11,7 @@
 //! - `partial def` is opaque to the kernel: its value is `default`.
 
 pub mod auxgen;
+pub mod cache;
 pub mod decls;
 pub mod derive;
 pub mod elab;
@@ -225,6 +226,11 @@ pub struct State {
     pub local_log: std::cell::RefCell<Vec<(u32, String, String)>>,
     /// While goals are recorded: the goals after each tactic that succeeded.
     pub after_log: std::cell::RefCell<Vec<(Pos, String)>>,
+    /// The source text of the top-level declaration being elaborated: the
+    /// proof cache's key (with the name).
+    pub decl_text: String,
+    /// Set while a cached proof the kernel refused is elaborated afresh.
+    pub cache_off: std::cell::Cell<bool>,
 }
 
 impl State {
@@ -334,6 +340,8 @@ impl Elaborator {
             goal_log: std::cell::RefCell::new(None),
             local_log: std::cell::RefCell::new(Vec::new()),
             after_log: std::cell::RefCell::new(Vec::new()),
+            decl_text: String::new(),
+            cache_off: std::cell::Cell::new(false),
             vary_hint: std::cell::Cell::new(None),
             rec_used: std::cell::Cell::new(false),
             importing: Vec::new(),

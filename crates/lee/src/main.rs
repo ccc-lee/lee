@@ -42,6 +42,8 @@ commands:
                              @[unsafe] definitions, primitives, C functions
   lsp                        a language server on stdin/stdout: diagnostics
                              when a file is opened or saved
+  clean [--cache]            remove the project's build/ (--cache: and the
+                             proof cache, ~/.lee/cache)
   env                        print where lee finds its library and runtime
   help                       print this help
   version                    print the version
@@ -491,6 +493,18 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `LEE_CACHE_STATS=1`: how many proofs came from the cache.
+fn cache_stats() {
+    if std::env::var_os("LEE_CACHE_STATS").is_some() {
+        use std::sync::atomic::Ordering::Relaxed;
+        eprintln!(
+            "cache: {} hits, {} stored",
+            lee_elab::cache::HITS.load(Relaxed),
+            lee_elab::cache::STORED.load(Relaxed)
+        );
+    }
+}
+
 fn main() -> ExitCode {
     // The standard library joins the module search path; before any
     // thread starts, since it sets an environment variable.
@@ -500,7 +514,11 @@ fn main() -> ExitCode {
     // evaluation stops at 20000 levels, about 70 MB in all.
     std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(real_main)
+        .spawn(|| {
+            let c = real_main();
+            cache_stats();
+            c
+        })
         .expect("spawn")
         .join()
         .unwrap_or(ExitCode::from(3))
@@ -518,6 +536,37 @@ fn real_main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "lsp" => lsp::serve(),
+        "clean" => {
+            let cache = match &args[1..] {
+                [] => false,
+                [c] if c == "--cache" => true,
+                _ => {
+                    eprintln!("usage: lee clean [--cache]");
+                    return ExitCode::from(2);
+                }
+            };
+            let mut what = Vec::new();
+            if let Some(Ok(p)) = project::find() {
+                what.push(p.root.join("build"));
+            }
+            if cache {
+                what.extend(toolchain::cache_dir());
+            }
+            if what.is_empty() {
+                eprintln!("lee clean: not in a project (give --cache to clear the proof cache)");
+                return ExitCode::from(2);
+            }
+            for d in what {
+                if d.exists() {
+                    if let Err(e) = std::fs::remove_dir_all(&d) {
+                        eprintln!("lee clean: cannot remove {}: {e}", d.display());
+                        return ExitCode::from(1);
+                    }
+                    println!("removed {}", d.display());
+                }
+            }
+            ExitCode::SUCCESS
+        }
         "env" => {
             println!("version      {}", env!("CARGO_PKG_VERSION"));
             match toolchain::home() {
@@ -526,6 +575,10 @@ fn real_main() -> ExitCode {
             }
             if let Some(d) = toolchain::data_dir() {
                 println!("data         {}", d.display());
+            }
+            match toolchain::cache_dir() {
+                Some(d) => println!("cache        {}", d.display()),
+                None => println!("cache        off"),
             }
             println!(
                 "LEE_PATH     {}",

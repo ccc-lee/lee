@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
 description = "The elaborator of Lee, a dependently typed functional language: surface syntax to kernel terms, tactics"
 
 [dependencies]
