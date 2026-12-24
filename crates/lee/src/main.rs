@@ -2,6 +2,7 @@
 
 mod lsp;
 mod project;
+mod test;
 mod toolchain;
 
 use std::io::Write;
@@ -42,6 +43,10 @@ commands:
                              @[unsafe] definitions, primitives, C functions
   lsp                        a language server on stdin/stdout: diagnostics
                              when a file is opened or saved
+  test [-j N] [FILTER] [PATH...]  run the project's tests/ (or the files
+                             and directories given): each file must run
+                             and print its `-- expect: TEXT` lines, or
+                             fail with its `-- error: TEXT` lines
   clean [--cache]            remove the project's build/ (--cache: and the
                              proof cache, ~/.lee/cache)
   env                        print where lee finds its library and runtime
@@ -536,6 +541,7 @@ fn real_main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "lsp" => lsp::serve(),
+        "test" => test::main(&args[1..]),
         "clean" => {
             let cache = match &args[1..] {
                 [] => false,

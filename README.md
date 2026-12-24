@@ -88,6 +88,7 @@ lee run              # 不給檔案時，用目前目錄（或上層）lee.toml 
 lee run -- a b       # 傳參數給程式
 lee check            # 型別檢查整個專案（從主程式 import 到的模組）
 lee build            # 編譯成 build/hello
+lee test             # 執行 tests/ 中的測試（`-- expect:` 比對輸出、`-- error:` 預期錯誤）
 lee init             # 在目前的目錄建立專案
 lee help             # 所有指令
 ```

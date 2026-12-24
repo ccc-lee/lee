@@ -580,6 +580,7 @@ flowchart LR
 | v0.128 ✅ | 指令改名為 `lee`（`leec` → `lee`），像 git／cargo 一樣的子指令：`lee new`／`lee init` 建立專案（`lee.toml`、`src/Main.lee`），不給檔案的 `lee run`／`check`／`build` 用專案的主程式；crate 可以發佈到 crates.io（版本寫在 `[workspace.dependencies]`，`lib/core` 移進 `lee-elab`，原處留 symlink） | 工具 |
 | v0.129 ✅ | MT/T1 獨立安裝：`lib/`、`compiler/`、`runtime/` 移到 `crates/lee/dist/`（原處留 symlink），`build.rs` 把它們嵌入 `lee` 執行檔；不在 repo 裡時，第一次執行把它們展開到 `~/.lee/toolchains/版本-雜湊/`（`LEE_DATA_DIR` 可改），標準函式庫自動加入模組搜尋路徑，`lee build` 的 runtime 與後端也從那裡來；`lee env` 印出用到的路徑。`cargo install lee` 之後不需要 repo | 工具 |
 | v0.130 ✅ | MT/T2 證明快取：定理的 kernel 項存在 `~/.lee/cache/proofs/`（key 是版本、名稱與原始碼的 SHA-256），再次檢查時只 elaborate 敘述、證明直接交給 kernel；敘述不同、kernel 拒絕或檔案損壞就重新 elaborate（快取不影響信任）。`lee clean [--cache]`、`lee env` 顯示快取位置、`LEE_CACHE_STATS=1`。修正：建構子短名稱是 `.core` 關鍵字（`RiscV.AmoOp.max`）時 `dump --core --all` 印出的檔案無法重新讀入。每個 crate 有 README（crates.io 頁面）。新的 v1.0 定義：工具鏈 → 標準函式庫 → 語法凍結 | 工具 |
+| v0.131 ✅ | MT/T3 `lee test`：專案 `tests/` 中每個檔案在自己的行程中平行執行（預設最多 4 個，`-j N`），`-- expect:` 比對輸出並印出差異，`-- error:` 要求檢查失敗且錯誤訊息包含指定文字；`lee test NAME` 篩選；先確認主程式能通過檢查。專案模式下主程式所在目錄（`src/`）加入模組搜尋路徑，`tests/` 可以 import 專案的模組；`lee new` 附上 `tests/Basic.lee` | 工具 |
 
 ### M0：專案骨架
 
@@ -778,7 +779,7 @@ flowchart LR
 - [x] 一個指令、git 式子指令（v0.128）：`lee new`／`init`／`run`／`check`／`build`／`dump`／`report`／`lsp`／`help`／`version`；`lee.toml` 專案，不給檔案時用專案的主程式，`build` 輸出 `build/NAME`；crate 可發佈到 crates.io
 - [x] T1 獨立安裝（v0.129）：`cargo install lee` 之後不需要 repo。標準函式庫（`lib/`）、後端（`compiler/`）、runtime（`runtime/`）嵌入執行檔，第一次用到時展開到 `~/.lee/toolchains/<版本>/`；`LEE_HOME`／`LEE_PATH` 只用來覆寫。`lee env` 印出用到的路徑
 - [x] T2 證明快取（v0.130；以定理為單位而不是模組，見 doc/trust.md 規則 4）：原計畫的 模組快取：檢查過的模組存成 `.core`（鍵是原始碼與所有相依模組的雜湊），`import` 時讀快取、只讓 kernel 重新檢查，不再重新 elaborate；`lee clean` 清除。信任不變：快取的項一樣經過 kernel
-- [ ] T3 `lee test`：專案的 `tests/*.lee`（以及 `src/` 中的 `#eval`、`theorem`）逐檔檢查並執行，以 `-- expect:` 註解比對輸出（golden 測試的機制給使用者用），平行執行、失敗時印差異；`lee test NAME` 篩選
+- [x] T3 `lee test`（v0.131）：專案的 `tests/*.lee`（以及 `src/` 中的 `#eval`、`theorem`）逐檔檢查並執行，以 `-- expect:` 註解比對輸出（golden 測試的機制給使用者用），平行執行、失敗時印差異；`lee test NAME` 篩選
 - [ ] T4 相依套件：`lee.toml` 的 `[dependencies]`（`path`、`git` 加 `rev`／`tag`），`lee.lock` 鎖定版本，`lee add`／`remove`／`update`／`tree`；git 相依快取在 `~/.lee/git/`；相依套件的模組以套件名稱為前綴匯入
 - [ ] T5 錯誤訊息：像 rustc 一樣印出原始碼片段與底線，`lee check` 的輸出有顏色（終端機時）；常見錯誤附上建議
 - [ ] T6 `lee fmt`：格式化（縮排、運算子空白、行寬），`--check` 給 CI 用

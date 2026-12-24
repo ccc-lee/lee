@@ -123,10 +123,6 @@ pub fn setup_path() {
             std::env::set_var("LEE_CACHE_DIR", d);
         }
     }
-    let Ok((h, _)) = home() else {
-        return;
-    };
-    let lib = h.join("lib");
     let mut parts: Vec<String> = std::env::var("LEE_PATH")
         .map(|p| {
             p.split(':')
@@ -135,9 +131,22 @@ pub fn setup_path() {
                 .collect()
         })
         .unwrap_or_default();
-    let lib = lib.to_string_lossy().into_owned();
-    if !parts.contains(&lib) {
-        parts.push(lib);
+    let mut add = |d: PathBuf| {
+        let d = d.to_string_lossy().into_owned();
+        if !parts.contains(&d) {
+            parts.push(d);
+        }
+    };
+    // In a project: the directory of its main file, so that tests and
+    // examples import the project's modules.
+    if let Some(Ok(p)) = crate::project::find() {
+        let main = PathBuf::from(p.main_file());
+        if let Some(src) = main.parent() {
+            add(src.canonicalize().unwrap_or(src.to_path_buf()));
+        }
+    }
+    if let Ok((h, _)) = home() {
+        add(h.join("lib"));
     }
     std::env::set_var("LEE_PATH", parts.join(":"));
 }

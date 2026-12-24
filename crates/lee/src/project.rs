@@ -121,6 +121,20 @@ pub fn create(dir: &Path, name: &str) -> Result<(), String> {
         &main,
         &format!("def main : IO Unit :=\n  IO.println \"Hello from {name}!\"\n"),
     )?;
+    std::fs::create_dir_all(dir.join("tests"))
+        .map_err(|e| format!("cannot create {}: {e}", dir.join("tests").display()))?;
+    let test = dir.join("tests").join("Basic.lee");
+    if !test.exists() {
+        w(
+            &test,
+            "-- `lee test` runs every file in tests/: it must check, run, and print\n\
+             -- the `-- expect:` lines (or fail with the `-- error:` lines).\n\n\
+             def double (n : Nat) : Nat := 2 * n\n\n\
+             theorem double_two : double 2 = 4 unfolding double := rfl\n\n\
+             #eval double 21\n\
+             -- expect: 42\n",
+        )?;
+    }
     let ignore = dir.join(".gitignore");
     if !ignore.exists() {
         w(&ignore, "/build/\n")?;

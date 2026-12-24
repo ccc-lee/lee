@@ -207,3 +207,39 @@ fn walk(d: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+/// `lee test`: the template's test passes; a test of the project's own
+/// module, an expected error, a wrong expectation (with its diff), and a
+/// filter.
+#[test]
+fn lee_test() {
+    let tmp = scratch("test");
+    ok(&lee(&tmp, &["new", "demo"]));
+    let p = tmp.join("demo");
+    assert!(ok(&lee(&p, &["test"])).contains("1 passed; 0 failed"));
+    std::fs::create_dir_all(p.join("src/Util")).unwrap();
+    std::fs::write(
+        p.join("src/Util/Math.lee"),
+        "def twice (n : Nat) : Nat := 2 * n\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("tests/Math.lee"),
+        "import Util.Math\n\n#eval twice 5\n-- expect: 10\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("tests/Bad.lee"),
+        "theorem bad : 1 = 2 := rfl\n-- error: type mismatch\n",
+    )
+    .unwrap();
+    assert!(ok(&lee(&p, &["test"])).contains("3 passed; 0 failed"));
+    std::fs::write(p.join("tests/Wrong.lee"), "#eval 1 + 1\n-- expect: 3\n").unwrap();
+    let o = lee(&p, &["test"]);
+    assert_eq!(o.status.code(), Some(1));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("- 3\n+ 2"), "{out}");
+    assert!(out.contains("3 passed; 1 failed"), "{out}");
+    assert!(ok(&lee(&p, &["test", "Math"])).contains("1 passed; 0 failed"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
