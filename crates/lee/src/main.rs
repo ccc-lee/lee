@@ -73,6 +73,8 @@ commands:
                              change and exits 1
   clean [--cache]            remove the project's build/ (--cache: and the
                              proof cache, ~/.lee/cache)
+  cache stats                the proof cache: entries, size, oldest use
+  cache prune [--days N]     remove proofs not used for N days (30)
   env                        print where lee finds its library and runtime
   self update [--check]      replace lee with the latest release (not
                              for `cargo install`: run that again)
@@ -625,6 +627,29 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The proof cache's entries: path, size, last use.
+fn cache_entries(dir: &std::path::Path) -> Vec<(std::path::PathBuf, u64, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    let Ok(subs) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for sub in subs.flatten() {
+        let Ok(files) = std::fs::read_dir(sub.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let p = f.path();
+            if p.extension().is_some_and(|e| e == "core") {
+                if let Ok(m) = f.metadata() {
+                    let used = m.modified().unwrap_or(std::time::UNIX_EPOCH);
+                    out.push((p, m.len(), used));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `LEE_CACHE_STATS=1`: how many proofs came from the cache.
 fn cache_stats() {
     if std::env::var_os("LEE_CACHE_STATS").is_some() {
@@ -713,6 +738,58 @@ fn real_main() -> ExitCode {
                 .spawn(move || doc::main(&a, render))
                 .expect("spawn");
             h.join().unwrap_or(ExitCode::from(3))
+        }
+        "cache" => {
+            let Some(dir) = toolchain::cache_dir().map(|d| d.join("proofs")) else {
+                eprintln!("lee cache: the proof cache is off (LEE_CACHE_DIR is empty)");
+                return ExitCode::from(2);
+            };
+            let entries = cache_entries(&dir);
+            let now = std::time::SystemTime::now();
+            let age_days = |t: std::time::SystemTime| {
+                now.duration_since(t)
+                    .map(|d| d.as_secs() / 86400)
+                    .unwrap_or(0)
+            };
+            match args[1..].iter().map(|s| s.as_str()).collect::<Vec<_>>()[..] {
+                ["stats"] => {
+                    let bytes: u64 = entries.iter().map(|e| e.1).sum();
+                    println!("cache        {}", dir.display());
+                    println!("entries      {}", entries.len());
+                    println!("size         {:.1} MB", bytes as f64 / 1e6);
+                    if let Some(t) = entries.iter().map(|e| e.2).min() {
+                        println!("oldest use   {} days ago", age_days(t));
+                    }
+                    ExitCode::SUCCESS
+                }
+                ["prune"] | ["prune", "--days", _] => {
+                    let days = match args.get(3).map(|d| d.parse::<u64>()) {
+                        None => 30,
+                        Some(Ok(d)) => d,
+                        Some(Err(_)) => {
+                            eprintln!("usage: lee cache prune [--days N]");
+                            return ExitCode::from(2);
+                        }
+                    };
+                    let (mut n, mut bytes) = (0usize, 0u64);
+                    for (p, size, used) in &entries {
+                        if age_days(*used) >= days && std::fs::remove_file(p).is_ok() {
+                            n += 1;
+                            bytes += size;
+                        }
+                    }
+                    println!(
+                        "removed {n} of {} proofs ({:.1} MB) not used for {days} days",
+                        entries.len(),
+                        bytes as f64 / 1e6
+                    );
+                    ExitCode::SUCCESS
+                }
+                _ => {
+                    eprintln!("usage: lee cache stats | lee cache prune [--days N]");
+                    ExitCode::from(2)
+                }
+            }
         }
         "clean" => {
             let cache = match &args[1..] {

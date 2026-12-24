@@ -40,7 +40,12 @@ fn path(key: &str) -> Option<PathBuf> {
 
 /// The cached theorem, if any: a `Command::Theorem` named `full`.
 pub fn load(key: &str, full: &str) -> Option<Command> {
-    let text = std::fs::read_to_string(path(key)?).ok()?;
+    let p = path(key)?;
+    let text = std::fs::read_to_string(&p).ok()?;
+    // Used now: `lee cache prune` removes what has not been used for long.
+    if let Ok(f) = std::fs::File::options().append(true).open(&p) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
     let mut cmds = lee_core::syntax::parse_file(&text).ok()?;
     if cmds.len() != 1 {
         return None;

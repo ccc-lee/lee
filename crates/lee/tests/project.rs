@@ -192,6 +192,22 @@ fn proof_cache() {
     ok(&check("u.lee"));
     std::fs::write(tmp.join("D.lee"), "def f (n : Nat) : Nat := n + 1\n").unwrap();
     assert_eq!(check("u.lee").status.code(), Some(1));
+    // `lee cache stats` and `prune`: nothing is old enough at 30 days,
+    // everything at 0.
+    let cache_cmd = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_lee"))
+            .args(args)
+            .current_dir(&tmp)
+            .env("LEE_CACHE_DIR", &cache)
+            .output()
+            .expect("run lee");
+        ok(&o)
+    };
+    let n = walk(&cache.join("proofs")).len();
+    assert!(cache_cmd(&["cache", "stats"]).contains(&format!("entries      {n}")));
+    assert!(cache_cmd(&["cache", "prune"]).starts_with("removed 0 "));
+    assert!(cache_cmd(&["cache", "prune", "--days", "0"]).starts_with(&format!("removed {n} ")));
+    assert!(cache_cmd(&["cache", "stats"]).contains("entries      0"));
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

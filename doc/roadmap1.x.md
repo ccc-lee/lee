@@ -80,8 +80,9 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 - [ ] `syntax` 宣告：使用者定義新的語法類別（目前只有 `macro` 與 `notation`）
 - [ ] 完整的 Presburger：`omega` 的 dark shadow 與係數不是 ±1 時的消去（Omega test 的 σ 技巧）
+  - 現況（v1.2 檢查）：v0.93 的 branch and bound、gcd 矛盾（`omega_mod`）與等式消去（`omega_elim`）已能證明 Pugh 論文的例子（有理解、無整數解，`tests/accept/omega_pugh.lee`）；dark shadow 留給無界變數的情形
 - [ ] 匯入 Lean 證明項：沿用 ruolean 讀 `.olean`，翻成 `.core`，由 Lee 的 kernel 重新檢查（Lee 不信任 Lean）；需要時補上 kernel 的 nested／mutual inductive
-- [ ] 證明快取的跨專案共用（`~/.lee/cache` 已是全域；加上統計與清理策略）
+- [x] 證明快取的跨專案共用（`~/.lee/cache` 已是全域；加上統計與清理策略）：`lee cache stats`、`lee cache prune [--days N]`（命中時更新檔案時間，依最後使用時間清理）
 
 **驗收**：匯入一份 Lean 標準函式庫的子集（例如 `Nat` 的基本定理）並通過 `lee-check`。
 
@@ -242,3 +243,4 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-24 | 硬體流程交給 leeda（使用者：leeda 已做的功能 Lee 不重做；若 Lee 這邊做更順手，兩邊都做也可以，沒有必要就只做一邊）：v1.7 改為只處理 leeda 對 Lee 的需求，v1.8 的 FPGA 步驟用 leeda |
 | 2026-12-24 | RISC-V CPU 硬體交給 leeda（使用者同意）：v1.8 的 CPU、周邊、FPGA 與定理 ③ 在 leeda 做；RISC-V 當編譯目標、ISA 模型、作業系統與 v1.10 端到端定理留在 Lee |
 | 2026-12-25 | v1.1.0 的量測：list 為主的程式（mapfold、quicksort）瓶頸是鏈結串列的記憶體存取，不經融合（fusion）或改用陣列，$1.5\times$ 的驗收在這兩項上達不到；$1.5\times$ 仍是目標，`bench/README.md` 逐版記錄每項與 Rust 的比值；v1.1 的其他項目完成時不以這兩項為阻擋 |
+| 2026-12-25 | v1.1 先發布 v1.1.0、v1.1.1（表頭、unboxing、證明欄位、IR 化簡）；單態化、Float 放進暫存器、借用推論與 JIT（Cranelift 是新的外部相依，下載前要先問使用者）留到 v1.x 完成後的效能階段，先做 v1.2 |
