@@ -3,5 +3,7 @@ name = "lee-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "The kernel of Lee, a dependently typed functional language: type checker for its core calculus"
 
 [dependencies]

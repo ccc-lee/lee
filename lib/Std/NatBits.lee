@@ -1,0 +1,156 @@
+/-! Bitwise operations on `Nat` (`Nat.xor`, `Nat.lor`, `Nat.land`, which
+the kernel computes natively) proved bit by bit. The prelude defines
+them through `Nat.bitwiseRec`, which takes `a + b + 1` steps of fuel;
+`go` is that recursion with the fuel as an argument, `go_enough` says
+more fuel changes nothing, and `bitwise_low` splits off the lowest bit:
+`bitwise f (bit p + 2a) (bit q + 2b) = 2 · bitwise f a b + bit (f p q)`.
+`xor_low`, `lor_low`, `land_low` are its instances. -/
+import Std.Arith
+import Std.Bits
+
+namespace NatBits
+
+/-- `Nat.bitwiseRec` with its fuel as an argument. -/
+def go (f : Bool → Bool → Bool) (k : Nat) : Nat → Nat → Nat :=
+  @Nat.rec (fun _ => Nat → Nat → Nat) (fun _ _ => 0)
+    (fun _ ih x y =>
+      Nat.cond (Bool.and (Nat.beq x 0) (Nat.beq y 0)) 0
+        (Nat.add (Nat.mul 2 (ih (Nat.div x 2) (Nat.div y 2)))
+          (Nat.cond (f (Nat.beq (Nat.mod x 2) 1) (Nat.beq (Nat.mod y 2) 1)) 1 0))) k
+
+theorem bitwise_go (f : Bool → Bool → Bool) (a b : Nat) :
+    Nat.bitwiseRec f a b = go f (a + b + 1) a b unfolding go := rfl
+
+theorem go_succ (f : Bool → Bool → Bool) (k x y : Nat) :
+    go f (k + 1) x y = Nat.cond (Bool.and (Nat.beq x 0) (Nat.beq y 0)) 0
+        (Nat.add (Nat.mul 2 (go f k (Nat.div x 2) (Nat.div y 2)))
+          (Nat.cond (f (Nat.beq (Nat.mod x 2) 1) (Nat.beq (Nat.mod y 2) 1)) 1 0)) unfolding go := rfl
+
+/-- The step, in ordinary notation. -/
+theorem go_step (f : Bool → Bool → Bool) (k x y : Nat) :
+    go f (k + 1) x y = (if x == 0 && y == 0 then 0
+      else 2 * go f k (x / 2) (y / 2) + (if f (x % 2 == 1) (y % 2 == 1) then 1 else 0)) :=
+  go_succ f k x y
+
+theorem both_zero (x y : Nat) (h : (x == 0 && y == 0) = true) : x + y = 0 := by
+  by_cases hx : x = 0
+  · by_cases hy : y = 0
+    · omega
+    · rw [hx, Nat.beq_refl, Nat.beq_eq_false_of_ne hy] at h
+      exact absurd h (fun e => Bool.false_ne_true e)
+  · rw [Nat.beq_eq_false_of_ne hx] at h
+    exact absurd h (fun e => Bool.false_ne_true e)
+
+theorem not_both_zero (x y : Nat) (h : x + y ≠ 0) : (x == 0 && y == 0) = false := by
+  by_cases hx : x = 0
+  · have hy : y ≠ 0 := by omega
+    rw [hx, Nat.beq_refl, Nat.beq_eq_false_of_ne hy]
+  · rw [Nat.beq_eq_false_of_ne hx]
+
+/-- More fuel than `x + y` changes nothing. -/
+theorem go_fuel (f : Bool → Bool → Bool) : (k x y : Nat) → x + y < k → go f (k + 1) x y = go f k x y
+  | 0, x, y, h => absurd h (by omega)
+  | k + 1, x, y, h => by
+    rw [go_step f (k + 1) x y, go_step f k x y]
+    by_cases hz : x + y = 0
+    · have hx : x = 0 := by omega
+      have hy : y = 0 := by omega
+      rw [hx, hy]
+    · rw [not_both_zero x y hz]
+      have ih := go_fuel f k (x / 2) (y / 2) (by omega)
+      rw [ih]
+
+theorem go_more (f : Bool → Bool → Bool) (x y k : Nat) (h : x + y < k) :
+    (d : Nat) → go f (k + d) x y = go f k x y
+  | 0 => rfl
+  | d + 1 => by
+    have e := go_fuel f (k + d) x y (by omega)
+    rw [← go_more f x y k h d]
+    exact e
+
+theorem go_enough (f : Bool → Bool → Bool) (x y k : Nat) (h : x + y < k) :
+    go f k x y = go f (x + y + 1) x y := by
+  have e := go_more f x y (x + y + 1) (by omega) (k - (x + y + 1))
+  have hk : x + y + 1 + (k - (x + y + 1)) = k := by omega
+  rw [hk] at e
+  exact e
+
+open Bits
+
+theorem bit_le (b : Bool) : bit b ≤ 1 unfolding bit := by
+  cases b
+  · show 0 ≤ 1
+    omega
+  · show 1 ≤ 1
+    omega
+
+theorem bit_odd (p : Bool) (a : Nat) : ((bit p + 2 * a) % 2 == 1) = p unfolding bit := by
+  cases p
+  · have e : (0 + 2 * a) % 2 = 0 := by omega
+    show ((0 + 2 * a) % 2 == 1) = false
+    rw [e]
+  · have e : (1 + 2 * a) % 2 = 1 := by omega
+    show ((1 + 2 * a) % 2 == 1) = true
+    rw [e]
+
+theorem if_bit (b : Bool) : (if b then 1 else 0) = bit b unfolding bit := by
+  cases b <;> rfl
+
+theorem bit_zero {p : Bool} (h : bit p = 0) : p = false unfolding bit := by
+  cases p
+  · rfl
+  · exact absurd h (by show ¬(1 = 0); omega)
+
+/-- The lowest bit: a bitwise operation (with `f false false = false`)
+works on the low bits and on the rest separately. -/
+theorem bitwise_low (f : Bool → Bool → Bool) (hf : f false false = false) (p q : Bool) (a b : Nat) :
+    Nat.bitwiseRec f (bit p + 2 * a) (bit q + 2 * b) = 2 * Nat.bitwiseRec f a b + bit (f p q)
+    unfolding bit go := by
+  rw [bitwise_go, bitwise_go]
+  have bp := bit_le p
+  have bq := bit_le q
+  rw [go_step]
+  by_cases hz : bit p + 2 * a + (bit q + 2 * b) = 0
+  · have ha : a = 0 := by omega
+    have hb : b = 0 := by omega
+    have hp : p = false := bit_zero (by omega)
+    have hq : q = false := bit_zero (by omega)
+    have h0 : bit (f false false) = 0 := by rw [hf]
+    rw [ha, hb, hp, hq, h0]
+  · rw [not_both_zero _ _ hz, bit_odd, bit_odd, if_bit]
+    have d1 : (bit p + 2 * a) / 2 = a := by omega
+    have d2 : (bit q + 2 * b) / 2 = b := by omega
+    rw [d1, d2, go_enough f a b (bit p + 2 * a + (bit q + 2 * b)) (by omega)]
+
+/-- The Bool functions of `Nat.xor`, `Nat.lor` and `Nat.land`, as the
+prelude writes them. -/
+def xorF (p q : Bool) : Bool := @Bool.rec (fun _ => Bool) q (@Bool.rec (fun _ => Bool) true false q) p
+def lorF (p q : Bool) : Bool := @Bool.rec (fun _ => Bool) q true p
+
+theorem xor_def (a b : Nat) : Nat.xor a b = Nat.bitwiseRec xorF a b unfolding xorF := rfl
+theorem lor_def (a b : Nat) : Nat.lor a b = Nat.bitwiseRec lorF a b unfolding lorF := rfl
+theorem land_def (a b : Nat) : Nat.land a b = Nat.bitwiseRec Bool.and a b := rfl
+
+theorem xorF_spec (p q : Bool) : xorF p q = (p != q) unfolding xorF := by
+  cases p <;> cases q <;> rfl
+theorem lorF_spec (p q : Bool) : lorF p q = (p || q) unfolding lorF := by
+  cases p <;> cases q <;> rfl
+
+theorem xor_low (p q : Bool) (a b : Nat) :
+    Nat.xor (bit p + 2 * a) (bit q + 2 * b) = 2 * Nat.xor a b + bit (p != q)
+    unfolding xorF := by
+  rw [xor_def, xor_def, ← xorF_spec]
+  exact bitwise_low xorF rfl p q a b
+
+theorem lor_low (p q : Bool) (a b : Nat) :
+    Nat.lor (bit p + 2 * a) (bit q + 2 * b) = 2 * Nat.lor a b + bit (p || q)
+    unfolding lorF := by
+  rw [lor_def, lor_def, ← lorF_spec]
+  exact bitwise_low lorF rfl p q a b
+
+theorem land_low (p q : Bool) (a b : Nat) :
+    Nat.land (bit p + 2 * a) (bit q + 2 * b) = 2 * Nat.land a b + bit (p && q) := by
+  rw [land_def, land_def]
+  exact bitwise_low Bool.and rfl p q a b
+
+end NatBits

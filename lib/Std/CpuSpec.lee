@@ -4,10 +4,13 @@ adder (`add_spec32`) and the subtractor (`sub_spec`: `a + ~b + 1`) on
 32-bit operands, the unsigned comparison (`ltu_spec`: the negated carry
 out, as `sltu`, `bltu` and `bgeu` use it) and the sign bit (`top_bit`);
 the circuit expressions are copied from `Cpu.step`. `lt_spec`: the
-signed comparison is `slt`. Not yet: the logic operations, the shifter, decoding, and the whole step. -/
+signed comparison is `slt`; `val_xorN`, `val_orN`, `val_andN`: the logic
+operations are `Nat.xor`, `Nat.lor`, `Nat.land` (`Std.NatBits`). Not
+yet: the shifter, decoding, and the whole step. -/
 import Std.Cpu
 import Std.HdlSpec
 import Models.RiscV
+import Std.NatBits
 
 namespace CpuSpec
 
@@ -293,5 +296,77 @@ theorem lt_spec (a b : List Bool) (ha : a.length = 32) (hb : b.length = 32) :
   rw [e] at sb
   exact slt_core (a.getD 31 false) (b.getD 31 false) _ (val a) (val b) sa sb
     (ltu_spec a b (by rw [ha, hb]))
+
+/-- `xorN` of `Cpu.step` is `Nat.xor`, bit by bit. -/
+theorem val_xorN : (xs ys : List Bool) → xs.length = ys.length →
+    val (Cpu.xorN xs ys) = Nat.xor (val xs) (val ys)
+    unfolding Cpu.xorN List.zip List.map List.length
+  | [], [], _ => by
+    show val [] = Nat.xor (val []) (val [])
+    rw [val_nil]
+  | [], _ :: ys, h => by
+    have h2 : 0 = ys.length + 1 := h
+    exact absurd h2 (by omega)
+  | _ :: xs, [], h => by
+    have h2 : xs.length + 1 = 0 := h
+    exact absurd h2 (by omega)
+  | x :: xs, y :: ys, h => by
+    have hl : xs.length = ys.length := by
+      have h2 : xs.length + 1 = ys.length + 1 := h
+      omega
+    have ih := val_xorN xs ys hl
+    show val (Bit.bxor x y :: Cpu.xorN xs ys) = Nat.xor (val (x :: xs)) (val (y :: ys))
+    rw [val_cons, val_cons, val_cons, ih, NatBits.xor_low]
+    have e : Bit.bxor x y = (x != y) := rfl
+    rw [e]
+    omega
+
+/-- `orN` of `Cpu.step` is `Nat.lor`, bit by bit. -/
+theorem val_orN : (xs ys : List Bool) → xs.length = ys.length →
+    val (Cpu.orN xs ys) = Nat.lor (val xs) (val ys)
+    unfolding Cpu.orN List.zip List.map List.length
+  | [], [], _ => by
+    show val [] = Nat.lor (val []) (val [])
+    rw [val_nil]
+  | [], _ :: ys, h => by
+    have h2 : 0 = ys.length + 1 := h
+    exact absurd h2 (by omega)
+  | _ :: xs, [], h => by
+    have h2 : xs.length + 1 = 0 := h
+    exact absurd h2 (by omega)
+  | x :: xs, y :: ys, h => by
+    have hl : xs.length = ys.length := by
+      have h2 : xs.length + 1 = ys.length + 1 := h
+      omega
+    have ih := val_orN xs ys hl
+    show val (Bit.bor x y :: Cpu.orN xs ys) = Nat.lor (val (x :: xs)) (val (y :: ys))
+    rw [val_cons, val_cons, val_cons, ih, NatBits.lor_low]
+    have e : Bit.bor x y = (x || y) := rfl
+    rw [e]
+    omega
+
+/-- `andN` of `Cpu.step` is `Nat.land`, bit by bit. -/
+theorem val_andN : (xs ys : List Bool) → xs.length = ys.length →
+    val (Cpu.andN xs ys) = Nat.land (val xs) (val ys)
+    unfolding Cpu.andN List.zip List.map List.length
+  | [], [], _ => by
+    show val [] = Nat.land (val []) (val [])
+    rw [val_nil]
+  | [], _ :: ys, h => by
+    have h2 : 0 = ys.length + 1 := h
+    exact absurd h2 (by omega)
+  | _ :: xs, [], h => by
+    have h2 : xs.length + 1 = 0 := h
+    exact absurd h2 (by omega)
+  | x :: xs, y :: ys, h => by
+    have hl : xs.length = ys.length := by
+      have h2 : xs.length + 1 = ys.length + 1 := h
+      omega
+    have ih := val_andN xs ys hl
+    show val (Bit.band x y :: Cpu.andN xs ys) = Nat.land (val (x :: xs)) (val (y :: ys))
+    rw [val_cons, val_cons, val_cons, ih, NatBits.land_low]
+    have e : Bit.band x y = (x && y) := rfl
+    rw [e]
+    omega
 
 end CpuSpec

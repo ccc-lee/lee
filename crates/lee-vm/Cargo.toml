@@ -3,6 +3,8 @@ name = "lee-vm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "The bytecode VM and IR of Lee, a dependently typed functional language"
 
 [dependencies]
-lee-core = { path = "../lee-core" }
+lee-core.workspace = true

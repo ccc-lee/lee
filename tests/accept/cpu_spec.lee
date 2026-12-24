@@ -21,3 +21,16 @@ example (a b : List Bool) (ha : a.length = 32) (hb : b.length = 32) :
         (Bit.bnot (addc a (Cpu.notN b) Cpu.hi).2))
       = if RiscV.slt (val a) (val b) then 1 else 0 :=
   CpuSpec.lt_spec a b ha hb
+
+theorem alu_xor (a b : List Bool) (h : a.length = b.length) :
+    val (Cpu.xorN a b) = RiscV.alu .xor (val a) (val b) unfolding RiscV.alu := CpuSpec.val_xorN a b h
+
+theorem alu_or (a b : List Bool) (h : a.length = b.length) :
+    val (Cpu.orN a b) = RiscV.alu .or (val a) (val b) unfolding RiscV.alu := CpuSpec.val_orN a b h
+
+theorem alu_and (a b : List Bool) (h : a.length = b.length) :
+    val (Cpu.andN a b) = RiscV.alu .and (val a) (val b) unfolding RiscV.alu := CpuSpec.val_andN a b h
+
+-- `Std.NatBits`: the lowest bit of a bitwise operation.
+theorem xor_odd (a b : Nat) : Nat.xor (1 + 2 * a) (0 + 2 * b) = 2 * Nat.xor a b + 1
+    unfolding Bits.bit := NatBits.xor_low true false a b

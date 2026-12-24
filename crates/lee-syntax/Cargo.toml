@@ -3,5 +3,7 @@ name = "lee-syntax"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Parser for Lee, a dependently typed functional language"
 
 [dependencies]

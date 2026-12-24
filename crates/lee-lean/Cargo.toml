@@ -3,8 +3,10 @@ name = "lee-lean"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Reads Lean 4 .olean files so their declarations can be rechecked by the Lee kernel"
 
 # Reads Lean 4 `.olean` files so their declarations can be translated to
 # `.core` and rechecked by Lee's kernel. Nothing here is trusted.
 [dependencies]
-lee-core = { path = "../lee-core" }
+lee-core.workspace = true

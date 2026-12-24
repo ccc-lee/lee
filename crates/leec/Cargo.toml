@@ -3,9 +3,11 @@ name = "leec"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Compiler and proof checker for Lee, a dependently typed functional language"
 
 [dependencies]
-lee-syntax = { path = "../lee-syntax" }
-lee-core = { path = "../lee-core" }
-lee-elab = { path = "../lee-elab" }
-lee-vm = { path = "../lee-vm" }
+lee-syntax.workspace = true
+lee-core.workspace = true
+lee-elab.workspace = true
+lee-vm.workspace = true
