@@ -1,0 +1,5 @@
+-- error: split: no `if` in the goal
+import Std.Meta
+
+theorem bad (n : Nat) : n = n := by
+  split_if h

@@ -28,3 +28,24 @@ theorem conj3 (x y : Nat) (h1 : x < y) (h2 : y = 3) (h3 : True) : (x < y ∧ y =
   run_tac Meta.conj
 theorem conj_fun (f : Nat → Nat) (h : ∀ n, f n = n) (h2 : 1 = 1) : (∀ n, f n = n) ∧ 1 = 1 := by
   run_tac Meta.conj
+
+-- `split_if h` is `split` written in Rue (`Meta.splitIf`): the same proofs as
+-- in `split.rue` go through with it.
+def maxN (a b : Nat) : Nat := if a ≤ b then b else a
+
+theorem le_maxN_left (a b : Nat) : a ≤ maxN a b := by
+  unfold maxN
+  split_if h
+  · omega
+  · exact Nat.le_refl a
+
+theorem mod_wrap (x : Nat) (h : x < 4) : (x + 1) % 4 = if x = 3 then 0 else x + 1 := by
+  split_if hx <;> omega
+
+def sign (a b : Nat) : Nat := if a < b then 0 else if a = b then 1 else 2
+
+theorem sign_le (a b : Nat) : sign a b ≤ 2 := by
+  unfold sign
+  split_if h1
+  · decide
+  · split_if h2 <;> decide

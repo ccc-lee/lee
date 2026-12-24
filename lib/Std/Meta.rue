@@ -128,6 +128,27 @@ def assumption' (g : Goal) : String :=
   | some h => "exact " ++ h.name
   | none => "fail \"assumption': no hypothesis has the target's type\""
 
+/-- The condition of the first `if` (`ite`) in `e` outside binders, by a
+left-to-right search. -/
+def findIte : Expr → Option Expr
+  | .app f a =>
+    let e := Expr.app f a
+    if e.isAppOf "ite" 5 then e.args.get? 1
+    else
+      match findIte f with
+      | some c => some c
+      | none => findIte a
+  | _ => none
+
+/-- `split`, written in Rue: a case split on the first `if` in the target,
+each case with that `if` replaced by its branch; the hypothesis is `h`. -/
+def splitIf (h : String) (g : Goal) : String :=
+  match findIte g.target with
+  | some c =>
+    "by_cases " ++ h ++ " : " ++ Expr.toTerm c ++ " <;> first | rw [if_pos " ++ h ++
+      "] | rw [if_neg " ++ h ++ "]"
+  | none => "fail \"split: no `if` in the goal\""
+
 /-- A proof of `t` from the hypotheses: a hypothesis of that type, or
 `⟨p, q⟩` for `a ∧ b`. -/
 def conjProof (hyps : List Hyp) : Expr → Option String
@@ -153,4 +174,7 @@ end Meta
 
 /-- `fin_cases h` with `h : x < k` (`k` a numeral): one goal per value of
 `x`, each closed by `decide`. Written in Rue: `Meta.finCases`. -/
+/-- `split_if h`: `Meta.splitIf`, the Rue version of `split`. -/
+macro "split_if" h:ident : tactic => `(tactic| run_tac (Meta.splitIf "$h"))
+
 macro "fin_cases" h:ident : tactic => `(tactic| run_tac (Meta.finCases "$h" "decide"))
