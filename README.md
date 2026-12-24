@@ -2,7 +2,7 @@
 
 Lee 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫作業系統、應用程式、AI 程式，也可以當作高階綜合（HLS）語言設計電路，並且**證明作業系統與電路的正確性**。
 
-> **狀態：v0.x，朝 v1.0 前進。** `lee` 可以檢查證明、在 VM 上執行程式、編譯成原生執行檔；v1.0 之前的重點是工具鏈、標準函式庫與固定語法，見 [路線圖](https://github.com/ccc2027/lee/blob/main/doc/roadmap.md)。
+> **狀態：v0.x，朝 v1.0 前進。** `lee` 可以檢查證明、在 VM 上執行程式、編譯成原生執行檔；v1.0 之前的重點是工具鏈、標準函式庫與固定語法，見 [路線圖](https://github.com/ccc2027/lee/blob/main/doc/roadmap.md)；v1.0 之後的規劃見 [v1.x 路線圖](https://github.com/ccc2027/lee/blob/main/doc/roadmap1.x.md)。
 
 ```sh
 cargo install lee

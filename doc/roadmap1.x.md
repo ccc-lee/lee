@@ -1,0 +1,185 @@
+# Lee v1.x 路線圖
+
+v1.0 是好用、穩定的語言與工具鏈（見 [roadmap.md](roadmap.md) 的 MT、MS、MF）。v1.x 把 v1.0 前延後的主題做完：系統程式、驗證作業系統、硬體與 CPU、端到端定理、AI、驗證後端，以及 Lee 寫的 tactic。
+
+本規劃隨時可以修改：做的過程中發現順序不對、某一項太大或不值得，就直接改這份文件（在[修改紀錄](#修改紀錄)記一行）。
+
+## 規則
+
+- **v1.x 只增加、不破壞**：v1.0 能通過的程式，在每個 v1.x 都要通過（MF 的相容性測試集）。需要破壞相容的語法改動留到 v2.0，先記在[留給 v2.0](#留給-v20)。
+- 新語法可以加，但不能改變既有程式的意義；新關鍵字只能是 contextual（在既有程式中仍可當名稱）。
+- 標準函式庫只增加；要淘汰的名稱先標 `@[deprecated]`，到 v2.0 才移除。
+- 每一版照舊：roadmap 加一行、`skills/lee/SKILL.md`、完整測試、commit、push、`cargo publish`、推 tag 建 GitHub release。
+- 修補版（v1.x.y）只修 bug，不加功能。
+- 證明相關的里程碑，驗收沿用 roadmap.md §8.5：`lee-check --show` 列出的公理只有明列的假設。
+
+## 總覽
+
+```mermaid
+flowchart LR
+  V10[v1.0] --> V11[v1.1 效能]
+  V10 --> V12[v1.2 證明工具]
+  V11 --> V13[v1.3 系統程式]
+  V13 --> V14[v1.4 Lee 寫的核心]
+  V12 --> V15[v1.5 驗證作業系統]
+  V14 --> V15
+  V10 --> V16[v1.6 HLS]
+  V16 --> V17[v1.7 驗證 CPU]
+  V12 --> V17
+  V12 --> V18[v1.8 驗證後端]
+  V15 --> V19[v1.9 端到端]
+  V17 --> V19
+  V18 --> V19
+  V11 --> V110[v1.10 AI]
+  V12 --> V111[v1.11 Lee 寫的 tactic]
+  V19 --> V112[v1.12 收尾]
+  V110 --> V112
+  V111 --> V112
+```
+
+| 版本 | 主題 | 來自 roadmap.md |
+|---|---|---|
+| v1.1 | 效能：單態化、unboxing、Perceus 重用、JIT | M9 |
+| v1.2 | 證明工具：`syntax` 宣告、完整 Presburger、匯入 Lean 證明 | M8 |
+| v1.3 | 系統程式：freestanding、`volatile`、inline assembly、FFI 結構、effect | M9 |
+| v1.4 | Lee 寫的核心：在 QEMU 開機進入 shell | M10 |
+| v1.5 | 驗證作業系統：定理 ⓪、① | M10 |
+| v1.6 | HLS：一般 Lee 函數 lowering 到電路、記憶體、排程 | M11 |
+| v1.7 | 驗證 CPU：定理 ③、管線、FPGA | M12 |
+| v1.8 | 驗證後端：定理 ②、④ | M14 |
+| v1.9 | 端到端定理（Capstone） | Capstone |
+| v1.10 | AI：一般函數的自動微分、Transformer、加速器 | M13 |
+| v1.11 | Lee 寫的 tactic 與巨集 | M6 |
+| v1.12 | 收尾：文件、效能、相容性總檢 | — |
+
+版本號只表示順序；彼此獨立的主題（例如 v1.6 與 v1.2）可以交錯進行，完成時再依完成順序編號。每個主題通常需要好幾個 v1.x 小版本（v1.1 可能是 v1.1、v1.1.x 加上幾個中間版），表中的編號是目標，不是一版一個。
+
+## v1.1：效能
+
+v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接近 Rust。
+
+- [ ] 單態化：泛型函數依型別引數複製，讓 `Nat`、`UInt64` 等不經過 box
+- [ ] Unboxing：`UInt8`…`UInt64`、`Float`、`Char` 與只有一個欄位的結構在 IR 中不配置
+- [ ] Perceus 的借用推論（參數只讀時不增減參考計數）與記憶體重用。roadmap.md M9 記錄過一次失敗的 reuse（filter 讓 token 跨過遞迴呼叫）：這次要在重用前判斷 token 會不會活過呼叫
+- [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式，`lee run` 不必經 C 編譯器；放在獨立 crate，`lee-core`、`lee-check` 仍無外部依賴
+- [ ] `bench/`：與 Rust 版本比較的基準測試，加進 CI（只記錄、不讓 CI 失敗）
+
+**驗收**：`bench/` 中的程式與 Rust 相比在 $1.5\times$ 以內；完整測試的時間不增加。
+
+## v1.2：證明工具
+
+- [ ] `syntax` 宣告：使用者定義新的語法類別（目前只有 `macro` 與 `notation`）
+- [ ] 完整的 Presburger：`omega` 的 dark shadow 與係數不是 ±1 時的消去（Omega test 的 σ 技巧）
+- [ ] 匯入 Lean 證明項：沿用 ruolean 讀 `.olean`，翻成 `.core`，由 Lee 的 kernel 重新檢查（Lee 不信任 Lean）；需要時補上 kernel 的 nested／mutual inductive
+- [ ] 證明快取的跨專案共用（`~/.lee/cache` 已是全域；加上統計與清理策略）
+
+**驗收**：匯入一份 Lean 標準函式庫的子集（例如 `Nat` 的基本定理）並通過 `lee-check`。
+
+## v1.3：系統程式
+
+- [ ] Freestanding 模式：不連結 libc、`#[no_alloc]` 子集（編譯期檢查不配置）、自訂 allocator
+- [ ] `volatile` 存取、inline assembly、`repr(C)`、section、linker script
+- [ ] FFI 的結構參數
+- [ ] effect 追蹤：`Alloc`、`Unsafe`（`Ptr` 的使用不再完全由使用者負責）
+- [ ] 在 QEMU 上執行 Lee 編譯出的 RISC-V 64 程式（freestanding，沒有 newlib）
+
+**驗收**：一個不連結 libc 的 Lee 程式在 QEMU `virt` 上印出字並結束。
+
+## v1.4：Lee 寫的核心
+
+目前（v0.124）核心的機制是 C 與組合語言，只有排程與系統呼叫的策略是 Lee。
+
+- [ ] 行程的建立、等待、結束與記憶體配置由 Lee 決定
+- [ ] RV64 與 Sv39：切換 `satp` 的排程器
+- [ ] `models/platform`：virtio（區塊裝置），把 `Models.Plic` 接到 `Models.Platform`
+- [ ] 簡單的檔案系統（在 virtio 區塊裝置上）
+- [ ] shell：讀一行、執行使用者程式、`ls`、`cat`
+
+**驗收**：在 QEMU 上開機進入 shell，執行一個用 Lee 寫的使用者程式。
+
+## v1.5：驗證作業系統
+
+- [ ] 精化 ① 的其餘部分：暫存器在 trap 時保存、返回時恢復；`satp` 切換對應 `Os.Spec` 的 `switch`
+- [ ] 證明實作精化抽象規格 ①：頁表 `map`／`unmap`、trap 進出、系統呼叫
+- [ ] RV64：v1.4 的核心滿足 `Good`；M 模式、外部中斷
+- [ ] inline assembly 的合約以 ISA 規格證明
+
+**驗收**：定理 ⓪、① 通過 §8.5 的標準。
+
+## v1.6：HLS
+
+- [ ] 編譯器把一般的 Lee 函數（`Bits`、`Signal`）lowering 到 `Rtl.Circuit`（目前是 `Std.Hdl` 的嵌入式寫法）
+- [ ] 證明泛型設計在 `Gate` 上的求值等於在 `Bool` 上的執行
+- [ ] 記憶體區塊（BRAM）
+- [ ] 硬體子集檢查與錯誤訊息
+- [ ] 迴圈排程、管線化、展開
+
+**驗收**：UART、FIFO 與 RV32I CPU 用一般 Lee 函數寫，合成成功並通過與軟體模擬的比對。
+
+## v1.7：驗證 CPU
+
+- [ ] M11 的 RV32I CPU 完整符合 `Models.RiscV`（v0.125 起步，已證明執行階段的運算）
+- [ ] RV64IMA + Zicsr + S 模式 + Sv39 的管線化 CPU
+- [ ] 定理 ③：CPU 在指令退出時符合 ISA 模型（Burch–Dill flushing）
+- [ ] 周邊電路（UART、CLINT、PLIC）符合 `models/platform`
+- [ ] 上 FPGA，通過 riscv-tests 與 riscv-arch-test
+
+**驗收**：定理 ③ 通過 §8.5；CPU 在 FPGA 上通過 riscv-tests。
+
+## v1.8：驗證後端
+
+把端到端定理的假設 ②、④ 換成證明。
+
+- [ ] 證明 `Sem.lee` 的求值在核心子集上與 `Models.Ir` 一致
+- [ ] 定理 ②：`Compiler.Rv` 保持 `Models.Ir` 的語意（先證不做最佳化的後端）
+- [ ] 定理 ④：`.rtl` → Verilog 子集的語意保持（參考 Kôika）
+- [ ] HLS 排程保持語意
+
+**驗收**：定理 ②、④ 通過 §8.5。
+
+## v1.9：端到端定理
+
+- [ ] 用 `lib/logic/refine` 的組合定理把 ①②③ 接成 $\mathit{cpu}(\mathrm{compile}(\mathit{os})) \models \Phi$
+- [ ] 在 v1.7 的 CPU（FPGA）上執行 v1.4 的作業系統
+
+**驗收**：`lee-check --show` 印出端到端定理，除了「模型符合真實硬體」這類明列的假設外沒有其他公理。
+
+## v1.10：AI
+
+- [ ] 以編譯器轉換對一般 Lee 函數自動微分
+- [ ] `TensorAD` 與 `Std.AD` 的對應定理（每個元素的梯度等於純量運算式的梯度）
+- [ ] 浮點張量（目前是定點數）與基本的向量化
+- [ ] 範例：小型 Transformer 訓練
+- [ ] 用 HLS（v1.6）設計 systolic array 加速器
+- [ ] MLIR（linalg → GPU）後端（視 v1.1 之後的後端架構決定是否值得）
+
+**驗收**：小型 Transformer 在 `lee build` 的程式上訓練收斂；`TensorAD` 的對應定理通過 `lee-check`。
+
+## v1.11：Lee 寫的 tactic 與巨集
+
+不做完整自舉（2026-12-23 決定）；只讓使用者用 Lee 擴充證明工具。
+
+- [ ] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic
+- [ ] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任
+- [ ] 把一兩個 Rust 寫的 tactic 改寫成 Lee，作為範例與測試
+- [ ] 巨集可以執行 Lee 程式（elaboration 期的計算）
+
+**驗收**：`ring` 或 `omega` 的一部分用 Lee 寫，在函式庫中與 Rust 版本結果相同。
+
+## v1.12：收尾
+
+- [ ] 文件：語言教學、標準函式庫參考（`lee doc`）、證明教學
+- [ ] 相容性總檢：v1.0 的相容性測試集與所有 v1.x 的範例
+- [ ] 整理[留給 v2.0](#留給-v20)，決定 v2.0 的範圍
+
+## 留給 v2.0
+
+v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，不在 v1.x 做。
+
+（目前沒有）
+
+## 修改紀錄
+
+| 日期 | 改動 |
+|---|---|
+| 2026-12-24 | 初版：v1.1–v1.12，來自 roadmap.md 延到 v1.x 的 M6、M8 未完成項、M9–M14 與 Capstone |

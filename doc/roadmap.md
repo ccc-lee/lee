@@ -446,7 +446,7 @@ flowchart LR
 3. **MF 語法凍結**：先修正需要改的語法，再固定下來；v1.x 只增加、不破壞。
 4. 發佈 v1.0 到 crates.io。
 
-作業系統（M9、M10）、硬體與 CPU（M11、M12）、AI（M13）、驗證後端（M14）與 Capstone 延到 **v1.x**。M6 在之後，只做 Lee 寫的 tactic 與巨集，不做完整自舉（2026-12-23 決定）。
+作業系統（M9、M10）、硬體與 CPU（M11、M12）、AI（M13）、驗證後端（M14）與 Capstone 延到 **v1.x**。v1.x 的規劃見 [roadmap1.x.md](roadmap1.x.md)。M6 在之後，只做 Lee 寫的 tactic 與巨集，不做完整自舉（2026-12-23 決定）。
 
 ### 接下來的版本
 

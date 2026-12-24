@@ -5,6 +5,7 @@ Lee is a dependently typed functional language. Its syntax looks like Lean 4, bu
 | Task | Read |
 |---|---|
 | The plan and milestones | [doc/roadmap.md](doc/roadmap.md) |
+| The plan after v1.0 | [doc/roadmap1.x.md](doc/roadmap1.x.md) |
 | What a verdict trusts | [doc/trust.md](doc/trust.md) |
 | Writing Lee | [skills/lee/SKILL.md](skills/lee/SKILL.md) |
 
