@@ -1,0 +1,38 @@
+/-! Device drivers for QEMU `virt`, in Rue: the 16550 UART and the CLINT
+timer, programmed through memory-mapped registers with `Std.Raw`. Only
+meaningful in a program built with `ruec build --target riscv64-virt`
+(bare metal, machine mode, where these addresses are the devices); on a
+host they are wild addresses. The functions are `@[trusted]`: their
+addresses are right for that machine (the same constants as
+`Models.Platform`, which models the devices). -/
+import Std.Raw
+
+namespace Virt
+
+def uartBase : Nat := 268435456   -- 0x10000000
+def uartLsr : Nat := 268435461    -- line status register, base + 5
+def mtimeAddr : Nat := 33603576   -- CLINT mtime, 0x0200BFF8
+
+/-- Waits until the transmitter can take a byte (LSR bit 5), then sends
+the low byte of `c`. -/
+@[trusted]
+partial def putByte (c : Nat) : IO Unit := do
+  let lsr ← Raw.load8 uartLsr
+  if lsr / 32 % 2 == 1 then Raw.store8 uartBase c else putByte c
+
+@[trusted]
+def putChars : List Char → IO Unit
+  | [] => pure ()
+  | c :: cs => do
+    putByte c.val
+    putChars cs
+
+/-- Writes `s` (its characters below 256) to the UART directly. -/
+@[trusted]
+def puts (s : String) : IO Unit := putChars s.toList
+
+/-- The CLINT's cycle counter (10 MHz on QEMU `virt`). -/
+@[trusted]
+def mtime : IO Nat := Raw.load64 mtimeAddr
+
+end Virt

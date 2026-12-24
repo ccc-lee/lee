@@ -142,13 +142,25 @@ fn riscv64_programs_boot_on_qemu() {
     let tmp = std::env::temp_dir().join(format!("rue-virt-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let mut failed = Vec::new();
-    for name in PROGRAMS {
-        let src = root.join(format!("tests/run/{name}.rue"));
-        let out = tmp.join(name);
+    // Some `tests/run` programs, and every `tests/virt` program (bare
+    // metal only: they drive the machine's devices).
+    let mut srcs: Vec<PathBuf> = PROGRAMS
+        .iter()
+        .map(|n| root.join(format!("tests/run/{n}.rue")))
+        .collect();
+    let mut virt: Vec<PathBuf> = std::fs::read_dir(root.join("tests/virt"))
+        .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default();
+    virt.retain(|p| p.extension().is_some_and(|e| e == "rue"));
+    virt.sort();
+    srcs.extend(virt);
+    for src in &srcs {
+        let name = src.file_stem().unwrap().to_string_lossy().into_owned();
+        let out = tmp.join(&name);
         let built = Command::new(env!("CARGO_BIN_EXE_ruec"))
             .args(["build", "--target", "riscv64-virt", "-o"])
             .arg(&out)
-            .arg(&src)
+            .arg(src)
             .env("RUE_PATH", root.join("lib"))
             .output()
             .expect("run ruec");
@@ -160,7 +172,7 @@ fn riscv64_programs_boot_on_qemu() {
             continue;
         }
         let (ok, got) = boot(&out);
-        let want = expected(&src);
+        let want = expected(src);
         if got != want || !ok {
             failed.push(format!(
                 "{name}: expected {want:?}, got {got:?} (exited cleanly: {ok})"

@@ -1111,6 +1111,10 @@ rv rue_IO_print(rv s, rv w) {
 rv rue_IO_println(rv s, rv w) {
     rue_IO_print(s, w);
     fputc('\n', stdout);
+#ifdef RUE_NO_THREADS
+    /* Bare metal: other output (a device driver in Rue) may follow. */
+    fflush(stdout);
+#endif
     return RUE_UNIT;
 }
 
@@ -1203,10 +1207,15 @@ rv rue_Raw_free(rv a, rv w) {
     return RUE_UNIT;
 }
 
+/* Aligned words and bytes are single volatile accesses, so that
+   memory-mapped device registers see exactly the program's loads and
+   stores (a device may refuse byte-wise access to a word register). */
 rv rue_Raw_load64(rv a, rv w) {
     rue_dec(w);
+    uint8_t *p = raw_at(a);
     uint64_t v;
-    memcpy(&v, raw_at(a), 8);
+    if (((uintptr_t)p & 7) == 0) v = *(volatile uint64_t *)p;
+    else memcpy(&v, p, 8);
     return rue_ffi_ret(v);
 }
 
@@ -1226,19 +1235,20 @@ rv rue_Raw_store64(rv a, rv v, rv w) {
     rue_dec(w);
     uint8_t *p = raw_at(a);
     uint64_t x = low64(v);
-    memcpy(p, &x, 8);
+    if (((uintptr_t)p & 7) == 0) *(volatile uint64_t *)p = x;
+    else memcpy(p, &x, 8);
     return RUE_UNIT;
 }
 
 rv rue_Raw_load8(rv a, rv w) {
     rue_dec(w);
-    return rue_ffi_ret(*raw_at(a));
+    return rue_ffi_ret(*(volatile uint8_t *)raw_at(a));
 }
 
 rv rue_Raw_store8(rv a, rv v, rv w) {
     rue_dec(w);
     uint8_t *p = raw_at(a);
-    *p = (uint8_t)low64(v);
+    *(volatile uint8_t *)p = (uint8_t)low64(v);
     return RUE_UNIT;
 }
 

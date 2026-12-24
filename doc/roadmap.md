@@ -553,6 +553,7 @@ flowchart LR
 | v0.118 ✅ | `Nat.decEq` 經由 `Nat.beq`（kernel 原生計算），大數相等的 `decide` 一步完成（`tests/accept/decide_big.rue`） | M8 |
 | v0.119 ✅ | `Std.TensorAD`：形狀型別的矩陣運算式的反向模式自動微分，以中央差分驗證，梯度下降擬合直線 | M13 |
 | v0.120 ✅ | `.rtl` 文字格式 `Std.RtlText`：印出與解析，token 層的來回已證明 | M11 |
+| v0.121 ✅ | Rue 寫的 UART／CLINT 驅動在 QEMU `virt` 裸機執行；`Raw` 的對齊存取是 `volatile` | M10 |
 
 ### M0：專案骨架
 
@@ -800,7 +801,8 @@ flowchart LR
 - [ ] 在 QEMU 上執行 Rue 編譯出的程式（RISC-V 64 後端）與 RV64 的監督者模式核心
 - [x] Sv32 分頁（v0.50，RV32 版的 Sv39，在 `Models.Platform`）：`satp`（0x180，bit 31 開啟分頁，低 22 位元是根頁表的頁號）與 `mtval`（0x343）；user 模式且分頁開啟時 `pagedStep` 先轉換 pc 再取指，load／store／`lr`／`sc`／AMO 的位址也經 `translate`（兩層，第一層可以是 4 MiB 的 superpage；葉節點要有 U 位元與對應的 R／W／X）。轉換失敗以 cause 12（取指）、13（load）、15（store、AMO）陷入，`mtval` 是虛擬位址；轉換到裝置位址仍是 access fault。A／D 位元不模擬，跨頁的存取只轉換第一個位元組。定理 `step_fetch_fault`。`tests/run/paging.rue`：核心建頁表、開分頁、以虛擬位址進入使用者程式，使用者程式讀寫自己的資料頁，再碰未映射的頁（13）或寫自己的程式碼頁（15）
 - [x] 行程（v0.51，`tests/run/processes.rue`）：兩個行程執行同一段使用者程式、同一個虛擬位址，各有自己的頁表，資料頁 0x401000 對應到不同的實體頁；`ecall`（a7 = 1）是印字元的系統呼叫；計時器中斷時核心把暫存器存進行程的 context、換 `satp` 與暫存器、重設 `mtimecmp`、`mret`。兩個行程的計數器在同一虛擬位址卻互不干擾
-- [ ] 用 Rue 寫的核心（目前核心是組合語言），行程的建立與結束、等待等系統呼叫；RV64 與 Sv39
+- [x] Rue 寫的裝置驅動在 QEMU 上執行（v0.121，`lib/Os/Virt.rue`）：16550 UART 的輸出（輪詢 LSR 的傳送端空位元）與 CLINT 的 `mtime`，經 `Std.Raw` 存取記憶體對映的暫存器；runtime 的 `Raw` 對齊存取改為單一的 `volatile` 讀寫（CLINT 不接受逐位元組讀取 `mtime`），裸機的 `IO.println` 之後 `fflush`，讓 C 函式庫與 Rue 驅動的輸出依序出現。`tests/virt/mmio.rue` 只在裸機執行，`crates/ruec/tests/cross.rs` 在 QEMU 上開機比對輸出
+- [ ] 用 Rue 寫的核心（目前核心是組合語言；下一步：trap 進入 Rue 的處理函數），行程的建立與結束、等待等系統呼叫；RV64 與 Sv39
 - [ ] 簡單檔案系統與 shell
 - [x] 抽象規格與隔離 ⓪（v0.52，`lib/Os/Spec.rue`）：每個行程有自己的記憶體與暫存器（`Nat → Nat`），執行中的行程做 `li`／`add`／`load`／`store`，`switch` 換行程。`step_other`、`run_other`：一個時間片（不含 `switch` 的指令串）不改變其他行程；`step_agree`、`run_agree`（非干擾）：兩個系統在行程 `p` 上相同，`p` 執行後仍相同，與其他行程的內容無關。`tests/accept/os_spec.rue`
 - [x] 分頁寫入的局部性（v0.54）：`RiscV.write_byte_other`（寫 `n` 個位元組不改其他位元組）、`wrap_lt`、`wrap_of_lt`；`Platform.step_paged_mem`（分頁開啟時，取指與資料位址都轉換成功、且不是裝置的記憶體指令，在實體位址執行）、`store_byte_other`、`step_store_other`（使用者的 store 不改轉換到的實體位元組以外的任何位元組）。`Nat.mod_eq_of_lt` 加入 `Std.Arith`。`tests/accept/paging_store.rue`
