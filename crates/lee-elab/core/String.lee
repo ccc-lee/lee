@@ -216,3 +216,31 @@ def Repr.arg (s : String) : String :=
       "(" ++ s ++ ")"
     else s
   | [] => s
+
+
+-- Tuples print flat, `(1, 2, 3)` rather than `(1, (2, 3))`: the parts of
+-- the right-nested pairs are gathered first (Lean's `ReprTuple`).
+
+/-- The printed parts of a tuple's tail, added in front of `acc` (last
+first). -/
+class ToStringTuple (α : Type u) where
+  toStringTuple : α → List String → List String
+
+instance {α : Type u} [ToString α] : ToStringTuple α := ⟨fun a acc => toString a :: acc⟩
+
+instance {α : Type u} {β : Type v} [ToString α] [ToStringTuple β] : ToStringTuple (α × β) :=
+  ⟨fun p acc => ToStringTuple.toStringTuple p.2 (toString p.1 :: acc)⟩
+
+instance {α : Type u} {β : Type v} [ToString α] [ToStringTuple β] : ToString (α × β) :=
+  ⟨fun p => "(" ++ ", ".intercalate (ToStringTuple.toStringTuple p.2 [toString p.1]).reverse ++ ")"⟩
+
+class ReprTuple (α : Type u) where
+  reprTuple : α → List String → List String
+
+instance {α : Type u} [Repr α] : ReprTuple α := ⟨fun a acc => repr a :: acc⟩
+
+instance {α : Type u} {β : Type v} [Repr α] [ReprTuple β] : ReprTuple (α × β) :=
+  ⟨fun p acc => ReprTuple.reprTuple p.2 (repr p.1 :: acc)⟩
+
+instance {α : Type u} {β : Type v} [Repr α] [ReprTuple β] : Repr (α × β) :=
+  ⟨fun p => "(" ++ ", ".intercalate (ReprTuple.reprTuple p.2 [repr p.1]).reverse ++ ")"⟩

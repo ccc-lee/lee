@@ -1108,6 +1108,7 @@ impl Parser {
             | Tok::Sym("@")
             | Tok::Sym("·")
             | Tok::Sym("λ") => true,
+            Tok::Sym("#") => matches!(self.peek_at(1), Tok::Sym("[")),
             Tok::Sym("{") => !self.at_binder_group(),
             Tok::Sym(".") => self.raw().space_before && matches!(self.peek_at(1), Tok::Ident(_)),
             Tok::Sym("?") => true,
@@ -1221,6 +1222,18 @@ impl Parser {
             Tok::Num(n) => {
                 self.next();
                 ExprKind::Num(n)
+            }
+            Tok::Sym("#") if matches!(self.peek_at(1), Tok::Sym("[")) => {
+                // `#[a, b]` is `List.toArray [a, b]`, as in Lean.
+                self.next();
+                let list = self.atom()?;
+                ExprKind::App(
+                    Box::new(Expr {
+                        pos,
+                        kind: ExprKind::Ident("List.toArray".into(), None),
+                    }),
+                    vec![Arg::Pos(list)],
+                )
             }
             Tok::Sci(m, neg, e) => {
                 // `OfScientific.ofScientific m neg e`, as in Lean.

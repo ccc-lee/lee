@@ -593,6 +593,7 @@ flowchart LR
 | v0.141 ✅ | MS 字串（核心，名稱與 Lean 相同）：`splitOn` 改成以字串分隔（原本是字元，與 Lean 不同；呼叫處一併更新），`replace`、`lines`（`\r\n` 亦可，結尾的換行不產生空行）、`words`、`isInfixOf`、`indexOf?`、`lastIndexOf?`、`takeWhile`、`dropWhile`、`takeRight`、`dropRight`、`front`、`back`、`capitalize`、`decapitalize`、`replicate`、`pushn`、`leftpad`、`rightpad`；`Nat.toDigits base n`、`Nat.digitChar`；`Std.Int` 的 `String.toInt?`／`toInt!`。`tests/run/text.lee` 在 VM 與原生比對 | 標準函式庫 |
 | v0.142 ✅ | MS JSON：`Std.Json`（名稱仿 Lean 的 `Lean.Json`）。`Json`（null、bool、num、str、arr、obj）；數字精確（`JsonNumber`：`mantissa × 10^-exponent`，含小數與指數）；字串跳脫完整（`\uXXXX`、代理對、控制字元）；`Json.parse` 依 RFC 8259（拒絕前導零、尾隨輸入、未跳脫的控制字元），錯誤訊息是 `行:欄: 原因`；`compress`、`pretty`；`get?`、`getIdx?`、`getStr?`、`getNat?`、`getInt?`、`getBool?`、`getArr?`、`getObj?`、`setObjVal`；`ToJson`／`FromJson`（Bool、Nat、Int、String、List、Option）與 `getField`。`tests/run/stdjson.lee` 在 VM 與原生比對 | 標準函式庫 |
 | v0.143 ✅ | MS 行程與時間（核心 `IO`，名稱仿 Lean）：`IO.getEnv`、`IO.currentDir`、`IO.monoNanosNow`／`monoMsNow`、`IO.unixNanos`、`IO.sleep`；`IO.Process.output`（`SpawnArgs`：`cmd`、`args`、`stdin`、`cwd`；`Output`：`exitCode`、`stdout`、`stderr`，訊號結束為 128 + n）與 `IO.Process.run`（結束碼非 0 為錯誤）。VM 以另一條執行緒寫入標準輸入，C runtime 以 `fork`／`execvp` 加 `poll` 同時讀寫，大量輸入輸出不會卡住；裸機 RISC-V 為失敗的空實作。`tests/run/process.lee` 在 VM 與原生比對。語法規格書的寫法不限 EBNF。另加 **`Float`**（核心 `lib/core/Float.lee`）：IEEE-754 double，以 `toBits : Nat` 表示，運算是原語（`Float.un`、`Float.bin` 依編號分派，`Float.ofSciPos`／`ofSciNeg` 以 `strtod` 正確捨入，`Float.toSci` 給最短往返的位數；NaN 統一為同一組位元，VM 與原生輸出相同）；`+ - * / ^`、`sqrt`、`exp`、`log`、三角與雙曲函數、`floor`、`ceil`、`round`、`trunc`、`min`、`max`、`mod`、`isNaN`、`isInf`、比較（`<` 可 `decide`）、`toNat`、`Nat.toFloat`、`Float.pi`；`toString` 是最短往返的十進位（`0.1`、`2.0`、`1e21`），在 Lee 中組字串。**小數字面值**：`2.5`、`1e-3`、`6.02e23` 是 `OfScientific.ofScientific m neg e`（與 Lean 相同），`p.1.2` 仍是投影；沒有其他型別時小數預設為 `Float`，且先於整數預設為 `Nat`（`1.5 + 1` 是 `Float`）。`tests/run/floats.lee`。原生程式連結 `-lm`。Float 目前裝箱（位元是 Nat，大於 2⁶² 時是大數），unboxing 在 v1.1 | 標準函式庫 |
+| v0.144 ✅ | MS 核心型別：多元組印成 `(1, 2, 3)`（與 Lean 的 `ReprTuple` 相同，`ToStringTuple`／`ReprTuple` 收集右巢狀的各部分；最後一個位置的 pair 與多元組是同一個值，所以 `(1, (2, 3))` 也印成 `(1, 2, 3)`）。`List`：`zipWith`、`unzip`、`takeWhile`、`dropWhile`、`span`、`splitAt`、`groupBy`、`maximum?`、`minimum?`、`iota`、`rotateLeft`／`Right`、`count`、`countP`、`insert`、`erase`、`getLast!`、`dropLast`、`isPrefixOf`、`isSuffixOf`、`flatten`、`flatMap`、`set`、`findIdx?`、`indexOf?`、`and`、`or`、`mapIdx`、`mergeSort`、`mapM`、`forM`、`foldlM`、`filterM`；`Option`：`filter`、`toList`、`orElse`、`all`、`any`、`join`；`Array`：`back!`、`foldr`、`extract`、`zip`、`zipWith`、`mapIdx`、`findIdx?`、`find?`、`swap`、`qsort`。語法：`#[a, b]` 陣列字面值（`List.toArray [a, b]`，與 Lean 相同）。`tests/run/coreapi.lee` | 標準函式庫 |
 
 ### M0：專案骨架
 
@@ -806,8 +807,8 @@ flowchart LR
 
 **用 Lee 寫，少量原語用 Rust 與 C。** `lee run` 在 VM（Rust）上執行，`lee build` 產生 C，所以標準函式庫用 Lee 寫才能兩邊都用，也才能寫定理證明它；只有作業系統介面（檔案、行程、時間、環境變數）與需要速度的部分是原語：VM 中用 Rust 實作、原生程式中用 C（`runtime/lee.c`）實作，兩邊行為相同（`tests/run` 同時跑 VM 與原生）。
 
-- [ ] 核心型別整理：`Option`、`Except`／`Result`、`List`、`Array`、`String`、`Char`、整數型別的完整 API（命名與 Lean 相容）
-  - [ ] 多元組的 `toString`／`repr` 印成 `(a, b, c)`（目前是 `(a, (b, c))`）
+- [x] 核心型別整理（v0.144）：`Option`、`List`、`Array` 補齊 Lean 的日常 API；`#[a, b]` 陣列字面值
+  - [x] 多元組的 `toString`／`repr` 印成 `(a, b, c)`（v0.144）
 - [x] 集合（v0.140）：`HashMap`、`HashSet`、`TreeMap`／`TreeSet`（有序，AVL）、`Deque`
 - [x] 字串（v0.141）：切割、搜尋、取代、補齊、數字的進位制與解析（浮點數的格式化隨 `Float` 一起做）
 - [x] IO 的錯誤與檔案系統（v0.139）：`IO.Error`、`IO.FS`、`Path`、`IO.eprintln`、`IO.exit`、`IO.ofExcept`
@@ -815,6 +816,7 @@ flowchart LR
 - [x] 資料格式：JSON（v0.142，`Std.Json`）
 - [x] 浮點數 `Float`（v0.143）：IEEE-754 double、小數字面值、數學函數、最短往返的 `toString`
 - [ ] 文件：每個模組有 doc comment 與範例（`lee doc`），`skills/lee/SKILL.md` 列出 API
+- [ ] leeda 回報的 bug（`leeda/doc/lee-requests.md`）：`do` 中字串字面值的 `match`（#4）、`let` 綁定之後 `match` 被比對值的相依錯誤（#7）在 v1.0 前修；`where` 互遞迴（#3）、只有 `requires`（#5）、`IO.Process` 的環境變數、串流輸出與逾時（#1、#2、#8）也在 v1.0 前做
 
 ### MF：語法凍結（v1.0）
 

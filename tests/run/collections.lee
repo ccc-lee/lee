@@ -82,20 +82,20 @@ def main : IO Unit := do
 -- expect: 27
 -- expect: 2
 -- expect: 3
--- expect: (4, (2, [1]))
+-- expect: (4, 2, [1])
 -- expect: TreeMap.ofList [(10, "a"), (20, "b"), (30, "c"), (40, "d")]
 -- expect: [10, 20, 30, 40]
--- expect: ((some (20, b)), ((some (30, c)), none))
+-- expect: ((some (20, b)), (some (30, c)), none)
 -- expect: ((some (10, a)), (some (40, d)))
 -- expect: 10 a
 -- expect: 30 c
 -- expect: 40 d
--- expect: (1000, (true, true))
--- expect: (500, (true, ((some 998001), none)))
+-- expect: (1000, true, true)
+-- expect: (500, true, (some 998001), none)
 -- expect: true
 -- expect: [apple, fig, pear]
 -- expect: [apple, fig, kiwi, pear]
 -- expect: ((some apple), (some fig))
 -- expect: [0, 1, 2]
--- expect: ([0, 1, 2, 5], ([3, 4], 2))
+-- expect: ([0, 1, 2, 5], [3, 4], 2)
 -- expect: true

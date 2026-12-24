@@ -100,6 +100,55 @@ def forIn {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
 
 end Array
 
+namespace Array
+
+/-- The last element (`default` when empty). -/
+def back! {α : Type u} [Inhabited α] (a : Array α) : α := a.get! (a.size - 1)
+
+def foldr {α : Type u} {β : Type v} (f : α → β → β) (init : β) (a : Array α) : β :=
+  a.toList.foldr f init
+
+/-- The elements from `start` up to `stop` (not included). -/
+def extract {α : Type u} (a : Array α) (start stop : Nat) : Array α :=
+  ofList ((a.toList.drop start).take (stop - start))
+
+def zipWith {α : Type u} {β : Type v} {γ : Type w} (a : Array α) (b : Array β) (f : α → β → γ) : Array γ :=
+  ofList (List.zipWith f a.toList b.toList)
+
+def zip {α : Type u} {β : Type v} (a : Array α) (b : Array β) : Array (α × β) :=
+  zipWith a b (fun x y => (x, y))
+
+def mapIdx {α : Type u} {β : Type v} (a : Array α) (f : Nat → α → β) : Array β :=
+  ofList ((List.range a.size).zipWith (fun i x => f i x) a.toList)
+
+def findAux {α : Type u} (a : Array α) (p : α → Bool) : Nat → Nat → Option Nat
+  | 0, _ => none
+  | fuel + 1, i =>
+    match a.get? i with
+    | some x => if p x then some i else findAux a p fuel (i + 1)
+    | none => none
+
+/-- The position of the first element that satisfies `p`. -/
+def findIdx? {α : Type u} (a : Array α) (p : α → Bool) : Option Nat := findAux a p a.size 0
+
+/-- The first element that satisfies `p`. -/
+def find? {α : Type u} (a : Array α) (p : α → Bool) : Option α :=
+  (a.findIdx? p).bind a.get?
+
+/-- Elements `i` and `j` exchanged. -/
+def swap {α : Type u} [Inhabited α] (a : Array α) (i j : Nat) : Array α :=
+  let x := a.get! i
+  let y := a.get! j
+  (a.set! i y).set! j x
+
+/-- Sorted by `lt` (stable). -/
+def qsort {α : Type u} (a : Array α) (lt : α → α → Bool) : Array α := ofList (a.toList.sortBy lt)
+
+/-- Sorted by `lt` (stable). -/
+def insertionSort {α : Type u} (a : Array α) (lt : α → α → Bool) : Array α := a.qsort lt
+
+end Array
+
 def List.toArray {α : Type u} (xs : List α) : Array α := Array.ofList xs
 
 instance {α : Type u} : Inhabited (Array α) := ⟨Array.empty⟩

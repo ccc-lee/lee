@@ -63,6 +63,34 @@ def getD {α : Type u} : Option α → α → α
   | none, d => d
   | some a, _ => a
 
+/-- `o` when its value satisfies `p`. -/
+def filter {α : Type u} (p : α → Bool) : Option α → Option α
+  | some a => if p a then some a else none
+  | none => none
+
+def toList {α : Type u} : Option α → List α
+  | some a => [a]
+  | none => []
+
+/-- `o`, or else `b ()`. -/
+def orElse {α : Type u} : Option α → (Unit → Option α) → Option α
+  | some a, _ => some a
+  | none, b => b ()
+
+/-- The value satisfies `p`, or there is none. -/
+def all {α : Type u} (p : α → Bool) : Option α → Bool
+  | some a => p a
+  | none => true
+
+/-- There is a value and it satisfies `p`. -/
+def any {α : Type u} (p : α → Bool) : Option α → Bool
+  | some a => p a
+  | none => false
+
+def join {α : Type u} : Option (Option α) → Option α
+  | some o => o
+  | none => none
+
 def isSome {α : Type u} : Option α → Bool
   | none => false
   | some _ => true
@@ -139,12 +167,6 @@ def Prod.fst' {α : Type u} {β : Type v} (p : α × β) : α := p.1
 
 instance {α : Type u} {β : Type v} [BEq α] [BEq β] : BEq (α × β) :=
   ⟨fun p q => p.1 == q.1 && p.2 == q.2⟩
-
-instance {α : Type u} {β : Type v} [ToString α] [ToString β] : ToString (α × β) :=
-  ⟨fun p => "(" ++ toString p.1 ++ ", " ++ toString p.2 ++ ")"⟩
-
-instance {α : Type u} {β : Type v} [Repr α] [Repr β] : Repr (α × β) :=
-  ⟨fun p => "(" ++ repr p.1 ++ ", " ++ repr p.2 ++ ")"⟩
 
 instance {α : Type u} {β : Type v} [Inhabited α] [Inhabited β] : Inhabited (α × β) :=
   ⟨(Inhabited.default, Inhabited.default)⟩

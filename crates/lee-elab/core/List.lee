@@ -176,3 +176,144 @@ def List.reprAux {α : Type u} [Repr α] : List α → String
 instance {α : Type u} [Repr α] : Repr (List α) := ⟨fun xs => "[" ++ List.reprAux xs ++ "]"⟩
 
 def List.pure {α : Type u} (a : α) : List α := [a]
+
+namespace List
+
+def zipWith {α : Type u} {β : Type v} {γ : Type w} (f : α → β → γ) : List α → List β → List γ
+  | a :: as, b :: bs => f a b :: zipWith f as bs
+  | _, _ => []
+
+def unzip {α : Type u} {β : Type v} : List (α × β) → List α × List β
+  | [] => ([], [])
+  | (a, b) :: ps =>
+    let r := unzip ps
+    (a :: r.1, b :: r.2)
+
+def takeWhile {α : Type u} (p : α → Bool) : List α → List α
+  | [] => []
+  | a :: as => if p a then a :: takeWhile p as else []
+
+def dropWhile {α : Type u} (p : α → Bool) : List α → List α
+  | [] => []
+  | a :: as => if p a then dropWhile p as else a :: as
+
+/-- The longest prefix satisfying `p`, and the rest. -/
+def span {α : Type u} (p : α → Bool) (xs : List α) : List α × List α :=
+  (xs.takeWhile p, xs.dropWhile p)
+
+def splitAt {α : Type u} (n : Nat) (xs : List α) : List α × List α := (xs.take n, xs.drop n)
+
+/-- Runs of neighbors related by `r`: `[1, 1, 2].groupBy (· == ·)` is
+`[[1, 1], [2]]`. -/
+def groupBy {α : Type u} (r : α → α → Bool) : List α → List (List α)
+  | [] => []
+  | a :: as =>
+    match groupBy r as with
+    | (b :: bs) :: gs => if r a b then (a :: b :: bs) :: gs else [a] :: (b :: bs) :: gs
+    | gs => [a] :: gs
+
+def maximum? {α : Type u} [Ord α] : List α → Option α
+  | [] => none
+  | a :: as => some (as.foldl (fun m x => if compare x m == .gt then x else m) a)
+
+def minimum? {α : Type u} [Ord α] : List α → Option α
+  | [] => none
+  | a :: as => some (as.foldl (fun m x => if compare x m == .lt then x else m) a)
+
+/-- `[n, n-1, …, 1]`. -/
+def iota : Nat → List Nat
+  | 0 => []
+  | n + 1 => (n + 1) :: iota n
+
+def rotateLeft {α : Type u} (xs : List α) (n : Nat) : List α :=
+  let k := if xs.length == 0 then 0 else n % xs.length
+  xs.drop k ++ xs.take k
+
+def rotateRight {α : Type u} (xs : List α) (n : Nat) : List α :=
+  let k := if xs.length == 0 then 0 else n % xs.length
+  xs.rotateLeft (xs.length - k)
+
+def countP {α : Type u} (p : α → Bool) (xs : List α) : Nat := (xs.filter p).length
+
+def count {α : Type u} [BEq α] (a : α) (xs : List α) : Nat := xs.countP (fun x => x == a)
+
+/-- Adds `a` in front unless it is already there. -/
+def insert {α : Type u} [BEq α] (a : α) (xs : List α) : List α := if xs.elem a then xs else a :: xs
+
+/-- Without the first occurrence of `a`. -/
+def erase {α : Type u} [BEq α] : List α → α → List α
+  | [], _ => []
+  | x :: xs, a => if x == a then xs else x :: erase xs a
+
+def getLast! {α : Type u} [Inhabited α] (xs : List α) : α :=
+  match xs.getLast? with
+  | some a => a
+  | none => panic "List.getLast!: empty list"
+
+def dropLast {α : Type u} : List α → List α
+  | [] => []
+  | [_] => []
+  | a :: as => a :: dropLast as
+
+def isPrefixOf {α : Type u} [BEq α] : List α → List α → Bool
+  | [], _ => true
+  | _, [] => false
+  | a :: as, b :: bs => a == b && isPrefixOf as bs
+
+def isSuffixOf {α : Type u} [BEq α] (xs ys : List α) : Bool := isPrefixOf xs.reverse ys.reverse
+
+def flatten {α : Type u} (xss : List (List α)) : List α := xss.foldr (· ++ ·) []
+
+def flatMap {α : Type u} {β : Type v} (xs : List α) (f : α → List β) : List β := (xs.map f).flatten
+
+/-- Element `i` replaced by `a` (unchanged when out of range). -/
+def set {α : Type u} : List α → Nat → α → List α
+  | [], _, _ => []
+  | _ :: as, 0, a => a :: as
+  | x :: as, i + 1, a => x :: set as i a
+
+def findIdxAux {α : Type u} (p : α → Bool) : List α → Nat → Option Nat
+  | [], _ => none
+  | a :: as, i => if p a then some i else findIdxAux p as (i + 1)
+
+def findIdx? {α : Type u} (p : α → Bool) (xs : List α) : Option Nat := findIdxAux p xs 0
+
+def indexOf? {α : Type u} [BEq α] (a : α) (xs : List α) : Option Nat := xs.findIdx? (fun x => x == a)
+
+def and (xs : List Bool) : Bool := xs.all (fun b => b)
+def or (xs : List Bool) : Bool := xs.any (fun b => b)
+
+def mapIdx {α : Type u} {β : Type v} (f : Nat → α → β) (xs : List α) : List β :=
+  zipWith f (List.range xs.length) xs
+
+/-- Sorted by `lt`, stably (merge sort). -/
+def mergeSort {α : Type u} (xs : List α) (lt : α → α → Bool) : List α := xs.sortBy lt
+
+def mapM {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u} (f : α → m β) : List α → m (List β)
+  | [] => _root_.pure []
+  | a :: as => do
+    let b ← f a
+    let bs ← mapM f as
+    _root_.pure (b :: bs)
+
+def forM {m : Type → Type v} [Monad m] {α : Type w} (xs : List α) (f : α → m Unit) : m Unit :=
+  match xs with
+  | [] => _root_.pure ()
+  | a :: as => do
+    f a
+    forM as f
+
+def foldlM {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u} (f : β → α → m β) (init : β) : List α → m β
+  | [] => _root_.pure init
+  | a :: as => do
+    let b ← f init a
+    foldlM f b as
+
+def filterM {m : Type → Type v} [Monad m] {α : Type} (p : α → m Bool) : List α → m (List α)
+  | [] => _root_.pure []
+  | a :: as => do
+    let keep ← p a
+    let rest ← filterM p as
+    _root_.pure (if keep then a :: rest else rest)
+
+end List

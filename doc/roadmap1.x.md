@@ -48,8 +48,8 @@ flowchart LR
 | v1.4 | 系統程式：freestanding、`volatile`、inline assembly、FFI 結構、effect | M9 |
 | v1.5 | Lee 寫的核心：在 QEMU 開機進入 shell | M10 |
 | v1.6 | 驗證作業系統：定理 ⓪、① | M10 |
-| v1.7 | HLS：一般 Lee 函數 lowering 到電路、記憶體、排程 | M11 |
-| v1.8 | 驗證 CPU：定理 ③、管線、FPGA | M12 |
+| v1.7 | HLS 交給 leeda；Lee 只做 leeda 需要的語言與工具鏈改動 | M11 |
+| v1.8 | 驗證 CPU 交給 leeda；Lee 提供穩定的 `Models.RiscV` | M12 |
 | v1.9 | 驗證後端：定理 ②、④ | M14 |
 | v1.10 | 端到端定理（Capstone） | Capstone |
 | v1.11 | MLIR 後端：浮點張量、自動微分、CPU 與 GPU | M13 |
@@ -126,25 +126,32 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 **驗收**：定理 ⓪、① 通過 §8.5 的標準。
 
-## v1.7：HLS
+## v1.7：HLS（交給 leeda）
 
-- [ ] 編譯器把一般的 Lee 函數（`Bits`、`Signal`）lowering 到 `Rtl.Circuit`（目前是 `Std.Hdl` 的嵌入式寫法）
-- [ ] 證明泛型設計在 `Gate` 上的求值等於在 `Bool` 上的執行
-- [ ] 記憶體區塊（BRAM）
-- [ ] 硬體子集檢查與錯誤訊息
-- [ ] 迴圈排程、管線化、展開
+**硬體設計流程由 [leeda](https://github.com/ccc2027/leeda) 負責（2026-12-24 決定）**：Lee 寫的 HDL、RTL 模擬、合成到閘級網表、yosys 輸出與等價檢查、FPGA（iCE40／nextpnr）與 ASIC（sky130／OpenROAD）流程都在 leeda。原則是一項功能只在一邊做；若在 Lee 這邊做明顯更順（例如需要改編譯器或核心函式庫、或 Lee 自己的驗證需要它），兩邊都做也可以。這一版只做 leeda 需要、而必須改 Lee 本身才能做到的部分：
 
-**驗收**：UART、FIFO 與 RV32I CPU 用一般 Lee 函數寫，合成成功並通過與軟體模擬的比對。
+- [ ] leeda 的需求清單（`leeda/doc/lee-requests.md`）：屬於語言或工具鏈的項目在 Lee 做，做完通知 leeda 移除 workaround
+- [ ] 若 leeda 需要「一般 Lee 函數 lowering 到電路」（真正的 HLS）而必須改編譯器，再在這裡做；否則由 leeda 以函式庫完成
 
-## v1.8：驗證 CPU
+**驗收**：leeda 的需求清單中屬於 Lee 的項目都已完成或排入版本。
 
-- [ ] M11 的 RV32I CPU 完整符合 `Models.RiscV`（v0.125 起步，已證明執行階段的運算）
-- [ ] RV64IMA + Zicsr + S 模式 + Sv39 的管線化 CPU
-- [ ] 定理 ③：CPU 在指令退出時符合 ISA 模型（Burch–Dill flushing）
-- [ ] 周邊電路（UART、CLINT、PLIC）符合 `models/platform`
-- [ ] 上 FPGA，通過 riscv-tests 與 riscv-arch-test
+## v1.8：驗證 CPU（交給 leeda）
 
-**驗收**：定理 ③ 通過 §8.5；CPU 在 FPGA 上通過 riscv-tests。
+**RISC-V CPU 這個硬體交給 leeda（2026-12-24 決定）**；RISC-V 當作編譯目標與平台（`lee build --target riscv64`、`RvRun.lee`、ISA 模型 `Models.RiscV`、在 QEMU 上跑的作業系統）留在 Lee。leeda 用 Lee 寫，`import` Lee 的 `Models.RiscV` 敘述並證明定理 ③，CPU 與它的證明放在同一處。下列各項在 leeda 的 roadmap 中完成：
+
+- M11 的 RV32I CPU 完整符合 `Models.RiscV`；RV64IMA + Zicsr + S 模式 + Sv39 的管線化 CPU
+- 定理 ③：CPU 在指令退出時符合 ISA 模型（Burch–Dill flushing）
+- 周邊電路（UART、CLINT、PLIC）符合 `models/platform`
+- 上 FPGA，通過 riscv-tests 與 riscv-arch-test
+
+Lee 這邊只做：
+
+- [ ] `Models.RiscV` 與 `models/platform` 成為穩定、可被外部套件 `import` 的 API（leeda 以 `lee add` 相依）
+- [ ] leeda 證明定理 ③ 時需要的 Lee 改動（證明工具、效能），依 leeda 的需求清單處理
+
+既有的 `Std.Cpu`、`CpuSpec`、`Hdl` 留在 Lee，當作證明能力的範例與回歸測試，不再擴充。
+
+**驗收**：leeda 的定理 ③ 以 Lee 的 `Models.RiscV` 敘述並通過 §8.5。
 
 ## v1.9：驗證後端
 
@@ -159,8 +166,8 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 ## v1.10：端到端定理
 
-- [ ] 用 `lib/logic/refine` 的組合定理把 ①②③ 接成 $\mathit{cpu}(\mathrm{compile}(\mathit{os})) \models \Phi$
-- [ ] 在 v1.8 的 CPU（FPGA）上執行 v1.5 的作業系統
+- [ ] 用 `lib/logic/refine` 的組合定理把 ①②③ 接成 $\mathit{cpu}(\mathrm{compile}(\mathit{os})) \models \Phi$；定理 ③ 來自 leeda（以 `lee add leeda` 相依）
+- [ ] 在 leeda 的 CPU（FPGA）上執行 v1.5 的作業系統
 
 **驗收**：`lee-check --show` 印出端到端定理，除了「模型符合真實硬體」這類明列的假設外沒有其他公理。
 
@@ -227,3 +234,5 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-24 | 初版：v1.1–v1.12，來自 roadmap.md 延到 v1.x 的 M6、M8 未完成項、M9–M14 與 Capstone |
 | 2026-12-24 | AI 擴大成兩版（使用者要求）：v1.10 MLIR 後端（浮點張量、自動微分、CPU 與 GPU），v1.11 完整的神經網路套件（CNN、Transformer、GPT、Diffusion）；tactic 改為 v1.12，收尾改為 v1.13 |
 | 2026-12-24 | 新增 v1.3 小型數學系統（使用者要求，參考 minimath：邏輯、代數、幾何、微積分、測度各兩套體系）；原 v1.3 起的版本號各加一 |
+| 2026-12-24 | 硬體流程交給 leeda（使用者：leeda 已做的功能 Lee 不重做；若 Lee 這邊做更順手，兩邊都做也可以，沒有必要就只做一邊）：v1.7 改為只處理 leeda 對 Lee 的需求，v1.8 的 FPGA 步驟用 leeda |
+| 2026-12-24 | RISC-V CPU 硬體交給 leeda（使用者同意）：v1.8 的 CPU、周邊、FPGA 與定理 ③ 在 leeda 做；RISC-V 當編譯目標、ISA 模型、作業系統與 v1.10 端到端定理留在 Lee |
