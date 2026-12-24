@@ -551,6 +551,7 @@ flowchart LR
 | v0.116 ✅ | 巨集的重複參數 `xs:term,*` | M6 |
 | v0.117 ✅ | kernel 原生計算位元運算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight` | M8 |
 | v0.118 ✅ | `Nat.decEq` 經由 `Nat.beq`（kernel 原生計算），大數相等的 `decide` 一步完成（`tests/accept/decide_big.rue`） | M8 |
+| v0.119 ✅ | `Std.TensorAD`：形狀型別的矩陣運算式的反向模式自動微分，以中央差分驗證，梯度下降擬合直線 | M13 |
 
 ### M0：專案骨架
 
@@ -859,7 +860,8 @@ flowchart LR
 - [x] `Int` 的乘法結合律與分配律（v0.14）：`Int.mul_assoc`、`mul_add`、`add_mul`。證明把假設乘開（展開式由 `ring` 證明），再由 `omega` 把單項式當原子做線性組合
 - [x] `Tensor α [d₀, …, dₙ]` 在編譯期檢查形狀（v0.13，`lib/Std/Tensor.rue`）：`Vec α n` 是長度寫在型別裡的歸納族（模式比對不需要長度的證明），`Matrix α m n`，`Tensor α s` 是對形狀 `s` 遞迴的 `@[reducible]` 型別函數。`Vec.map`／`zipWith`／`dot`／`fromList`／`ofList`、`Matrix.transpose`／`mulVec`／`mul`／`identity`、`Tensor.map`／`zipWith`／`fill`／`flatten`；定理 `map_id`、`map_map`、`zipWith_comm`、`Tensor.map_id`。`tests/run/mlp.rue`：整數權重的兩層感知器算出 XOR；`tests/reject/tensor_shape.rue`：內維不合的矩陣乘法被型別檢查拒絕
 - [x] 自動微分（v0.15，`lib/Std/AD.rue`）：整數運算式的符號微分 `deriv`（程式轉換）、前向模式（對偶數 `fwd`）與反向模式（伴隨量的 backprop `back`／`grad`）；定理 `fwd_val`、`fwd_dot`、`back_spec`、`grad_spec`：兩種模式在每一點都算出符號導數（反向模式的證明用到 `Int` 的環定律）。`tests/run/ad.rue` 以梯度方向的整數步長把 `y = wx + b` 擬合到 `w = 3, b = 2`。`Std.Int` 加上運算子形式的定律（`Int.add_assoc'`、`mul_add'`、`neg_mul'`…）
-- [ ] 對 `Tensor` 的自動微分與以編譯器轉換對一般 Rue 函數微分
+- [x] 矩陣運算式的反向模式自動微分（v0.119，`lib/Std/TensorAD.rue`）：`TExpr m n` 是形狀寫在型別裡的 `m × n` 矩陣運算式（參數、常數、加減、矩陣乘法、逐項乘積、轉置、`relu`），`grad` 以伴隨矩陣反向傳播（`c = a b` 時 $\bar a \mathrel{+}= \bar c\, b^\top$、$\bar b \mathrel{+}= a^\top \bar c$）求所有參數的梯度；`numGrad` 是中央差分。`tests/run/tensor_ad.rue`：平方誤差的梯度等於中央差分（線性與兩層 `relu` 網路），梯度下降擬合出 `y = 3x + 2`
+- [ ] 以編譯器轉換對一般 Rue 函數微分；`TensorAD` 與 `Std.AD` 的對應定理（每個元素的梯度等於純量運算式的梯度）
 - [ ] MLIR（linalg → GPU）後端
 - [ ] 用 HLS 設計 systolic array 加速器
 - [x] 範例：MLP 訓練（v0.110）：`lib/Std/Nn.rue` 以定點數（256 = 1）在形狀寫在型別裡的張量上實作全連接層的前向、反向傳播（`Dense.backward` 給出 $dy\,x^\top$、$dy$、$W^\top dy$）與梯度下降；`tests/run/mlp_train.rue` 的 2-4-1 ReLU 網路 40 個 epoch 學會 XOR（VM 與原生相同）。`Std.Int` 加上 `Int.divNat`
