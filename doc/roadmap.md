@@ -546,6 +546,7 @@ flowchart LR
 | v0.111 ✅ | `@[unsafe]` 的傳染與 `@[trusted]`，`ruec report` 列出檔案信任的公理、unsafe／trusted 定義、primitive 與 C 函數 | M9 系統程式 |
 | v0.112 ✅ | `Models.Plic`：多來源、優先權與門檻的 PLIC 模型，證明 claim 選出優先權最高（同優先權取編號最小）的可服務來源 | M10 平台模型 |
 | v0.113 ✅ | Lean 匯入：Array、Fin、Option 整批匯入的回歸測試，`rue-lean` 的大堆疊與 `RUE_LEAN_TRACE`；找出 kernel 缺原生位元運算的問題 | M8 Lean 匯入 |
+| v0.114 ✅ | IR 最佳化：instance 方法內聯、已知建構子的 `case`、高階遞迴函數對已知函數引數的特化；mapfold 快 30%、quicksort 快 21% | M9 效能 |
 
 ### M0：專案骨架
 
@@ -719,7 +720,7 @@ flowchart LR
   - [x] `Std.LeanList`（v0.9）：Lean 的遞迴定義以 `brecOn` 編譯，與 Rue 的不是定義相等，所以匯入成 `Lean.List.length`、`Lean.List.append`、`Lean.List.map`、`Lean.List.reverse`。`length_eq`、`append_eq`、`map_eq`、`reverse_eq` 以歸納法（用 Lean 自己的 `length_cons` 等方程式）證明兩者相等，再把 Lean 的定理搬到 Rue 的運算上：`length_append'`、`reverse_reverse'`、`length_reverse'`、`length_map'`、`map_append'`。`tests/lean/list_lemmas.rue`
   - [x] `import Lean.…` 讓 Rue 程式直接使用匯入的定理（`import Lean.Init.Data.Nat.Basic`）：`rue-elab` 依賴 `rue-lean`。檔案提到的每個 `Lean.n` 連同依賴由 kernel 檢查後加入環境（掃描原始碼裡的 `Lean.` 名稱，取最長的宣告名稱前綴；匯入 `.rue` 模組後也掃描，所以 `import Std.LeanNat` 的檔案也能寫 `Lean.n`）。Lean 的宣告若與 Rue 同名者相同（定理：型別相同；定義：型別與值定義相等；inductive：型別與建構子都相同）就是 Rue 的那個，`Lean.n` 是它的別名（`Lean.Eq.symm` 即 `Eq.symm`，`Lean.instAddNat` 即 Rue 的 `instAddNat`）；否則以 `Lean.n` 宣告（`Lean.HAdd`、`Lean.Nat.le`、`Lean.Nat.div`）。因為 `Add`、`instAddNat` 相同，Lean 的 `+` 展開後就是 Rue 的，`Lean.Nat.add_comm a b : a + b = b + a` 直接可用。被拒絕的名稱報出最初被拒絕的宣告與原因（`tests/lean/reject_sorry.rue`）。順帶修正：elaborator 的 `whnf_core` 不歸約套用在引數上的投影 `(proj S i x) a`（kernel 會）。測試 `tests/lean/*.rue`（`golden.rs::lean`，沒有 Lean 工具鏈時略過）。尚未：Lean 的 instance 不登記為 Rue 的 instance、Lean 的 structure 不能用 `.1`／欄位語法、`open Lean`
   - [x] 更大的匯入（v0.113）：`Init.Data.Array.Basic`（新增 7981）、`Init.Data.Fin.Basic`（5675）、`Init.Data.Option.Lemmas`（10274）整批匯入，拒絕的只有預期的種類與已知的兩個（`crates/rue-lean/tests/olean.rs::import_array_fin_option`）。`rue-lean` 改在 512 MiB 堆疊的執行緒中執行（`Lean.Data.Json.Basic` 的深層項原本會讓它堆疊溢位），`RUE_LEAN_TRACE=1` 逐一印出正在檢查的宣告
-  - [ ] kernel 原生計算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight`（Lean 的 kernel 有，Rue 的只在 VM）：`Lean.Data.Json.Basic` 的匯入卡在 `Nat.trailingZeros_lowWord_eq_mod`（`land (2^64 - 1) n = n % 2^64`），kernel 經 `bitwiseAux` 逐位元歸約，耗盡 5000 萬步的上限要好幾分鐘。需要把它們移進 kernel 的 prelude，並決定 Lean 的定義是否改名（同 `Nat.div`）
+  - [ ] kernel 原生計算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight`（Lean 的 kernel 有，Rue 的只在 VM）：`Lean.Data.Json.Basic` 的匯入卡在 `Nat.trailingZeros_lowWord_eq_mod`（`land (2^64 - 1) n = n % 2^64`），匯入器的環境只有 kernel 的 prelude，所以這裡的 `Nat.land` 是 Lean 自己以良基遞迴定義的版本，kernel 逐步展開它，耗盡 5000 萬步的上限要好幾分鐘（Lean 的 kernel 以名稱對 `Nat.land` 做 GMP 計算，信任它與定義一致）。可行的做法：Rue 的 kernel prelude 加入原生的位元運算，Lean 的定義改名（同 `Nat.div`）再證明兩者相等，或接受這類定理被拒絕
   - [ ] Rue kernel 尚缺而 Lean 有的其他功能（nested／mutual inductive 的完整支援等）依匯入的需要補上
 - [x] LSP 第一步（v0.31）：`ruec lsp` 在 stdin/stdout 上說 LSP。開檔（`didOpen`）與存檔（`didSave`）時以新的 elaborator 檢查整個檔案（在 1 GB 堆疊的執行緒中，panic 也回報成診斷），把第一個錯誤以 `publishDiagnostics` 送出，檔案通過時送空清單；`didChange` 只記下文字（大檔案每次按鍵都檢查太慢）；`shutdown`／`exit` 照規範，不支援的 request 回 `-32601`。JSON 與 URI 解碼自己寫，`ruec` 仍不需外部套件。`crates/ruec/tests/lsp.rs` 跑完整的一次對話
 - [x] 一個檔案回報多個錯誤（v0.32）：`decls::elab_source_all` 在宣告失敗時記下錯誤、跳過它、繼續下一個宣告（之後用到它的宣告也會失敗）；LSP 用它，`ruec check` 仍在第一個錯誤停下
@@ -737,7 +738,8 @@ flowchart LR
 
 ### M9：系統程式
 
-- [ ] 從 M5 延後：單態化與 unboxing、Perceus 的借用推論與記憶體重用、已知 lambda 的直接呼叫；驗收加上 `bench/` 與 Rust 相比在 $1.5\times$ 以內
+- [x] 已知 lambda 的直接呼叫（v0.114，`crates/rue-vm/src/opt.rs`，`dump --ir` 的輸出經過它）：小的非遞迴全域函數內聯（class 方法是 instance 紀錄的投影，`Add.add _ instAddNat x y` 變成 `Nat.add x y`）、beta 歸約、已知建構子上的 `case`；遞迴的高階函數收到已知函數、且遞迴時原樣傳遞時，產生特化的副本（函數的自由變數成為額外參數），裡面的呼叫成為直接呼叫。引數不是原子時以 `let` 綁定，保持嚴格求值的順序與效果。`bench/`：mapfold 0.54→0.38 秒、quicksort 0.52→0.38、json 0.32→0.28；`RUE_NO_OPT=1` 關閉
+- [ ] 從 M5 延後：單態化與 unboxing、Perceus 的借用推論與記憶體重用；驗收加上 `bench/` 與 Rust 相比在 $1.5\times$ 以內
 
 - [ ] Freestanding 模式、`#[no_alloc]` 子集、自訂 allocator
 - [x] 裸指標（v0.108）：`lib/Std/Raw.rue` 的 `Raw.alloc`／`free`／`load64`／`store64`／`load8`／`store8` 是 VM（`vm.rs` 的 `raw`，unsafe Rust 與 libc 的 `calloc`／`free`）與原生 runtime（`rue_Raw_*`）的 primitive，位址是位元組位址的 `Nat`，只拒絕位址 0。`Std.SepRun` 加上 `Sep.rawMem`：分離邏輯證明的程式不必寫 C 就能在機器記憶體上執行。`tests/run/raw_list.rue`（VM 與原生都印出反轉後的串列；超過 64 位元的值取模 $2^{64}$ 存入）

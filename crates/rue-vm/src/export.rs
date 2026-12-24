@@ -16,7 +16,7 @@ use crate::bytecode::Prim;
 use crate::erase::Ir;
 use crate::{global_ir, prim_name, RResult, Source};
 use rue_core::Name;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 fn quote(s: &str, out: &mut String) {
@@ -116,30 +116,64 @@ fn write_ir(ir: &Ir, out: &mut String, globals: &mut Vec<Name>) {
     }
 }
 
-/// The program reachable from `roots`.
+/// The program reachable from `roots`, optimized (`crate::opt`) unless
+/// `RUE_NO_OPT` is set.
 pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
-    let mut out = String::new();
-    let mut seen: HashSet<Name> = HashSet::new();
+    // Everything reachable, as IR.
+    let mut defs: HashMap<Name, Ir> = HashMap::new();
+    let mut prims: HashMap<Name, String> = HashMap::new();
+    let mut order: Vec<Name> = Vec::new();
+    let mut seen: HashSet<Name> = roots.iter().cloned().collect();
     let mut queue: std::collections::VecDeque<Name> = roots.iter().cloned().collect();
-    for r in roots {
-        seen.insert(r.clone());
-    }
     while let Some(n) = queue.pop_front() {
+        order.push(n.clone());
         if let Some(p) = prim_name(src, &n) {
-            let (_, arity) = Prim::lookup(&p).unwrap();
-            out.push_str("(prim ");
-            quote(&n, &mut out);
-            out.push(' ');
-            quote(&p, &mut out);
-            let _ = writeln!(out, " {arity})");
+            prims.insert(n, p);
             continue;
         }
         let ir = global_ir(src, &n)?;
         let mut globals = Vec::new();
+        write_ir(&ir, &mut String::new(), &mut globals);
+        defs.insert(n, ir);
+        for g in globals {
+            if seen.insert(g.clone()) {
+                queue.push_back(g);
+            }
+        }
+    }
+    if std::env::var_os("RUE_NO_OPT").is_none() {
+        let mut opt = crate::opt::Opt::new(defs, prims.keys().cloned().collect());
+        for n in &order {
+            if let Some(ir) = opt.defs.get(n).cloned() {
+                let ir = opt.simp(&ir, 0);
+                opt.defs.insert(n.clone(), ir);
+            }
+        }
+        order.extend(opt.added.iter().cloned());
+        defs = opt.defs;
+    }
+    // Emit what is still reachable, in order of first reach.
+    let mut out = String::new();
+    let mut seen: HashSet<Name> = roots.iter().cloned().collect();
+    let mut queue: std::collections::VecDeque<Name> = roots.iter().cloned().collect();
+    while let Some(n) = queue.pop_front() {
+        if let Some(p) = prims.get(&n) {
+            let (_, arity) = Prim::lookup(p).unwrap();
+            out.push_str("(prim ");
+            quote(&n, &mut out);
+            out.push(' ');
+            quote(p, &mut out);
+            let _ = writeln!(out, " {arity})");
+            continue;
+        }
+        let Some(ir) = defs.get(&n) else {
+            return Err(format!("unknown global `{n}`"));
+        };
+        let mut globals = Vec::new();
         out.push_str("(def ");
         quote(&n, &mut out);
         out.push(' ');
-        write_ir(&ir, &mut out, &mut globals);
+        write_ir(ir, &mut out, &mut globals);
         out.push_str(")\n");
         for g in globals {
             if seen.insert(g.clone()) {
