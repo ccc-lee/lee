@@ -17,6 +17,7 @@ pub mod elab;
 pub mod matcher;
 pub mod meta;
 pub mod pretty;
+pub mod sat;
 pub mod sugar;
 pub mod tactic;
 

@@ -1634,6 +1634,7 @@ impl Parser {
             "omega" => k(TacticKind::Omega),
             "ring" => k(TacticKind::Ring),
             "skip" => k(TacticKind::Skip),
+            "sat_decide" => k(TacticKind::SatDecide),
             "fail" => {
                 let msg = match self.peek().clone() {
                     Tok::Str(m) if self.visible_at(0) => {

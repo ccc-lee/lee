@@ -510,6 +510,7 @@ impl<'a> Elab<'a> {
                 Ok(vec![cur])
             }
             TacticKind::RunTac(e) => self.tac_run(g, e, pos),
+            TacticKind::SatDecide => self.tac_sat_decide(g, pos).map(|_| vec![]),
             TacticKind::Exact(e) => {
                 let ty = self.goal_ty(g);
                 let v = self.check(e, &ty)?;
@@ -1251,6 +1252,223 @@ impl<'a> Elab<'a> {
                     let Kind::Nat(n) = n.kind() else { return None };
                     out.push(char::from_u32(n.to_u64()? as u32)?);
                     l = args[2].clone();
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// `sat_decide`: the goal `∀ a, Sat.evalF a F = false` with `F` closed.
+    /// `F` is evaluated, the solver in `crate::sat` finds a certificate, and
+    /// `Sat.unsat` with `decide` on `Sat.check` closes the goal.
+    fn tac_sat_decide(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        if self.st.env.get("Sat.unsat").is_none() {
+            return err(pos, "`sat_decide` needs `import Std.Sat`");
+        }
+        let ty = self.goal_ty(g);
+        let ty = self.whnf(&ty, pos)?;
+        let shape = || {
+            err(
+                pos,
+                "`sat_decide`: the goal is not `∀ a, Sat.evalF a F = false`",
+            )
+        };
+        let Kind::Pi(_, _, body) = ty.kind() else {
+            return shape();
+        };
+        let (h, args) = body.unfold_apps();
+        if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 {
+            return shape();
+        }
+        let (eh, eargs) = args[1].unfold_apps();
+        if eh.const_name().map(|n| &**n) != Some("Sat.evalF") || eargs.len() != 2 {
+            return shape();
+        }
+        let f = eargs[1].clone();
+        if f.bvar_range() > 0 || f.has_fvar() || f.has_mvar() {
+            return err(pos, "`sat_decide`: the formula must be closed");
+        }
+        // Read the formula as data. The definitions this unfolds are added
+        // to the declaration's `unfolding` (as `unfold` does), so that the
+        // kernel can check that `F` reduces to the literal formula.
+        let saved = std::mem::replace(&mut self.m.unfold_all, true);
+        self.m.unfold_log.borrow_mut().clear();
+        let clauses = self.read_cnf(&f);
+        self.m.unfold_all = saved;
+        let used: Vec<Name> = std::mem::take(&mut *self.m.unfold_log.borrow_mut());
+        for n in used {
+            if !self.m.unfold.contains(&n) {
+                self.m.unfold.push(n.clone());
+            }
+            self.st.tac_unfold.borrow_mut().push(n);
+        }
+        let Some(clauses) = clauses else {
+            return err(pos, "`sat_decide`: could not evaluate the formula");
+        };
+        let nvars = clauses
+            .iter()
+            .flatten()
+            .map(|l| l.unsigned_abs() as usize)
+            .max()
+            .unwrap_or(0);
+        let cert = match crate::sat::solve(nvars, &clauses, 200_000) {
+            crate::sat::Outcome::Unsat(p) => p,
+            crate::sat::Outcome::Sat(m) => {
+                let model: Vec<String> = m
+                    .iter()
+                    .enumerate()
+                    .map(|(v, b)| format!("{v} ↦ {b}"))
+                    .collect();
+                return err(
+                    pos,
+                    format!(
+                        "`sat_decide`: the formula is satisfiable: {}",
+                        model.join(", ")
+                    ),
+                );
+            }
+            crate::sat::Outcome::Unknown => return err(pos, "`sat_decide`: the solver gave up"),
+        };
+        let Some(cert) = crate::sat::hinted(&clauses, nvars, &cert) else {
+            return err(
+                pos,
+                "`sat_decide`: internal error: a learned clause is not RUP",
+            );
+        };
+        if std::env::var("RUE_SATDEBUG").is_ok() {
+            let hints: usize = cert.iter().map(|(_, h)| h.len()).sum();
+            eprintln!(
+                "sat_decide: {nvars} variables, {} clauses, {} certificate clauses, {hints} hints",
+                clauses.len(),
+                cert.len()
+            );
+        }
+        // The formula as literal data (`F` reduces to it, which the kernel
+        // checks once) and the certificate, as terms.
+        let c = |n: &str| Expr::cnst(n.into(), vec![]);
+        let nat = |k: u64| Expr::nat(rue_core::bignum::BigNat::from_u64(k));
+        let list_ty = |ty: Expr| Expr::app(Expr::cnst("List".into(), vec![Level::Zero]), ty);
+        let list = |ty: &Expr, xs: Vec<Expr>| {
+            let mut e = Expr::app(Expr::cnst("List.nil".into(), vec![Level::Zero]), ty.clone());
+            for x in xs.into_iter().rev() {
+                e = Expr::apps(
+                    Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                    [ty.clone(), x, e],
+                );
+            }
+            e
+        };
+        let lit = |l: i32| {
+            Expr::apps(
+                c("Sat.Lit.mk"),
+                [
+                    nat((l.unsigned_abs() - 1) as u64),
+                    c(if l > 0 { "Bool.true" } else { "Bool.false" }),
+                ],
+            )
+        };
+        let lit_ty = c("Sat.Lit");
+        let clause_ty = list_ty(lit_ty.clone());
+        let hints_ty = list_ty(c("Nat"));
+        let clause = |cl: &[i32]| list(&lit_ty, cl.iter().map(|&l| lit(l)).collect());
+        let f_lit = list(&clause_ty, clauses.iter().map(|cl| clause(cl)).collect());
+        let pair_ty = Expr::apps(
+            Expr::cnst("Prod".into(), vec![Level::Zero, Level::Zero]),
+            [clause_ty.clone(), hints_ty.clone()],
+        );
+        let p = list(
+            &pair_ty,
+            cert.iter()
+                .map(|(cl, hs)| {
+                    Expr::apps(
+                        Expr::cnst("Prod.mk".into(), vec![Level::Zero, Level::Zero]),
+                        [
+                            clause_ty.clone(),
+                            hints_ty.clone(),
+                            clause(cl),
+                            list(&c("Nat"), hs.iter().map(|&h| nat(h as u64)).collect()),
+                        ],
+                    )
+                })
+                .collect(),
+        );
+        let fuel = nat(nvars as u64 + 1);
+        let check = self.mk_app_const(
+            "Sat.checkH",
+            vec![],
+            vec![fuel.clone(), f_lit.clone(), p.clone()],
+        );
+        let check_ty = self.mk_app_const(
+            "Eq",
+            vec![Level::succ(Level::Zero)],
+            vec![c("Bool"), check.clone(), c("Bool.true")],
+        );
+        // `decide` without evaluating here: the kernel evaluates `checkH`
+        // when it checks the proof (much faster than the elaborator's
+        // reduction), and rejects the declaration if it is not `true`.
+        let inst = self.mk_app_const("Bool.decEq", vec![], vec![check.clone(), c("Bool.true")]);
+        let refl = self.mk_app_const(
+            "Eq.refl",
+            vec![Level::succ(Level::Zero)],
+            vec![c("Bool"), c("Bool.true")],
+        );
+        let proof = self.mk_app_const("of_decide_eq_true", vec![], vec![check_ty, inst, refl]);
+        // `F` reduces to the literal formula: checked argument to argument
+        // first, so the unifier does not unfold `evalF` around them.
+        let t0 = std::time::Instant::now();
+        let same = self.defeq(&f, &f_lit, pos)?;
+        if std::env::var("RUE_SATDEBUG").is_ok() {
+            eprintln!("sat_decide: F ≡ F' took {:?}", t0.elapsed());
+        }
+        if !same {
+            return err(
+                pos,
+                "`sat_decide`: internal error: the formula did not reduce",
+            );
+        }
+        let v = self.mk_app_const("Sat.unsatH", vec![], vec![fuel, f.clone(), p, proof]);
+        // `∀ a, evalF a F' = false` for `∀ a, evalF a F = false`: `F`
+        // reduces to `F'`.
+        self.close(g, &v, pos)
+    }
+
+    /// A formula `List (List Sat.Lit)` as clauses of signed literals.
+    fn read_cnf(&mut self, f: &Expr) -> Option<Vec<Vec<i32>>> {
+        let mut out = Vec::new();
+        for c in self.read_list(f)? {
+            let mut cl = Vec::new();
+            for l in self.read_list(&c)? {
+                let w = self.m.whnf(&l).ok()?;
+                let (h, args) = w.unfold_apps();
+                if h.const_name().map(|n| &**n) != Some("Sat.Lit.mk") || args.len() != 2 {
+                    return None;
+                }
+                let v = self.m.whnf(&args[0]).ok()?;
+                let Kind::Nat(v) = v.kind() else { return None };
+                let v = i32::try_from(v.to_u64()?).ok()?.checked_add(1)?;
+                let b = self.m.whnf(&args[1]).ok()?;
+                cl.push(match b.const_name().map(|n| &**n) {
+                    Some("Bool.true") => v,
+                    Some("Bool.false") => -v,
+                    _ => return None,
+                });
+            }
+            out.push(cl);
+        }
+        Some(out)
+    }
+
+    fn read_list(&mut self, e: &Expr) -> Option<Vec<Expr>> {
+        let mut out = Vec::new();
+        let mut cur = e.clone();
+        loop {
+            let w = self.m.whnf(&cur).ok()?;
+            let (h, args) = w.unfold_apps();
+            match (h.const_name().map(|n| n.to_string()).as_deref(), args.len()) {
+                (Some("List.nil"), 1) => return Some(out),
+                (Some("List.cons"), 3) => {
+                    out.push(args[1].clone());
+                    cur = args[2].clone();
                 }
                 _ => return None,
             }

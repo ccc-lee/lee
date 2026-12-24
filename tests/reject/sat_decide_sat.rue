@@ -1,0 +1,7 @@
+-- error: the formula is satisfiable
+import Std.Sat
+
+open Sat
+
+theorem bogus : ∀ a, evalF a [[⟨0, true⟩, ⟨1, true⟩], [⟨0, false⟩]] = false := by
+  sat_decide

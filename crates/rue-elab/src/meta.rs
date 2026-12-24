@@ -78,6 +78,8 @@ pub struct Meta<'e> {
     pub unfold: Vec<Name>,
     /// Every definition unfolds (evaluating a `run_tac` program).
     pub unfold_all: bool,
+    /// With `unfold_all`: the definitions unfolded only because of it.
+    pub unfold_log: std::cell::RefCell<Vec<Name>>,
     whnf_depth: u32,
     /// Let-bound locals that weak head normalization must not unfold.
     pub opaque: HashSet<u64>,
@@ -109,6 +111,7 @@ impl<'e> Meta<'e> {
             trail: Vec::new(),
             unfold,
             unfold_all: false,
+            unfold_log: std::cell::RefCell::new(Vec::new()),
             whnf_depth: 0,
             opaque: HashSet::new(),
             postponed: Vec::new(),
@@ -629,10 +632,13 @@ impl<'e> Meta<'e> {
                 transparency,
                 ..
             } => {
-                if *transparency == Transparency::Abbrev
-                    || self.unfold_all
-                    || self.unfold.contains(n)
-                {
+                if *transparency == Transparency::Abbrev || self.unfold.contains(n) {
+                    Some((value.clone(), d.lparams.clone()))
+                } else if self.unfold_all {
+                    let mut log = self.unfold_log.borrow_mut();
+                    if !log.contains(n) {
+                        log.push(n.clone());
+                    }
                     Some((value.clone(), d.lparams.clone()))
                 } else {
                     None

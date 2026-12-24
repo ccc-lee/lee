@@ -443,6 +443,8 @@ pub enum TacticKind {
     /// `(tacs)`
     Paren(Vec<Tactic>),
     Skip,
+    /// `sat_decide`: `∀ a, Sat.evalF a F = false` by a certificate.
+    SatDecide,
     /// `fail "why"`: always fails with the message.
     Fail(String),
     /// `split`: cases on the first `if` in the goal

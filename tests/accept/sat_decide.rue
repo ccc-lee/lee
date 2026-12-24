@@ -1,0 +1,35 @@
+-- `sat_decide`: the built-in solver finds a certificate and the checker
+-- proved sound in `Std.Sat` checks it in the kernel.
+import Std.Sat
+
+open Sat
+
+-- Pigeon `p` in hole `h` is variable `p * holes + h`.
+@[reducible] def atLeastOne (holes p : Nat) : Nat → List Lit
+  | 0 => []
+  | h + 1 => ⟨p * holes + h, true⟩ :: atLeastOne holes p h
+
+@[reducible] def pigeons (holes : Nat) : Nat → List (List Lit)
+  | 0 => []
+  | p + 1 => atLeastOne holes p holes :: pigeons holes p
+
+-- pigeon `p` and every earlier pigeon `q` are not both in hole `h`
+@[reducible] def apart (holes h p : Nat) : Nat → List (List Lit)
+  | 0 => []
+  | q + 1 => [⟨p * holes + h, false⟩, ⟨q * holes + h, false⟩] :: apart holes h p q
+
+@[reducible] def holeOk (holes h : Nat) : Nat → List (List Lit)
+  | 0 => []
+  | p + 1 => apart holes h p p ++ holeOk holes h p
+
+@[reducible] def holesOk (holes n : Nat) : Nat → List (List Lit)
+  | 0 => []
+  | h + 1 => holeOk holes h n ++ holesOk holes n h
+
+@[reducible] def php (n : Nat) : List (List Lit) := pigeons n (n + 1) ++ holesOk n (n + 1) n
+
+theorem php3 : ∀ a, evalF a (php 3) = false := by sat_decide
+theorem php4 : ∀ a, evalF a (php 4) = false := by sat_decide
+
+theorem small : ∀ a, evalF a [[⟨0, true⟩, ⟨1, true⟩], [⟨0, false⟩], [⟨1, false⟩]] = false := by
+  sat_decide

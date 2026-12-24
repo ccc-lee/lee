@@ -393,4 +393,85 @@ theorem unsat (k : Nat) (f p : List (List Lit)) (h : check k f p = true) :
     ∀ a : Nat → Bool, evalF a f = false :=
   fun a => check_sound k a p f h
 
+-- ---- certificates with hints ---------------------------------------------
+
+/-- Clause `i` of `f`. -/
+@[reducible] def nth : List (List Lit) → Nat → Option (List Lit)
+  | [], _ => none
+  | c :: _, 0 => some c
+  | _ :: f, i + 1 => nth f i
+
+/-- The clauses of `f` at the indices `is`. -/
+@[reducible] def pick (f : List (List Lit)) : List Nat → List (List Lit)
+  | [] => []
+  | i :: is =>
+    Option.casesOn (motive := fun _ => List (List Lit)) (nth f i) (pick f is)
+      (fun c => c :: pick f is)
+
+/-- Like `check`, but each clause comes with the indices of the clauses its
+unit propagation uses, in the list as it is at that point (the clauses
+added so far, newest first, then `f`): only those are searched. -/
+@[reducible] def checkH (fuel : Nat) :
+    List (List Lit) → List (Prod (List Lit) (List Nat)) → Bool
+  | _, [] => false
+  | f, s :: p => and (rup fuel (pick f s.2) s.1) (or (isNil s.1) (checkH fuel (s.1 :: f) p))
+
+theorem nth_sound (a : Nat → Bool) :
+    (f : List (List Lit)) → (i : Nat) → (c : List Lit) → evalF a f = true → nth f i = some c →
+      evalC a c = true
+  | [], _, _, _, e => False.elim (none_ne_some e)
+  | d :: f, 0, c, hf, e => by
+    have e' : some d = some c := e
+    cases e'
+    exact and_true_left hf
+  | d :: f, i + 1, c, hf, e => nth_sound a f i c (and_true_right hf) e
+
+theorem pick_sound (a : Nat → Bool) (f : List (List Lit)) (hf : evalF a f = true) :
+    (is : List Nat) → evalF a (pick f is) = true := by
+  intro is
+  induction is with
+  | nil => rfl
+  | cons i is ih =>
+    show evalF a (Option.casesOn (motive := fun _ => List (List Lit)) (nth f i) (pick f is)
+      (fun c => c :: pick f is)) = true
+    have ns := nth_sound a f i
+    revert ns
+    cases nth f i with
+    | none => intro _; exact ih
+    | some c =>
+      intro ns
+      show and (evalC a c) (evalF a (pick f is)) = true
+      rw [ns c hf rfl, ih]
+
+theorem checkH_sound (k : Nat) (a : Nat → Bool) :
+    (p : List (Prod (List Lit) (List Nat))) → (f : List (List Lit)) → checkH k f p = true →
+      evalF a f = false := by
+  intro p
+  induction p with
+  | nil =>
+    intro f e
+    exact False.elim (Bool.false_ne_true e)
+  | cons s p ih =>
+    intro f e
+    have r : rup k (pick f s.2) s.1 = true := and_true_left e
+    have rest : or (isNil s.1) (checkH k (s.1 :: f) p) = true := and_true_right e
+    by_cases hf : evalF a f = true
+    · have hc : evalC a s.1 = true := rup_sound a k (pick f s.2) s.1 r (pick_sound a f hf s.2)
+      cases or_cases rest with
+      | inl n =>
+        have t : evalC a s.1 = false := evalC_nil a s.1 n
+        rw [hc] at t
+        exact False.elim (Bool.true_ne_false t)
+      | inr r2 =>
+        have t : and (evalC a s.1) (evalF a f) = false := ih (s.1 :: f) r2
+        rw [hc, hf] at t
+        exact False.elim (Bool.true_ne_false t)
+    · exact false_of_ne_true hf
+
+/-- The certificate theorem for hinted certificates (what `sat_decide`
+produces). -/
+theorem unsatH (k : Nat) (f : List (List Lit)) (p : List (Prod (List Lit) (List Nat)))
+    (h : checkH k f p = true) : ∀ a : Nat → Bool, evalF a f = false :=
+  fun a => checkH_sound k a p f h
+
 end Sat

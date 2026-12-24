@@ -452,9 +452,10 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
 
 fn main() -> ExitCode {
     // Elaboration recurses deeply (evaluation in `decide` and `run_tac`):
-    // every command gets a large stack, not only `run` and `build`.
+    // every command gets a larger stack. 256 MiB is reserved, not used:
+    // evaluation stops at 20000 levels, about 70 MB in all.
     std::thread::Builder::new()
-        .stack_size(1 << 30)
+        .stack_size(256 << 20)
         .spawn(real_main)
         .expect("spawn")
         .join()
