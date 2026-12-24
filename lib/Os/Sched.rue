@@ -1,0 +1,52 @@
+/-! A round-robin scheduling policy, as a pure function with a proof: the
+next task after `cur` among `n` whose bit is set in `alive`, or `n` when
+there is none. `next_alive`: whatever task it picks is alive. The bare
+metal kernel of `Os.Virt` calls it (exported as `rue_schedule`) at every
+preemption and exit: `tests/virt/tasks.rue`. -/
+
+import Std.Arith
+
+namespace Sched
+
+def isAlive (alive i : Nat) : Bool := alive / 2 ^ i % 2 == 1
+
+/-- Tries `cur + d`, `cur + d + 1`, … (mod `n`), `fuel` of them. -/
+def go (cur alive n : Nat) : (d : Nat) → (fuel : Nat) → Nat
+  | _, 0 => n
+  | d, f + 1 => if isAlive alive ((cur + d) % n) then (cur + d) % n else go cur alive n (d + 1) f
+
+def next (cur alive n : Nat) : Nat := go cur alive n 1 n
+
+theorem false_of_ne_true : {b : Bool} → ¬(b = true) → b = false
+  | false, _ => rfl
+  | true, h => absurd rfl h
+
+theorem go_zero (cur alive n d : Nat) : go cur alive n d 0 = n unfolding go := rfl
+
+theorem go_succ (cur alive n d f : Nat) :
+    go cur alive n d (f + 1) =
+      if isAlive alive ((cur + d) % n) then (cur + d) % n else go cur alive n (d + 1) f
+    unfolding go := rfl
+
+theorem go_alive (cur alive n : Nat) : (f d : Nat) → go cur alive n d f < n →
+    isAlive alive (go cur alive n d f) = true
+  | 0, d, h => by rw [go_zero] at h; exact absurd h (by omega)
+  | f + 1, d, h => by
+    rw [go_succ] at h
+    rw [go_succ]
+    by_cases ha : isAlive alive ((cur + d) % n) = true
+    · rw [ha]
+      rw [ha] at h
+      exact ha
+    · have hf : isAlive alive ((cur + d) % n) = false := false_of_ne_true ha
+      rw [hf]
+      rw [hf] at h
+      exact go_alive cur alive n f (d + 1) h
+
+/-- The task `next` picks, if any, is alive. -/
+theorem next_alive (cur alive n : Nat) (h : next cur alive n < n) :
+    isAlive alive (next cur alive n) = true
+    unfolding next :=
+  go_alive cur alive n n 1 h
+
+end Sched

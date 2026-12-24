@@ -48,4 +48,26 @@ opaque runTimer (first : UInt64) : IO UInt64
 @[extern_c "rue_virt_tick_log"]
 opaque tickLog (k : UInt64) : IO UInt64
 
+/-- A user-mode task starting at `entry` with `a0 = arg`, on its own
+stack; its number (4 when the table is full). `ecall` with a7 = 1
+outputs the byte a0 (kept per task, `taskOut`), a7 = 2 exits. -/
+@[extern_c "rue_virt_spawn"]
+opaque spawn (entry arg : UInt64) : IO UInt64
+
+/-- Runs the spawned tasks in user mode until none is alive, preempting
+each after `quantum` timer ticks; the program's function exported as
+`rue_schedule (cur alive n : UInt64) : UInt64` picks the next task
+(`alive` has a bit per task; `n` for none). Returns the number of
+switches between tasks. -/
+@[extern_c "rue_virt_run_user"]
+opaque runUser (quantum : UInt64) : IO UInt64
+
+/-- Byte `i` of task `t`'s output, 256 past its end. -/
+@[extern_c "rue_virt_task_out"]
+opaque taskOut (t i : UInt64) : IO UInt64
+
+/-- The trap cause that killed task `t` (0 if it exited). -/
+@[extern_c "rue_virt_task_cause"]
+opaque taskCause (t : UInt64) : IO UInt64
+
 end Virt
