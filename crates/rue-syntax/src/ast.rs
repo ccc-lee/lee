@@ -200,6 +200,8 @@ pub enum ExprKind {
     Subst(Box<Expr>, Box<Expr>),
     /// `$"interp {x}"` is not supported; `s!"…"` is
     Interp(Vec<InterpPart>),
+    /// `(← e)` in a `do` block: `e` runs before the statement.
+    Lift(Box<Expr>),
 }
 
 #[derive(Clone, Debug)]

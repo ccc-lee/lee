@@ -695,6 +695,7 @@ impl<'a> Elab<'a> {
                 self.elab(&e2, expected)
             }
             ExprKind::Cdot => err(pos, "`·` is only allowed inside parentheses"),
+            ExprKind::Lift(_) => err(pos, "`(← e)` is only allowed in a `do` block's statements"),
             ExprKind::By(tacs) => self.elab_by(tacs, expected, pos),
             ExprKind::TacHole(i) => {
                 let Some(ty) = expected.cloned() else {

@@ -292,6 +292,64 @@ impl<'e> Meta<'e> {
         Expr::apps(Expr::mvar(id), xs)
     }
 
+    /// Pruning: each unassigned hole `?m Γ` in `e` whose context holds a
+    /// local of `drop` it cannot depend on (neither its type nor the other
+    /// locals' types mention it) becomes `?m' (Γ without drop)`. A `match`
+    /// does this for its discriminants, so that an unknown result type does
+    /// not turn into a motive depending on them (as Lean, whose holes are
+    /// not applied to their context, never abstracts them).
+    pub fn prune(&mut self, e: &Expr, drop: &[u64]) {
+        let e = self.instantiate(e);
+        let mut ms = vec![];
+        collect_mvars(&e, &mut ms);
+        ms.sort_unstable();
+        ms.dedup();
+        for id in ms {
+            let d = &self.mvars[id as usize];
+            if d.val.is_some() || !d.ctx.iter().any(|x| drop.contains(x)) {
+                continue;
+            }
+            let ctx = d.ctx.clone();
+            // The hole's type over its context, and the binders.
+            let mut ty = d.ty.clone();
+            let mut binders = Vec::new();
+            for x in &ctx {
+                match ty.kind() {
+                    Kind::Pi(b, t, body) => {
+                        binders.push((b.clone(), t.clone()));
+                        ty = body.instantiate1(&Expr::fvar(*x));
+                    }
+                    _ => break,
+                }
+            }
+            if binders.len() != ctx.len() {
+                continue;
+            }
+            let ty = self.instantiate(&ty);
+            let keep: Vec<u64> = ctx.iter().copied().filter(|x| !drop.contains(x)).collect();
+            let blocked = drop.iter().any(|x| ty.mentions_fvar(*x))
+                || keep.iter().any(|k| {
+                    let t = self.instantiate(&self.locals[k].ty);
+                    let v = self.locals[k].val.as_ref().map(|v| self.instantiate(v));
+                    drop.iter().any(|x| {
+                        t.mentions_fvar(*x) || v.as_ref().is_some_and(|v| v.mentions_fvar(*x))
+                    })
+                });
+            if blocked {
+                continue;
+            }
+            let origin = d.origin.clone();
+            let saved = std::mem::replace(&mut self.live, keep);
+            let fresh = self.new_mvar(ty, origin);
+            self.live = saved;
+            let mut val = fresh.abstract_fvars(&ctx);
+            for (b, t) in binders.into_iter().rev() {
+                val = Expr::lam(b, t, val);
+            }
+            self.assign(id, val);
+        }
+    }
+
     pub fn new_type_mvar(&mut self) -> Expr {
         let l = self.new_level_mvar();
         self.new_mvar(Expr::sort(l), MOrigin::Natural)

@@ -1,0 +1,29 @@
+-- Nested actions `(← e)` run before their statement, left to right; a
+-- `match` or `if` statement may be followed by more statements.
+def three : IO Nat := pure 3
+
+def report (r : Option Nat) : IO Unit := do
+  match r with
+  | none => IO.println "none"
+  | some n => IO.println (toString n)
+  IO.println "after match"
+
+def main : IO Unit := do
+  IO.println (toString (← three))
+  let x := (← three) + (← three) * 2
+  IO.println s!"x = {x} {(← three)}"
+  if (← three) == 3 then IO.println "yes" else IO.println "no"
+  match (← three) with
+  | 3 => IO.println "three"
+  | _ => IO.println "other"
+  report (some 7)
+  report none
+
+-- expect: 3
+-- expect: x = 9 3
+-- expect: yes
+-- expect: three
+-- expect: 7
+-- expect: after match
+-- expect: none
+-- expect: after match

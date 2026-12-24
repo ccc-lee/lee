@@ -65,6 +65,15 @@ impl<'a> Elab<'a> {
                 vars.push(x);
             }
         }
+        let drop: Vec<u64> = vars
+            .iter()
+            .filter_map(|v| match v.kind() {
+                Kind::FVar(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        self.m.prune(&goal, &drop);
+        let goal = self.m.instantiate(&goal);
         let r = self.elab_match_on(vars, arms, &goal, pos);
         let xs: Vec<Expr> = gen.iter().map(|(x, _)| x.clone()).collect();
         let r = r.map(|t| self.m.mk_lam(&xs, t));

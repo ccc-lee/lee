@@ -33,26 +33,19 @@ def releaseAll : Nat → Nat → IO Unit
     rawFree p
     releaseAll f q
 
-def report : Option Stack → IO Unit
-  | none => IO.println "out of fuel"
-  | some s => do
-    let after ← walk 100 (s 1)
-    IO.println (toString after)
-    releaseAll 100 (s 1)
-
 def main : IO Unit := do
   let p ← build [10, 20, 30, 40]
-  let before ← walk 100 p
-  IO.println (toString before)
-  let r ← run rawMem 1000 rev (fun x => if x == 0 then p else 0)
-  report r
+  IO.println (toString (← walk 100 p))
+  match (← run rawMem 1000 rev (fun x => if x == 0 then p else 0)) with
+  | none => IO.println "out of fuel"
+  | some s => do
+    IO.println (toString (← walk 100 (s 1)))
+    releaseAll 100 (s 1)
   -- bytes, and a value past 64 bits stored modulo 2^64
   let b ← Raw.alloc 16
   Raw.store8 b 300
   Raw.store64 (b + 8) (2 ^ 64 + 7)
-  let x ← Raw.load8 b
-  let y ← Raw.load64 (b + 8)
-  IO.println (toString x ++ " " ++ toString y)
+  IO.println (toString (← Raw.load8 b) ++ " " ++ toString (← Raw.load64 (b + 8)))
   Raw.free b
 
 -- expect: [10, 20, 30, 40]

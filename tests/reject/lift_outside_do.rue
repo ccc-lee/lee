@@ -1,0 +1,4 @@
+-- error: `(← e)` is only allowed in a `do` block's statements
+def three : IO Nat := pure 3
+
+def f : IO Nat := pure ((← three) + 1)

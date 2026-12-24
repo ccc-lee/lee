@@ -1293,6 +1293,14 @@ impl Parser {
                             kind: ExprKind::Ident("Unit.unit".into(), None),
                         });
                     }
+                    if p.is_larrow() {
+                        p.next();
+                        let e = p.term()?;
+                        return Ok(Expr {
+                            pos,
+                            kind: ExprKind::Lift(Box::new(e)),
+                        });
+                    }
                     let first = p.term()?;
                     if p.eat_sym(":") {
                         let ty = p.term()?;

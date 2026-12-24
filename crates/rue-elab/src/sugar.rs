@@ -159,8 +159,10 @@ impl Ctx {
 /// ends with `return`, `break` or `continue` exits: the statements after
 /// the branch go to the other branches.
 pub fn desugar_do(stmts: &[DoStmt], pos: Pos) -> EResult<Expr> {
+    let mut n = 0;
+    let stmts = lift_stmts(stmts.to_vec(), &mut n);
     go(
-        stmts,
+        &stmts,
         &Ctx {
             mutv: vec![],
             lp: None,
@@ -481,4 +483,139 @@ pub fn desugar_interp(parts: &[InterpPart], pos: Pos) -> Expr {
         });
     }
     acc.unwrap_or_else(|| mk(pos, ExprKind::Str(String::new())))
+}
+
+// ---- nested actions `(← e)` ----------------------------------------------------
+
+/// Replaces each `(← e)` in `e` (innermost and leftmost first) by a fresh
+/// name, recording `name ← e`. Not under binders or nested `do` blocks:
+/// there the action would run once per call, which is not what the
+/// statement says.
+fn lift_expr(e: Expr, n: &mut usize, out: &mut Vec<DoStmt>) -> Expr {
+    let pos = e.pos;
+    let mut go = |x: Expr, out: &mut Vec<DoStmt>| lift_expr(x, n, out);
+    let kind = match e.kind {
+        ExprKind::Lift(x) => {
+            let x = go(*x, out);
+            *n += 1;
+            let name = format!("_lift{n}✝");
+            out.push(DoStmt::Bind {
+                pat: Pattern::Var(name.clone(), pos),
+                ty: None,
+                val: x,
+                pos,
+            });
+            ExprKind::Ident(name, None)
+        }
+        ExprKind::App(f, args) => {
+            let f = go(*f, out);
+            let args = args
+                .into_iter()
+                .map(|a| match a {
+                    Arg::Pos(x) => Arg::Pos(go(x, out)),
+                    Arg::Named(s, x) => Arg::Named(s, go(x, out)),
+                })
+                .collect();
+            ExprKind::App(Box::new(f), args)
+        }
+        ExprKind::BinOp(op, a, b) => {
+            let a = go(*a, out);
+            let b = go(*b, out);
+            ExprKind::BinOp(op, Box::new(a), Box::new(b))
+        }
+        ExprKind::UnOp(op, a) => ExprKind::UnOp(op, Box::new(go(*a, out))),
+        ExprKind::Proj(a, f) => ExprKind::Proj(Box::new(go(*a, out)), f),
+        ExprKind::Ascribe(a, t) => ExprKind::Ascribe(Box::new(go(*a, out)), t),
+        ExprKind::Tuple(xs) => ExprKind::Tuple(xs.into_iter().map(|x| go(x, out)).collect()),
+        ExprKind::List(xs) => ExprKind::List(xs.into_iter().map(|x| go(x, out)).collect()),
+        ExprKind::Anon(xs) => ExprKind::Anon(xs.into_iter().map(|x| go(x, out)).collect()),
+        ExprKind::Interp(ps) => ExprKind::Interp(
+            ps.into_iter()
+                .map(|p| match p {
+                    InterpPart::Expr(x) => InterpPart::Expr(go(x, out)),
+                    p => p,
+                })
+                .collect(),
+        ),
+        // Only the condition runs unconditionally.
+        ExprKind::If(c, t, f) => ExprKind::If(Box::new(go(*c, out)), t, f),
+        ExprKind::Match(ds, m, arms) => {
+            ExprKind::Match(ds.into_iter().map(|x| go(x, out)).collect(), m, arms)
+        }
+        k => k,
+    };
+    Expr { pos, kind }
+}
+
+/// Lifts the nested actions of each statement into binds before it.
+fn lift_stmts(stmts: Vec<DoStmt>, n: &mut usize) -> Vec<DoStmt> {
+    let mut res = Vec::new();
+    for st in stmts {
+        let mut pre = Vec::new();
+        let st = match st {
+            DoStmt::Let {
+                name,
+                ty,
+                val,
+                mutable,
+                pos,
+            } => DoStmt::Let {
+                name,
+                ty,
+                val: lift_expr(val, n, &mut pre),
+                mutable,
+                pos,
+            },
+            DoStmt::Bind { pat, ty, val, pos } => DoStmt::Bind {
+                pat,
+                ty,
+                val: lift_expr(val, n, &mut pre),
+                pos,
+            },
+            DoStmt::Assign { name, val, pos } => DoStmt::Assign {
+                name,
+                val: lift_expr(val, n, &mut pre),
+                pos,
+            },
+            DoStmt::Expr(e) => DoStmt::Expr(lift_expr(e, n, &mut pre)),
+            DoStmt::If {
+                cond,
+                then,
+                els,
+                pos,
+            } => DoStmt::If {
+                cond: lift_expr(cond, n, &mut pre),
+                then: lift_stmts(then, n),
+                els: els.map(|b| lift_stmts(b, n)),
+                pos,
+            },
+            DoStmt::For {
+                pat,
+                coll,
+                body,
+                pos,
+            } => DoStmt::For {
+                pat,
+                coll: lift_expr(coll, n, &mut pre),
+                body: lift_stmts(body, n),
+                pos,
+            },
+            DoStmt::Match { discrs, arms, pos } => DoStmt::Match {
+                discrs: discrs
+                    .into_iter()
+                    .map(|d| lift_expr(d, n, &mut pre))
+                    .collect(),
+                arms: arms
+                    .into_iter()
+                    .map(|(p, b, q)| (p, lift_stmts(b, n), q))
+                    .collect(),
+                pos,
+            },
+            DoStmt::Return(e, pos) => DoStmt::Return(e.map(|e| lift_expr(e, n, &mut pre)), pos),
+            s => s,
+        };
+        res.extend(pre);
+        res.push(st);
+    }
+    res
 }

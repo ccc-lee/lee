@@ -541,6 +541,7 @@ flowchart LR
 | v0.106 ✅ | `Std.SepRun`：分離邏輯證明的原地串列反轉在真實記憶體（C 的 `calloc`）上執行（M8 驗收後半） | M8 自動化 |
 | v0.107 ✅ | `smt`：z3 作為 oracle，每次使用成為具名公理，列在信任報告中 | M8 自動化 |
 | v0.108 ✅ | `Std.Raw`：裸指標的 primitive（VM 與原生 runtime），`Sep.rawMem` 讓分離邏輯證明的程式直接在機器記憶體上執行 | M9 系統程式 |
+| v0.109 ✅ | `do` 記法：巢狀動作 `(← e)`（提到敘述之前，由內而外、由左而右），`match`／`if` 敘述之後可以接其他敘述（`match` 的 motive 不再讓結果型別的洞依賴 discriminant：elaborator 的 pruning） | 語言完整度 |
 
 ### M0：專案骨架
 
