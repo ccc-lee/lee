@@ -180,6 +180,11 @@ pub struct State {
     pub simp_lemmas: Vec<String>,
     /// Definitions a tactic unfolded in the current declaration.
     pub tac_unfold: std::cell::RefCell<Vec<Name>>,
+    /// Axioms a tactic needs declared before the current declaration
+    /// (`smt`: what the external solver vouches for).
+    pub tac_axioms: std::cell::RefCell<Vec<rue_core::syntax::Command>>,
+    /// The full name of the declaration being elaborated.
+    pub cur_decl: std::cell::RefCell<String>,
     /// The parameters of each class marked `outParam`.
     pub out_params: HashMap<Name, Vec<usize>>,
     pub classes: HashSet<Name>,
@@ -319,6 +324,8 @@ impl Elaborator {
             inst_prio: HashMap::new(),
             simp_lemmas: Vec::new(),
             tac_unfold: std::cell::RefCell::new(Vec::new()),
+            tac_axioms: std::cell::RefCell::new(Vec::new()),
+            cur_decl: std::cell::RefCell::new(String::new()),
             out_params: HashMap::new(),
             classes: HashSet::new(),
             structs: HashMap::new(),

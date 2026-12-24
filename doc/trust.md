@@ -13,6 +13,7 @@
 | 「這段文字代表這個定理」 | elaborator（`rue-elab`），**不受任何檢查**；請用 `rue-check --show NAME` 閱讀陳述 | M2 完成 |
 | 「從 Lean 匯入的定理成立」 | 只有 kernel：`rue-lean`（讀 `.olean`、翻譯）**不受信任**，翻出的每個宣告都由 `add_command` 檢查，輸出的 `.core` 可再交給 `rue-check`。Lean 的定義變成 `abbrev`；`unsafe`、`partial` 與 `propext`、`Classical.choice`、`Quot.sound` 以外的公理一律拒絕，依賴它們的宣告也拒絕；Rue prelude 已有的名稱（`Nat`、`Nat.add`…）不重新宣告，只比對型別（忽略隱式與次數標記）；`Nat.div`、`Nat.mod` 的 Lean 定義與 Rue 的不同，以 `Lean.Builtin.Nat.div`、`Lean.Builtin.Nat.mod` 之名另外宣告並檢查（所以 Lean 關於 `/`、`%` 的定理說的是 Lean 的定義，不是 Rue 的；`Std.LeanNat` 證明兩者相等）。在 Rue 程式裡 `import Lean.…` 時，與 Rue 同名而內容不同的 Lean 宣告一律以 `Lean.n` 宣告，同名且相同（型別、值或建構子定義相等，由 kernel 比較）才當作同一個：認同只影響名稱，被認同的宣告仍是 Rue 那個已檢查過的。翻譯錯誤只會讓宣告被拒絕，或讓定理說的不是 Lean 的那一條：請用 `rue-check --show` 閱讀陳述 | M8 |
 | 「`by` 區塊證明了目標」 | 只有 kernel：tactic（`tactic.rs`）產生一般的證明項，與手寫的項一樣交給 kernel 檢查；tactic 寫錯只會讓證明被拒絕。`unfold` 會把定義加到宣告的 `unfolding` 清單，`--show` 會列出 | M8 |
+| 「`smt` 證明了目標」 | **z3**（外部 SMT 求解器）：`smt` 把目標與能翻譯的假設送給 z3，z3 回答 `unsat` 時，目標連同它用到的區域變數成為公理 `<定理>.smt_<k>`，在定理之前宣告。所以 z3 的每個宣稱都是具名公理：`rue-check` 預設拒絕公理（`--allow-axioms` 才接受），並列出它們；翻譯（`tactic.rs` 的 `smt_prop`／`smt_nat`）不必被信任，因為公理寫的是 Rue 的目標本身，信任的是「z3 對這個目標的判斷」 | v0.107 |
 | 「次數 $0$ 的參數在執行期不需要」 | `usage.rs`；但 VM 與後端的抹除只依型別判斷（型別、證明），不依次數，所以違反次數不會產生錯誤的值 | M7 |
 | 「`ruec run` 的結果符合證明」 | 見下方〈執行〉 | M3 完成 |
 | 「執行檔符合證明」 | 後端、C 編譯器、硬體 | 尚未實作 |

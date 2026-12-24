@@ -1,0 +1,3 @@
+-- needs: z3
+-- error: `smt`: z3 says `sat`
+theorem bad (x : Nat) : x * x > x := by smt

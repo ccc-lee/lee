@@ -154,12 +154,28 @@ fn balanced(text: &str) -> bool {
     }) && !text.is_empty()
 }
 
+/// A tool named by a `-- needs: TOOL` line that cannot be run: the test is
+/// skipped.
+fn missing_tool(f: &Path) -> bool {
+    let src = std::fs::read_to_string(f).unwrap();
+    directives(&src, "needs").iter().any(|t| {
+        let missing = Command::new(t.trim()).arg("--version").output().is_err();
+        if missing {
+            eprintln!("{}: no `{}`, skipped", f.display(), t.trim());
+        }
+        missing
+    })
+}
+
 #[test]
 fn golden() {
     let mut failures = Vec::new();
     let accept = files("accept");
     let mut count = accept.len();
     failures.extend(par(&accept, |f| {
+        if missing_tool(f) {
+            return vec![];
+        }
         let o = ruec(&["check"], f);
         if o.status.success() {
             return vec![];
@@ -175,6 +191,9 @@ fn golden() {
     count += reject.len();
     failures.extend(par(&reject, |f| {
         let mut failures = Vec::new();
+        if missing_tool(f) {
+            return failures;
+        }
         let src = std::fs::read_to_string(f).unwrap();
         let o = ruec(&["check"], f);
         let err = String::from_utf8_lossy(&o.stderr);

@@ -514,6 +514,7 @@ impl<'a> Elab<'a> {
             TacticKind::SatDecide => self.tac_sat_decide(g, pos).map(|_| vec![]),
             TacticKind::BoolDecide => self.tac_bool_decide(g, pos).map(|_| vec![]),
             TacticKind::BvDecide => self.tac_bv_decide(g, pos).map(|_| vec![]),
+            TacticKind::Smt => self.tac_smt(g, pos).map(|_| vec![]),
             TacticKind::Exact(e) => {
                 let ty = self.goal_ty(g);
                 let v = self.check(e, &ty)?;
@@ -1900,6 +1901,328 @@ impl<'a> Elab<'a> {
         };
         rd.memo.insert(t.clone(), id);
         Some(id)
+    }
+
+    /// `smt`: the goal and the hypotheses that translate (propositional
+    /// connectives, `=`, `≤`, `<` over `Nat` with `+`, `*`, truncated `-`,
+    /// `/` and `%` by literals, and `Bool`) go to z3 (`RUE_Z3`, else `z3`
+    /// on the path) as SMT-LIB; when z3 finds the negated goal
+    /// unsatisfiable, the goal over its local context becomes a new axiom
+    /// `<declaration>.smt_<k>`, declared before the declaration, so that
+    /// every claim of the solver shows among the axioms a theorem uses.
+    fn tac_smt(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        self.enter(g);
+        let goal = self.goal_ty(g);
+        let mut lps = Vec::new();
+        goal.level_params(&mut lps);
+        if !lps.is_empty() || goal.has_mvar() {
+            return err(pos, "`smt`: the goal has universe parameters or holes");
+        }
+        let mut sx = SmtCtx::default();
+        let Some(gs) = self.smt_prop(&goal, &mut sx) else {
+            return err(pos, "`smt`: the goal is not a formula `smt` understands");
+        };
+        let mut used: Vec<u64> = Vec::new();
+        let mut asserts = Vec::new();
+        for id in self.m.live.clone() {
+            let d = self.m.locals[&id].clone();
+            let ty = self.m.instantiate(&d.ty);
+            if !self.is_prop(&ty) {
+                continue;
+            }
+            let save = sx.clone();
+            match self.smt_prop(&ty, &mut sx) {
+                Some(t) => {
+                    asserts.push(t);
+                    used.push(id);
+                }
+                None => sx = save,
+            }
+        }
+        let mut q = String::from("(set-logic ALL)\n");
+        for (n, b) in &sx.decls {
+            q += &format!("(declare-const {n} {})\n", if *b { "Bool" } else { "Int" });
+            if !*b {
+                q += &format!("(assert (>= {n} 0))\n");
+            }
+        }
+        for a in &asserts {
+            q += &format!("(assert {a})\n");
+        }
+        q += &format!("(assert (not {gs}))\n(check-sat)\n");
+        let z3 = std::env::var("RUE_Z3").unwrap_or_else(|_| "z3".into());
+        let out = std::process::Command::new(&z3)
+            .args(["-in", "-T:30"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                use std::io::Write;
+                c.stdin.take().unwrap().write_all(q.as_bytes())?;
+                c.wait_with_output()
+            });
+        let out = match out {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            Err(e) => return err(pos, format!("`smt`: cannot run `{z3}`: {e}")),
+        };
+        if out != "unsat" {
+            return err(pos, format!("`smt`: z3 says `{out}`, not `unsat`"));
+        }
+        // The axiom: the goal over the locals it and the used hypotheses
+        // mention, with what their types mention.
+        let mut keep: std::collections::HashSet<u64> = used.iter().copied().collect();
+        collect_fvars(&goal, &mut keep);
+        loop {
+            let before = keep.len();
+            for id in keep.clone() {
+                let ty = self.m.instantiate(&self.m.locals[&id].ty);
+                collect_fvars(&ty, &mut keep);
+            }
+            if keep.len() == before {
+                break;
+            }
+        }
+        let xs: Vec<Expr> = self
+            .m
+            .live
+            .iter()
+            .filter(|i| keep.contains(i))
+            .map(|i| Expr::fvar(*i))
+            .collect();
+        let ty = self.m.mk_pi(&xs, goal.clone());
+        let mut lps = Vec::new();
+        ty.level_params(&mut lps);
+        if ty.has_fvar() || !lps.is_empty() {
+            return err(
+                pos,
+                "`smt`: the goal depends on a local definition or a universe parameter",
+            );
+        }
+        let decl = self.st.cur_decl.borrow().clone();
+        let k = self.st.tac_axioms.borrow().len();
+        let name = format!("{decl}.smt_{k}");
+        self.st
+            .tac_axioms
+            .borrow_mut()
+            .push(rue_core::syntax::Command::Axiom {
+                name: name.as_str().into(),
+                lparams: vec![],
+                ty,
+            });
+        let v = Expr::apps(Expr::cnst(name.as_str().into(), vec![]), xs);
+        // The axiom is declared only after elaboration (before the kernel
+        // checks the declaration), so the hole is filled without the
+        // elaborator looking at its type.
+        let (h, args) = g.hole.unfold_apps();
+        let Kind::MVar(id) = h.kind() else {
+            return err(pos, "internal: `smt`'s goal is not a hole");
+        };
+        let ids: Vec<u64> = args
+            .iter()
+            .filter_map(|a| match a.kind() {
+                Kind::FVar(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        if ids.len() != args.len() {
+            return err(pos, "internal: `smt`'s hole is not applied to locals");
+        }
+        let mut lam = v.abstract_fvars(&ids);
+        for (i, fid) in ids.iter().enumerate().rev() {
+            let d = &self.m.locals[fid];
+            let ty = self.m.instantiate(&d.ty).abstract_fvars(&ids[..i]);
+            let b = rue_core::expr::Binder {
+                name: d.name.clone(),
+                mult: rue_core::expr::Mult::Many,
+                info: BinderInfo::Default,
+            };
+            lam = Expr::lam(b, ty, lam);
+        }
+        self.m.assign(*id, lam);
+        Ok(())
+    }
+
+    fn is_prop(&mut self, ty: &Expr) -> bool {
+        match self.m.infer(ty).and_then(|s| self.m.whnf(&s)) {
+            Ok(s) => matches!(s.kind(), Kind::Sort(l) if l.is_zero()),
+            Err(_) => false,
+        }
+    }
+
+    /// A proposition in SMT-LIB.
+    fn smt_prop(&mut self, p: &Expr, sx: &mut SmtCtx) -> Option<String> {
+        if let Kind::Pi(_, d, b) = p.kind() {
+            if b.bvar_range() == 0 && self.is_prop(d) {
+                let a = self.smt_prop(d, sx)?;
+                let c = self.smt_prop(b, sx)?;
+                return Some(format!("(=> {a} {c})"));
+            }
+            return None;
+        }
+        let (h, args) = p.unfold_apps();
+        let n = h.const_name()?.to_string();
+        let r = match (n.as_str(), args.len()) {
+            ("True", 0) => "true".into(),
+            ("False", 0) => "false".into(),
+            ("And", 2) | ("Or", 2) | ("Iff", 2) => {
+                let a = self.smt_prop(&args[0], sx)?;
+                let b = self.smt_prop(&args[1], sx)?;
+                let op = match n.as_str() {
+                    "And" => "and",
+                    "Or" => "or",
+                    _ => "=",
+                };
+                format!("({op} {a} {b})")
+            }
+            ("Not", 1) => format!("(not {})", self.smt_prop(&args[0], sx)?),
+            ("Eq", 3) | ("Ne", 3) => {
+                let t = self.m.whnf(&args[0]).ok()?;
+                let e = match t.const_name().map(|n| n.to_string()).as_deref() {
+                    Some("Nat") => {
+                        format!(
+                            "(= {} {})",
+                            self.smt_nat(&args[1], sx)?,
+                            self.smt_nat(&args[2], sx)?
+                        )
+                    }
+                    Some("Bool") => format!(
+                        "(= {} {})",
+                        self.smt_bool(&args[1], sx)?,
+                        self.smt_bool(&args[2], sx)?
+                    ),
+                    _ => return None,
+                };
+                if n == "Ne" {
+                    format!("(not {e})")
+                } else {
+                    e
+                }
+            }
+            ("LE.le", 4) | ("LT.lt", 4) | ("GE.ge", 4) | ("GT.gt", 4) => {
+                let t = self.m.whnf(&args[0]).ok()?;
+                if t.const_name().map(|n| &**n) != Some("Nat") {
+                    return None;
+                }
+                let a = self.smt_nat(&args[2], sx)?;
+                let b = self.smt_nat(&args[3], sx)?;
+                let op = match n.as_str() {
+                    "LE.le" => "<=",
+                    "LT.lt" => "<",
+                    "GE.ge" => ">=",
+                    _ => ">",
+                };
+                format!("({op} {a} {b})")
+            }
+            _ => {
+                // an abbreviation (`¬`, `≠`, …): unfold once
+                let u = self.m.unfold_head(p)?;
+                let u = self.m.whnf_core(&u).ok()?;
+                return self.smt_prop(&u, sx);
+            }
+        };
+        Some(r)
+    }
+
+    /// A `Nat` term in SMT-LIB (an `Int` at least 0).
+    fn smt_nat(&mut self, e: &Expr, sx: &mut SmtCtx) -> Option<String> {
+        if let Kind::Nat(n) = e.kind() {
+            return Some(n.to_string());
+        }
+        let (h, args) = e.unfold_apps();
+        let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+        let bin = |n: &str| -> Option<&'static str> {
+            Some(match n {
+                "HAdd.hAdd" | "Add.add" | "Nat.add" => "+",
+                "HMul.hMul" | "Mul.mul" | "Nat.mul" => "*",
+                "HSub.hSub" | "Sub.sub" | "Nat.sub" => "-",
+                "HDiv.hDiv" | "Div.div" | "Nat.div" => "div",
+                "HMod.hMod" | "Mod.mod" | "Nat.mod" => "mod",
+                _ => return None,
+            })
+        };
+        let arity = match name.as_str() {
+            "HAdd.hAdd" | "HMul.hMul" | "HSub.hSub" | "HDiv.hDiv" | "HMod.hMod" => 6,
+            "Add.add" | "Mul.mul" | "Sub.sub" | "Div.div" | "Mod.mod" => 4,
+            _ => 2,
+        };
+        if let Some(op) = bin(&name) {
+            if args.len() == arity {
+                let a = self.smt_nat(&args[arity - 2], sx)?;
+                let b = self.smt_nat(&args[arity - 1], sx)?;
+                let s = match op {
+                    "-" => format!("(ite (>= {a} {b}) (- {a} {b}) 0)"),
+                    "div" | "mod" => {
+                        // Rue's `x / 0 = 0` and `x % 0 = x`; SMT leaves
+                        // them open, so only literal divisors.
+                        match b.parse::<u64>() {
+                            Ok(k) if k > 0 => format!("({op} {a} {b})"),
+                            _ => return self.smt_atom(e, false, sx),
+                        }
+                    }
+                    _ => format!("({op} {a} {b})"),
+                };
+                return Some(s);
+            }
+        }
+        match (name.as_str(), args.len()) {
+            ("OfNat.ofNat", 3) => {
+                let w = self.m.whnf(&args[1]).ok()?;
+                if let Kind::Nat(n) = w.kind() {
+                    return Some(n.to_string());
+                }
+                self.smt_atom(e, false, sx)
+            }
+            ("Nat.succ", 1) => Some(format!("(+ {} 1)", self.smt_nat(&args[0], sx)?)),
+            ("Nat.zero", 0) => Some("0".into()),
+            _ => self.smt_atom(e, false, sx),
+        }
+    }
+
+    /// A `Bool` term in SMT-LIB.
+    fn smt_bool(&mut self, e: &Expr, sx: &mut SmtCtx) -> Option<String> {
+        let (h, args) = e.unfold_apps();
+        let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+        Some(match (name.as_str(), args.len()) {
+            ("Bool.true", 0) | ("true", 0) => "true".into(),
+            ("Bool.false", 0) | ("false", 0) => "false".into(),
+            ("and", 2) | ("or", 2) => {
+                let a = self.smt_bool(&args[0], sx)?;
+                let b = self.smt_bool(&args[1], sx)?;
+                format!("({name} {a} {b})")
+            }
+            ("not", 1) => format!("(not {})", self.smt_bool(&args[0], sx)?),
+            ("Nat.beq", 2) => {
+                format!(
+                    "(= {} {})",
+                    self.smt_nat(&args[0], sx)?,
+                    self.smt_nat(&args[1], sx)?
+                )
+            }
+            ("Nat.ble", 2) => {
+                format!(
+                    "(<= {} {})",
+                    self.smt_nat(&args[0], sx)?,
+                    self.smt_nat(&args[1], sx)?
+                )
+            }
+            _ => return self.smt_atom(e, true, sx),
+        })
+    }
+
+    /// A term `smt` does not look into: a constant, the same for equal
+    /// terms. Atoms may not mention bound variables.
+    fn smt_atom(&mut self, e: &Expr, boolean: bool, sx: &mut SmtCtx) -> Option<String> {
+        if e.bvar_range() > 0 {
+            return None;
+        }
+        if let Some(n) = sx.atoms.get(e) {
+            return Some(n.clone());
+        }
+        let n = format!("{}{}", if boolean { "b" } else { "x" }, sx.decls.len());
+        sx.atoms.insert(e.clone(), n.clone());
+        sx.decls.push((n.clone(), boolean));
+        Some(n)
     }
 
     /// A proof of `∀ a, Sat.evalF a f = false` for a closed formula `f`,
@@ -5445,4 +5768,39 @@ fn tseitin(e: &BExp) -> Vec<Vec<i32>> {
     let (l, mut cs, _) = enc(e, e.var_bound());
     cs.push(vec![-l]);
     cs
+}
+
+/// The atoms of an `smt` query.
+#[derive(Default, Clone)]
+struct SmtCtx {
+    atoms: HashMap<Expr, String>,
+    /// Name and whether it is a `Bool`.
+    decls: Vec<(String, bool)>,
+}
+
+/// The free variables of `e`.
+fn collect_fvars(e: &Expr, out: &mut std::collections::HashSet<u64>) {
+    if !e.has_fvar() {
+        return;
+    }
+    match e.kind() {
+        Kind::FVar(i) => {
+            out.insert(*i);
+        }
+        Kind::App(f, a) => {
+            collect_fvars(f, out);
+            collect_fvars(a, out);
+        }
+        Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => {
+            collect_fvars(t, out);
+            collect_fvars(b, out);
+        }
+        Kind::Let(_, t, v, b) => {
+            collect_fvars(t, out);
+            collect_fvars(v, out);
+            collect_fvars(b, out);
+        }
+        Kind::Proj(_, _, x) => collect_fvars(x, out),
+        _ => {}
+    }
 }

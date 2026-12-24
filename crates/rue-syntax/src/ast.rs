@@ -451,6 +451,9 @@ pub enum TacticKind {
     /// `bv_decide`: an equation of `Bool`, `Bits n` or `List Bool` values,
     /// bit by bit through `bool_decide`'s encoding.
     BvDecide,
+    /// `smt`: an external SMT solver (z3) refutes the negated goal; the
+    /// goal becomes an axiom of the declaration.
+    Smt,
     /// `fail "why"`: always fails with the message.
     Fail(String),
     /// `split`: cases on the first `if` in the goal

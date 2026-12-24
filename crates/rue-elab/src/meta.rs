@@ -303,7 +303,7 @@ impl<'e> Meta<'e> {
         Level::MVar(id)
     }
 
-    fn assign(&mut self, id: u64, v: Expr) {
+    pub fn assign(&mut self, id: u64, v: Expr) {
         if std::env::var("RUE_DEBUG").is_ok() {
             // Reachable holes through assignments.
             let mut seen = vec![];

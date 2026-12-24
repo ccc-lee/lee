@@ -1203,6 +1203,8 @@ fn elab_def_main(
     pos: Pos,
 ) -> EResult<()> {
     st.tac_unfold.borrow_mut().clear();
+    st.tac_axioms.borrow_mut().clear();
+    *st.cur_decl.borrow_mut() = full.to_string();
     let spec = DefSpec {
         full: full.to_string(),
         short: name.to_string(),
@@ -1356,6 +1358,11 @@ fn elab_def_main(
         if !unfold_n.contains(&n) {
             unfold_n.push(n);
         }
+    }
+    // Axioms a tactic relies on (`smt`), declared first.
+    let axioms: Vec<Command> = st.tac_axioms.borrow_mut().drain(..).collect();
+    for a in &axioms {
+        add(st, a, pos)?;
     }
     let reducible =
         kind != DefKind::Theorem && mods.attrs.iter().any(|a| a == "reducible" || a == "simp");

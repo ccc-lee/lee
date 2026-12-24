@@ -539,6 +539,7 @@ flowchart LR
 | v0.104 ✅ | `bool_decide`：`Std.BitBlast` 的 Tseitin 編碼證明正確，布林恆等式交給 SAT 證書 | M8 自動化 |
 | v0.105 ✅ | `bv_decide`：位元向量等式以 SAT sweeping 證明，32 位元加法器等於 `Bits.add`（M8 驗收前半） | M8 自動化 |
 | v0.106 ✅ | `Std.SepRun`：分離邏輯證明的原地串列反轉在真實記憶體（C 的 `calloc`）上執行（M8 驗收後半） | M8 自動化 |
+| v0.107 ✅ | `smt`：z3 作為 oracle，每次使用成為具名公理，列在信任報告中 | M8 自動化 |
 
 ### M0：專案骨架
 
@@ -720,7 +721,7 @@ flowchart LR
 - [x] 證明中區域變數的型別（v0.43）：hover 在沒有 tactic 的行上的名稱時，從記錄的目標（該行之前最近的 tactic，或下一個 tactic，例如 `intro` 之後）找出 `名稱 : 型別`；找不到才當作全域名稱
 - [x] `def` 本體中區域變數的型別（v0.59）：記錄目標時，`push_scope_local` 也記下每個由項綁定的區域變數（行、名稱、型別，`State.local_log`）；`local_at` 在證明的目標中找不到時，取該行或之前最近的同名綁定。`crates/ruec/tests/lsp.rs` 測 `fun` 與 `let` 的變數
 - [x] tactic 之後的目標（v0.60）：`run_tac` 在 tactic 成功後把目標記到 `State.after_log`；hover 在 tactic 那一行時，先列執行前的目標，再以 `after:` 列該行最後一個 tactic 執行後的目標
-- [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中
+- [x] SMT（z3）作為選用的 oracle（v0.107）：`smt` 把命題連接詞、`Nat` 的 `=`／`≤`／`<`（`+`、`*`、截斷的 `-`、除以常數的 `/`／`%`）與 `Bool` 譯成 SMT-LIB，其他的項當作原子（`Nat` 原子加上 `≥ 0`）；z3 回答 `unsat` 時，目標連同它用到的區域變數成為公理 `<定理>.smt_<k>`，在定理之前宣告，`rue-check` 預設拒絕並列出這些公理（`doc/trust.md`）。測試以 `-- needs: z3` 標記，沒有 z3 時略過。`tests/accept/smt.rue`（非線性、`%`、`Bool`、截斷減法、未解釋的項）、`tests/reject/smt_false.rue`
 
 **驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。
 
