@@ -1,0 +1,36 @@
+-- The `.rtl` text format (`Std.RtlText`): `print` writes a netlist as an
+-- s-expression and `parse` reads it back. Over tokens the round trip is a
+-- theorem (`RtlText.parse_print`); here the text layer is checked on the
+-- counter and the adder, and a hand-written netlist with a comment is
+-- read and simulated.
+-- expect: (circuit 1
+-- expect:   (reg 0 (xor (reg 0) (xor 0 (inp 0))))
+-- expect:   (reg 0 (xor (reg 1) (xor 0 (or (and (reg 0) 0) (and (inp 0) (or (reg 0) 0))))))
+-- expect:   (out (reg 0))
+-- expect:   (out (reg 1)))
+-- expect: true true true
+-- expect: [0, 1, 1, 0]
+-- expect: none none
+import Std.RtlText
+open Rtl RtlText
+
+def same (c : Circuit) : Bool :=
+  match parse (print c) with
+  | some d => print d == print c
+  | none => false
+
+def toggle : String := "(circuit 1 ; one input
+  (reg 0 (xor (reg 0) (inp 0)))   ; flips when the input is set
+  (out (reg 0)))"
+
+theorem round_trip (c : Circuit) : parseToks (toks c) = some c := parse_print c
+
+def main : IO Unit := do
+  IO.println (print (counter 2))
+  IO.println s!"{same (counter 3)} {same (adder 4)} {(lex (print (adder 2))).map tokText == some (tokText (toks (adder 2)))}"
+  match parse toggle with
+  | some c => IO.println (toString (Circuit.simulate c [[true], [false], [true], [true]]))
+  | none => IO.println "parse error"
+  let bad1 := parse "(circuit 1 (out (nand (inp 0))))"
+  let bad2 := parse "(circuit 1 (out (inp 0))"
+  IO.println s!"{bad1.map print} {bad2.map print}"

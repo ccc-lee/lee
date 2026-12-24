@@ -1,0 +1,377 @@
+/-! The `.rtl` text format for `Rtl.Circuit` netlists: an s-expression
+
+    (circuit 2
+      (reg 0 (xor (reg 0) (inp 0)))
+      (out (and (reg 0) (inp 1))))
+
+with `(inputs-count …)`, `(reg INIT NEXT)` per register and `(out GATE)` per
+output; gates are `(inp k)`, `(reg k)`, `0`, `1`, `(not g)`, `(and g h)`,
+`(or g h)`, `(xor g h)`. `print` writes it and `parse` reads it back.
+Over tokens the round trip is a theorem (`parse_print`: parsing the
+tokens of a circuit gives the circuit); the step between text and tokens
+(`lex`, `Tok.text`) is tested. -/
+import Std.Rtl
+
+namespace RtlText
+open Rtl
+
+inductive Tok where
+  | lp | rp | num (n : Nat)
+  | kCircuit | kReg | kOut | kInp | kNot | kAnd | kOr | kXor
+
+/-! ## Printing, as tokens -/
+
+/-- The tokens of `g`, before `rest`. -/
+def Gate.emit : Gate → List Tok → List Tok
+  | .inp k, r => .lp :: .kInp :: .num k :: .rp :: r
+  | .reg k, r => .lp :: .kReg :: .num k :: .rp :: r
+  | .lit b, r => .num (if b then 1 else 0) :: r
+  | .not a, r => .lp :: .kNot :: Gate.emit a (.rp :: r)
+  | .and a b, r => .lp :: .kAnd :: Gate.emit a (Gate.emit b (.rp :: r))
+  | .or a b, r => .lp :: .kOr :: Gate.emit a (Gate.emit b (.rp :: r))
+  | .xor a b, r => .lp :: .kXor :: Gate.emit a (Gate.emit b (.rp :: r))
+
+def emitRegs : List (Bool × Gate) → List Tok → List Tok
+  | [], r => r
+  | p :: gs, r => .lp :: .kReg :: Gate.emit (.lit p.1) (Gate.emit p.2 (.rp :: emitRegs gs r))
+
+def emitOuts : List Gate → List Tok → List Tok
+  | [], r => r
+  | g :: gs, r => .lp :: .kOut :: Gate.emit g (.rp :: emitOuts gs r)
+
+def toks (c : Circuit) : List Tok :=
+  .lp :: .kCircuit :: .num c.nin :: emitRegs c.regs (emitOuts c.outs [.rp])
+
+/-! ## Parsing tokens -/
+
+/-- A gate, with `n` as fuel (the nesting depth it may read). -/
+def bin (k : Gate → Gate → Gate) (p : List Tok → Option (Gate × List Tok)) (r : List Tok) :
+    Option (Gate × List Tok) :=
+  match p r with
+  | some (a, r1) =>
+    match p r1 with
+    | some (b, .rp :: r2) => some (k a b, r2)
+    | _ => none
+  | none => none
+
+def una (p : List Tok → Option (Gate × List Tok)) (r : List Tok) : Option (Gate × List Tok) :=
+  match p r with
+  | some (a, .rp :: r1) => some (.not a, r1)
+  | _ => none
+
+def litOf (k : Nat) (r : List Tok) : Option (Gate × List Tok) :=
+  if k == 0 then some (.lit false, r) else if k == 1 then some (.lit true, r) else none
+
+def parseGate : Nat → List Tok → Option (Gate × List Tok)
+  | 0, _ => none
+  | _ + 1, .num k :: r => litOf k r
+  | _ + 1, .lp :: .kInp :: .num k :: .rp :: r => some (.inp k, r)
+  | _ + 1, .lp :: .kReg :: .num k :: .rp :: r => some (.reg k, r)
+  | n + 1, .lp :: .kNot :: r => una (parseGate n) r
+  | n + 1, .lp :: .kAnd :: r => bin .and (parseGate n) r
+  | n + 1, .lp :: .kOr :: r => bin .or (parseGate n) r
+  | n + 1, .lp :: .kXor :: r => bin .xor (parseGate n) r
+  | _ + 1, _ => none
+
+/-- Registers, then outputs, then `)`; `n` is the fuel for each gate and
+`m` for the number of entries. -/
+def parseOuts (n : Nat) : Nat → List Tok → Option (List Gate)
+  | 0, _ => none
+  | _ + 1, [.rp] => some []
+  | m + 1, .lp :: .kOut :: r =>
+    match parseGate n r with
+    | some (g, .rp :: r1) => (parseOuts n m r1).map (fun gs => g :: gs)
+    | _ => none
+  | _ + 1, _ => none
+
+def parseRegs (n : Nat) : Nat → List Tok → Option (List (Bool × Gate) × List Tok)
+  | 0, _ => none
+  | m + 1, .lp :: .kReg :: .num k :: r =>
+    match litOf k r with
+    | some (.lit i, r1) =>
+      match parseGate n r1 with
+      | some (g, .rp :: r2) => (parseRegs n m r2).map (fun p => ((i, g) :: p.1, p.2))
+      | _ => none
+    | _ => none
+  | _ + 1, r => some ([], r)
+
+def parseToks (ts : List Tok) : Option Circuit :=
+  match ts with
+  | .lp :: .kCircuit :: .num nin :: r =>
+    match parseRegs ts.length ts.length r with
+    | some (regs, r1) => (parseOuts ts.length ts.length r1).map (fun outs => ⟨nin, regs, outs⟩)
+    | none => none
+  | _ => none
+
+/-! ## The round trip over tokens -/
+
+def gsize : Gate → Nat
+  | .not a => gsize a + 1
+  | .and a b => gsize a + gsize b + 1
+  | .or a b => gsize a + gsize b + 1
+  | .xor a b => gsize a + gsize b + 1
+  | _ => 1
+
+theorem gs_inp (k : Nat) : gsize (.inp k) = 1 unfolding gsize := rfl
+theorem gs_reg (k : Nat) : gsize (.reg k) = 1 unfolding gsize := rfl
+theorem gs_lit (b : Bool) : gsize (.lit b) = 1 unfolding gsize := rfl
+theorem gs_not (a : Gate) : gsize (.not a) = gsize a + 1 unfolding gsize := rfl
+theorem gs_and (a b : Gate) : gsize (.and a b) = gsize a + gsize b + 1 unfolding gsize := rfl
+theorem gs_or (a b : Gate) : gsize (.or a b) = gsize a + gsize b + 1 unfolding gsize := rfl
+theorem gs_xor (a b : Gate) : gsize (.xor a b) = gsize a + gsize b + 1 unfolding gsize := rfl
+
+theorem bin_ok {k : Gate → Gate → Gate} {p : List Tok → Option (Gate × List Tok)} {r r1 r2 : List Tok}
+    {a b : Gate} (h1 : p r = some (a, r1)) (h2 : p r1 = some (b, .rp :: r2)) :
+    bin k p r = some (k a b, r2) := by
+  unfold bin
+  rw [h1]
+  show (match p r1 with
+    | some (b, .rp :: r2) => some (k a b, r2)
+    | _ => none) = some (k a b, r2)
+  rw [h2]
+
+theorem una_ok {p : List Tok → Option (Gate × List Tok)} {r r1 : List Tok} {a : Gate}
+    (h : p r = some (a, .rp :: r1)) : una p r = some (.not a, r1) := by
+  unfold una
+  rw [h]
+
+theorem litOf_ok (b : Bool) (r : List Tok) : litOf (if b then 1 else 0) r = some (.lit b, r)
+    unfolding litOf := by
+  cases b <;> rfl
+
+theorem parse_emit : (g : Gate) → (n : Nat) → (r : List Tok) → gsize g ≤ n →
+    parseGate n (Gate.emit g r) = some (g, r)
+    unfolding parseGate Gate.emit
+  | .inp k, 0, r, h => by rw [gs_inp] at h; exact absurd h (by omega)
+  | .reg k, 0, r, h => by rw [gs_reg] at h; exact absurd h (by omega)
+  | .lit b, 0, r, h => by rw [gs_lit] at h; exact absurd h (by omega)
+  | .not a, 0, r, h => by rw [gs_not] at h; exact absurd h (by omega)
+  | .and a b, 0, r, h => by rw [gs_and] at h; exact absurd h (by omega)
+  | .or a b, 0, r, h => by rw [gs_or] at h; exact absurd h (by omega)
+  | .xor a b, 0, r, h => by rw [gs_xor] at h; exact absurd h (by omega)
+  | .inp k, n + 1, r, _ => rfl
+  | .reg k, n + 1, r, _ => rfl
+  | .lit b, n + 1, r, _ => litOf_ok b r
+  | .not a, n + 1, r, h => by
+    have ha : gsize a ≤ n := by rw [gs_not] at h; omega
+    exact una_ok (parse_emit a n (.rp :: r) ha)
+  | .and a b, n + 1, r, h => by
+    have ha : gsize a ≤ n := by rw [gs_and] at h; omega
+    have hb : gsize b ≤ n := by rw [gs_and] at h; omega
+    exact bin_ok (parse_emit a n _ ha) (parse_emit b n (.rp :: r) hb)
+  | .or a b, n + 1, r, h => by
+    have ha : gsize a ≤ n := by rw [gs_or] at h; omega
+    have hb : gsize b ≤ n := by rw [gs_or] at h; omega
+    exact bin_ok (parse_emit a n _ ha) (parse_emit b n (.rp :: r) hb)
+  | .xor a b, n + 1, r, h => by
+    have ha : gsize a ≤ n := by rw [gs_xor] at h; omega
+    have hb : gsize b ≤ n := by rw [gs_xor] at h; omega
+    exact bin_ok (parse_emit a n _ ha) (parse_emit b n (.rp :: r) hb)
+
+theorem len_cons {α : Type} (a : α) (l : List α) : (a :: l).length = l.length + 1
+    unfolding List.length := rfl
+
+theorem len_emit : (g : Gate) → (r : List Tok) → gsize g + r.length ≤ (Gate.emit g r).length
+    unfolding Gate.emit
+  | .inp k, r => by rw [gs_inp, len_cons, len_cons, len_cons, len_cons]; omega
+  | .reg k, r => by rw [gs_reg, len_cons, len_cons, len_cons, len_cons]; omega
+  | .lit b, r => by rw [gs_lit, len_cons]; omega
+  | .not a, r => by
+    have ha := len_emit a (.rp :: r)
+    rw [len_cons] at ha
+    rw [gs_not, len_cons, len_cons]
+    omega
+  | .and a b, r => by
+    have ha := len_emit a (Gate.emit b (.rp :: r))
+    have hb := len_emit b (.rp :: r)
+    rw [len_cons] at hb
+    rw [gs_and, len_cons, len_cons]
+    omega
+  | .or a b, r => by
+    have ha := len_emit a (Gate.emit b (.rp :: r))
+    have hb := len_emit b (.rp :: r)
+    rw [len_cons] at hb
+    rw [gs_or, len_cons, len_cons]
+    omega
+  | .xor a b, r => by
+    have ha := len_emit a (Gate.emit b (.rp :: r))
+    have hb := len_emit b (.rp :: r)
+    rw [len_cons] at hb
+    rw [gs_xor, len_cons, len_cons]
+    omega
+
+theorem outs_ok : (gs : List Gate) → (n m : Nat) → (emitOuts gs [.rp]).length ≤ n →
+    (emitOuts gs [.rp]).length ≤ m → parseOuts n m (emitOuts gs [.rp]) = some gs
+    unfolding emitOuts parseOuts Option.map
+  | [], n, 0, _, hm => by rw [len_cons] at hm; exact absurd hm (by omega)
+  | [], n, m + 1, _, _ => rfl
+  | g :: gs, n, 0, _, hm => by rw [len_cons] at hm; exact absurd hm (by omega)
+  | g :: gs, n, m + 1, hn, hm => by
+    have hl := len_emit g (.rp :: emitOuts gs [.rp])
+    rw [len_cons] at hl
+    rw [len_cons, len_cons] at hn
+    rw [len_cons, len_cons] at hm
+    have hg := parse_emit g n (.rp :: emitOuts gs [.rp]) (by omega)
+    have ht := outs_ok gs n m (by omega) (by omega)
+    show (match parseGate n (Gate.emit g (.rp :: emitOuts gs [.rp])) with
+      | some (g, .rp :: r1) => (parseOuts n m r1).map (fun gs => g :: gs)
+      | _ => none) = some (g :: gs)
+    rw [hg]
+    show (parseOuts n m (emitOuts gs [.rp])).map (fun gs => g :: gs) = some (g :: gs)
+    rw [ht]
+
+theorem regs_nil : (os : List Gate) → (n m : Nat) →
+    parseRegs n (m + 1) (emitOuts os [.rp]) = some ([], emitOuts os [.rp])
+    unfolding parseRegs emitOuts
+  | [], _, _ => rfl
+  | _ :: _, _, _ => rfl
+
+theorem regs_step (os : List Gate) (p : Bool × Gate) (rs : List (Bool × Gate)) (n m : Nat)
+    (hn : (emitRegs (p :: rs) (emitOuts os [.rp])).length ≤ n)
+    (hm : (emitRegs (p :: rs) (emitOuts os [.rp])).length + 1 ≤ m + 1)
+    (ih : (emitRegs rs (emitOuts os [.rp])).length ≤ n →
+      (emitRegs rs (emitOuts os [.rp])).length + 1 ≤ m →
+      parseRegs n m (emitRegs rs (emitOuts os [.rp])) = some (rs, emitOuts os [.rp])) :
+    parseRegs n (m + 1) (emitRegs (p :: rs) (emitOuts os [.rp])) = some (p :: rs, emitOuts os [.rp])
+    unfolding emitRegs parseRegs Option.map Gate.emit := by
+  have hl := len_emit p.2 (.rp :: emitRegs rs (emitOuts os [.rp]))
+  rw [len_cons] at hl
+  have hi : emitRegs (p :: rs) (emitOuts os [.rp])
+      = .lp :: .kReg :: .num (if p.1 then 1 else 0) :: Gate.emit p.2 (.rp :: emitRegs rs (emitOuts os [.rp])) := rfl
+  rw [hi, len_cons, len_cons, len_cons] at hn
+  rw [hi, len_cons, len_cons, len_cons] at hm
+  have hg := parse_emit p.2 n (.rp :: emitRegs rs (emitOuts os [.rp])) (by omega)
+  have hr := ih (by omega) (by omega)
+  rw [hi]
+  show (match litOf (if p.1 then 1 else 0) (Gate.emit p.2 (.rp :: emitRegs rs (emitOuts os [.rp]))) with
+    | some (.lit i, r1) =>
+      match parseGate n r1 with
+      | some (g, .rp :: r2) => (parseRegs n m r2).map (fun q => ((i, g) :: q.1, q.2))
+      | _ => none
+    | _ => none) = some (p :: rs, emitOuts os [.rp])
+  rw [litOf_ok p.1]
+  show (match parseGate n (Gate.emit p.2 (.rp :: emitRegs rs (emitOuts os [.rp]))) with
+      | some (g, .rp :: r2) => (parseRegs n m r2).map (fun q => ((p.1, g) :: q.1, q.2))
+      | _ => none) = some (p :: rs, emitOuts os [.rp])
+  rw [hg]
+  show (parseRegs n m (emitRegs rs (emitOuts os [.rp]))).map (fun q => ((p.1, p.2) :: q.1, q.2))
+    = some (p :: rs, emitOuts os [.rp])
+  rw [hr]
+  cases p
+  rfl
+
+theorem regs_ok (os : List Gate) : (rs : List (Bool × Gate)) → (n m : Nat) →
+    (emitRegs rs (emitOuts os [.rp])).length ≤ n →
+    (emitRegs rs (emitOuts os [.rp])).length + 1 ≤ m →
+    parseRegs n m (emitRegs rs (emitOuts os [.rp])) = some (rs, emitOuts os [.rp])
+    unfolding emitRegs
+  | _, n, 0, _, hm => absurd hm (by omega)
+  | [], n, m + 1, _, _ => regs_nil os n m
+  | p :: rs, n, m + 1, hn, hm => regs_step os p rs n m hn hm (regs_ok os rs n m)
+
+theorem len_regs (t : List Tok) : (rs : List (Bool × Gate)) → t.length ≤ (emitRegs rs t).length
+    unfolding emitRegs Gate.emit
+  | [] => Nat.le_refl t.length
+  | p :: rs => by
+    have h := len_regs t rs
+    have hl := len_emit p.2 (.rp :: emitRegs rs t)
+    rw [len_cons] at hl
+    show t.length ≤ (Tok.lp :: Tok.kReg :: Tok.num (if p.1 then 1 else 0) :: Gate.emit p.2 (.rp :: emitRegs rs t)).length
+    rw [len_cons, len_cons, len_cons]
+    omega
+
+/-- Parsing the tokens of a circuit gives the circuit. -/
+theorem parse_print (c : Circuit) : parseToks (toks c) = some c
+    unfolding toks parseToks Option.map := by
+  have hL : (toks c).length = (emitRegs c.regs (emitOuts c.outs [.rp])).length + 3 := by
+    show (Tok.lp :: Tok.kCircuit :: Tok.num c.nin :: emitRegs c.regs (emitOuts c.outs [.rp])).length = _
+    rw [len_cons, len_cons, len_cons]
+  have hr := regs_ok c.outs c.regs (toks c).length (toks c).length (by omega) (by omega)
+  have ho := outs_ok c.outs (toks c).length (toks c).length
+    (by have := len_regs (emitOuts c.outs [.rp]) c.regs; omega)
+    (by have := len_regs (emitOuts c.outs [.rp]) c.regs; omega)
+  show (match parseRegs (toks c).length (toks c).length (emitRegs c.regs (emitOuts c.outs [.rp])) with
+    | some (regs, r1) => (parseOuts (toks c).length (toks c).length r1).map (fun outs => (⟨c.nin, regs, outs⟩ : Circuit))
+    | none => none) = some c
+  rw [hr]
+  show (parseOuts (toks c).length (toks c).length (emitOuts c.outs [.rp])).map
+    (fun outs => (⟨c.nin, c.regs, outs⟩ : Circuit)) = some c
+  rw [ho]
+  cases c
+  rfl
+
+/-! ## Text -/
+
+def Tok.text : Tok → String
+  | .lp => "("
+  | .rp => ")"
+  | .num n => toString n
+  | .kCircuit => "circuit"
+  | .kReg => "reg"
+  | .kOut => "out"
+  | .kInp => "inp"
+  | .kNot => "not"
+  | .kAnd => "and"
+  | .kOr => "or"
+  | .kXor => "xor"
+
+/-- Tokens as text, a space between two tokens unless after `(` or
+before `)`; a line break before each register and output entry. -/
+/-- Whether the tokens after a `(` start a register or output entry (a
+register gate `(reg k)` is followed by `)`, an entry by its next gate). -/
+def entry : List Tok → Bool
+  | .kOut :: _ => true
+  | .kReg :: .num _ :: .rp :: _ => false
+  | .kReg :: _ => true
+  | _ => false
+
+def textAux : Tok → List Tok → String
+  | _, [] => ""
+  | t, u :: us =>
+    let sep := match t, u with
+      | .lp, _ => ""
+      | _, .rp => ""
+      | _, .lp => if entry us then "\n  " else " "
+      | _, _ => " "
+    sep ++ u.text ++ textAux u us
+
+def tokText : List Tok → String
+  | [] => ""
+  | t :: ts => t.text ++ textAux t ts
+
+def print (c : Circuit) : String := tokText (toks c)
+
+def word (w : String) : Option Tok :=
+  if w == "circuit" then some .kCircuit
+  else if w == "reg" then some .kReg
+  else if w == "out" then some .kOut
+  else if w == "inp" then some .kInp
+  else if w == "not" then some .kNot
+  else if w == "and" then some .kAnd
+  else if w == "or" then some .kOr
+  else if w == "xor" then some .kXor
+  else (w.toNat?).map Tok.num
+
+def lexWords : List String → Option (List Tok)
+  | [] => some []
+  | w :: ws =>
+    if w == "(" then (lexWords ws).map (Tok.lp :: ·)
+    else if w == ")" then (lexWords ws).map (Tok.rp :: ·)
+    else match word w, lexWords ws with
+      | some t, some ts => some (t :: ts)
+      | _, _ => none
+
+/-- The tokens of a text: parentheses, words and numbers, separated by
+white space; `;` starts a comment to the end of the line. -/
+def lex (s : String) : Option (List Tok) :=
+  let noComments := "\n".intercalate ((s.splitOn '\n').map (fun l => (l.splitOn ';').headD ""))
+  let spaced := String.join (noComments.toList.map (fun c =>
+    if c == '(' then " ( " else if c == ')' then " ) " else String.singleton c))
+  lexWords ((spaced.split Char.isWhitespace).filter (fun w => !w.isEmpty))
+
+def parse (s : String) : Option Circuit :=
+  match lex s with
+  | some ts => parseToks ts
+  | none => none
+
+end RtlText

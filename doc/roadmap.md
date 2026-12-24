@@ -552,6 +552,7 @@ flowchart LR
 | v0.117 ✅ | kernel 原生計算位元運算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight` | M8 |
 | v0.118 ✅ | `Nat.decEq` 經由 `Nat.beq`（kernel 原生計算），大數相等的 `decide` 一步完成（`tests/accept/decide_big.rue`） | M8 |
 | v0.119 ✅ | `Std.TensorAD`：形狀型別的矩陣運算式的反向模式自動微分，以中央差分驗證，梯度下降擬合直線 | M13 |
+| v0.120 ✅ | `.rtl` 文字格式 `Std.RtlText`：印出與解析，token 層的來回已證明 | M11 |
 
 ### M0：專案骨架
 
@@ -830,7 +831,7 @@ flowchart LR
 - [x] RV32 多週期 CPU（v0.18，`lib/Std/Cpu.rue`）：每條指令四個週期（取指、讀暫存器、執行、寫回），階段之間的暫存器讓閘樹保持小（閘是樹、不共用子式，單週期的寫法會讓 netlist 爆量）。支援 lui、auipc、jal、jalr、六種分支、addi/slti/sltiu/xori/ori/andi、add/sub/slt/sltu/xor/or/and、ecall（停機）；暫存器 x0–x15；程式是電路內的 ROM。`tests/run/cpu.rue`：迴圈、呼叫與返回、有號與無號比較的程式，`Bool` 模擬停機時 16 個暫存器與 pc 都等於 `Models.RiscV.run`。`tests/hw/cpu.rue`：6 MB 的 Verilog，Icarus 逐週期與 `Bool` 執行相同，Yosys 合成約 26 秒。v0.24 加上 shift（`shifter`：五級，每級依 shamt 的一個位元移 `2^k` 位；`sra` 以符號位元填補）與 `lw`／`sw`（16 個字的資料 RAM，與 ROM 分開，以位址第 2–5 位元定址；位元組與半字存取會停機），比對擴充到 shift 與記憶體，Verilog 14 MB、Yosys 約 90 秒。尚未做：位元組與半字存取、證明符合 ISA（M12）
 - [ ] 記憶體區塊；編譯器把一般的 Rue 函數（`Bits`、`Signal`）lowering 到 `Rtl.Circuit`（目前用 `Std.Hdl` 的嵌入式寫法）；證明泛型設計在 `Gate` 上的求值等於在 `Bool` 上的執行
 - [ ] 硬體子集檢查與錯誤訊息
-- [ ] `.rtl` 檔案格式（目前 netlist 是 Rue 的資料，SystemVerilog 由 `Std.Rtl` 印出）
+- [x] `.rtl` 檔案格式（v0.120，`lib/Std/RtlText.rue`）：`Rtl.Circuit` 的 s-expression 文字（`(circuit NIN (reg INIT GATE)… (out GATE)…)`，`;` 註解），`print` 與 `parse`。token 層的來回是定理：`parse_print : parseToks (toks c) = some c`（`parse_emit` 對閘歸納，parser 的燃料是 token 數，`len_emit` 證明它夠用）；文字與 token 之間（`lex`、`Tok.text`）由 `tests/run/rtl_text.rue` 測試：counter、adder 印出再讀回相同，手寫的 netlist 讀入後模擬，錯誤的文字得到 `none`
 - [ ] HLS：迴圈排程、管線化、展開
 - [x] VM 與 Verilog 模擬器逐週期比對測試（`cargo test` 的 `hw`，用 Icarus Verilog；沒有 `iverilog` 時略過）
 - [x] Yosys 合成進入測試：`hw` 測試先以 `check -assert` 檢查（沒有驅動的導線、多重驅動、組合迴路），再 `synth`（沒有 `yosys` 時略過）。4 位元計數器合成為 11 個 cell（含 4 個同步重置正反器），8 位元加法器 44 個 cell
