@@ -128,12 +128,14 @@ def assumption' (g : Goal) : String :=
   | some h => "exact " ++ h.name
   | none => "fail \"assumption': no hypothesis has the target's type\""
 
-/-- The condition of the first `if` (`ite`) in `e` outside binders, by a
-left-to-right search. -/
-def findIte : Expr → Option Expr
+/-- The first `if` (`ite`, or `dite` for `if h : c`) in `e` outside
+binders, by a left-to-right search: whether it is a `dite`, and its
+condition. -/
+def findIte : Expr → Option (Bool × Expr)
   | .app f a =>
     let e := Expr.app f a
-    if e.isAppOf "ite" 5 then e.args.get? 1
+    if e.isAppOf "ite" 5 then (e.args.get? 1).map (fun c => (false, c))
+    else if e.isAppOf "dite" 5 then (e.args.get? 1).map (fun c => (true, c))
     else
       match findIte f with
       | some c => some c
@@ -144,9 +146,10 @@ def findIte : Expr → Option Expr
 each case with that `if` replaced by its branch; the hypothesis is `h`. -/
 def splitIf (h : String) (g : Goal) : String :=
   match findIte g.target with
-  | some c =>
-    "by_cases " ++ h ++ " : " ++ Expr.toTerm c ++ " <;> first | rw [if_pos " ++ h ++
-      "] | rw [if_neg " ++ h ++ "]"
+  | some (dep, c) =>
+    let (pos, neg) := if dep then ("dif_pos", "dif_neg") else ("if_pos", "if_neg")
+    "by_cases " ++ h ++ " : " ++ Expr.toTerm c ++ " <;> first | rw [" ++ pos ++ " " ++ h ++
+      "] | rw [" ++ neg ++ " " ++ h ++ "]"
   | none => "fail \"split: no `if` in the goal\""
 
 /-- A proof of `t` from the hypotheses: a hypothesis of that type, or

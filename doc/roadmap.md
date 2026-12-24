@@ -529,6 +529,7 @@ flowchart LR
 | v0.94 ✅ | Meta API 第一步：`run_tac f` 以 Rue 程式（`Meta.Goal → String`）產生 tactic；`fin_cases` 完全用 Rue 寫成（M6 驗收） | M6 擴充 |
 | v0.95 ✅ | Meta API：`Meta.Expr.toTerm` 把項印回原始碼，Rue tactic 可以組出證明項（`Meta.conj`） | M6 擴充 |
 | v0.96 ✅ | 以 Rue 改寫 `split`：`split_if h`（`Meta.splitIf`）在 `split.rue` 的證明上行為相同 | M6 擴充 |
+| v0.97 ✅ | `split_if` 也處理 `if h : c`（`dite`，以 `dif_pos`／`dif_neg` 改寫）；`split.rue` 的四個證明都能用 Rue 版完成 | M6 擴充 |
 
 ### M0：專案骨架
 
@@ -636,7 +637,7 @@ flowchart LR
 - [x] 後序運算子與 tactic 序列參數（v0.49）：`postfix:N "sym" => f`；`postfix:max` 在 `postfix`（投影那一層）結合，所以 `double 2⁺` 是 `double (2⁺)`，較低的優先順序在二元運算子的迴圈裡處理（`3 + 5 ⇂` 是 `(3 + 5) ⇂`）。運算子的符號不能含 Unicode 的數字字元（`²`、`½`，`tests/reject/notation_digit.rue`）。巨集參數 `t:tacticSeq`（`;` 分隔或每行一個）。代入的引數保留自己的相對排版、移到 `$x` 所在之處，同一行本體後面的 token 依引數的寬度往右移
 - [x] `notation`（v0.89）：`notation:N x " sym " y => body`（左結合）。parser 讀到符號就登記，讓逐行預掃描的詞法分析認得它，本體解析後與兩個參數名一起存進登記表；使用處展開成 `let x✝l := lhs; let y✝r := rhs; let x := x✝l; let y := y✝r; body`，型別是哨兵 `✝notation`，elaborator 遇到時直接代入值而不留下 `let`，所以目標裡看到的是代入後的本體，運算元裡同名的變數也不會被捕捉。`tests/run/notation.rue`、`tests/reject/notation_same_names.rue`
 - [ ] `syntax`：前序以外更一般的形式（多個關鍵字、可選部分）、參數的優先順序
-- [x] 以 Rue 改寫現有的 tactic（v0.96）：`split_if h`（`Meta.splitIf`）找目標中第一個 `ite`（不進入束縛子），以 `toTerm` 印出條件，產生 `by_cases h : c <;> first | rw [if_pos h] | rw [if_neg h]`；`split.rue` 的 `le_maxN_left`、`sign_le` 與 `omega.rue` 的 `i2` 用它照樣證出（`tests/accept/meta_tactic.rue`）。`dite`（`if h : c`）仍只有 Rust 版處理
+- [x] 以 Rue 改寫現有的 tactic（v0.96）：`split_if h`（`Meta.splitIf`）找目標中第一個 `ite`（不進入束縛子），以 `toTerm` 印出條件，產生 `by_cases h : c <;> first | rw [if_pos h] | rw [if_neg h]`；`split.rue` 的 `le_maxN_left`、`sign_le` 與 `omega.rue` 的 `i2` 用它照樣證出（`tests/accept/meta_tactic.rue`）；v0.97 起也處理 `dite`（`if h : c`，以 `dif_pos`／`dif_neg`），`clamp_lt` 也照樣證出
 
 不做（除非日後被 Rust 前端卡住）：用 Rue 改寫 parser 與 elaborator、S4 不動點、`stage0/*.c`、Rust 前端與 VM 退役。
 

@@ -49,3 +49,11 @@ theorem sign_le (a b : Nat) : sign a b ≤ 2 := by
   split_if h1
   · decide
   · split_if h2 <;> decide
+
+def clamp (x : Nat) : Nat := if h : x < 10 then x else 9
+
+theorem clamp_lt (x : Nat) : clamp x < 10 := by
+  unfold clamp
+  split_if h
+  · assumption
+  · decide
