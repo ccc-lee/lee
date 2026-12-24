@@ -42,6 +42,11 @@ def beq : Int → Int → Bool
 /-- The absolute value. -/
 def natAbs (i : Int) : Nat := posPart i + negPart i
 
+/-- Division by a natural number, rounding toward zero (`k = 0` gives 0). -/
+def divNat : Int → Nat → Int
+  | .ofNat n, k => .ofNat (n / k)
+  | .negSucc n, k => neg (.ofNat ((n + 1) / k))
+
 def toString : Int → String
   | .ofNat n => Nat.repr n
   | .negSucc n => "-" ++ Nat.repr (n + 1)

@@ -1,0 +1,81 @@
+-- Neural networks on shape-typed tensors (`Std.Tensor`) in fixed point:
+-- an `Int` `a` stands for `a / Nn.scale`. A dense layer's forward pass,
+-- its backward pass (reverse-mode gradients, written out per layer), and
+-- a step of gradient descent. Shapes are in the types: a gradient has the
+-- shape of its weight by construction.
+import Std.Int
+import Std.Tensor
+
+namespace Nn
+
+/-- Fixed-point scale: `scale` stands for 1. -/
+def scale : Nat := 256
+
+/-- The product of two fixed-point numbers. -/
+def fmul (a b : Int) : Int := Int.divNat (a * b) scale
+
+def relu (a : Int) : Int := if a < 0 then 0 else a
+
+/-- The derivative of `relu` at `z` (0 at the kink), applied to `d`. -/
+def reluBack (z d : Int) : Int := if 0 < z then d else 0
+
+/-- `y = W x + b` with `m` outputs and `n` inputs. -/
+structure Dense (m n : Nat) where
+  w : Matrix Int m n
+  b : Vec Int m
+
+def Dense.forward {m n : Nat} (l : Dense m n) (x : Vec Int n) : Vec Int m :=
+  Vec.add (Vec.map (fun row => Int.divNat (Vec.dot row x) scale) l.w) l.b
+
+/-- Gradients of a dense layer: from `dy = ∂L/∂y` at input `x`, the
+weight gradient `dy xᵀ`, the bias gradient `dy` and `∂L/∂x = Wᵀ dy`. -/
+structure DenseGrad (m n : Nat) where
+  dw : Matrix Int m n
+  db : Vec Int m
+  dx : Vec Int n
+
+def Dense.backward {m n : Nat} (l : Dense m n) (x : Vec Int n) (dy : Vec Int m) :
+    DenseGrad m n :=
+  ⟨Vec.map (fun d => Vec.map (fun xi => fmul d xi) x) dy,
+   dy,
+   Vec.map (fun col => Int.divNat (Vec.dot col dy) scale) (Matrix.transpose l.w)⟩
+
+/-- One gradient step with learning rate `1 / rate`. -/
+def Dense.step {m n : Nat} (rate : Nat) (l : Dense m n) (g : DenseGrad m n) : Dense m n :=
+  ⟨Vec.zipWith (fun r dr => Vec.zipWith (fun a d => a - Int.divNat d rate) r dr) l.w g.dw,
+   Vec.zipWith (fun a d => a - Int.divNat d rate) l.b g.db⟩
+
+/-- Two layers with a `relu` between them: `n` inputs, `h` hidden, `k` outputs. -/
+structure Mlp (n h k : Nat) where
+  l1 : Dense h n
+  l2 : Dense k h
+
+def Mlp.forward {n h k : Nat} (net : Mlp n h k) (x : Vec Int n) : Vec Int k :=
+  net.l2.forward (Vec.map relu (net.l1.forward x))
+
+/-- The squared error `Σ (y - t)²` (fixed point). -/
+def sqErr {k : Nat} (y t : Vec Int k) : Int :=
+  Vec.sum (Vec.zipWith (fun a b => fmul (a - b) (a - b)) y t)
+
+/-- One step of gradient descent on `(y - t)²` for the example `(x, t)`. -/
+def Mlp.train1 {n h k : Nat} (rate : Nat) (net : Mlp n h k) (x : Vec Int n) (t : Vec Int k) :
+    Mlp n h k :=
+  let z := net.l1.forward x
+  let a := Vec.map relu z
+  let y := net.l2.forward a
+  let dy := Vec.zipWith (fun yi ti => 2 * (yi - ti)) y t
+  let g2 := net.l2.backward a dy
+  let dz := Vec.zipWith reluBack z g2.dx
+  let g1 := net.l1.backward x dz
+  ⟨net.l1.step rate g1, net.l2.step rate g2⟩
+
+/-- `epochs` passes over the examples, one step per example. -/
+def Mlp.train {n h k : Nat} (rate : Nat) (data : List (Vec Int n × Vec Int k)) :
+    Nat → Mlp n h k → Mlp n h k
+  | 0, net => net
+  | e + 1, net => Mlp.train rate data e (data.foldl (fun nt p => nt.train1 rate p.1 p.2) net)
+
+def Mlp.loss {n h k : Nat} (net : Mlp n h k) (data : List (Vec Int n × Vec Int k)) : Int :=
+  data.foldl (fun s p => s + sqErr (net.forward p.1) p.2) 0
+
+end Nn

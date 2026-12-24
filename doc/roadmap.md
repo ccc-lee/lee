@@ -542,6 +542,7 @@ flowchart LR
 | v0.107 ✅ | `smt`：z3 作為 oracle，每次使用成為具名公理，列在信任報告中 | M8 自動化 |
 | v0.108 ✅ | `Std.Raw`：裸指標的 primitive（VM 與原生 runtime），`Sep.rawMem` 讓分離邏輯證明的程式直接在機器記憶體上執行 | M9 系統程式 |
 | v0.109 ✅ | `do` 記法：巢狀動作 `(← e)`（提到敘述之前，由內而外、由左而右），`match`／`if` 敘述之後可以接其他敘述（`match` 的 motive 不再讓結果型別的洞依賴 discriminant：elaborator 的 pruning） | 語言完整度 |
+| v0.110 ✅ | `Std.Nn`：定點數的全連接層前向／反向傳播與梯度下降，2-4-1 ReLU 網路學會 XOR | M13 AI |
 
 ### M0：專案骨架
 
@@ -845,7 +846,8 @@ flowchart LR
 - [ ] 對 `Tensor` 的自動微分與以編譯器轉換對一般 Rue 函數微分
 - [ ] MLIR（linalg → GPU）後端
 - [ ] 用 HLS 設計 systolic array 加速器
-- [ ] 範例：MLP、小型 Transformer 訓練
+- [x] 範例：MLP 訓練（v0.110）：`lib/Std/Nn.rue` 以定點數（256 = 1）在形狀寫在型別裡的張量上實作全連接層的前向、反向傳播（`Dense.backward` 給出 $dy\,x^\top$、$dy$、$W^\top dy$）與梯度下降；`tests/run/mlp_train.rue` 的 2-4-1 ReLU 網路 40 個 epoch 學會 XOR（VM 與原生相同）。`Std.Int` 加上 `Int.divNat`
+- [ ] 範例：小型 Transformer 訓練
 
 ### M14：驗證後端
 
