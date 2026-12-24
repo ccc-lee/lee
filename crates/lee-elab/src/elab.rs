@@ -621,7 +621,11 @@ impl<'a> Elab<'a> {
                             let t = self.elab_type(t)?;
                             (self.check(val, &t)?, t)
                         }
-                        None => self.elab(val, None)?,
+                        None => {
+                            let (v, vty) = self.elab(val, None)?;
+                            self.default_let_numerals(&vty)?;
+                            (v, vty)
+                        }
                     }
                 } else {
                     let lam = ast::Expr {
@@ -2104,6 +2108,52 @@ impl<'a> Elab<'a> {
     }
 
     // ---- instances --------------------------------------------------------------------
+
+    /// As Lean does, a `let` without a type fixes the type of its numerals
+    /// now (`Nat` by default) when that type is still a hole in the
+    /// `let`'s type: `let s := HashSet.ofList [1, 2]` is a `HashSet Nat`.
+    /// Otherwise the holes of a chain of such lets pile up, each over the
+    /// locals before it, and elaboration takes exponential time.
+    fn default_let_numerals(&mut self, ty: &Expr) -> EResult<()> {
+        if !self.m.instantiate(ty).has_mvar() {
+            return Ok(());
+        }
+        self.synthesize(false)?;
+        loop {
+            let t = self.m.instantiate(ty);
+            if self.m.first_unassigned(&t).is_none() {
+                return Ok(());
+            }
+            let goals: Vec<(Expr, Pos)> = self
+                .pending_inst
+                .iter()
+                .map(|p| (p.ty.clone(), p.pos))
+                .collect();
+            let mut defaulted = false;
+            for (pty, pos) in goals {
+                let goal = self.m.instantiate(&pty);
+                let (h, args) = goal.unfold_apps();
+                if h.const_name().map(|n| &**n) != Some("OfNat") || args.len() != 2 {
+                    continue;
+                }
+                let Kind::MVar(id) = args[0].head().kind() else {
+                    continue;
+                };
+                if !crate::meta::mentions_mvar(&t, *id) {
+                    continue;
+                }
+                let nat = Expr::cnst("Nat".into(), vec![]);
+                if self.defeq(&args[0], &nat, pos)? {
+                    defaulted = true;
+                    break;
+                }
+            }
+            if !defaulted {
+                return Ok(());
+            }
+            self.synthesize(false)?;
+        }
+    }
 
     /// Solves pending numerals, instances and postponed problems. With
     /// `last`, everything must be solved.

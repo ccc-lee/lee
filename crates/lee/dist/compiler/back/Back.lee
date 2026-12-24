@@ -53,11 +53,11 @@ def knownItem (kn : Known) : Item → Known
 def instField (kn : Known) (e : Ir) (j : Nat) : Option Ir :=
   match e with
   | .glob c =>
-    match kn.ctors.find? c with
+    match kn.ctors.get? c with
     | some (ps, fs) => if ps.isEmpty then fs.get? j else none
     | none => none
   | .app (.glob c) args =>
-    match kn.ctors.find? c with
+    match kn.ctors.get? c with
     | some (ps, fs) =>
       if ps.length == args.length then (fs.get? j).map (substIr (ps.zip args)) else none
     | none => none
@@ -79,7 +79,7 @@ partial def simpApp (kn : Known) (f : Ir) (as : List Ir) : Ir :=
   match f with
   | .app g bs => simpApp kn g (bs ++ as)
   | .glob p =>
-    match kn.projs.find? p with
+    match kn.projs.get? p with
     | some (n, k, j) =>
       if as.length ≥ n then
         match (as.get? k).bind (fun i => instField kn i j) with
@@ -268,7 +268,7 @@ partial def norm (g : Globs) (e : Ir) (k : Atom → M Code) : M Code :=
 partial def normApp (g : Globs) (f : Ir) (as : List Atom) (k : Atom → M Code) : M Code :=
   match f with
   | .glob n =>
-    match g.find? n with
+    match g.get? n with
     | some (.fn c ar) =>
       if as.length == ar then bindRhs (.call c as) k
       else if as.length < ar then bindRhs (.pap (c ++ "_box") ar as) k
@@ -379,7 +379,7 @@ def cString (s : String) : String × Nat :=
 def cAtom (g : Globs) : Atom → String
   | .var x => cVar x
   | .glob n =>
-    match g.find? n with
+    match g.get? n with
     | some (.fn c _) => c ++ "_clo()"
     | some (.const c) => c ++ "_get()"
     | none => "LEE_UNIT"
@@ -589,12 +589,12 @@ def compile (items0 : List Item) (exports : List (String × String × Nat)) : St
   let o := line o "}"
   -- Bodies.
   let o := fns.foldl (emitFn g) o
-  let start : String := match g.find? "main" with
+  let start : String := match g.get? "main" with
     | some (.fn c 1) => c ++ "(LEE_UNIT)"
     | some _ => "lee_apply(" ++ cAtom g (.glob "main") ++ ", 1, LEE_UNIT)"
     | none => "LEE_UNIT"
   -- `@[export_c]` functions.
-  let o := exports.foldl (fun o e => match g.find? e.2.1 with
+  let o := exports.foldl (fun o e => match g.get? e.2.1 with
     | some (.fn c a) => if a == e.2.2 then ffiExport o e.1 c a else line o ("#error export " ++ e.1)
     | _ => line o ("#error export " ++ e.1)) o
   let o := line o ("static rv run(void) { init_lits(); return " ++ start ++ "; }")

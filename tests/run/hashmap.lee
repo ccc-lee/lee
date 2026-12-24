@@ -9,7 +9,7 @@ import Std.HashMap
 def count (ws : List String) : HashMap String Nat := Id.run do
   let mut m := HashMap.empty
   for w in ws do
-    m := m.insert w (m.findD w 0 + 1)
+    m := m.insert w (m.getD w 0 + 1)
   return m
 
 def big (n : Nat) : HashMap Nat Nat := Id.run do
@@ -18,8 +18,8 @@ def big (n : Nat) : HashMap Nat Nat := Id.run do
     m := m.insert i (i * i)
   return m
 
-#eval (count ["a", "b", "a", "c", "a"]).find? "a"
+#eval (count ["a", "b", "a", "c", "a"]).get? "a"
 #eval (count ["a", "b", "a", "c", "a"]).size
-#eval ((count ["a", "b"]).erase "a").find? "a"
-#eval (big 1000).find? 999
+#eval ((count ["a", "b"]).erase "a").get? "a"
+#eval (big 1000).get? 999
 #eval (big 1000).size

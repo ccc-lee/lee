@@ -143,6 +143,9 @@ instance {α : Type u} {β : Type v} [BEq α] [BEq β] : BEq (α × β) :=
 instance {α : Type u} {β : Type v} [ToString α] [ToString β] : ToString (α × β) :=
   ⟨fun p => "(" ++ toString p.1 ++ ", " ++ toString p.2 ++ ")"⟩
 
+instance {α : Type u} {β : Type v} [Repr α] [Repr β] : Repr (α × β) :=
+  ⟨fun p => "(" ++ repr p.1 ++ ", " ++ repr p.2 ++ ")"⟩
+
 instance {α : Type u} {β : Type v} [Inhabited α] [Inhabited β] : Inhabited (α × β) :=
   ⟨(Inhabited.default, Inhabited.default)⟩
 

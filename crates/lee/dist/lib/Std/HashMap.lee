@@ -1,5 +1,16 @@
--- Hash maps: an array of buckets, separate chaining, doubling when the
--- load passes 3/4. Imported with `import Std.HashMap`.
+/-!
+Hash maps: an array of buckets, separate chaining, doubling when the load
+passes 3/4. `import Std.HashMap`. Keys need `BEq` and `Hashable`; the order
+of `toList`, `fold` and `for` is unspecified. For keys in order, use
+`Std.TreeMap`.
+
+```
+let m := HashMap.ofList [("a", 1), ("b", 2)]
+m.get? "a"            -- some 1
+(m.insert "c" 3).size -- 3
+for (k, v) in m do IO.println s!"{k} {v}"
+```
+-/
 
 structure HashMap (κ : Type) (ν : Type) where
   buckets : Array (List (κ × ν))
@@ -12,14 +23,22 @@ def empty {κ ν : Type} : HashMap κ ν := ⟨Array.mkArray 8 [], 0⟩
 def idx {κ ν : Type} [Hashable κ] (m : HashMap κ ν) (k : κ) : Nat :=
   hash k % m.buckets.size
 
-def find? {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : Option ν :=
+/-- The value of `k`, if present. -/
+def get? {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : Option ν :=
   (m.buckets.getD (m.idx k) []).lookup k
 
 def contains {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : Bool :=
-  (m.find? k).isSome
+  (m.get? k).isSome
 
-def findD {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (d : ν) : ν :=
-  (m.find? k).getD d
+/-- The value of `k`, or `d`. -/
+def getD {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (d : ν) : ν :=
+  (m.get? k).getD d
+
+/-- The value of `k`; stops the program if it is missing. -/
+def get! {κ ν : Type} [BEq κ] [Hashable κ] [Inhabited ν] (m : HashMap κ ν) (k : κ) : ν :=
+  match m.get? k with
+  | some v => v
+  | none => panic "HashMap.get!: key not found"
 
 def eraseFrom {κ ν : Type} [BEq κ] (k : κ) : List (κ × ν) → List (κ × ν)
   | [] => []
@@ -32,23 +51,47 @@ def putRaw {κ ν : Type} [BEq κ] [Hashable κ] (bs : Array (List (κ × ν))) 
   let b := bs.getD i []
   bs.set! i ((k, v) :: eraseFrom k b)
 
+/-- The pairs, in no particular order. -/
 def toList {κ ν : Type} (m : HashMap κ ν) : List (κ × ν) :=
   m.buckets.foldl (fun acc b => b ++ acc) []
+
+def keys {κ ν : Type} (m : HashMap κ ν) : List κ := m.toList.map (fun p => p.1)
+
+def values {κ ν : Type} (m : HashMap κ ν) : List ν := m.toList.map (fun p => p.2)
 
 def grow {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) : HashMap κ ν :=
   let start : Array (List (κ × ν)) := Array.mkArray (2 * m.buckets.size) []
   ⟨m.toList.foldl (fun bs p => putRaw bs p.1 p.2) start, m.size⟩
 
+/-- Sets the value of `k` (replacing the old one). -/
 def insert {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (v : ν) : HashMap κ ν :=
   let n := if m.contains k then m.size else m.size + 1
   let m' : HashMap κ ν := ⟨putRaw m.buckets k v, n⟩
   if 4 * n > 3 * m'.buckets.size then grow m' else m'
+
+/-- Sets the value of `k` unless `k` is present. -/
+def insertIfNew {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (v : ν) : HashMap κ ν :=
+  if m.contains k then m else m.insert k v
 
 def erase {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : HashMap κ ν :=
   if m.contains k then
     let i := m.idx k
     ⟨m.buckets.set! i (eraseFrom k (m.buckets.getD i [])), m.size - 1⟩
   else m
+
+/-- Changes the value of `k` by `f`: `f none` adds `k`, `f (some v)`
+replaces `v`, and a result `none` removes `k`. -/
+def alter {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (f : Option ν → Option ν) :
+    HashMap κ ν :=
+  match f (m.get? k) with
+  | some v => m.insert k v
+  | none => m.erase k
+
+/-- Applies `f` to the value of `k`, if present. -/
+def modify {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (f : ν → ν) : HashMap κ ν :=
+  match m.get? k with
+  | some v => m.insert k (f v)
+  | none => m
 
 def ofList {κ ν : Type} [BEq κ] [Hashable κ] (ps : List (κ × ν)) : HashMap κ ν :=
   ps.foldl (fun m p => m.insert p.1 p.2) empty
@@ -58,6 +101,78 @@ def isEmpty {κ ν : Type} (m : HashMap κ ν) : Bool := m.size == 0
 def fold {κ ν β : Type} (f : β → κ → ν → β) (init : β) (m : HashMap κ ν) : β :=
   m.toList.foldl (fun b p => f b p.1 p.2) init
 
+/-- `f` applied to every value. -/
+def map {κ ν μ : Type} (f : κ → ν → μ) (m : HashMap κ ν) : HashMap κ μ :=
+  ⟨m.buckets.map (fun b => b.map (fun p => (p.1, f p.1 p.2))), m.size⟩
+
+/-- The pairs for which `p` holds. -/
+def filter {κ ν : Type} (p : κ → ν → Bool) (m : HashMap κ ν) : HashMap κ ν :=
+  let bs := m.buckets.map (fun b => b.filter (fun q => p q.1 q.2))
+  ⟨bs, bs.foldl (fun n b => n + b.length) 0⟩
+
+/-- `for (k, v) in m do …` -/
+def forIn {mo : Type → Type} [Monad mo] {κ ν β : Type} (m : HashMap κ ν) (b : β)
+    (f : κ × ν → β → mo (ForInStep β)) : mo β :=
+  m.toList.forIn b f
+
 end HashMap
 
 instance {κ ν : Type} : Inhabited (HashMap κ ν) := ⟨HashMap.empty⟩
+
+instance {κ ν : Type} [Repr κ] [Repr ν] : Repr (HashMap κ ν) :=
+  ⟨fun m => "HashMap.ofList " ++ repr m.toList⟩
+
+/-!
+Hash sets: a `HashMap α Unit`. `import Std.HashMap`.
+-/
+
+structure HashSet (α : Type) where
+  map : HashMap α Unit
+
+namespace HashSet
+
+def empty {α : Type} : HashSet α := ⟨HashMap.empty⟩
+
+def size {α : Type} (s : HashSet α) : Nat := s.map.size
+
+def isEmpty {α : Type} (s : HashSet α) : Bool := s.map.isEmpty
+
+def contains {α : Type} [BEq α] [Hashable α] (s : HashSet α) (a : α) : Bool := s.map.contains a
+
+def insert {α : Type} [BEq α] [Hashable α] (s : HashSet α) (a : α) : HashSet α :=
+  ⟨s.map.insert a ()⟩
+
+def erase {α : Type} [BEq α] [Hashable α] (s : HashSet α) (a : α) : HashSet α :=
+  ⟨s.map.erase a⟩
+
+/-- The elements, in no particular order. -/
+def toList {α : Type} (s : HashSet α) : List α := s.map.keys
+
+def ofList {α : Type} [BEq α] [Hashable α] (xs : List α) : HashSet α :=
+  xs.foldl (fun s a => s.insert a) empty
+
+def fold {α β : Type} (f : β → α → β) (init : β) (s : HashSet α) : β :=
+  s.toList.foldl f init
+
+def filter {α : Type} (p : α → Bool) (s : HashSet α) : HashSet α :=
+  ⟨s.map.filter (fun a _ => p a)⟩
+
+def union {α : Type} [BEq α] [Hashable α] (s t : HashSet α) : HashSet α :=
+  t.fold (fun u a => u.insert a) s
+
+def inter {α : Type} [BEq α] [Hashable α] (s t : HashSet α) : HashSet α :=
+  s.filter (fun a => t.contains a)
+
+/-- The elements of `s` not in `t`. -/
+def diff {α : Type} [BEq α] [Hashable α] (s t : HashSet α) : HashSet α :=
+  s.filter (fun a => !t.contains a)
+
+def forIn {mo : Type → Type} [Monad mo] {α β : Type} (s : HashSet α) (b : β)
+    (f : α → β → mo (ForInStep β)) : mo β :=
+  s.toList.forIn b f
+
+end HashSet
+
+instance {α : Type} : Inhabited (HashSet α) := ⟨HashSet.empty⟩
+
+instance {α : Type} [Repr α] : Repr (HashSet α) := ⟨fun s => "HashSet.ofList " ++ repr s.toList⟩

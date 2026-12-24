@@ -1,0 +1,79 @@
+/-!
+Double-ended queues: push and pop at both ends in amortized constant
+time. `import Std.Deque`. Two lists hold the front (first element first)
+and the back (last element first); when one side runs out, the other is
+split in half.
+
+```
+let q := ((Deque.empty.pushBack 1).pushBack 2).pushFront 0
+q.toList        -- [0, 1, 2]
+q.popFront?     -- some (0, rest)
+```
+-/
+
+import Std.List
+
+structure Deque (α : Type) where
+  front : List α
+  back : List α
+  size : Nat
+
+namespace Deque
+
+def empty {α : Type} : Deque α := ⟨[], [], 0⟩
+
+def isEmpty {α : Type} (q : Deque α) : Bool := q.size == 0
+
+def pushBack {α : Type} (q : Deque α) (a : α) : Deque α := ⟨q.front, a :: q.back, q.size + 1⟩
+
+def pushFront {α : Type} (q : Deque α) (a : α) : Deque α := ⟨a :: q.front, q.back, q.size + 1⟩
+
+/-- The first element and the rest. -/
+def popFront? {α : Type} (q : Deque α) : Option (α × Deque α) :=
+  match q.front with
+  | a :: f => some (a, ⟨f, q.back, q.size - 1⟩)
+  | [] =>
+    -- The back, last element first: its older half becomes the front.
+    let k := q.back.length / 2
+    let older := (q.back.drop k).reverse
+    match older with
+    | a :: f => some (a, ⟨f, q.back.take k, q.size - 1⟩)
+    | [] => none
+
+/-- The last element and the rest. -/
+def popBack? {α : Type} (q : Deque α) : Option (α × Deque α) :=
+  match q.back with
+  | a :: b => some (a, ⟨q.front, b, q.size - 1⟩)
+  | [] =>
+    let k := q.front.length / 2
+    let newer := (q.front.drop k).reverse
+    match newer with
+    | a :: b => some (a, ⟨q.front.take k, b, q.size - 1⟩)
+    | [] => none
+
+def peekFront? {α : Type} (q : Deque α) : Option α := (q.popFront?).map (fun p => p.1)
+
+def peekBack? {α : Type} (q : Deque α) : Option α := (q.popBack?).map (fun p => p.1)
+
+/-- First to last. -/
+def toList {α : Type} (q : Deque α) : List α := q.front ++ q.back.reverse
+
+def ofList {α : Type} (xs : List α) : Deque α := ⟨xs, [], xs.length⟩
+
+def forIn {mo : Type → Type} [Monad mo] {α β : Type} (q : Deque α) (b : β)
+    (f : α → β → mo (ForInStep β)) : mo β :=
+  q.toList.forIn b f
+
+theorem toList_pushBack {α : Type} (q : Deque α) (a : α) :
+    (q.pushBack a).toList = q.toList ++ [a] unfolding pushBack toList := by
+  show q.front ++ (a :: q.back).reverse = q.front ++ q.back.reverse ++ [a]
+  rw [List.reverse_cons, List.append_assoc]
+
+theorem toList_pushFront {α : Type} (q : Deque α) (a : α) :
+    (q.pushFront a).toList = a :: q.toList unfolding pushFront toList List.append := rfl
+
+end Deque
+
+instance {α : Type} : Inhabited (Deque α) := ⟨Deque.empty⟩
+
+instance {α : Type} [Repr α] : Repr (Deque α) := ⟨fun q => "Deque.ofList " ++ repr q.toList⟩

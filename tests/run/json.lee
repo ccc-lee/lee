@@ -159,7 +159,7 @@ def doc := "{ \"name\": \"lee\", \"version\": 4,\n  \"tags\": [\"fp\", \"proofs\
 -- Counts the keys of every object, by name.
 partial def keyCounts (j : Json) (m : HashMap String Nat) : HashMap String Nat :=
   match j with
-  | .obj kvs => kvs.foldl (fun m p => keyCounts p.2 (m.insert p.1 (m.findD p.1 0 + 1))) m
+  | .obj kvs => kvs.foldl (fun m p => keyCounts p.2 (m.insert p.1 (m.getD p.1 0 + 1))) m
   | .arr xs => xs.foldl (fun m x => keyCounts x m) m
   | _ => m
 
@@ -179,7 +179,7 @@ def main : IO Unit := do
   IO.println (showResult (parse "[1,-20,{\"a\\nb\":\"q\\\"uote\"},[]]"))
   let nested := "[{\"k\": 1}, {\"k\": 2, \"j\": [ {\"k\": 3} ]}]"
   match parse nested with
-  | .ok j => IO.println (toString ((keyCounts j HashMap.empty).findD "j" 0))
+  | .ok j => IO.println (toString ((keyCounts j HashMap.empty).getD "j" 0))
   | .error e => IO.println e
   let mut total := 0
   match parse "[1, 2, 3, 4, 5]" with

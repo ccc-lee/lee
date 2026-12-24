@@ -1,0 +1,30 @@
+-- A chain of lets whose numerals have no type yet: each `let` fixes its
+-- numerals' type (Nat) as Lean does, so the holes do not pile up over the
+-- locals before them (that took exponential time).
+import Std.HashMap
+
+def chain : IO Unit := do
+  let s0 := HashSet.ofList [1, 2, 0]
+  let s1 := HashSet.ofList [1, 2, 1]
+  let s2 := HashSet.ofList [1, 2, 2]
+  let s3 := HashSet.ofList [1, 2, 3]
+  let s4 := HashSet.ofList [1, 2, 4]
+  let s5 := HashSet.ofList [1, 2, 5]
+  let s6 := HashSet.ofList [1, 2, 6]
+  let s7 := HashSet.ofList [1, 2, 7]
+  let s8 := HashSet.ofList [1, 2, 8]
+  let s9 := HashSet.ofList [1, 2, 9]
+  let s10 := HashSet.ofList [1, 2, 10]
+  let s11 := HashSet.ofList [1, 2, 11]
+  let s12 := HashSet.ofList [1, 2, 12]
+  let s13 := HashSet.ofList [1, 2, 13]
+  let s14 := HashSet.ofList [1, 2, 14]
+  let s15 := HashSet.ofList [1, 2, 15]
+  let s16 := HashSet.ofList [1, 2, 16]
+  let s17 := HashSet.ofList [1, 2, 17]
+  let s18 := HashSet.ofList [1, 2, 18]
+  let s19 := HashSet.ofList [1, 2, 19]
+  let q := [s0.size, s19.size]
+  IO.println (toString q)
+
+def n : Nat := let x := 1; x + 1

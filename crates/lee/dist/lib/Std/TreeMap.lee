@@ -1,0 +1,278 @@
+/-!
+Ordered maps and sets: AVL trees ordered by `Ord`. `import Std.TreeMap`.
+Lookup, insertion and removal take time proportional to the logarithm of
+the size; `toList`, `fold` and `for` go in increasing order of the keys.
+
+```
+let m := TreeMap.ofList [(3, "c"), (1, "a"), (2, "b")]
+m.keys                 -- [1, 2, 3]
+m.lowerBound? 5        -- some (3, "c"): the greatest key ≤ 5
+```
+-/
+
+/-- The tree: `node l k v r h` holds `k ↦ v`, keys below `k` in `l` and
+above it in `r`, and `h` is its height. -/
+inductive TreeNode (κ : Type) (ν : Type) where
+  | leaf
+  | node (l : TreeNode κ ν) (k : κ) (v : ν) (r : TreeNode κ ν) (h : Nat)
+
+namespace TreeNode
+
+def height {κ ν : Type} : TreeNode κ ν → Nat
+  | leaf => 0
+  | node _ _ _ _ h => h
+
+/-- A node, with its height computed. -/
+def mk {κ ν : Type} (l : TreeNode κ ν) (k : κ) (v : ν) (r : TreeNode κ ν) : TreeNode κ ν :=
+  node l k v r (Nat.max l.height r.height + 1)
+
+def rotateRight {κ ν : Type} (l : TreeNode κ ν) (k : κ) (v : ν) (r : TreeNode κ ν) : TreeNode κ ν :=
+  match l with
+  | node ll lk lv lr _ =>
+    if ll.height ≥ lr.height then mk ll lk lv (mk lr k v r)
+    else match lr with
+      | node lrl lrk lrv lrr _ => mk (mk ll lk lv lrl) lrk lrv (mk lrr k v r)
+      | leaf => mk l k v r
+  | leaf => mk l k v r
+
+def rotateLeft {κ ν : Type} (l : TreeNode κ ν) (k : κ) (v : ν) (r : TreeNode κ ν) : TreeNode κ ν :=
+  match r with
+  | node rl rk rv rr _ =>
+    if rr.height ≥ rl.height then mk (mk l k v rl) rk rv rr
+    else match rl with
+      | node rll rlk rlv rlr _ => mk (mk l k v rll) rlk rlv (mk rlr rk rv rr)
+      | leaf => mk l k v r
+  | leaf => mk l k v r
+
+/-- A node whose subtrees' heights differ by at most 2, rebalanced. -/
+def balance {κ ν : Type} (l : TreeNode κ ν) (k : κ) (v : ν) (r : TreeNode κ ν) : TreeNode κ ν :=
+  if l.height > r.height + 1 then rotateRight l k v r
+  else if r.height > l.height + 1 then rotateLeft l k v r
+  else mk l k v r
+
+def get? {κ ν : Type} [Ord κ] (k : κ) : TreeNode κ ν → Option ν
+  | leaf => none
+  | node l k' v r _ =>
+    match compare k k' with
+    | .lt => get? k l
+    | .eq => some v
+    | .gt => get? k r
+
+def insert {κ ν : Type} [Ord κ] (k : κ) (v : ν) : TreeNode κ ν → TreeNode κ ν
+  | leaf => node leaf k v leaf 1
+  | node l k' v' r h =>
+    match compare k k' with
+    | .lt => balance (insert k v l) k' v' r
+    | .eq => node l k v r h
+    | .gt => balance l k' v' (insert k v r)
+
+def min? {κ ν : Type} : TreeNode κ ν → Option (κ × ν)
+  | leaf => none
+  | node leaf k v _ _ => some (k, v)
+  | node l _ _ _ _ => min? l
+
+def max? {κ ν : Type} : TreeNode κ ν → Option (κ × ν)
+  | leaf => none
+  | node _ k v leaf _ => some (k, v)
+  | node _ _ _ r _ => max? r
+
+def eraseMin {κ ν : Type} : TreeNode κ ν → TreeNode κ ν
+  | leaf => leaf
+  | node leaf _ _ r _ => r
+  | node l k v r _ => balance (eraseMin l) k v r
+
+/-- `l` and `r` joined, every key of `l` below every key of `r`. -/
+def join {κ ν : Type} (l r : TreeNode κ ν) : TreeNode κ ν :=
+  match min? r with
+  | none => l
+  | some (k, v) => balance l k v (eraseMin r)
+
+def erase {κ ν : Type} [Ord κ] (k : κ) : TreeNode κ ν → TreeNode κ ν
+  | leaf => leaf
+  | node l k' v r _ =>
+    match compare k k' with
+    | .lt => balance (erase k l) k' v r
+    | .eq => join l r
+    | .gt => balance l k' v (erase k r)
+
+/-- The pair with the greatest key `≤ k`. -/
+def lowerBound? {κ ν : Type} [Ord κ] (k : κ) : TreeNode κ ν → Option (κ × ν)
+  | leaf => none
+  | node l k' v r _ =>
+    match compare k k' with
+    | .lt => lowerBound? k l
+    | .eq => some (k', v)
+    | .gt => match lowerBound? k r with
+      | none => some (k', v)
+      | s => s
+
+/-- The pair with the least key `≥ k`. -/
+def upperBound? {κ ν : Type} [Ord κ] (k : κ) : TreeNode κ ν → Option (κ × ν)
+  | leaf => none
+  | node l k' v r _ =>
+    match compare k k' with
+    | .gt => upperBound? k r
+    | .eq => some (k', v)
+    | .lt => match upperBound? k l with
+      | none => some (k', v)
+      | s => s
+
+/-- In order of the keys, onto the front of `acc`. -/
+def toListAux {κ ν : Type} : TreeNode κ ν → List (κ × ν) → List (κ × ν)
+  | leaf, acc => acc
+  | node l k v r _, acc => toListAux l ((k, v) :: toListAux r acc)
+
+def map {κ ν μ : Type} (f : κ → ν → μ) : TreeNode κ ν → TreeNode κ μ
+  | leaf => leaf
+  | node l k v r h => node (map f l) k (f k v) (map f r) h
+
+end TreeNode
+
+/-- A map ordered by `Ord κ`. -/
+structure TreeMap (κ : Type) (ν : Type) where
+  root : TreeNode κ ν
+  size : Nat
+
+namespace TreeMap
+
+def empty {κ ν : Type} : TreeMap κ ν := ⟨.leaf, 0⟩
+
+def isEmpty {κ ν : Type} (m : TreeMap κ ν) : Bool := m.size == 0
+
+def get? {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) : Option ν := m.root.get? k
+
+def contains {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) : Bool := (m.get? k).isSome
+
+def getD {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) (d : ν) : ν := (m.get? k).getD d
+
+/-- The value of `k`; stops the program if it is missing. -/
+def get! {κ ν : Type} [Ord κ] [Inhabited ν] (m : TreeMap κ ν) (k : κ) : ν :=
+  match m.get? k with
+  | some v => v
+  | none => panic "TreeMap.get!: key not found"
+
+/-- Sets the value of `k` (replacing the old one). -/
+def insert {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) (v : ν) : TreeMap κ ν :=
+  ⟨m.root.insert k v, if m.contains k then m.size else m.size + 1⟩
+
+def insertIfNew {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) (v : ν) : TreeMap κ ν :=
+  if m.contains k then m else m.insert k v
+
+def erase {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) : TreeMap κ ν :=
+  if m.contains k then ⟨m.root.erase k, m.size - 1⟩ else m
+
+/-- Changes the value of `k` by `f`, as `HashMap.alter`. -/
+def alter {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) (f : Option ν → Option ν) : TreeMap κ ν :=
+  match f (m.get? k) with
+  | some v => m.insert k v
+  | none => m.erase k
+
+def modify {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) (f : ν → ν) : TreeMap κ ν :=
+  match m.get? k with
+  | some v => m.insert k (f v)
+  | none => m
+
+/-- The pairs, by increasing key. -/
+def toList {κ ν : Type} (m : TreeMap κ ν) : List (κ × ν) := m.root.toListAux []
+
+def keys {κ ν : Type} (m : TreeMap κ ν) : List κ := m.toList.map (fun p => p.1)
+
+def values {κ ν : Type} (m : TreeMap κ ν) : List ν := m.toList.map (fun p => p.2)
+
+def ofList {κ ν : Type} [Ord κ] (ps : List (κ × ν)) : TreeMap κ ν :=
+  ps.foldl (fun m p => m.insert p.1 p.2) empty
+
+/-- The pair with the least key. -/
+def min? {κ ν : Type} (m : TreeMap κ ν) : Option (κ × ν) := m.root.min?
+
+/-- The pair with the greatest key. -/
+def max? {κ ν : Type} (m : TreeMap κ ν) : Option (κ × ν) := m.root.max?
+
+/-- The pair with the greatest key `≤ k`. -/
+def lowerBound? {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) : Option (κ × ν) :=
+  m.root.lowerBound? k
+
+/-- The pair with the least key `≥ k`. -/
+def upperBound? {κ ν : Type} [Ord κ] (m : TreeMap κ ν) (k : κ) : Option (κ × ν) :=
+  m.root.upperBound? k
+
+/-- By increasing key. -/
+def fold {κ ν β : Type} (f : β → κ → ν → β) (init : β) (m : TreeMap κ ν) : β :=
+  m.toList.foldl (fun b p => f b p.1 p.2) init
+
+def map {κ ν μ : Type} (f : κ → ν → μ) (m : TreeMap κ ν) : TreeMap κ μ := ⟨m.root.map f, m.size⟩
+
+def filter {κ ν : Type} [Ord κ] (p : κ → ν → Bool) (m : TreeMap κ ν) : TreeMap κ ν :=
+  ofList (m.toList.filter (fun q => p q.1 q.2))
+
+/-- The height of the tree (at most about 1.44 log₂ of the size). -/
+def height {κ ν : Type} (m : TreeMap κ ν) : Nat := m.root.height
+
+/-- `for (k, v) in m do …`, by increasing key. -/
+def forIn {mo : Type → Type} [Monad mo] {κ ν β : Type} (m : TreeMap κ ν) (b : β)
+    (f : κ × ν → β → mo (ForInStep β)) : mo β :=
+  m.toList.forIn b f
+
+end TreeMap
+
+instance {κ ν : Type} : Inhabited (TreeMap κ ν) := ⟨TreeMap.empty⟩
+
+instance {κ ν : Type} [Repr κ] [Repr ν] : Repr (TreeMap κ ν) :=
+  ⟨fun m => "TreeMap.ofList " ++ repr m.toList⟩
+
+/-! Ordered sets: a `TreeMap α Unit`. -/
+
+structure TreeSet (α : Type) where
+  map : TreeMap α Unit
+
+namespace TreeSet
+
+def empty {α : Type} : TreeSet α := ⟨TreeMap.empty⟩
+
+def size {α : Type} (s : TreeSet α) : Nat := s.map.size
+
+def isEmpty {α : Type} (s : TreeSet α) : Bool := s.map.isEmpty
+
+def contains {α : Type} [Ord α] (s : TreeSet α) (a : α) : Bool := s.map.contains a
+
+def insert {α : Type} [Ord α] (s : TreeSet α) (a : α) : TreeSet α := ⟨s.map.insert a ()⟩
+
+def erase {α : Type} [Ord α] (s : TreeSet α) (a : α) : TreeSet α := ⟨s.map.erase a⟩
+
+/-- The elements, increasing. -/
+def toList {α : Type} (s : TreeSet α) : List α := s.map.keys
+
+def ofList {α : Type} [Ord α] (xs : List α) : TreeSet α := xs.foldl (fun s a => s.insert a) empty
+
+def min? {α : Type} (s : TreeSet α) : Option α := s.map.min?.map (fun p => p.1)
+
+def max? {α : Type} (s : TreeSet α) : Option α := s.map.max?.map (fun p => p.1)
+
+/-- The greatest element `≤ a`. -/
+def lowerBound? {α : Type} [Ord α] (s : TreeSet α) (a : α) : Option α :=
+  (s.map.lowerBound? a).map (fun p => p.1)
+
+/-- The least element `≥ a`. -/
+def upperBound? {α : Type} [Ord α] (s : TreeSet α) (a : α) : Option α :=
+  (s.map.upperBound? a).map (fun p => p.1)
+
+def fold {α β : Type} (f : β → α → β) (init : β) (s : TreeSet α) : β := s.toList.foldl f init
+
+def filter {α : Type} [Ord α] (p : α → Bool) (s : TreeSet α) : TreeSet α :=
+  ⟨s.map.filter (fun a _ => p a)⟩
+
+def union {α : Type} [Ord α] (s t : TreeSet α) : TreeSet α := t.fold (fun u a => u.insert a) s
+
+def inter {α : Type} [Ord α] (s t : TreeSet α) : TreeSet α := s.filter (fun a => t.contains a)
+
+def diff {α : Type} [Ord α] (s t : TreeSet α) : TreeSet α := s.filter (fun a => !t.contains a)
+
+def forIn {mo : Type → Type} [Monad mo] {α β : Type} (s : TreeSet α) (b : β)
+    (f : α → β → mo (ForInStep β)) : mo β :=
+  s.toList.forIn b f
+
+end TreeSet
+
+instance {α : Type} : Inhabited (TreeSet α) := ⟨TreeSet.empty⟩
+
+instance {α : Type} [Repr α] : Repr (TreeSet α) := ⟨fun s => "TreeSet.ofList " ++ repr s.toList⟩

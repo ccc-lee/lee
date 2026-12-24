@@ -231,9 +231,9 @@ partial def eval (g : Prog) (env : List (Nat × Val)) : Ir → E Val
   | .var x => match env.lookup x with
     | some v => pure v
     | none => fail ("runtime error: unbound x" ++ toString x)
-  | .glob n => match g.defs.find? n with
+  | .glob n => match g.defs.get? n with
     | some b => eval g [] b
-    | none => match g.prims.find? n with
+    | none => match g.prims.get? n with
       | some (p, a) => if a == 0 then runPrim p [] else pure (.prim p a [])
       | none => fail ("runtime error: unknown global " ++ n)
   | .nat n => pure (.nat n)
