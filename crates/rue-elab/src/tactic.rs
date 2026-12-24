@@ -9,6 +9,7 @@ use rue_core::env::DeclKind;
 use rue_core::expr::{BinderInfo, Expr, Kind};
 use rue_core::level::{Level, Name};
 use rue_syntax::ast::{self, Arg, ExprKind, Pattern, Pos, RPat, TacAlt, Tactic, TacticKind};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub struct Goal {
@@ -512,6 +513,7 @@ impl<'a> Elab<'a> {
             TacticKind::RunTac(e) => self.tac_run(g, e, pos),
             TacticKind::SatDecide => self.tac_sat_decide(g, pos).map(|_| vec![]),
             TacticKind::BoolDecide => self.tac_bool_decide(g, pos).map(|_| vec![]),
+            TacticKind::BvDecide => self.tac_bv_decide(g, pos).map(|_| vec![]),
             TacticKind::Exact(e) => {
                 let ty = self.goal_ty(g);
                 let v = self.check(e, &ty)?;
@@ -1345,13 +1347,7 @@ impl<'a> Elab<'a> {
             return err(pos, "`bool_decide`: could not evaluate the expression");
         };
         let clauses = tseitin(&be);
-        // `Sat.tseitin` joins clause lists with `++`: the kernel reduces it
-        // to the clauses above.
-        let app: Name = "List.append".into();
-        if !self.m.unfold.contains(&app) {
-            self.m.unfold.push(app.clone());
-        }
-        self.st.tac_unfold.borrow_mut().push(app);
+
         let base = Expr::app(c("Sat.varBound"), e.clone());
         let f = self.mk_app_const("Sat.tseitin", vec![], vec![base.clone(), e.clone()]);
         let h = self.sat_refute(
@@ -1382,6 +1378,530 @@ impl<'a> Elab<'a> {
         self.close(g, &v, pos)
     }
 
+    /// `bv_decide`: `∀ …, l = r` with `l r : Bool`, `Bits n` or `List
+    /// Bool`. A `Bits n` variable becomes `Bits.ofFun n f`
+    /// (`Bits.forall_intro`); both sides are reduced to bits, each bit is
+    /// read as a `Sat.BExp` over the atoms it is built from (`&&`, `||`,
+    /// `!`, `!=` on `Bool`; anything else is an atom), and the bits whose
+    /// expressions differ are proved equal by `Sat.equiv_of`.
+    fn tac_bv_decide(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        if self.st.env.get("Bits.forall_intro").is_none() {
+            return err(pos, "`bv_decide` needs `import Std.BvDecide`");
+        }
+        let c = |n: &str| Expr::cnst(n.into(), vec![]);
+        let one = vec![Level::succ(Level::Zero)];
+        // Introduce the variables.
+        let mut g = g.clone();
+        loop {
+            self.enter(&g);
+            let ty = self.goal_ty(&g);
+            let w = self.whnf(&ty, pos)?;
+            let Kind::Pi(b, d, _) = w.kind() else {
+                break;
+            };
+            let dw = self.whnf(d, pos)?;
+            let (dh, dargs) = dw.unfold_apps();
+            let name = b.name.to_string();
+            let x_goal = self.intro1(&g, Some(&name), pos)?;
+            if dh.const_name().map(|n| &**n) == Some("Bits") && dargs.len() == 1 {
+                self.enter(&x_goal);
+                let n = dargs[0].clone();
+                let x = self.scope.last().map(|(_, e)| e.clone()).unwrap();
+                let body = self.goal_ty(&x_goal);
+                let p = self.m.mk_lam(std::slice::from_ref(&x), body);
+                let fty = Expr::pi(rue_core::expr::Binder::new("i"), c("Nat"), c("Bool"));
+                let live = self.m.live.clone();
+                let f = self
+                    .m
+                    .push_local(&format!("{name}_bits"), fty, None, BinderInfo::Default);
+                let of = self.mk_app_const("Bits.ofFun", vec![], vec![n.clone(), f.clone()]);
+                let hty = self
+                    .m
+                    .mk_pi(std::slice::from_ref(&f), Expr::app(p.clone(), of));
+                self.m.live = live;
+                let h = self.new_goal(hty);
+                let v =
+                    self.mk_app_const("Bits.forall_intro", vec![], vec![n, p, h.hole.clone(), x]);
+                self.close(&x_goal, &v, pos)?;
+                g = self.intro1(&h, Some(&format!("{name}_bits")), pos)?;
+            } else {
+                g = x_goal;
+            }
+        }
+        self.enter(&g);
+        let ty = self.goal_ty(&g);
+        let ty = self.whnf(&ty, pos)?;
+        let (h, args) = ty.unfold_apps();
+        if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 {
+            return err(pos, "`bv_decide`: the goal is not an equation");
+        }
+        let t = self.whnf(&args[0], pos)?;
+        let (th, targs) = t.unfold_apps();
+        let mode = match (
+            th.const_name().map(|n| n.to_string()).as_deref(),
+            targs.len(),
+        ) {
+            (Some("Bool"), 0) => 0,
+            (Some("Bits"), 1) => 1,
+            (Some("List"), 1) => {
+                let el = self.whnf(&targs[0], pos)?;
+                if el.const_name().map(|n| &**n) != Some("Bool") {
+                    return err(pos, "`bv_decide`: a list must be of `Bool`");
+                }
+                2
+            }
+            _ => {
+                return err(
+                    pos,
+                    "`bv_decide`: the sides must be `Bool`, `Bits n` or `List Bool`",
+                )
+            }
+        };
+        let (l, r) = (args[1].clone(), args[2].clone());
+        // Bits, with the length index (`Bits`) or the element type (`List`)
+        let spine = |s: &mut Self, e: &Expr| -> Option<BvSpine> {
+            let mut out = Vec::new();
+            let mut e = e.clone();
+            loop {
+                let w = s.m.whnf(&e).ok()?;
+                let (h, a) = w.unfold_apps();
+                let n = h.const_name()?.to_string();
+                match (mode, n.as_str(), a.len()) {
+                    (1, "Bits.cons", 3) | (2, "List.cons", 3) => {
+                        out.push((a[0].clone(), a[1].clone(), a[2].clone()));
+                        e = a[2].clone();
+                    }
+                    (1, "Bits.nil", 0) | (2, "List.nil", 1) => return Some((out, w)),
+                    _ => return None,
+                }
+            }
+        };
+        let pairs: Vec<(Expr, Expr, Expr, Expr, Expr)>;
+        let nil: Option<Expr>;
+        if mode == 0 {
+            pairs = vec![(
+                Expr::sort(Level::Zero),
+                l.clone(),
+                r.clone(),
+                l.clone(),
+                r.clone(),
+            )];
+            nil = None;
+        } else {
+            let sl = self.read_logged(|s| spine(s, &l));
+            let sr = self.read_logged(|s| spine(s, &r));
+            let (Some((sl, nl)), Some((sr, _))) = (sl, sr) else {
+                return err(pos, "`bv_decide`: a side does not reduce to a list of bits");
+            };
+            if sl.len() != sr.len() {
+                return err(pos, "`bv_decide`: the sides have different lengths");
+            }
+            pairs = sl
+                .into_iter()
+                .zip(sr)
+                .map(|((n, a, xs), (_, b, ys))| (n, a, b, xs, ys))
+                .collect();
+            nil = Some(nl);
+        }
+        // Read every bit into one hash-consed DAG, the left sides first.
+        let t0 = std::time::Instant::now();
+        let mut rd = BvRead::default();
+        let mut roots = Vec::new();
+        for (_, a, b, _, _) in &pairs {
+            let x = self.read_logged(|s| s.bv_read(a, &mut rd));
+            let y = self.read_logged(|s| s.bv_read(b, &mut rd));
+            match (x, y) {
+                (Some(x), Some(y)) => roots.push((x, y)),
+                _ => return err(pos, "`bv_decide`: could not evaluate a bit"),
+            }
+        }
+        let sig = rd.simulate();
+        let t1 = std::time::Instant::now();
+        // Sweep: a node computing the same function as an earlier one (by
+        // simulation) is proved equal to it, the classes below being
+        // variables; the proof becomes a hypothesis and the node joins the
+        // earlier node's class.
+        let mut first: HashMap<Vec<u64>, u32> = HashMap::new();
+        let mut cuts = 0usize;
+        for n in 0..rd.nodes.len() as u32 {
+            if matches!(rd.nodes[n as usize], BvNode::Atom(_) | BvNode::Const(_)) {
+                continue;
+            }
+            let r = match first.get(&sig[n as usize]) {
+                Some(r) => *r,
+                None => {
+                    first.insert(sig[n as usize].clone(), n);
+                    continue;
+                }
+            };
+            let Some(p) = self.bv_try(n, r, &rd, pos)? else {
+                continue;
+            };
+            let (tn, tr) = (rd.term[n as usize].clone(), rd.term[r as usize].clone());
+            let ety = self.mk_app_const("Eq", one.clone(), vec![c("Bool"), tn, tr]);
+            let (ng, hc) = self.bv_have(&g, &format!("bv_cut{cuts}"), ety, p, pos)?;
+            g = ng;
+            cuts += 1;
+            let j = match rd.class.get(&r) {
+                Some((j, _)) => *j,
+                None => {
+                    let j = rd.atoms.len();
+                    let t = rd.term[r as usize].clone();
+                    rd.atoms.push((t.clone(), t, None));
+                    rd.rep.insert(j, r);
+                    rd.class.insert(r, (j, None));
+                    j
+                }
+            };
+            rd.class.insert(n, (j, Some(hc)));
+        }
+        if std::env::var("RUE_SATDEBUG").is_ok() {
+            eprintln!(
+                "bv_decide: {} nodes, {cuts} cut points; read {:?}, sweep {:?}",
+                rd.nodes.len(),
+                t1 - t0,
+                t1.elapsed()
+            );
+        }
+        let t2 = std::time::Instant::now();
+        // One proof per bit.
+        let mut proofs = Vec::new();
+        for (k, (x, y)) in roots.into_iter().enumerate() {
+            let a = pairs[k].1.clone();
+            if x == y {
+                proofs.push(self.mk_app_const("Eq.refl", one.clone(), vec![c("Bool"), a]));
+                continue;
+            }
+            if let (Some((i, _)), Some((j, _))) = (rd.class.get(&x), rd.class.get(&y)) {
+                if i == j {
+                    let p = self.bv_link(x, y, &rd);
+                    proofs.push(p);
+                    continue;
+                }
+            }
+            match self.bv_try(x, y, &rd, pos)? {
+                Some(p) => proofs.push(p),
+                None => {
+                    // A counterexample over the inputs alone.
+                    let full = BExp::Not(Box::new(BExp::Xor(
+                        Box::new(rd.cone_full(x)),
+                        Box::new(rd.cone_full(y)),
+                    )));
+                    let cl = tseitin(&full);
+                    let nv = cl
+                        .iter()
+                        .flatten()
+                        .map(|l| l.unsigned_abs())
+                        .max()
+                        .unwrap_or(0);
+                    let which = if mode == 0 {
+                        String::new()
+                    } else {
+                        format!("bit {k}: ")
+                    };
+                    match crate::sat::solve(nv as usize, &cl, 200_000) {
+                        crate::sat::Outcome::Sat(m) => {
+                            let shown: Vec<String> = rd
+                                .atoms
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| !rd.rep.contains_key(i))
+                                .map(|(i, a)| {
+                                    format!(
+                                        "{} ↦ {}",
+                                        self.show(&a.0),
+                                        m.get(i).copied().unwrap_or(false)
+                                    )
+                                })
+                                .collect();
+                            return err(
+                                pos,
+                                format!(
+                                    "`bv_decide`: {which}the sides differ when {}",
+                                    shown.join(", ")
+                                ),
+                            );
+                        }
+                        _ => return err(pos, format!("`bv_decide`: {which}the solver gave up")),
+                    }
+                }
+            }
+        }
+        let v = if mode == 0 {
+            proofs.pop().unwrap()
+        } else {
+            let nil = nil.unwrap();
+            let tt = self.infer(&nil, pos)?;
+            let mut v = self.mk_app_const("Eq.refl", one.clone(), vec![tt, nil]);
+            for ((n, a, b, xs, ys), p) in pairs.into_iter().zip(proofs).rev() {
+                v = if mode == 1 {
+                    self.mk_app_const("Bits.cons_congr", vec![], vec![n, a, b, xs, ys, p, v])
+                } else {
+                    self.mk_app_const("List.cons_congr", vec![], vec![a, b, xs, ys, p, v])
+                };
+            }
+            v
+        };
+        let t3 = std::time::Instant::now();
+        let r = self.close(&g, &v, pos);
+        if std::env::var("RUE_SATDEBUG").is_ok() {
+            eprintln!("bv_decide: bits {:?}, close {:?}", t3 - t2, t3.elapsed());
+        }
+        r
+    }
+
+    /// `term(x) = term(y)` for two members of one class.
+    fn bv_link(&mut self, x: u32, y: u32, rd: &BvRead) -> Expr {
+        let one = vec![Level::succ(Level::Zero)];
+        let bool_ty = Expr::cnst("Bool".into(), vec![]);
+        let tx = rd.term[x as usize].clone();
+        let ty = rd.term[y as usize].clone();
+        if x == y {
+            return self.mk_app_const("Eq.refl", one, vec![bool_ty, tx]);
+        }
+        let (j, hx) = rd.class[&x].clone();
+        let (_, hy) = rd.class[&y].clone();
+        let rt = rd.term[rd.rep[&j] as usize].clone();
+        match (hx, hy) {
+            (Some(hx), None) => hx,
+            (None, Some(hy)) => self.mk_app_const("Eq.symm", one, vec![bool_ty, ty, tx, hy]),
+            (Some(hx), Some(hy)) => {
+                let sy = self.mk_app_const(
+                    "Eq.symm",
+                    one.clone(),
+                    vec![bool_ty.clone(), ty.clone(), rt.clone(), hy],
+                );
+                self.mk_app_const("Eq.trans", one, vec![bool_ty, tx, rt, ty, hx, sy])
+            }
+            (None, None) => self.mk_app_const("Eq.refl", one, vec![bool_ty, tx]),
+        }
+    }
+
+    /// A proof of `term(u) = term(v)` when the solver refutes their
+    /// difference, classes below them being variables.
+    fn bv_try(&mut self, u: u32, v: u32, rd: &BvRead, pos: Pos) -> EResult<Option<Expr>> {
+        let c = |n: &str| Expr::cnst(n.into(), vec![]);
+        let one = vec![Level::succ(Level::Zero)];
+        // Classes are variables; a counterexample in which a class variable
+        // differs from what its member computes from the inputs is
+        // spurious, and that class is expanded instead.
+        let mut expand: std::collections::HashSet<usize> = Default::default();
+        let (cu, cv, ue, ve, used) = loop {
+            let (mut cu, mut cv) = (HashMap::new(), HashMap::new());
+            let ue = rd.cone(u, true, &mut cu, &expand);
+            let ve = rd.cone(v, true, &mut cv, &expand);
+            // the variables used, numbered from 0 for this proof
+            let mut used: Vec<usize> = Vec::new();
+            ue.vars(&mut used);
+            ve.vars(&mut used);
+            used.sort_unstable();
+            used.dedup();
+            let ren: HashMap<usize, u64> = used
+                .iter()
+                .enumerate()
+                .map(|(k, v)| (*v, k as u64))
+                .collect();
+            let (ue, ve) = (ue.rename(&ren), ve.rename(&ren));
+            let e = BExp::Not(Box::new(BExp::Xor(
+                Box::new(ue.clone()),
+                Box::new(ve.clone()),
+            )));
+            let clauses = tseitin(&e);
+            let nv = clauses
+                .iter()
+                .flatten()
+                .map(|l| l.unsigned_abs())
+                .max()
+                .unwrap_or(0);
+            match crate::sat::solve(nv as usize, &clauses, 200_000) {
+                crate::sat::Outcome::Unsat(_) => break (cu, cv, ue, ve, used),
+                crate::sat::Outcome::Unknown => return Ok(None),
+                crate::sat::Outcome::Sat(m0) => {
+                    let mut m = vec![false; rd.atoms.len()];
+                    for (k, v) in used.iter().enumerate() {
+                        m[*v] = m0.get(k).copied().unwrap_or(false);
+                    }
+                    let val = rd.eval(&m);
+                    let mut grew = false;
+                    for (j, x) in cu.iter().chain(cv.iter()) {
+                        if m.get(*j).copied().unwrap_or(false) != val[*x as usize]
+                            && expand.insert(*j)
+                        {
+                            grew = true;
+                        }
+                    }
+                    if !grew {
+                        return Ok(None);
+                    }
+                }
+            }
+        };
+        let e = BExp::Not(Box::new(BExp::Xor(
+            Box::new(ue.clone()),
+            Box::new(ve.clone()),
+        )));
+        let clauses = tseitin(&e);
+        let (ex, ux, vx) = (bexp_term(&e), bexp_term(&ue), bexp_term(&ve));
+        let base = Expr::app(c("Sat.varBound"), ex.clone());
+        let f = self.mk_app_const("Sat.tseitin", vec![], vec![base.clone(), ex.clone()]);
+        let h = self.sat_refute(&f, Some(clauses), Some(used.len()), "bv_decide", pos)?;
+        let below = self.mk_app_const("Sat.belowB", vec![], vec![base.clone(), ex.clone()]);
+        let below_ty = self.mk_app_const(
+            "Eq",
+            one.clone(),
+            vec![c("Bool"), below.clone(), c("Bool.true")],
+        );
+        let inst = self.mk_app_const("Bool.decEq", vec![], vec![below, c("Bool.true")]);
+        let refl = self.mk_app_const("Eq.refl", one.clone(), vec![c("Bool"), c("Bool.true")]);
+        let hb = self.mk_app_const("of_decide_eq_true", vec![], vec![below_ty, inst, refl]);
+        let taut = self.mk_app_const("Sat.tautology", vec![], vec![base, ex, hb, h]);
+        let eqv = self.mk_app_const("Sat.equiv_of", vec![], vec![ux.clone(), vx.clone(), taut]);
+        // The two environments: a class is the member each side cut at.
+        let bool_ty = c("Bool");
+        let nil = Expr::app(
+            Expr::cnst("List.nil".into(), vec![Level::Zero]),
+            bool_ty.clone(),
+        );
+        let cons = |x: &Expr, xs: Expr| {
+            Expr::apps(
+                Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                [bool_ty.clone(), x.clone(), xs],
+            )
+        };
+        let (mut l, mut r) = (nil.clone(), nil.clone());
+        let list_bool = Expr::app(
+            Expr::cnst("List".into(), vec![Level::Zero]),
+            bool_ty.clone(),
+        );
+        let mut hl = self.mk_app_const("Eq.refl", one.clone(), vec![list_bool, nil]);
+        for &i in used.iter().rev() {
+            let (tl, tr, h1) = match rd.rep.get(&i) {
+                None => {
+                    let t = rd.atoms[i].0.clone();
+                    let h =
+                        self.mk_app_const("Eq.refl", one.clone(), vec![bool_ty.clone(), t.clone()]);
+                    (t.clone(), t, h)
+                }
+                Some(rep) => {
+                    let mu = cu.get(&i).or(cv.get(&i)).copied().unwrap_or(*rep);
+                    let mv = cv.get(&i).copied().unwrap_or(mu);
+                    let h = self.bv_link(mu, mv, rd);
+                    (
+                        rd.term[mu as usize].clone(),
+                        rd.term[mv as usize].clone(),
+                        h,
+                    )
+                }
+            };
+            hl = self.mk_app_const(
+                "List.cons_congr",
+                vec![],
+                vec![tl.clone(), tr.clone(), l.clone(), r.clone(), h1, hl],
+            );
+            l = cons(&tl, l);
+            r = cons(&tr, r);
+        }
+        let p = self.mk_app_const("Sat.equiv_env", vec![], vec![ux, vx, eqv, l, r, hl]);
+        Ok(Some(p))
+    }
+
+    /// Adds the hypothesis `name : ty := p` to the goal.
+    fn bv_have(
+        &mut self,
+        g: &Goal,
+        name: &str,
+        ty: Expr,
+        p: Expr,
+        pos: Pos,
+    ) -> EResult<(Goal, Expr)> {
+        self.enter(g);
+        let gty = self.goal_ty(g);
+        // `let`, not `(fun h => …) p`: instantiating would substitute the
+        // proof into the rest at every hypothesis.
+        let x = self.push_scope_local(name, ty, Some(p), BinderInfo::Default);
+        let ng = self.new_goal(gty);
+        let v = self.m.mk_lam(std::slice::from_ref(&x), ng.hole.clone());
+        self.close(g, &v, pos)?;
+        let h = self.scope.last().map(|(_, e)| e.clone()).unwrap();
+        Ok((ng, h))
+    }
+
+    /// A `Bool` term as a node of `rd`'s DAG: `and`, `or`, `not`, `bne` on
+    /// `Bool` and the constants are read through, unfolding one definition
+    /// at a time until one of them shows; anything that does not unfold is
+    /// an atom (an input).
+    fn bv_read(&mut self, t: &Expr, rd: &mut BvRead) -> Option<u32> {
+        if let Some(b) = rd.memo.get(t) {
+            return Some(*b);
+        }
+        let mut cur = t.clone();
+        let node = loop {
+            cur = self.m.whnf_core(&cur).ok()?;
+            let (h, args) = cur.unfold_apps();
+            if let Some(n) = h.const_name() {
+                match (&**n, args.len()) {
+                    ("Bool.true", 0) => break BvNode::Const(true),
+                    ("Bool.false", 0) => break BvNode::Const(false),
+                    ("and", 2) | ("or", 2) => {
+                        let x = self.bv_read(&args[0], rd)?;
+                        let y = self.bv_read(&args[1], rd)?;
+                        break if &**n == "and" {
+                            BvNode::And(x, y)
+                        } else {
+                            BvNode::Or(x, y)
+                        };
+                    }
+                    ("not", 1) => break BvNode::Not(self.bv_read(&args[0], rd)?),
+                    ("bne", 4)
+                        if self.m.whnf(&args[0]).ok()?.const_name().map(|n| &**n)
+                            == Some("Bool") =>
+                    {
+                        let x = self.bv_read(&args[2], rd)?;
+                        let y = self.bv_read(&args[3], rd)?;
+                        break BvNode::Xor(x, y);
+                    }
+                    _ => {}
+                }
+            }
+            match self.m.unfold_head(&cur) {
+                Some(u) => cur = u,
+                None => {
+                    // An atom, its closed arguments evaluated so that
+                    // `f (0 + 1)` and `f 1` are the same input.
+                    let mut key = h.clone();
+                    for a in &args {
+                        let a = if a.has_fvar() || a.has_mvar() || a.bvar_range() > 0 {
+                            a.clone()
+                        } else {
+                            self.m.whnf(a).ok()?
+                        };
+                        key = Expr::app(key, a);
+                    }
+                    let i = match rd.index.get(&key) {
+                        Some(i) => *i,
+                        None => {
+                            rd.atoms.push((key.clone(), key.clone(), None));
+                            rd.index.insert(key, rd.atoms.len() - 1);
+                            rd.atoms.len() - 1
+                        }
+                    };
+                    break BvNode::Atom(i);
+                }
+            }
+        };
+        let id = match rd.hashcons.get(&node) {
+            Some(id) => *id,
+            None => {
+                rd.nodes.push(node.clone());
+                rd.term.push(t.clone());
+                rd.hashcons.insert(node, rd.nodes.len() as u32 - 1);
+                rd.nodes.len() as u32 - 1
+            }
+        };
+        rd.memo.insert(t.clone(), id);
+        Some(id)
+    }
+
     /// A proof of `∀ a, Sat.evalF a f = false` for a closed formula `f`,
     /// from a certificate the solver finds; `who` names the tactic in
     /// messages.
@@ -1398,6 +1918,15 @@ impl<'a> Elab<'a> {
         // to the declaration's `unfolding` (as `unfold` does), so that the
         // kernel can check that `F` reduces to the literal formula.
         let precomputed = given.is_some();
+        if precomputed {
+            // `Sat.tseitin` joins clause lists with `++`: the kernel reduces
+            // it to the given clauses.
+            let app: Name = "List.append".into();
+            if !self.m.unfold.contains(&app) {
+                self.m.unfold.push(app.clone());
+            }
+            self.st.tac_unfold.borrow_mut().push(app);
+        }
         let clauses = match given {
             Some(c) => Some(c),
             None => self.read_logged(|s| s.read_cnf(&f)),
@@ -4666,7 +5195,173 @@ impl<'a> Elab<'a> {
     }
 }
 
+/// The bits of a `Bits n` or `List Bool` value: each cons cell's index
+/// (or element type), bit and tail, and the final `nil`.
+type BvSpine = (Vec<(Expr, Expr, Expr)>, Expr);
+
+/// A node of `bv_decide`'s DAG; children come before their parents.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum BvNode {
+    /// An input or a cut point (an index into `BvRead::atoms`).
+    Atom(usize),
+    Const(bool),
+    Not(u32),
+    And(u32, u32),
+    Or(u32, u32),
+    Xor(u32, u32),
+}
+
+/// What `bv_decide` has read.
+#[derive(Default)]
+pub struct BvRead {
+    /// Variable `i` of the bit expressions: its left and right terms (the
+    /// same for an input) and, for a cut point, the hypothesis that they
+    /// are equal.
+    atoms: Vec<(Expr, Expr, Option<Expr>)>,
+    index: HashMap<Expr, usize>,
+    memo: HashMap<Expr, u32>,
+    nodes: Vec<BvNode>,
+    /// A term each node was read from.
+    term: Vec<Expr>,
+    hashcons: HashMap<BvNode, u32>,
+    /// The classes of nodes proved equal: a node's variable and the
+    /// hypothesis `term(node) = term(rep)` (`None` for the representative).
+    class: HashMap<u32, (usize, Option<Expr>)>,
+    /// Each class variable's representative.
+    rep: HashMap<usize, u32>,
+}
+
+impl BvRead {
+    /// Each node's values on 256 pseudo-random assignments of the inputs.
+    fn simulate(&self) -> Vec<Vec<u64>> {
+        let words = 4;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let inputs: Vec<Vec<u64>> = (0..self.atoms.len())
+            .map(|_| (0..words).map(|_| next()).collect())
+            .collect();
+        let mut val: Vec<Vec<u64>> = Vec::with_capacity(self.nodes.len());
+        for n in &self.nodes {
+            let v: Vec<u64> = (0..words)
+                .map(|w| match n {
+                    BvNode::Atom(i) => inputs[*i][w],
+                    BvNode::Const(b) => {
+                        if *b {
+                            !0
+                        } else {
+                            0
+                        }
+                    }
+                    BvNode::Not(x) => !val[*x as usize][w],
+                    BvNode::And(x, y) => val[*x as usize][w] & val[*y as usize][w],
+                    BvNode::Or(x, y) => val[*x as usize][w] | val[*y as usize][w],
+                    BvNode::Xor(x, y) => val[*x as usize][w] ^ val[*y as usize][w],
+                })
+                .collect();
+            val.push(v);
+        }
+        val
+    }
+
+    /// The expression of node `n`, the classes below it as variables; a
+    /// class is cut at the first member met (`choice`), other members of
+    /// it are expanded.
+    fn cone(
+        &self,
+        n: u32,
+        root: bool,
+        choice: &mut HashMap<usize, u32>,
+        expand: &std::collections::HashSet<usize>,
+    ) -> BExp {
+        if !root {
+            if let Some((j, _)) = self.class.get(&n).filter(|(j, _)| !expand.contains(j)) {
+                match choice.get(j) {
+                    None => {
+                        choice.insert(*j, n);
+                        return BExp::Var(*j as u64);
+                    }
+                    Some(m) if *m == n => return BExp::Var(*j as u64),
+                    _ => {}
+                }
+            }
+        }
+        let mut b = |x: u32| Box::new(self.cone(x, false, choice, expand));
+        match self.nodes[n as usize] {
+            BvNode::Atom(i) => BExp::Var(i as u64),
+            BvNode::Const(c) => BExp::Const(c),
+            BvNode::Not(x) => BExp::Not(b(x)),
+            BvNode::And(x, y) => {
+                let x = b(x);
+                BExp::And(x, b(y))
+            }
+            BvNode::Or(x, y) => {
+                let x = b(x);
+                BExp::Or(x, b(y))
+            }
+            BvNode::Xor(x, y) => {
+                let x = b(x);
+                BExp::Xor(x, b(y))
+            }
+        }
+    }
+
+    /// Every node's value when the inputs take the values in `m`.
+    fn eval(&self, m: &[bool]) -> Vec<bool> {
+        let mut val: Vec<bool> = Vec::with_capacity(self.nodes.len());
+        for n in &self.nodes {
+            let v = match n {
+                BvNode::Atom(i) => m.get(*i).copied().unwrap_or(false),
+                BvNode::Const(b) => *b,
+                BvNode::Not(x) => !val[*x as usize],
+                BvNode::And(x, y) => val[*x as usize] && val[*y as usize],
+                BvNode::Or(x, y) => val[*x as usize] || val[*y as usize],
+                BvNode::Xor(x, y) => val[*x as usize] != val[*y as usize],
+            };
+            val.push(v);
+        }
+        val
+    }
+
+    /// The expression of node `n` over the inputs alone.
+    fn cone_full(&self, n: u32) -> BExp {
+        let b = |x: u32| Box::new(self.cone_full(x));
+        match self.nodes[n as usize] {
+            BvNode::Atom(i) => BExp::Var(i as u64),
+            BvNode::Const(c) => BExp::Const(c),
+            BvNode::Not(x) => BExp::Not(b(x)),
+            BvNode::And(x, y) => BExp::And(b(x), b(y)),
+            BvNode::Or(x, y) => BExp::Or(b(x), b(y)),
+            BvNode::Xor(x, y) => BExp::Xor(b(x), b(y)),
+        }
+    }
+}
+
+/// A `Sat.BExp` as a term.
+fn bexp_term(e: &BExp) -> Expr {
+    let c = |n: &str| Expr::cnst(n.into(), vec![]);
+    match e {
+        BExp::Var(v) => Expr::app(
+            c("Sat.BExp.var"),
+            Expr::nat(rue_core::bignum::BigNat::from_u64(*v)),
+        ),
+        BExp::Const(b) => Expr::app(
+            c("Sat.BExp.const"),
+            c(if *b { "Bool.true" } else { "Bool.false" }),
+        ),
+        BExp::Not(x) => Expr::app(c("Sat.BExp.not"), bexp_term(x)),
+        BExp::And(x, y) => Expr::apps(c("Sat.BExp.and"), [bexp_term(x), bexp_term(y)]),
+        BExp::Or(x, y) => Expr::apps(c("Sat.BExp.or"), [bexp_term(x), bexp_term(y)]),
+        BExp::Xor(x, y) => Expr::apps(c("Sat.BExp.xor"), [bexp_term(x), bexp_term(y)]),
+    }
+}
+
 /// `Sat.BExp` as data (`bool_decide`).
+#[derive(Clone, PartialEq)]
 pub enum BExp {
     Var(u64),
     Const(bool),
@@ -4674,6 +5369,32 @@ pub enum BExp {
     And(Box<BExp>, Box<BExp>),
     Or(Box<BExp>, Box<BExp>),
     Xor(Box<BExp>, Box<BExp>),
+}
+
+impl BExp {
+    fn vars(&self, out: &mut Vec<usize>) {
+        match self {
+            BExp::Var(v) => out.push(*v as usize),
+            BExp::Const(_) => {}
+            BExp::Not(x) => x.vars(out),
+            BExp::And(x, y) | BExp::Or(x, y) | BExp::Xor(x, y) => {
+                x.vars(out);
+                y.vars(out);
+            }
+        }
+    }
+
+    fn rename(&self, ren: &HashMap<usize, u64>) -> BExp {
+        let b = |x: &BExp| Box::new(x.rename(ren));
+        match self {
+            BExp::Var(v) => BExp::Var(ren[&(*v as usize)]),
+            BExp::Const(c) => BExp::Const(*c),
+            BExp::Not(x) => BExp::Not(b(x)),
+            BExp::And(x, y) => BExp::And(b(x), b(y)),
+            BExp::Or(x, y) => BExp::Or(b(x), b(y)),
+            BExp::Xor(x, y) => BExp::Xor(b(x), b(y)),
+        }
+    }
 }
 
 impl BExp {

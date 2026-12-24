@@ -1,0 +1,51 @@
+-- `bv_decide`: equations between `Bool`, `Bits n` and `List Bool` values
+-- built from `&&`, `||`, `!`, `!=` (and definitions that unfold to them),
+-- proved bit by bit with `Std.BitBlast`. Each `Bits n` variable becomes
+-- `ofFun n f` for a function `f : Nat → Bool`, whose values are the
+-- inputs of the bit expressions.
+import Std.BitBlast
+import Std.Bits
+
+namespace Bits
+
+/-- Bit `i` (least significant first); `false` past the end. -/
+def get : {n : Nat} → Bits n → Nat → Bool
+  | _, .nil, _ => false
+  | _, .cons b bs, i => cond (Nat.beq i 0) b (get bs (i - 1))
+
+/-- The bits `f 0, f 1, …, f (n - 1)`. -/
+def ofFun : (n : Nat) → (Nat → Bool) → Bits n
+  | 0, _ => .nil
+  | n + 1, f => .cons (f 0) (ofFun n (fun i => f (i + 1)))
+
+theorem ofFun_get : {n : Nat} → (x : Bits n) → ofFun n (get x) = x
+    unfolding ofFun get
+  | _, .nil => rfl
+  | n + 1, .cons b bs => by
+    have e : (fun i => get (Bits.cons b bs) (i + 1)) = get bs := rfl
+    show Bits.cons b (ofFun n (fun i => get (Bits.cons b bs) (i + 1))) = Bits.cons b bs
+    rw [e, ofFun_get bs]
+
+/-- A statement about every `x : Bits n` from one about every `ofFun n f`. -/
+theorem forall_intro {n : Nat} (P : Bits n → Prop) (h : ∀ f : Nat → Bool, P (ofFun n f))
+    (x : Bits n) : P x := by
+  have t := h (get x)
+  rw [ofFun_get x] at t
+  exact t
+
+theorem cons_congr {n : Nat} {a b : Bool} {xs ys : Bits n} (h1 : a = b) (h2 : xs = ys) :
+    Bits.cons a xs = Bits.cons b ys := by
+  rw [h1, h2]
+
+end Bits
+
+theorem List.cons_congr {a b : Bool} {xs ys : List Bool} (h1 : a = b) (h2 : xs = ys) :
+    a :: xs = b :: ys := by
+  rw [h1, h2]
+
+/-- `x` and `y` agree everywhere, so also under two environments that are
+equal (`bv_decide` gives the cut points their left and right terms). -/
+theorem Sat.equiv_env (x y : Sat.BExp) (h : ∀ a, Sat.evalB a x = Sat.evalB a y)
+    (l r : List Bool) (e : l = r) : Sat.evalB (Sat.envOf l) x = Sat.evalB (Sat.envOf r) y := by
+  rw [← e]
+  exact h (Sat.envOf l)

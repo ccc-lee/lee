@@ -448,6 +448,9 @@ pub enum TacticKind {
     /// `bool_decide`: `∀ a, Sat.evalB a e = true` (or `evalB a x = evalB a y`)
     /// by Tseitin encoding and a certificate.
     BoolDecide,
+    /// `bv_decide`: an equation of `Bool`, `Bits n` or `List Bool` values,
+    /// bit by bit through `bool_decide`'s encoding.
+    BvDecide,
     /// `fail "why"`: always fails with the message.
     Fail(String),
     /// `split`: cases on the first `if` in the goal

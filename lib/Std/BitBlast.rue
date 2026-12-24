@@ -23,7 +23,7 @@ inductive BExp where
   | .not e => not (evalB a e)
   | .and x y => and (evalB a x) (evalB a y)
   | .or x y => or (evalB a x) (evalB a y)
-  | .xor x y => bxor (evalB a x) (evalB a y)
+  | .xor x y => bne (evalB a x) (evalB a y)
 
 /-- Every input variable is below `n`. -/
 @[reducible] def belowB (n : Nat) : BExp → Bool
@@ -89,7 +89,7 @@ def ext (a : Nat → Bool) : BExp → Nat → (Nat → Bool) → (Nat → Bool)
       (or (evalB a x) (evalB a y))
   | .xor x y, k, b =>
     upd (ext a y (enc x k).next (ext a x k b)) (enc y (enc x k).next).next
-      (bxor (evalB a x) (evalB a y))
+      (bne (evalB a x) (evalB a y))
 
 theorem evalF_append (b : Nat → Bool) :
     (f g : List (List Lit)) → evalF b (f ++ g) = and (evalF b f) (evalF b g)
@@ -180,7 +180,7 @@ theorem or_gate (b : Nat → Bool) (o x y : Lit)
   cases Lit.eval b x <;> cases Lit.eval b y <;> rfl
 
 theorem xor_gate (b : Nat → Bool) (o x y : Lit)
-    (ho : Lit.eval b o = bxor (Lit.eval b x) (Lit.eval b y)) : evalF b (xorCs o x y) = true := by
+    (ho : Lit.eval b o = bne (Lit.eval b x) (Lit.eval b y)) : evalF b (xorCs o x y) = true := by
   show and (or (Lit.eval b (Lit.neg o)) (or (Lit.eval b x) (or (Lit.eval b y) false)))
     (and (or (Lit.eval b (Lit.neg o)) (or (Lit.eval b (Lit.neg x)) (or (Lit.eval b (Lit.neg y)) false)))
       (and (or (Lit.eval b o) (or (Lit.eval b (Lit.neg x)) (or (Lit.eval b y) false)))
@@ -342,7 +342,7 @@ theorem enc_ok (a : Nat → Bool) (base : Nat) :
       exact ha v hv
     have ih2 := enc_ok a base y (enc x k).next (ext a x k b) (and_true_right hb) (by omega) ha1
     obtain ⟨a2, l2, c2, w2, n2, s2⟩ := ih2
-    exact bin_ok xorCs bxor xor_gate xorCs_below k (enc x k) (enc y (enc x k).next) b
+    exact bin_ok xorCs (fun p q => bne p q) xor_gate xorCs_below k (enc x k) (enc y (enc x k).next) b
       (ext a x k b) (ext a y (enc x k).next (ext a x k b)) (evalB a x) (evalB a y)
       a1 l1 c1 w1 n1 s1 a2 l2 c2 w2 n2 s2
 
@@ -384,8 +384,21 @@ theorem tautology (base : Nat) (e : BExp) (hb : belowB base e = true)
   | .xor x y => maxN (varBound x) (varBound y)
 
 /-- Two expressions agree everywhere when `¬(x ⊕ y)` is a tautology. -/
+theorem eq_of_not_bne {x y : Bool} (h : not (bne x y) = true) : x = y := by
+  revert h
+  cases x <;> cases y <;> intro h
+  · rfl
+  · exact absurd h Bool.false_ne_true
+  · exact absurd h Bool.false_ne_true
+  · rfl
+
 theorem equiv_of (x y : BExp) (h : ∀ a, evalB a (.not (.xor x y)) = true) :
     ∀ a, evalB a x = evalB a y :=
-  fun a => eq_of_xnor (h a)
+  fun a => eq_of_not_bne (h a)
+
+/-- The assignment giving variable `i` the `i`-th value. -/
+@[reducible] def envOf : List Bool → Nat → Bool
+  | [], _ => false
+  | b :: bs, i => cond (Nat.beq i 0) b (envOf bs (i - 1))
 
 end Sat

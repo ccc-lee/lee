@@ -1,0 +1,13 @@
+-- error: `bv_decide`: bit 1: the sides differ when
+import Std.BvDecide
+
+-- The carry is wrong: `x || y` instead of `x && y`.
+def fa3 (x y c : Bool) : Bool × Bool := ((x != y) != c, (x || y) || ((x != y) && c))
+
+def add3 : List Bool → List Bool → Bool → List Bool
+  | x :: xs, y :: ys, c => (fa3 x y c).1 :: add3 xs ys (fa3 x y c).2
+  | _, _, _ => []
+
+theorem add3_4 :
+    ∀ x y : Bits 4, Bits.toList (Bits.add x y) = add3 (Bits.toList x) (Bits.toList y) false := by
+  bv_decide

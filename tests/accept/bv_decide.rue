@@ -1,0 +1,28 @@
+-- `bv_decide`: equations of `Bool`, `Bits n` and `List Bool` values, bit by
+-- bit: each side is read as a Boolean circuit over the input bits, nodes
+-- that compute the same function are proved equal one by one (SAT
+-- sweeping, each step a small certificate checked by the kernel), and the
+-- outputs follow.
+import Std.BvDecide
+import Std.Hdl
+
+theorem xor_comm (a b : Bool) : (a != b) = (b != a) := by bv_decide
+
+theorem and_bits : ∀ x y : Bits 4, Bits.and x y = Bits.and y x := by bv_decide
+
+-- `Std.Hdl`'s generic ripple-carry adder on `Bool` is `Bits.add`.
+theorem hdl_add32 :
+    ∀ x y : Bits 32, Bits.toList (Bits.add x y) = Hdl.add (Bits.toList x) (Bits.toList y) := by
+  bv_decide
+
+-- A full adder written another way: the carry is `x y + (x ⊕ y) c`.
+def fa2 (x y c : Bool) : Bool × Bool := ((x != y) != c, (x && y) || ((x != y) && c))
+
+def add2 : List Bool → List Bool → Bool → List Bool
+  | x :: xs, y :: ys, c => (fa2 x y c).1 :: add2 xs ys (fa2 x y c).2
+  | _, _, _ => []
+
+-- The 32-bit adder circuit is `Bits.add`.
+theorem add2_32 :
+    ∀ x y : Bits 32, Bits.toList (Bits.add x y) = add2 (Bits.toList x) (Bits.toList y) false := by
+  bv_decide
