@@ -1324,15 +1324,27 @@ impl Parser {
                             kind: ExprKind::Ident("Unit.unit".into(), None),
                         });
                     }
-                    if p.is_larrow() {
-                        p.next();
-                        let e = p.term()?;
-                        return Ok(Expr {
-                            pos,
-                            kind: ExprKind::Lift(Box::new(e)),
-                        });
+                    // `(← e)`, and `(← a, ← b)`: each part of a tuple may be
+                    // an action to run first.
+                    let part = |p: &mut Self| -> PResult<(Expr, bool)> {
+                        if p.is_larrow() {
+                            let lpos = p.pos();
+                            p.next();
+                            let e = p.term()?;
+                            return Ok((
+                                Expr {
+                                    pos: lpos,
+                                    kind: ExprKind::Lift(Box::new(e)),
+                                },
+                                true,
+                            ));
+                        }
+                        Ok((p.term()?, false))
+                    };
+                    let (first, lifted) = part(p)?;
+                    if lifted && !p.is_sym(",") {
+                        return Ok(Expr { pos, ..first });
                     }
-                    let first = p.term()?;
                     if p.eat_sym(":") {
                         let ty = p.term()?;
                         return Ok(Expr {
@@ -1343,7 +1355,7 @@ impl Parser {
                     if p.is_sym(",") {
                         let mut items = vec![first];
                         while p.eat_sym(",") {
-                            items.push(p.term()?);
+                            items.push(part(p)?.0);
                         }
                         return Ok(Expr {
                             pos,
@@ -2253,6 +2265,8 @@ impl Parser {
                 || self.is_sym("-")
                 || self.is_sym("!")
                 || self.is_sym("¬")
+                || self.is_kw("if")
+                || self.is_kw("match")
             {
                 Some(self.term()?)
             } else {

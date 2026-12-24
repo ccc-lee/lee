@@ -119,6 +119,13 @@ fn doc_before(lines: &[&str], line: u32) -> String {
     while i > 0 && lines[i - 1].trim_start().starts_with("@[") {
         i -= 1;
     }
+    if i > 0 && is_line_comment(lines[i - 1]) {
+        let end = i;
+        while i > 0 && is_line_comment(lines[i - 1]) {
+            i -= 1;
+        }
+        return line_comments(&lines[i..end]);
+    }
     if i == 0 || !lines[i - 1].trim_end().ends_with("-/") {
         return String::new();
     }
@@ -136,10 +143,32 @@ fn doc_before(lines: &[&str], line: u32) -> String {
     String::new()
 }
 
-/// The module comment: the first `/-! ... -/`.
+/// A `--` comment line (not a `-- sem:` or `-- expect:` test line).
+fn is_line_comment(l: &str) -> bool {
+    let t = l.trim_start();
+    t.starts_with("--") && !t.starts_with("-- expect:") && !t.starts_with("-- sem:")
+}
+
+/// The text of `--` comment lines.
+fn line_comments(lines: &[&str]) -> String {
+    lines
+        .iter()
+        .map(|l| {
+            let t = l.trim_start().trim_start_matches("--");
+            t.strip_prefix(' ').unwrap_or(t)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+/// The module comment: the first `/-! ... -/`, or else the `--` lines that
+/// open the file.
 fn module_doc(lines: &[&str]) -> String {
     let Some(a) = lines.iter().position(|l| l.trim_start().starts_with("/-!")) else {
-        return String::new();
+        let n = lines.iter().take_while(|l| is_line_comment(l)).count();
+        return line_comments(&lines[..n]);
     };
     let b = (a..lines.len())
         .find(|&k| lines[k].trim_end().ends_with("-/"))

@@ -670,14 +670,20 @@ impl<'a> Elab<'a> {
             .position(|id| gen_ids.contains(id))
             .unwrap_or(self.m.live.len());
         let mut rest: Vec<u64> = Vec::new();
+        // Let-bound locals that depend on the matched value: each branch
+        // defines them again with the constructor in place of the value
+        // (`lets`); the motive sees their values. `deps` is both, in order.
+        let mut lets: Vec<u64> = Vec::new();
+        let mut deps_in_order: Vec<u64> = Vec::new();
         let tail: Vec<u64> = self.m.live[start..].to_vec();
         for id in tail {
-            if gen_ids.contains(&id) || rest.contains(&id) {
+            if gen_ids.contains(&id) || rest.contains(&id) || lets.contains(&id) {
                 continue;
             }
             let d = &self.m.locals[&id];
             let mut dep_ids = gen_ids.clone();
             dep_ids.extend(rest.iter().copied());
+            dep_ids.extend(lets.iter().copied());
             let ty = self.m.instantiate(&d.ty);
             let deps = dep_ids.iter().any(|g| ty.mentions_fvar(*g))
                 || d.val
@@ -686,20 +692,22 @@ impl<'a> Elab<'a> {
                     .unwrap_or(false);
             if deps {
                 if d.val.is_some() {
-                    return err(
-                        pos,
-                        format!(
-                            "cannot match: the let-bound `{}` depends on the matched value",
-                            d.name
-                        ),
-                    );
+                    lets.push(id);
+                } else {
+                    rest.push(id);
                 }
-                rest.push(id);
+                deps_in_order.push(id);
             }
         }
         let rest_fv: Vec<Expr> = rest.iter().map(|id| Expr::fvar(*id)).collect();
         let is_fv: Vec<Expr> = is_ids.iter().map(|id| Expr::fvar(*id)).collect();
-        let body_ty = self.m.mk_pi(&rest_fv, goal.clone());
+        let mut body_ty = self.m.mk_pi(&rest_fv, goal.clone());
+        // The motive cannot mention the lets: put their values in (the last
+        // first, since a later one may use an earlier one).
+        for l in lets.iter().rev() {
+            let v = self.m.instantiate(self.m.locals[l].val.as_ref().unwrap());
+            body_ty = subst(&body_ty, &[*l], &[v]);
+        }
         let level = merr(pos, self.m.sort_level(&body_ty))?;
         let mut motive_xs = is_fv.clone();
         motive_xs.push(x.clone());
@@ -730,7 +738,7 @@ impl<'a> Elab<'a> {
             // Remove the generalized locals, add the fields.
             self.m
                 .live
-                .retain(|id| !gen_ids.contains(id) && !rest.contains(id));
+                .retain(|id| !gen_ids.contains(id) && !rest.contains(id) && !lets.contains(id));
             let mut fields = Vec::new();
             for _ in 0..nfields {
                 let w = self.whnf(&cty, pos)?;
@@ -756,7 +764,7 @@ impl<'a> Elab<'a> {
             let mut vals: Vec<Expr> = c_is.clone();
             vals.push(c_val.clone());
             let mut rest_new = Vec::new();
-            for r in &rest {
+            for r in &deps_in_order {
                 let d = self.m.locals[r].clone();
                 let ty = subst(&self.m.instantiate(&d.ty), &ids, &vals);
                 let name = if &*d.name == EQ_WAIT {
@@ -764,7 +772,11 @@ impl<'a> Elab<'a> {
                 } else {
                     &*d.name
                 };
-                let nr = self.m.push_local_m(name, ty, None, d.info, d.mult);
+                let val = d
+                    .val
+                    .as_ref()
+                    .map(|v| subst(&self.m.instantiate(v), &ids, &vals));
+                let nr = self.m.push_local_m(name, ty, val, d.info, d.mult);
                 ids.push(*r);
                 vals.push(nr.clone());
                 rest_new.push(nr);

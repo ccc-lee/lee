@@ -144,21 +144,38 @@ fn strip_os(text: &str) -> String {
 /// Runs a command to the end: its exit code (128 + n for signal n), standard
 /// output and standard error. Standard input is written from another
 /// thread, so that a child filling its output pipe cannot block it.
+#[allow(clippy::too_many_arguments)]
 fn run_process(
     cmd: &str,
     args: &[String],
     input: String,
     cwd: &str,
+    env: &[String],
+    timeout_ms: u64,
+    inherit: bool,
 ) -> std::io::Result<(u64, String, String)> {
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     use std::process::{Command, Stdio};
     let mut c = Command::new(cmd);
-    c.args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    c.args(args).stdin(Stdio::piped());
+    if inherit {
+        c.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    } else {
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    }
     if !cwd.is_empty() {
         c.current_dir(cwd);
+    }
+    if timeout_ms > 0 {
+        // Its own process group, so that the kill reaches what it starts.
+        use std::os::unix::process::CommandExt as _;
+        c.process_group(0);
+    }
+    for kv in env {
+        match kv.split_once('=') {
+            Some((k, v)) => c.env(k, v),
+            None => c.env_remove(kv),
+        };
     }
     let mut child = c.spawn()?;
     let mut stdin = child.stdin.take();
@@ -167,19 +184,48 @@ fn run_process(
             let _ = s.write_all(input.as_bytes());
         }
     });
-    let out = child.wait_with_output()?;
+    // Read both outputs on threads, so that the child never blocks on a
+    // full pipe while this thread waits (with the timeout) for it to end.
+    let reader = |p: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut p) = p {
+                let _ = p.read_to_end(&mut b);
+            }
+            b
+        })
+    };
+    let out_t = reader(child.stdout.take().map(|p| Box::new(p) as _));
+    let err_t = reader(child.stderr.take().map(|p| Box::new(p) as _));
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if timeout_ms > 0 && start.elapsed().as_millis() as u64 >= timeout_ms {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .stderr(Stdio::null())
+                .status();
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
     let _ = writer.join();
-    let code = match out.status.code() {
+    let out = out_t.join().unwrap_or_default();
+    let err = err_t.join().unwrap_or_default();
+    let code = match status.code() {
         Some(c) => c as u64,
         None => {
             use std::os::unix::process::ExitStatusExt as _;
-            128 + out.status.signal().unwrap_or(0) as u64
+            128 + status.signal().unwrap_or(0) as u64
         }
     };
     Ok((
         code,
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
     ))
 }
 
@@ -803,8 +849,11 @@ impl Machine {
                 let args = self.str_list_arg(base, 1)?;
                 let input = self.str_arg(base, 2)?;
                 let cwd = self.str_arg(base, 3)?;
+                let env = self.str_list_arg(base, 4)?;
+                let timeout = self.u64_arg(base, 5).unwrap_or(0);
+                let inherit = self.u64_arg(base, 6).unwrap_or(0) == 1;
                 let _ = self.out.flush();
-                match run_process(&cmd, &args, input, &cwd) {
+                match run_process(&cmd, &args, input, &cwd, &env, timeout, inherit) {
                     Ok((code, out, err)) => {
                         self.io_err = (0, String::new());
                         self.proc = (code, err);

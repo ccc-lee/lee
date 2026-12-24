@@ -559,10 +559,8 @@ fn contract(
         return Ok(());
     }
     if mods.ensures.is_empty() {
-        return err(
-            pos,
-            "`requires` without `ensures`: say what the definition guarantees",
-        );
+        // Only preconditions: they are arguments, there is nothing to prove.
+        return Ok(());
     }
     let src = st.src.clone();
     let sig = mods.sig.map(|(a, b)| slice(&src, a, b)).unwrap_or_default();
@@ -1252,9 +1250,17 @@ fn elab_def(
     if !wheres.is_empty() {
         st.ns = full.clone();
         for w in wheres {
-            let r = elab_decl(st, w);
-            if r.is_err() {
+            let mut r = elab_decl(st, w);
+            if let Err(e) = &mut r {
                 st.ns = saved_ns.clone();
+                // A helper calling the definition back: only `partial def`
+                // elaborates them together (mutual structural recursion is
+                // not there yet).
+                if e.msg.starts_with(&format!("unknown identifier `{name}`")) {
+                    e.msg = format!(
+                        "unknown identifier `{name}`\nhelp: a `where` helper that calls `{name}` back needs `partial def {name}`"
+                    );
+                }
             }
             r?;
         }

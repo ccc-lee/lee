@@ -594,6 +594,7 @@ flowchart LR
 | v0.142 ✅ | MS JSON：`Std.Json`（名稱仿 Lean 的 `Lean.Json`）。`Json`（null、bool、num、str、arr、obj）；數字精確（`JsonNumber`：`mantissa × 10^-exponent`，含小數與指數）；字串跳脫完整（`\uXXXX`、代理對、控制字元）；`Json.parse` 依 RFC 8259（拒絕前導零、尾隨輸入、未跳脫的控制字元），錯誤訊息是 `行:欄: 原因`；`compress`、`pretty`；`get?`、`getIdx?`、`getStr?`、`getNat?`、`getInt?`、`getBool?`、`getArr?`、`getObj?`、`setObjVal`；`ToJson`／`FromJson`（Bool、Nat、Int、String、List、Option）與 `getField`。`tests/run/stdjson.lee` 在 VM 與原生比對 | 標準函式庫 |
 | v0.143 ✅ | MS 行程與時間（核心 `IO`，名稱仿 Lean）：`IO.getEnv`、`IO.currentDir`、`IO.monoNanosNow`／`monoMsNow`、`IO.unixNanos`、`IO.sleep`；`IO.Process.output`（`SpawnArgs`：`cmd`、`args`、`stdin`、`cwd`；`Output`：`exitCode`、`stdout`、`stderr`，訊號結束為 128 + n）與 `IO.Process.run`（結束碼非 0 為錯誤）。VM 以另一條執行緒寫入標準輸入，C runtime 以 `fork`／`execvp` 加 `poll` 同時讀寫，大量輸入輸出不會卡住；裸機 RISC-V 為失敗的空實作。`tests/run/process.lee` 在 VM 與原生比對。語法規格書的寫法不限 EBNF。另加 **`Float`**（核心 `lib/core/Float.lee`）：IEEE-754 double，以 `toBits : Nat` 表示，運算是原語（`Float.un`、`Float.bin` 依編號分派，`Float.ofSciPos`／`ofSciNeg` 以 `strtod` 正確捨入，`Float.toSci` 給最短往返的位數；NaN 統一為同一組位元，VM 與原生輸出相同）；`+ - * / ^`、`sqrt`、`exp`、`log`、三角與雙曲函數、`floor`、`ceil`、`round`、`trunc`、`min`、`max`、`mod`、`isNaN`、`isInf`、比較（`<` 可 `decide`）、`toNat`、`Nat.toFloat`、`Float.pi`；`toString` 是最短往返的十進位（`0.1`、`2.0`、`1e21`），在 Lee 中組字串。**小數字面值**：`2.5`、`1e-3`、`6.02e23` 是 `OfScientific.ofScientific m neg e`（與 Lean 相同），`p.1.2` 仍是投影；沒有其他型別時小數預設為 `Float`，且先於整數預設為 `Nat`（`1.5 + 1` 是 `Float`）。`tests/run/floats.lee`。原生程式連結 `-lm`。Float 目前裝箱（位元是 Nat，大於 2⁶² 時是大數），unboxing 在 v1.1 | 標準函式庫 |
 | v0.144 ✅ | MS 核心型別：多元組印成 `(1, 2, 3)`（與 Lean 的 `ReprTuple` 相同，`ToStringTuple`／`ReprTuple` 收集右巢狀的各部分；最後一個位置的 pair 與多元組是同一個值，所以 `(1, (2, 3))` 也印成 `(1, 2, 3)`）。`List`：`zipWith`、`unzip`、`takeWhile`、`dropWhile`、`span`、`splitAt`、`groupBy`、`maximum?`、`minimum?`、`iota`、`rotateLeft`／`Right`、`count`、`countP`、`insert`、`erase`、`getLast!`、`dropLast`、`isPrefixOf`、`isSuffixOf`、`flatten`、`flatMap`、`set`、`findIdx?`、`indexOf?`、`and`、`or`、`mapIdx`、`mergeSort`、`mapM`、`forM`、`foldlM`、`filterM`；`Option`：`filter`、`toList`、`orElse`、`all`、`any`、`join`；`Array`：`back!`、`foldr`、`extract`、`zip`、`zipWith`、`mapIdx`、`findIdx?`、`find?`、`swap`、`qsort`。語法：`#[a, b]` 陣列字面值（`List.toArray [a, b]`，與 Lean 相同）。`tests/run/coreapi.lee` | 標準函式庫 |
+| v0.145 ✅ | leeda 的需求與語法修正：`match` 一個前面 `let` 用到的值時，該 `let` 在各分支以建構子代入重新定義（原本報 `the let-bound x depends on the matched value`）；`requires` 可以不搭配 `ensures`；`where` 輔助函式回呼非 `partial` 的外層時，錯誤訊息提示改用 `partial def`；`IO.Process.SpawnArgs` 加上 `env`（`(k, some v)` 設定、`(k, none)` 移除，與 Lean 相同）與 `timeoutMs`（逾時以 SIGKILL 結束整個行程群組，結束碼 137），`IO.Process.exec` 讓子行程的輸出直接到終端並傳回結束碼。語法：`return if …`、`return match …`、`(← a, ← b)`。`lee doc` 也把檔案開頭的 `--` 註解當模組說明、宣告上方的 `--` 註解當宣告說明（標準函式庫多用 `--`）。`tests/run/match_let.lee`、`tests/run/process.lee`、`tests/reject/where_calls_back.lee`、`tests/accept/requires_only.lee` | 標準函式庫 |
 
 ### M0：專案骨架
 
@@ -816,14 +817,14 @@ flowchart LR
 - [x] 資料格式：JSON（v0.142，`Std.Json`）
 - [x] 浮點數 `Float`（v0.143）：IEEE-754 double、小數字面值、數學函數、最短往返的 `toString`
 - [ ] 文件：每個模組有 doc comment 與範例（`lee doc`），`skills/lee/SKILL.md` 列出 API
-- [ ] leeda 回報的 bug（`leeda/doc/lee-requests.md`）：`do` 中字串字面值的 `match`（#4）、`let` 綁定之後 `match` 被比對值的相依錯誤（#7）在 v1.0 前修；`where` 互遞迴（#3）、只有 `requires`（#5）、`IO.Process` 的環境變數、串流輸出與逾時（#1、#2、#8）也在 v1.0 前做
+- [x] leeda 的需求（v0.145，`leeda/doc/lee-requests.md`）：#7 `let` 綁定依賴被比對的值時，每個分支以建構子代入重新定義該 `let`；#5 只有 `requires`；#1、#2、#8 `IO.Process` 的環境變數、串流輸出（`exec`）、逾時；#4 已可用（字串字面值的 `match`）；#3 非 `partial` 的 `where` 回呼外層要等 M8 的互遞迴，先給出提示改用 `partial def`；#6 動態載入與 #9 WebAssembly 排在 v1.x
 
 ### MF：語法凍結（v1.0）
 
 **版本規則（2026-12-24 決定）**：v1.0 之前語法可以隨時修改，該改的要盡早改；v1.0 之後，任何讓既有程式無法通過的語法改動都必須升主版本（v2.0、v3.0…），v1.x 只能增加、不能破壞。所以 v1.0 前要把語法檢視清楚。
 
 - [ ] 檢視語法：與 Lean 4 不同而容易出錯的地方、不一致的關鍵字、錯誤訊息差的寫法；先修改再凍結
-  - 已知要修的：`return if c then a else b`、`return (← e)` 無法解析；`show` 是關鍵字而不能當函數名稱；`match` 的多個 scrutinee 有時要加型別標註；在 `let` 的值裡定義的閉包中 `==` 找不到 `BEq Nat`（v0.142 的 `Json.parse` 改寫才繞過）
+  - 已修（v0.145）：`return if …`／`return match …`、`(← a, ← b)`；`return (← e)` 其實可用。仍待修：`show` 是關鍵字而不能當函數名稱；`match` 的多個 scrutinee 有時要加型別標註；在 `let` 的值裡定義的閉包中 `==` 找不到 `BEq Nat`（v0.142 的 `Json.parse` 改寫才繞過）
 - [ ] 語法規格書 `doc/syntax.md`（語法固定之後寫）：
   - 詞法：字元集、識別字、關鍵字、數字與字串字面值、註解、運算子，以及縮排（layout）規則的精確定義
   - 文法：完整寫出（宣告、項、模式、tactic、`do`、巨集與 notation），每條規則附範例；寫法自行選擇（EBNF 或其他更清楚的形式皆可），重點是精確且能對照 parser 驗證

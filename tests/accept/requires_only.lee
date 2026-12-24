@@ -1,0 +1,8 @@
+-- A precondition without a postcondition: an argument, nothing to prove.
+-- (leeda request #5)
+def half (n : Nat) : Nat
+  requires n % 2 = 0
+  := n / 2
+
+
+def four : Nat := half 8

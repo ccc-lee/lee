@@ -32,6 +32,22 @@ def main : IO Unit := do
   match ← IO.Process.run { cmd := "cat", stdin := big } with
   | .ok s => IO.println (toString s.length)
   | .error e => IO.println (toString e)
+  -- Environment changes, a timeout that kills what the command started too,
+  -- and output shown as it comes (leeda requests #1, #2, #8).
+  match ← IO.Process.run { cmd := "sh", args := ["-c", "echo $LEE_T1-${HOME:-unset}"],
+      env := #[("LEE_T1", some "set"), ("HOME", none)] } with
+  | .ok s => IO.print s
+  | .error e => IO.println (toString e)
+  let t0 ← IO.monoMsNow
+  match ← IO.Process.output { cmd := "sh", args := ["-c", "sleep 5; echo late"], timeoutMs := some 200 } with
+  | .ok o => IO.println (toString o.exitCode ++ " [" ++ o.stdout ++ "]")
+  | .error e => IO.println (toString e)
+  let t1 ← IO.monoMsNow
+  IO.println (toString (decide (t1 - t0 < 3000)))
+  IO.println "before"
+  match ← IO.Process.exec { cmd := "sh", args := ["-c", "echo streamed; exit 4"] } with
+  | .ok c => IO.println ("exit " ++ toString c)
+  | .error e => IO.println (toString e)
 
 -- expect: none
 -- expect: true
@@ -44,3 +60,9 @@ def main : IO Unit := do
 -- expect: cannot run false: exit code 1
 -- expect: true
 -- expect: 200000
+-- expect: set-unset
+-- expect: 137 []
+-- expect: true
+-- expect: before
+-- expect: streamed
+-- expect: exit 4

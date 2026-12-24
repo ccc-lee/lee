@@ -1,0 +1,9 @@
+-- error: unknown identifier `eval`
+-- error: help: a `where` helper that calls `eval` back needs `partial def eval`
+def eval : List Nat → Nat
+  | [] => 0
+  | x :: xs => step x xs
+where
+  step (x : Nat) (xs : List Nat) : Nat := x + eval xs
+
+def main : IO Unit := IO.println (toString (eval [1, 2, 3]))

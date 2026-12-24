@@ -147,6 +147,11 @@ structure SpawnArgs where
   args : List String := []
   stdin : String := ""
   cwd : Option String := none
+  /-- Environment changes: `(k, some v)` sets `k`, `(k, none)` unsets it. -/
+  env : Array (String × Option String) := #[]
+  /-- Kill it (and what it started) after this many milliseconds; it then
+  exits with code 137. -/
+  timeoutMs : Option Nat := none
 
 /-- What a finished command left: its exit code (128 + n when signal n
 ended it), standard output and standard error. -/
@@ -155,9 +160,15 @@ structure Output where
   stdout : String
   stderr : String
 
+/-- `env` as the primitive takes it: `k=v`, or `k` to unset. -/
+def envList (a : SpawnArgs) : List String :=
+  a.env.toList.map (fun p => match p.2 with
+    | some v => p.1 ++ "=" ++ v
+    | none => p.1)
+
 /-- Runs the command to the end; an error when it cannot start. -/
 def output (a : SpawnArgs) : IO (Except Error Output) := do
-  let out ← procRun a.cmd a.args a.stdin (a.cwd.getD "")
+  let out ← procRun a.cmd a.args a.stdin (a.cwd.getD "") (envList a) (a.timeoutMs.getD 0) 0
   let c ← errno
   if c != 0 then
     let d ← errmsg
@@ -175,6 +186,18 @@ def run (a : SpawnArgs) : IO (Except Error String) := do
     if o.exitCode == 0 then return .ok o.stdout
     let why := if o.stderr.isEmpty then "" else ": " ++ o.stderr.trim
     return .error ⟨.other, "run", a.cmd, "exit code " ++ toString o.exitCode ++ why⟩
+
+/-- Runs the command with its output going straight to this program's
+(shown as it comes), and returns its exit code; an error when it cannot
+start. -/
+def exec (a : SpawnArgs) : IO (Except Error Nat) := do
+  let _ ← procRun a.cmd a.args a.stdin (a.cwd.getD "") (envList a) (a.timeoutMs.getD 0) 1
+  let c ← errno
+  if c != 0 then
+    let d ← errmsg
+    return .error ⟨ErrorKind.ofCode c, "run", a.cmd, d⟩
+  let code ← procStatus
+  return .ok code
 
 end Process
 end IO

@@ -547,11 +547,15 @@ opaque IO.unixNanos : IO Nat
 @[extern "IO.sleep"]
 opaque IO.sleep (ms : Nat) : IO Unit
 -- Runs `cmd` with `args` (found on `PATH`), `input` on its standard input,
--- in `cwd` (`""`: this directory), and returns its standard output; sets
--- an error when it cannot start. `IO.procStatus` and `IO.procStderr` read
--- the exit code (128 + n for signal n) and standard error of the last run.
+-- in `cwd` (`""`: this directory), with the environment changed by `env`
+-- (`K=V` sets, `K` unsets), killed after `timeoutMs` (0: never), and
+-- returns its standard output (with `inherit` 1, the output goes to this
+-- program's own, and the result is `""`); sets an error when it cannot
+-- start. `IO.procStatus` and `IO.procStderr` read the exit code (128 + n
+-- for signal n) and standard error of the last run.
 @[extern "IO.procRun"]
-opaque IO.procRun (cmd : String) (args : List String) (input cwd : String) : IO String
+opaque IO.procRun (cmd : String) (args : List String) (input cwd : String) (env : List String)
+  (timeoutMs inherit : Nat) : IO String
 @[extern "IO.procStatus"]
 opaque IO.procStatus : IO Nat
 @[extern "IO.procStderr"]

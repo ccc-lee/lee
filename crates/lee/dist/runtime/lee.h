@@ -141,7 +141,7 @@ rv lee_IO_currentDir(rv w);
 rv lee_IO_monoNanos(rv w);
 rv lee_IO_unixNanos(rv w);
 rv lee_IO_sleep(rv ms, rv w);
-rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w);
+rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv env, rv timeout, rv inherit, rv w);
 rv lee_IO_procStatus(rv w);
 rv lee_IO_procStderr(rv w);
 rv lee_panic_prim(rv ty, rv inst, rv msg);

@@ -176,7 +176,7 @@ impl Prim {
             "IO.monoNanos" => (Prim::MonoNanos, 1),
             "IO.unixNanos" => (Prim::UnixNanos, 1),
             "IO.sleep" => (Prim::Sleep, 2),
-            "IO.procRun" => (Prim::ProcRun, 5),
+            "IO.procRun" => (Prim::ProcRun, 8),
             "IO.procStatus" => (Prim::ProcStatus, 1),
             "IO.procStderr" => (Prim::ProcStderr, 1),
             "Raw.alloc" => (Prim::RawAlloc, 2),

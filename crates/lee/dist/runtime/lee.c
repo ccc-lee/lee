@@ -1594,8 +1594,16 @@ static int drain(int fd, char **buf, size_t *len, size_t *cap) {
     return 0;
 }
 
-rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
+rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv env, rv timeout, rv inherit, rv w) {
     lee_dec(w);
+    uint64_t tmo = lee_ffi_arg(timeout);
+    int inh = lee_ffi_arg(inherit) == 1;
+    size_t envc = 0;
+    for (rv p = env; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) envc++;
+    char **envv = xmalloc((envc + 1) * sizeof *envv);
+    envc = 0;
+    for (rv p = env; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) envv[envc++] = c_path(((ctor_t *)p)->f[0]);
+    lee_dec(env);
     size_t argc = 1;
     for (rv p = args; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) argc++;
     char **argv = xmalloc((argc + 1) * sizeof *argv);
@@ -1613,9 +1621,19 @@ rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
     int ok = pipe(pin) == 0 && pipe(pout) == 0 && pipe(perr) == 0 && pipe(pexec) == 0;
     pid_t pid = ok ? fork() : -1;
     if (pid == 0) {
+        /* With a timeout, its own process group, so that the kill reaches
+           what it starts too. */
+        if (tmo) setpgid(0, 0);
         dup2(pin[0], 0);
-        dup2(pout[1], 1);
-        dup2(perr[1], 2);
+        if (!inh) {
+            dup2(pout[1], 1);
+            dup2(perr[1], 2);
+        }
+        for (size_t k = 0; k < envc; k++) {
+            char *eq = strchr(envv[k], '=');
+            if (eq) { *eq = 0; setenv(envv[k], eq + 1, 1); }
+            else unsetenv(envv[k]);
+        }
         close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]);
         close(perr[0]); close(perr[1]); close(pexec[0]);
         fcntl(pexec[1], F_SETFD, FD_CLOEXEC);
@@ -1629,6 +1647,8 @@ rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
     }
     for (size_t k = 0; k < argc; k++) free(argv[k]);
     free(argv);
+    for (size_t k = 0; k < envc; k++) free(envv[k]);
+    free(envv);
     free(dir);
     if (pid < 0) {
         io_fail(errno, NULL);
@@ -1637,6 +1657,7 @@ rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
         g_proc_err_len = 0;
         return mk_str("", 0);
     }
+    if (tmo) setpgid(pid, pid);
     close(pin[0]); close(pout[1]); close(perr[1]); close(pexec[1]);
     /* Non-blocking: a write of the whole input to a full pipe would wait
        while the child waits for its output to be read. */
@@ -1659,9 +1680,40 @@ rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
     size_t off = 0, olen = 0, ocap = 0, elen = 0, ecap = 0;
     char *obuf = NULL, *ebuf = NULL;
     int fin = in->len ? pin[1] : (close(pin[1]), -1), fo = pout[0], fe = perr[0];
-    while (fin >= 0 || fo >= 0 || fe >= 0) {
+    if (inh) { close(fo); close(fe); fo = fe = -1; }
+    uint64_t deadline = tmo ? clock_ns(CLOCK_MONOTONIC) + tmo * 1000000u : 0;
+    int killed = 0;
+    for (;;) {
+        int wait_ms = -1;
+        if (deadline && !killed) {
+            uint64_t now = clock_ns(CLOCK_MONOTONIC);
+            if (now >= deadline) {
+                kill(-pid, SIGKILL);
+                killed = 1;
+                if (fin >= 0) { close(fin); fin = -1; }
+            } else {
+                wait_ms = (int)((deadline - now) / 1000000u) + 1;
+            }
+        }
+        if (fin < 0 && fo < 0 && fe < 0) {
+            /* Nothing to read: with a timeout, still wait for the end. */
+            if (!deadline || killed) break;
+            int st0;
+            pid_t r = waitpid(pid, &st0, WNOHANG);
+            if (r == pid) {
+                g_proc_status = WIFEXITED(st0) ? (uint64_t)WEXITSTATUS(st0)
+                              : WIFSIGNALED(st0) ? 128 + (uint64_t)WTERMSIG(st0) : 127;
+                pid = 0;
+                break;
+            }
+            struct timespec t = {0, 2000000};
+            nanosleep(&t, NULL);
+            continue;
+        }
         struct pollfd fds[3] = {{fin, POLLOUT, 0}, {fo, POLLIN, 0}, {fe, POLLIN, 0}};
-        if (poll(fds, 3, -1) < 0) { if (errno == EINTR) continue; break; }
+        int pr = poll(fds, 3, wait_ms);
+        if (pr < 0) { if (errno == EINTR) continue; break; }
+        if (pr == 0) continue;
         if (fin >= 0 && fds[0].revents) {
             ssize_t n = write(fin, in->s + off, in->len - off);
             if (n > 0) off += (size_t)n;
@@ -1673,10 +1725,15 @@ rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
     }
     signal(SIGPIPE, old);
     lee_dec(input);
-    int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-    g_proc_status = WIFEXITED(st) ? (uint64_t)WEXITSTATUS(st)
-                  : WIFSIGNALED(st) ? 128 + (uint64_t)WTERMSIG(st) : 127;
+    if (fo >= 0) close(fo);
+    if (fe >= 0) close(fe);
+    if (fin >= 0) close(fin);
+    if (pid > 0) {
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        g_proc_status = WIFEXITED(st) ? (uint64_t)WEXITSTATUS(st)
+                      : WIFSIGNALED(st) ? 128 + (uint64_t)WTERMSIG(st) : 127;
+    }
     free(g_proc_err);
     g_proc_err = ebuf;
     g_proc_err_len = elen;
@@ -1697,8 +1754,9 @@ rv lee_IO_currentDir(rv w) { lee_dec(w); return mk_str("", 0); }
 rv lee_IO_monoNanos(rv w) { lee_dec(w); return LEE_NAT(0); }
 rv lee_IO_unixNanos(rv w) { lee_dec(w); return LEE_NAT(0); }
 rv lee_IO_sleep(rv ms, rv w) { lee_dec(ms); lee_dec(w); return LEE_UNIT; }
-rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
+rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv env, rv timeout, rv inherit, rv w) {
     lee_dec(cmd); lee_dec(args); lee_dec(input); lee_dec(cwd); lee_dec(w);
+    lee_dec(env); lee_dec(timeout); lee_dec(inherit);
     io_fail(ENOSYS, "no processes");
     g_proc_status = 127;
     return mk_str("", 0);

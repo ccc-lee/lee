@@ -385,7 +385,8 @@ fn lee_doc() {
     .unwrap();
     std::fs::write(
         p.join("src/Lib.lee"),
-        "import Geo.Area\n\n/-- Twice `n`. -/\ndef double (n : Nat) : Nat := 2 * n\n",
+        "-- Doubling and halving.\nimport Geo.Area\n\n/-- Twice `n`. -/\ndef double (n : Nat) : Nat := 2 * n\n\n\
+         -- Half of `n`,\n-- rounded down.\ndef half (n : Nat) : Nat := n / 2\n",
     )
     .unwrap();
     assert!(ok(&lee(&p, &["doc"])).contains("in 2 modules"));
@@ -403,6 +404,14 @@ fn lee_doc() {
     }
     let index = std::fs::read_to_string(p.join("build/doc/index.html")).unwrap();
     assert!(index.contains("Geo.Area.html#area") && index.contains("Lib.html#double"));
+    // `--` comments document the module and the declaration under them.
+    let lib = std::fs::read_to_string(p.join("build/doc/Lib.html")).unwrap();
+    for want in [
+        "Doubling and halving.",
+        "Half of <code>n</code>, rounded down.",
+    ] {
+        assert!(lib.contains(want), "lacks {want}:\n{lib}");
+    }
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
