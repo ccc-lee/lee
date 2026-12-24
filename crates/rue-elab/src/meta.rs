@@ -990,6 +990,9 @@ impl<'e> Meta<'e> {
             if let Some(r) = self.reduce_nat(&e)? {
                 return Ok(r);
             }
+            if self.big_nat_op(&e) {
+                return Ok(e);
+            }
             match self.unfold_head(&e) {
                 Some(u) => e = self.whnf_core(&u)?,
                 None => return Ok(e),
@@ -1310,6 +1313,30 @@ impl<'e> Meta<'e> {
         self.height.get(n).copied()
     }
 
+    /// A builtin Nat operation on a large offset (over 2^24) such as `A + 2147483648`,
+    /// not all literals (those are computed): unfolding it steps through
+    /// the offset one `succ` at a time, so lazy delta leaves it folded.
+    fn big_nat_op(&self, e: &Expr) -> bool {
+        let (h, args) = e.unfold_apps();
+        let Some(n) = h.const_name() else {
+            return false;
+        };
+        if !n.starts_with("Nat.") || !self.env.get(n).is_some_and(|d| d.builtin) {
+            return false;
+        }
+        fn big(e: &Expr) -> bool {
+            match e.kind() {
+                Kind::Nat(z) => z.bits() > 24,
+                Kind::App(..) => {
+                    let (h, args) = e.unfold_apps();
+                    big(&h) || args.iter().any(big)
+                }
+                _ => false,
+            }
+        }
+        !args.iter().all(|a| lit_of(a).is_some()) && args.iter().any(big)
+    }
+
     fn lazy_delta(&mut self, mut a: Expr, mut b: Expr) -> MResult<bool> {
         loop {
             self.tick()?;
@@ -1338,7 +1365,8 @@ impl<'e> Meta<'e> {
             if let Some(r) = self.reduce_nat(&b)? {
                 return self.is_def_eq(&a, &r);
             }
-            let (da, db) = (self.height(&a), self.height(&b));
+            let da = self.height(&a).filter(|_| !self.big_nat_op(&a));
+            let db = self.height(&b).filter(|_| !self.big_nat_op(&b));
             match (da, db) {
                 (None, None) => break,
                 (Some(x), Some(y)) if x == y => {

@@ -1,0 +1,207 @@
+/-! Toward theorem ③ (doc/roadmap.md M12): the parts of `Std.Cpu`'s
+execute stage, run on `Bool`, compute what `Models.RiscV` says. Here the
+adder (`add_spec32`) and the subtractor (`sub_spec`: `a + ~b + 1`) on
+32-bit operands, the unsigned comparison (`ltu_spec`: the negated carry
+out, as `sltu`, `bltu` and `bgeu` use it) and the sign bit (`top_bit`);
+the circuit expressions are copied from `Cpu.step`. Not yet: `slt` (the
+kernel evaluates `decide` on `A + 2147483648` one `succ` at a time),
+the logic operations, the shifter, decoding, and the whole step. -/
+import Std.Cpu
+import Std.HdlSpec
+import Models.RiscV
+
+namespace CpuSpec
+
+open Hdl
+open Bits
+
+theorem bit_le (b : Bool) : bit b ≤ 1 := by
+  cases b
+  · rw [bit_false]
+    omega
+  · rw [bit_true]
+    omega
+
+/-- A bit list is below `2 ^ length`. -/
+theorem val_lt : (xs : List Bool) → val xs < 2 ^ xs.length unfolding List.length
+  | [] => by
+    rw [val_nil]
+    show 0 < 1
+    omega
+  | x :: xs => by
+    have ih := val_lt xs
+    have hb := bit_le x
+    rw [val_cons]
+    show bit x + 2 * val xs < 2 ^ xs.length * 2
+    omega
+
+theorem length_notN : (xs : List Bool) → (Cpu.notN xs).length = xs.length
+    unfolding Cpu.notN List.map List.length
+  | [] => rfl
+  | x :: xs => by
+    have ih := length_notN xs
+    show (Cpu.notN xs).length + 1 = xs.length + 1
+    rw [ih]
+
+theorem bit_not (x : Bool) : bit (Bit.bnot x) + bit x = 1 unfolding bit := by
+  cases x <;> rfl
+
+/-- Inverting every bit: the two values add up to all ones. -/
+theorem val_notN : (xs : List Bool) → val (Cpu.notN xs) + val xs + 1 = 2 ^ xs.length
+    unfolding Cpu.notN List.map List.length
+  | [] => by
+    show val [] + val [] + 1 = 1
+    rw [val_nil]
+  | x :: xs => by
+    have ih := val_notN xs
+    have hb := bit_not x
+    show val (Bit.bnot x :: Cpu.notN xs) + val (x :: xs) + 1 = 2 ^ xs.length * 2
+    rw [val_cons, val_cons]
+    omega
+
+theorem length_addc : (xs ys : List Bool) → (c : Bool) → xs.length = ys.length →
+    (addc xs ys c).1.length = xs.length unfolding addc List.length
+  | [], [], _, _ => rfl
+  | [], _ :: _, _, _ => rfl
+  | _ :: xs, [], _, h => by
+    have h2 : xs.length + 1 = 0 := h
+    exact absurd h2 (by omega)
+  | x :: xs, y :: ys, c, h => by
+    have hl : xs.length = ys.length := by
+      have h2 : xs.length + 1 = ys.length + 1 := h
+      omega
+    have ih := length_addc xs ys (Bit.bor (Bit.band x y) (Bit.band c (Bit.bor x y))) hl
+    show (addc xs ys (Bit.bor (Bit.band x y) (Bit.band c (Bit.bor x y)))).1.length + 1 = xs.length + 1
+    rw [ih]
+
+/-- `a - b` as the circuit computes it: `a + ~b + 1`. The sum is the
+difference modulo `2 ^ n`, and the carry out says `b ≤ a`. -/
+theorem sub_carry (a b : List Bool) (h : a.length = b.length) :
+    val (addc a (Cpu.notN b) true).1 + bit (addc a (Cpu.notN b) true).2 * 2 ^ a.length
+      = val a + 2 ^ a.length - val b := by
+  have s := addc_spec a (Cpu.notN b) true (by rw [length_notN]; exact h)
+  have n := val_notN b
+  have lb := val_lt b
+  rw [bit_true] at s
+  rw [← h] at n
+  rw [← h] at lb
+  omega
+
+theorem sub_spec (a b : List Bool) (ha : a.length = 32) (hb : b.length = 32) :
+    val (addc a (Cpu.notN b) true).1 = RiscV.sub (val a) (val b)
+    unfolding RiscV.sub RiscV.wrap RiscV.wordMod := by
+  have s := sub_carry a b (by rw [ha, hb])
+  have lr := val_lt (addc a (Cpu.notN b) true).1
+  have la := val_lt a
+  have lb := val_lt b
+  have hc := bit_le (addc a (Cpu.notN b) true).2
+  rw [ha] at s
+  rw [ha] at la
+  rw [hb] at lb
+  rw [length_addc a (Cpu.notN b) true (by rw [length_notN]; rw [ha, hb]), ha] at lr
+  show val (addc a (Cpu.notN b) true).1 = (val a + 4294967296 - val b % 4294967296) % 4294967296
+  have e : (2 : Nat) ^ 32 = 4294967296 := rfl
+  rw [e] at s
+  rw [e] at la
+  rw [e] at lb
+  rw [e] at lr
+  omega
+
+theorem add_spec32 (a b : List Bool) (ha : a.length = 32) (hb : b.length = 32) :
+    val (addc a b false).1 = RiscV.add (val a) (val b)
+    unfolding RiscV.add RiscV.wrap RiscV.wordMod := by
+  have s := addc_spec a b false (by rw [ha, hb])
+  have lr := val_lt (addc a b false).1
+  have hc := bit_le (addc a b false).2
+  rw [bit_false, ha] at s
+  rw [length_addc a b false (by rw [ha, hb]), ha] at lr
+  have e : (2 : Nat) ^ 32 = 4294967296 := rfl
+  rw [e] at s
+  rw [e] at lr
+  show val (addc a b false).1 = (val a + val b) % 4294967296
+  omega
+
+theorem decide_pos {p : Prop} [h : Decidable p] (hp : p) : decide p = true :=
+  match h with
+  | .isTrue _ => rfl
+  | .isFalse hn => absurd hp hn
+
+theorem decide_neg {p : Prop} [h : Decidable p] (hp : ¬p) : decide p = false :=
+  match h with
+  | .isTrue hq => absurd hq hp
+  | .isFalse _ => rfl
+
+theorem false_of_ne_true : {b : Bool} → ¬(b = true) → b = false
+  | false, _ => rfl
+  | true, h => absurd rfl h
+
+/-- The carry out of `a + ~b + 1` is `b ≤ a`: its negation is `sltu`. -/
+theorem ltu_spec (a b : List Bool) (h : a.length = b.length) :
+    bit (Bit.bnot (addc a (Cpu.notN b) true).2) = if val a < val b then 1 else 0 := by
+  have s := sub_carry a b h
+  have lr := val_lt (addc a (Cpu.notN b) true).1
+  have lb := val_lt b
+  rw [length_addc a (Cpu.notN b) true (by rw [length_notN]; exact h)] at lr
+  rw [← h] at lb
+  by_cases hc : (addc a (Cpu.notN b) true).2 = true
+  · rw [hc]
+    rw [hc, bit_true] at s
+    have nl : ¬(val a < val b) := by omega
+    rw [if_neg nl]
+    have bn := bit_not true
+    rw [bit_true] at bn
+    omega
+  · have hf := false_of_ne_true hc
+    rw [hf]
+    rw [hf, bit_false] at s
+    have yl : val a < val b := by omega
+    rw [if_pos yl]
+    have bn := bit_not false
+    rw [bit_false] at bn
+    omega
+
+theorem getD_succ (x : Bool) (xs : List Bool) (n : Nat) :
+    (x :: xs).getD (n + 1) false = xs.getD n false unfolding List.getD List.get? := rfl
+
+theorem getD_zero (x : Bool) (xs : List Bool) : (x :: xs).getD 0 false = x
+    unfolding List.getD List.get? Option.getD := rfl
+
+/-- The top bit of a list of `n + 1` bits says whether its value is at
+least `2 ^ n`. -/
+theorem top_bit : (n : Nat) → (xs : List Bool) → xs.length = n + 1 →
+    bit (xs.getD n false) * 2 ^ n ≤ val xs ∧ val xs < bit (xs.getD n false) * 2 ^ n + 2 ^ n
+    unfolding List.length
+  | n, [], h => by
+    have h2 : 0 = n + 1 := h
+    exact absurd h2 (by omega)
+  | 0, [x], _ => by
+    rw [getD_zero, val_cons, val_nil]
+    show bit x * 1 ≤ bit x + 2 * 0 ∧ bit x + 2 * 0 < bit x * 1 + 1
+    have hb := bit_le x
+    omega
+  | 0, x :: y :: ys, h => by
+    have h2 : ys.length + 1 + 1 = 0 + 1 := h
+    exact absurd h2 (by omega)
+  | n + 1, x :: xs, h => by
+    have hl : xs.length = n + 1 := by
+      have h2 : xs.length + 1 = n + 1 + 1 := h
+      omega
+    have ih := top_bit n xs hl
+    have hb := bit_le x
+    have e := getD_succ x xs n
+    rw [e, val_cons]
+    show bit (xs.getD n false) * (2 ^ n * 2) ≤ bit x + 2 * val xs ∧
+      bit x + 2 * val xs < bit (xs.getD n false) * (2 ^ n * 2) + 2 ^ n * 2
+    by_cases hg : xs.getD n false = true
+    · rw [hg, bit_true]
+      rw [hg, bit_true] at ih
+      have i1 := ih.1
+      have i2 := ih.2
+      exact ⟨by omega, by omega⟩
+    · rw [false_of_ne_true hg, bit_false]
+      rw [false_of_ne_true hg, bit_false] at ih
+      have i1 := ih.1
+      have i2 := ih.2
+      exact ⟨by omega, by omega⟩
+
+end CpuSpec

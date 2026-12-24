@@ -215,6 +215,8 @@ pub struct State {
     /// Set by a recursive call whose argument before the recursion
     /// argument changes: structural recursion retries with it varying.
     pub vary_hint: std::cell::Cell<Option<usize>>,
+    /// Set when a definition's body refers to the definition itself.
+    pub rec_used: std::cell::Cell<bool>,
     /// `export` aliases: short name → full name. Also `Lean.n` → `n` for
     /// a Lean declaration that is the same as Rue's.
     pub aliases: HashMap<String, String>,
@@ -354,6 +356,7 @@ impl Elaborator {
             local_log: std::cell::RefCell::new(Vec::new()),
             after_log: std::cell::RefCell::new(Vec::new()),
             vary_hint: std::cell::Cell::new(None),
+            rec_used: std::cell::Cell::new(false),
             importing: Vec::new(),
             messages: vec![],
             file: "<prelude>".into(),

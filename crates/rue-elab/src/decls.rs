@@ -1301,6 +1301,7 @@ fn elab_def_main(
             let mut vary: Vec<usize> = Vec::new();
             let r = loop {
                 st.vary_hint.set(None);
+                st.rec_used.set(false);
                 let r = elab_defn(st, &spec, Mode::Struct(p, vary.clone()));
                 if std::env::var("RUE_DEBUG").is_ok() {
                     eprintln!(
@@ -1325,7 +1326,13 @@ fn elab_def_main(
                     continue;
                 }
                 Ok(r) => {
-                    found = Some(r);
+                    // The name only looked recursive (`(xs.get? i).getD d`
+                    // in `List.getD`): a plain definition reduces.
+                    if !st.rec_used.get() {
+                        found = Some(elab_defn(st, &spec, Mode::Plain)?);
+                    } else {
+                        found = Some(r);
+                    }
                     break;
                 }
                 Err(e) => {

@@ -1,0 +1,19 @@
+-- A definition whose body only mentions its own short name (`.getD` here
+-- is `Option.getD`) is not recursive: it is a plain definition, so it
+-- unfolds and reduces on a variable list.
+namespace Wrap
+
+def getD (xs : List Nat) (i d : Nat) : Nat := (xs.get? i).getD d
+
+theorem getD_succ (x : Nat) (xs : List Nat) (n d : Nat) :
+    getD (x :: xs) (n + 1) d = getD xs n d unfolding getD List.get? := rfl
+
+end Wrap
+
+theorem list_getD_succ (x : Bool) (xs : List Bool) (n : Nat) :
+    (x :: xs).getD (n + 1) false = xs.getD n false unfolding List.getD List.get? := rfl
+
+-- Elaborating `decide` on a large offset tries other `Decidable`
+-- instances; unification must not unfold `Nat.ble` one `succ` at a time.
+theorem big_offset (A B : Nat) (h : decide (A + 2147483648 < B + 2147483648) = true) :
+    decide (A + 2147483648 < B + 2147483648) = true := h

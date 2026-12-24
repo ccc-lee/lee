@@ -1139,6 +1139,7 @@ impl<'a> Elab<'a> {
                         return Ok((x, ty, None, false));
                     }
                     if self.is_rec_name(n) {
+                        self.st.rec_used.set(true);
                         let r = self.rec.as_ref().unwrap();
                         let x = Expr::fvar(r.frec);
                         let ty = self.infer(&x, pos)?;
@@ -1304,6 +1305,7 @@ impl<'a> Elab<'a> {
                 let full = format!("{s}.{f}");
                 if let Some(r) = &self.rec {
                     if *r.full == *full {
+                        self.st.rec_used.set(true);
                         let x = Expr::fvar(r.frec);
                         let fty = self.infer(&x, pos)?;
                         return Ok((x, fty, Some((e, s.clone()))));
