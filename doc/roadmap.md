@@ -556,6 +556,7 @@ flowchart LR
 | v0.121 ✅ | Rue 寫的 UART／CLINT 驅動在 QEMU `virt` 裸機執行；`Raw` 的對齊存取是 `volatile` | M10 |
 | v0.122 ✅ | QEMU 上的計時器中斷由 Rue 函數處理（機器模式 trap 入口、`@[export_c]` 的處理函數） | M10 |
 | v0.123 ✅ | QEMU 上的使用者模式工作：C／組合語言的機制、Rue 的排程策略（`Sched.next_alive` 已證明） | M10 |
+| v0.124 ✅ | 系統呼叫由 Rue 決定（`@[export_c]` 可回傳 `IO`）；`Os.Syscall` 的編碼與 C 的解碼一致已證明 | M10 |
 
 ### M0：專案骨架
 
@@ -806,7 +807,8 @@ flowchart LR
 - [x] Rue 寫的裝置驅動在 QEMU 上執行（v0.121，`lib/Os/Virt.rue`）：16550 UART 的輸出（輪詢 LSR 的傳送端空位元）與 CLINT 的 `mtime`，經 `Std.Raw` 存取記憶體對映的暫存器；runtime 的 `Raw` 對齊存取改為單一的 `volatile` 讀寫（CLINT 不接受逐位元組讀取 `mtime`），裸機的 `IO.println` 之後 `fflush`，讓 C 函式庫與 Rue 驅動的輸出依序出現。`tests/virt/mmio.rue` 只在裸機執行，`crates/ruec/tests/cross.rs` 在 QEMU 上開機比對輸出
 - [x] trap 進入 Rue 的處理函數（v0.122）：`runtime/virt/trap.S` 是機器模式的 trap 入口（存呼叫者保存的暫存器、呼叫 `rue_virt_trap`、`mret`），`sys.c` 的 `rue_virt_timer` 設定 `mtvec` 與 CLINT 的 `mtimecmp`，只在 `wfi` 的前後開啟中斷，所以處理函數不會打斷其他 Rue 程式碼（runtime 不可重入）；每次計時器中斷呼叫程式以 `@[export_c "rue_on_timer"]` 匯出的 Rue 函數，它的結果是到下一次中斷的延遲（0 停止）。`Os.Virt.runTimer`／`tickLog`；`tests/virt/timer.rue` 在 QEMU 上收到 5 次中斷，延遲由 Rue 函數算出
 - [x] 使用者模式的工作與 Rue 的排程策略（v0.123）：機制在 C 與組合語言（`runtime/virt/sys.c` 的 `rue_virt_spawn`／`rue_virt_run_user`，`trap.S` 的 `rue_user_trap_entry` 以 `mscratch` 換到核心的 trap 堆疊、存全部暫存器、恢復核心的 `gp`／`tp`；`ecall` a7 = 1 輸出位元組、2 結束；計時器搶占；錯誤殺掉工作並記下 cause；PMP 開放記憶體給使用者模式），策略是 Rue：每次搶占與結束時呼叫程式以 `@[export_c "rue_schedule"]` 匯出的函數。`lib/Os/Sched.rue` 的輪轉策略 `Sched.next` 有定理 `next_alive`（選出的工作一定還活著）。`tests/virt/tasks.rue`：三個以 `Compiler.Rv` 組譯的使用者工作輪流執行、被搶占，第四個執行非法指令被殺（cause 2）
-- [ ] 用 Rue 寫的核心（目前機制是 C 與組合語言、策略是 Rue；下一步：系統呼叫的分派與行程表也由 Rue 決定，再證明它們），行程的建立與結束、等待等系統呼叫；RV64 與 Sv39
+- [x] 系統呼叫由 Rue 決定（v0.124）：`@[export_c]` 的結果可以是數字的 `IO`（C 呼叫時執行）；核心把每個 `ecall` 交給程式匯出的 `rue_syscall(task, num, arg) : IO UInt64`，它自己做輸出並回傳動作（繼續並設定 a0、結束、讓出、殺掉）。`lib/Os/Syscall.rue`：策略 `decide`（1 輸出、2 結束、3 getpid、4 讓出、其他殺掉）、編碼 `Action.code`；`decode_code` 證明 C 端的解碼（`decode` 是 `sys.c` 的 `switch` 的模型）得回原動作，`exit_only` 證明只有 2 號呼叫正常結束工作。`tests/virt/syscalls.rue`：三個工作以 getpid 與讓出輪流印出 `ABCABCABC`，未知呼叫的工作被殺；`tests/ffi/callback.rue` 在主機上測試 `IO` 的匯出
+- [ ] 用 Rue 寫的核心（目前機制是 C 與組合語言，排程與系統呼叫的策略是 Rue；下一步：行程的建立、等待與記憶體配置由 Rue 決定，並與 `Os.Spec` 對應），RV64 與 Sv39
 - [ ] 簡單檔案系統與 shell
 - [x] 抽象規格與隔離 ⓪（v0.52，`lib/Os/Spec.rue`）：每個行程有自己的記憶體與暫存器（`Nat → Nat`），執行中的行程做 `li`／`add`／`load`／`store`，`switch` 換行程。`step_other`、`run_other`：一個時間片（不含 `switch` 的指令串）不改變其他行程；`step_agree`、`run_agree`（非干擾）：兩個系統在行程 `p` 上相同，`p` 執行後仍相同，與其他行程的內容無關。`tests/accept/os_spec.rue`
 - [x] 分頁寫入的局部性（v0.54）：`RiscV.write_byte_other`（寫 `n` 個位元組不改其他位元組）、`wrap_lt`、`wrap_of_lt`；`Platform.step_paged_mem`（分頁開啟時，取指與資料位址都轉換成功、且不是裝置的記憶體指令，在實體位址執行）、`store_byte_other`、`step_store_other`（使用者的 store 不改轉換到的實體位元組以外的任何位元組）。`Nat.mod_eq_of_lt` 加入 `Std.Arith`。`tests/accept/paging_store.rue`

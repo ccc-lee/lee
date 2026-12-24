@@ -666,7 +666,8 @@ impl FfiSig {
 
 /// The signature of `f`. `@[extern_c]` takes numbers, strings and `Ptr`s
 /// and returns one, or an `IO` action of one or of `Unit`; `@[export_c]`
-/// only numbers.
+/// takes numbers and returns one or an `IO` action of one (run when C
+/// calls the function).
 fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
     let d = st.env.get(f).expect("declared");
     let full = attr == "extern_c";
@@ -677,7 +678,10 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
                 FFI_NUMS.join(", ")
             )
         } else {
-            format!("arguments and a result of types {}", FFI_NUMS.join(", "))
+            format!(
+                "arguments and a result (or `IO` of one) of types {}",
+                FFI_NUMS.join(", ")
+            )
         };
         err(
             pos,
@@ -703,7 +707,7 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
     }
     let (h, xs) = ty.unfold_apps();
     let (ret, io) = match (h.const_name().map(|n| &**n), xs.as_slice()) {
-        (Some("IO"), [t]) if full => (ty_of(t), true),
+        (Some("IO"), [t]) => (ty_of(t), true),
         _ => (ty_of(&ty), false),
     };
     let Some(ret) = ret else {
@@ -712,7 +716,10 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
     if ret == FfiTy::Unit && !io {
         return bad();
     }
-    let min = if io { 0 } else { 1 };
+    if ret == FfiTy::Unit && !full {
+        return bad();
+    }
+    let min = if io && full { 0 } else { 1 };
     if args.len() < min || args.len() > rue_vm_max_args() {
         return err(
             pos,
@@ -816,11 +823,20 @@ fn ffi_export(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
             .collect::<Vec<_>>()
             .join(" ")
     );
-    let src = format!(
-        "def {ex} ({} : Nat) : Nat := {}\n",
-        xs.join(" "),
-        sig.ret.to_c(&call)
-    );
+    // An `IO` action runs when C calls: it is applied to the unit world.
+    let src = if sig.io {
+        format!(
+            "def {ex} ({} : Nat) : Nat unfolding IO := {}\n",
+            xs.join(" "),
+            sig.ret.to_c(&format!("(({call}) ())"))
+        )
+    } else {
+        format!(
+            "def {ex} ({} : Nat) : Nat := {}\n",
+            xs.join(" "),
+            sig.ret.to_c(&call)
+        )
+    };
     elab_generated(st, &src, pos)?;
     st.exports.push((sym.to_string(), ex, sig.args.len()));
     Ok(())

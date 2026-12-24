@@ -125,6 +125,20 @@ __attribute__((weak)) uint64_t rue_schedule(uint64_t cur, uint64_t alive, uint64
     return n;
 }
 
+static uint64_t rue_virt_task_put(uint64_t t, uint64_t c);
+
+/* System calls, decided by the Rue function exported as
+   `rue_syscall(task, a7, a0)`: the result r says what happens, by r % 4:
+   0 resume with a0 := r / 4, 1 exit, 2 yield, 3 kill. The default: a7 = 1
+   outputs a0 (kept per task), anything else exits. */
+__attribute__((weak)) uint64_t rue_syscall(uint64_t t, uint64_t num, uint64_t arg) {
+    if (num == 1) {
+        rue_virt_task_put(t, arg);
+        return 4 * arg;
+    }
+    return 1;
+}
+
 static struct {
     uint64_t regs[32], pc, cause;
     char out[OUT_LEN];
@@ -161,12 +175,21 @@ void rue_user_trap(uint64_t *frame, uint64_t cause, uint64_t epc) {
     memcpy(task[t].regs, frame, sizeof task[t].regs);
     task[t].pc = epc;
     int resume = 0;
-    if (cause == 8) { /* ecall from user mode */
+    if (cause == 8) { /* ecall from user mode: the program decides */
         task[t].pc += 4;
-        if (task[t].regs[17] == 1) {
-            if (task[t].len < OUT_LEN) task[t].out[task[t].len++] = (char)task[t].regs[10];
+        uint64_t r = rue_syscall(t, task[t].regs[17], task[t].regs[10]);
+        switch (r % 4) {
+        case 0: /* resume, a0 := r / 4 */
+            task[t].regs[10] = r / 4;
             resume = 1;
-        } else {
+            break;
+        case 1: /* exit */
+            alive_mask &= ~(1ULL << t);
+            break;
+        case 2: /* yield */
+            break;
+        default: /* kill */
+            task[t].cause = 8;
             alive_mask &= ~(1ULL << t);
         }
     } else if (cause != 0x8000000000000007ULL) { /* a fault: the task dies */
@@ -206,6 +229,13 @@ uint64_t rue_virt_run_user(uint64_t q) {
     ntasks = 0;
     return switches;
 }
+
+/* Appends the byte `c` to task `t`'s output. */
+static uint64_t rue_virt_task_put(uint64_t t, uint64_t c) {
+    if (t < MAX_TASKS && task[t].len < OUT_LEN) task[t].out[task[t].len++] = (char)c;
+    return 0;
+}
+uint64_t rue_virt_task_put_c(uint64_t t, uint64_t c) { return rue_virt_task_put(t, c); }
 
 /* Byte `i` of task `t`'s output (256 past its end), and its fault cause. */
 uint64_t rue_virt_task_out(uint64_t t, uint64_t i) {
