@@ -1850,6 +1850,23 @@ impl Parser {
         None
     }
 
+    /// Terms separated by commas, maybe none (a `xs:term,*` argument).
+    fn term_list(&mut self) -> PResult<()> {
+        if matches!(
+            self.peek(),
+            Tok::Eof | Tok::Sym(")") | Tok::Sym("]") | Tok::Sym("}") | Tok::Sym("⟩")
+        ) {
+            return Ok(());
+        }
+        loop {
+            self.term()?;
+            if !self.is_sym(",") {
+                return Ok(());
+            }
+            self.next();
+        }
+    }
+
     /// The first of the alternatives `ms` (the longest first) whose
     /// arguments parse; if none does, the error that got furthest.
     fn expand_macros(&mut self, ms: Vec<crate::notation::Macro>, pos: Pos) -> PResult<()> {
@@ -1907,6 +1924,7 @@ impl Parser {
                 let r = match kind.as_str() {
                     "tactic" => self.tactic().map(|_| ()),
                     "tacticSeq" => self.tactic_seq().map(|_| ()),
+                    "term,*" => self.term_list(),
                     _ => self.term().map(|_| ()),
                 };
                 self.toks[k].tok = saved;
@@ -1922,6 +1940,9 @@ impl Parser {
                 continue;
             }
             match kind.as_str() {
+                "term,*" => {
+                    self.term_list()?;
+                }
                 "term" if m.precs.get(n).copied().flatten().is_some() => {
                     self.expr(m.precs[n].unwrap())?;
                 }
@@ -2437,11 +2458,21 @@ impl Parser {
                     }
                     let x = self.ident_any()?;
                     self.expect_sym(":")?;
-                    let kind = self.ident_any()?;
+                    let mut kind = self.ident_any()?;
                     if !["term", "ident", "num", "tactic", "tacticSeq"].contains(&kind.as_str()) {
                         return self.err(format!(
                             "a macro parameter is a `term`, `ident`, `num`, `tactic` or `tacticSeq`, not `{kind}`"
                         ));
+                    }
+                    // `xs:term,*`: terms separated by commas, substituted
+                    // as they are written (`[$xs]`).
+                    if kind == "term"
+                        && self.is_sym(",")
+                        && matches!(self.peek_at(1), Tok::Sym("*"))
+                    {
+                        self.next();
+                        self.next();
+                        kind = "term,*".to_string();
                     }
                     // `x:term:65`: the argument is parsed at that precedence.
                     let prec = if kind == "term"

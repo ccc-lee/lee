@@ -548,6 +548,7 @@ flowchart LR
 | v0.113 ✅ | Lean 匯入：Array、Fin、Option 整批匯入的回歸測試，`rue-lean` 的大堆疊與 `RUE_LEAN_TRACE`；找出 kernel 缺原生位元運算的問題 | M8 Lean 匯入 |
 | v0.114 ✅ | IR 最佳化：instance 方法內聯、已知建構子的 `case`、高階遞迴函數對已知函數引數的特化；mapfold 快 30%、quicksort 快 21% | M9 效能 |
 | v0.115 ✅ | 巨集的替代形式（可選部分、多種關鍵字組合）與參數優先順序 `x:term:N` | M6 |
+| v0.116 ✅ | 巨集的重複參數 `xs:term,*` | M6 |
 
 ### M0：專案骨架
 
@@ -656,7 +657,8 @@ flowchart LR
 - [x] 後序運算子與 tactic 序列參數（v0.49）：`postfix:N "sym" => f`；`postfix:max` 在 `postfix`（投影那一層）結合，所以 `double 2⁺` 是 `double (2⁺)`，較低的優先順序在二元運算子的迴圈裡處理（`3 + 5 ⇂` 是 `(3 + 5) ⇂`）。運算子的符號不能含 Unicode 的數字字元（`²`、`½`，`tests/reject/notation_digit.rue`）。巨集參數 `t:tacticSeq`（`;` 分隔或每行一個）。代入的引數保留自己的相對排版、移到 `$x` 所在之處，同一行本體後面的 token 依引數的寬度往右移
 - [x] `notation`（v0.89）：`notation:N x " sym " y => body`（左結合）。parser 讀到符號就登記，讓逐行預掃描的詞法分析認得它，本體解析後與兩個參數名一起存進登記表；使用處展開成 `let x✝l := lhs; let y✝r := rhs; let x := x✝l; let y := y✝r; body`，型別是哨兵 `✝notation`，elaborator 遇到時直接代入值而不留下 `let`，所以目標裡看到的是代入後的本體，運算元裡同名的變數也不會被捕捉。`tests/run/notation.rue`、`tests/reject/notation_same_names.rue`
 - [x] 巨集的多種形式與參數優先順序（v0.115）：同名、同類別但形狀（關鍵字與參數種類）不同的巨集是彼此的替代，呼叫處從最長的開始試，引數解析失敗就換下一個，都失敗時回報走得最遠的錯誤；所以 `"bump" x:term` 與 `"bump" x:term "by" k:term` 一起定義就是「`by k` 可省略」。`x:term:65` 以優先順序 65 解析引數（`wide 3 + 4` 讀入 `3 + 4`），沒寫時 term 巨集的引數仍是單一引數。`tests/run/macro_alt.rue`
-- [ ] `syntax` 宣告（新的語法類別、重複 `*`／`,*`）
+- [x] 巨集的重複參數（v0.116）：`xs:term,*` 讀以逗號分隔的 term（可以沒有），依原樣代入（`[$xs]` 成為串列），後面接關鍵字時讀到關鍵字為止。`tests/run/macro_list.rue`
+- [ ] `syntax` 宣告（新的語法類別）
 - [x] 以 Rue 改寫現有的 tactic（v0.96）：`split_if h`（`Meta.splitIf`）找目標中第一個 `ite`（不進入束縛子），以 `toTerm` 印出條件，產生 `by_cases h : c <;> first | rw [if_pos h] | rw [if_neg h]`；`split.rue` 的 `le_maxN_left`、`sign_le` 與 `omega.rue` 的 `i2` 用它照樣證出（`tests/accept/meta_tactic.rue`）；v0.97 起也處理 `dite`（`if h : c`，以 `dif_pos`／`dif_neg`），`clamp_lt` 也照樣證出
 
 不做（除非日後被 Rust 前端卡住）：用 Rue 改寫 parser 與 elaborator、S4 不動點、`stage0/*.c`、Rust 前端與 VM 退役。

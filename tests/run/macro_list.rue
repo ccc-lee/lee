@@ -1,0 +1,16 @@
+-- A `xs:term,*` parameter takes terms separated by commas (maybe none),
+-- substituted as written: `[$xs]` is a list.
+-- expect: 7
+-- expect: 0
+-- expect: [3, 6, 9]
+-- expect: 6
+
+macro "total" xs:term,* : term => `(List.foldl (· + ·) 0 [$xs])
+macro "tripled" xs:term,* "end" : term => `(List.map (· * 3) [$xs])
+macro "sumBy" f:term "of" xs:term,* : term => `(List.foldl (fun a x => a + $f x) 0 [$xs])
+
+def main : IO Unit := do
+  IO.println (toString (total 1, 2, 3 + 1))
+  IO.println (toString (total))
+  IO.println (toString (tripled 1, 2, 3 end))
+  IO.println (toString (sumBy (fun x => x * 2) of 1, 2))
