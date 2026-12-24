@@ -89,3 +89,41 @@ fn init_here() {
     assert!(!lee(&tmp, &["init"]).status.success());
     let _ = std::fs::remove_dir_all(tmp.parent().unwrap());
 }
+
+/// A copy of `lee` outside the repository, with no `LEE_HOME` or
+/// `LEE_PATH`, unpacks its embedded standard library and runtime into
+/// `LEE_DATA_DIR` and uses them.
+#[test]
+fn standalone() {
+    let tmp = scratch("standalone");
+    let exe = tmp.join("lee");
+    std::fs::copy(env!("CARGO_BIN_EXE_lee"), &exe).unwrap();
+    let data = tmp.join("data");
+    let run = |dir: &Path, args: &[&str]| {
+        Command::new(&exe)
+            .args(args)
+            .current_dir(dir)
+            .env_remove("LEE_HOME")
+            .env_remove("LEE_PATH")
+            .env("LEE_DATA_DIR", &data)
+            .output()
+            .expect("run lee")
+    };
+    let env = ok(&run(&tmp, &["env"]));
+    assert!(env.contains("unpacked from the lee executable"), "{env}");
+    ok(&run(&tmp, &["new", "demo"]));
+    let p = tmp.join("demo");
+    std::fs::write(
+        p.join("src/Main.lee"),
+        "import Std.HashMap\n\ndef main : IO Unit := IO.println s!\"{(2 : Nat) + 3}\"\n",
+    )
+    .unwrap();
+    assert_eq!(ok(&run(&p, &["run"])), "5\n");
+    // Unpacked once: a second run finds the toolchain complete.
+    let tc: Vec<_> = std::fs::read_dir(data.join("toolchains"))
+        .unwrap()
+        .collect();
+    assert_eq!(tc.len(), 1);
+    assert_eq!(ok(&run(&p, &["run"])), "5\n");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

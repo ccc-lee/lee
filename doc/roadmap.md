@@ -367,8 +367,13 @@ lee/
 │   ├── lee-core/         # 核心項、.core 讀寫、內容雜湊、kernel
 │   ├── lee-check/        # 獨立檢查器（只依賴 lee-core）
 │   ├── lee-elab/         # 名稱解析、elaborator、unification、match 編譯
+│   │   └── core/         # 每個檔案都會載入的基礎模組（lib/core 是指向這裡的 symlink）
 │   ├── lee-vm/           # erasure、bytecode、VM
-│   └── lee/             # 命令列驅動程式
+│   └── lee/              # `lee` 指令
+│       └── dist/         # 嵌入執行檔的 lib/、compiler/、runtime/
+├── lib → crates/lee/dist/lib            （以下三個是 symlink）
+├── compiler → crates/lee/dist/compiler
+├── runtime → crates/lee/dist/runtime
 ├── compiler/             # 用 Lee 寫的編譯器
 │   ├── back/             # 單態化、λ_RC、Perceus、C 後端、硬體後端
 │   └── front/            # parser、elaborator（階段 C）
@@ -565,6 +570,7 @@ flowchart LR
 | v0.126 ✅ | CPU 的有號比較對 ISA 已證明；kernel 對大偏移量的比較、除法、取餘不再逐步展開 | M12 |
 | v0.127 ✅ | CPU 的 xor／or／and 對 ISA 已證明；`Std.NatBits`：`Nat` 位元運算逐位元的定理 | M12 |
 | v0.128 ✅ | 指令改名為 `lee`（`leec` → `lee`），像 git／cargo 一樣的子指令：`lee new`／`lee init` 建立專案（`lee.toml`、`src/Main.lee`），不給檔案的 `lee run`／`check`／`build` 用專案的主程式；crate 可以發佈到 crates.io（版本寫在 `[workspace.dependencies]`，`lib/core` 移進 `lee-elab`，原處留 symlink） | 工具 |
+| v0.129 ✅ | MT/T1 獨立安裝：`lib/`、`compiler/`、`runtime/` 移到 `crates/lee/dist/`（原處留 symlink），`build.rs` 把它們嵌入 `lee` 執行檔；不在 repo 裡時，第一次執行把它們展開到 `~/.lee/toolchains/版本-雜湊/`（`LEE_DATA_DIR` 可改），標準函式庫自動加入模組搜尋路徑，`lee build` 的 runtime 與後端也從那裡來；`lee env` 印出用到的路徑。`cargo install lee` 之後不需要 repo | 工具 |
 
 ### M0：專案骨架
 
@@ -761,7 +767,7 @@ flowchart LR
 目標：`lee` 像 `cargo`、`uv` 一樣好用。一個執行檔、不需要 repo；一個指令做一件事；快；錯誤訊息清楚。
 
 - [x] 一個指令、git 式子指令（v0.128）：`lee new`／`init`／`run`／`check`／`build`／`dump`／`report`／`lsp`／`help`／`version`；`lee.toml` 專案，不給檔案時用專案的主程式，`build` 輸出 `build/NAME`；crate 可發佈到 crates.io
-- [ ] T1 獨立安裝：`cargo install lee` 之後不需要 repo。標準函式庫（`lib/`）、後端（`compiler/`）、runtime（`runtime/`）嵌入執行檔，第一次用到時展開到 `~/.lee/toolchains/<版本>/`；`LEE_HOME`／`LEE_PATH` 只用來覆寫。`lee env` 印出用到的路徑
+- [x] T1 獨立安裝（v0.129）：`cargo install lee` 之後不需要 repo。標準函式庫（`lib/`）、後端（`compiler/`）、runtime（`runtime/`）嵌入執行檔，第一次用到時展開到 `~/.lee/toolchains/<版本>/`；`LEE_HOME`／`LEE_PATH` 只用來覆寫。`lee env` 印出用到的路徑
 - [ ] T2 模組快取：檢查過的模組存成 `.core`（鍵是原始碼與所有相依模組的雜湊），`import` 時讀快取、只讓 kernel 重新檢查，不再重新 elaborate；`lee clean` 清除。信任不變：快取的項一樣經過 kernel
 - [ ] T3 `lee test`：專案的 `tests/*.lee`（以及 `src/` 中的 `#eval`、`theorem`）逐檔檢查並執行，以 `-- expect:` 註解比對輸出（golden 測試的機制給使用者用），平行執行、失敗時印差異；`lee test NAME` 篩選
 - [ ] T4 相依套件：`lee.toml` 的 `[dependencies]`（`path`、`git` 加 `rev`／`tag`），`lee.lock` 鎖定版本，`lee add`／`remove`／`update`／`tree`；git 相依快取在 `~/.lee/git/`；相依套件的模組以套件名稱為前綴匯入

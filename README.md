@@ -54,6 +54,14 @@ theorem counter_spec : ∀ t, (counter (pure true)).at t = Bits.ofNat t := by
   ...
 ```
 
+## 安裝
+
+```sh
+cargo install lee
+```
+
+不需要 repo：標準函式庫、後端與 C runtime 都嵌入在執行檔裡，第一次執行時展開到 `~/.lee/`。`lee env` 印出 `lee` 用到的路徑。`lee build` 需要 C 編譯器（`cc`）。
+
 ## 使用
 
 ```sh
@@ -81,7 +89,7 @@ lee help             # 所有指令
 
 `src/Main.lee` 的 `import Util.Math` 會找 `src/Util/Math.lee`。
 
-`lee build` 把抹除後的程式（`lee dump --ir`）交給用 Lee 寫的後端 [`compiler/back`](compiler/back/Back.lee)，後端在 VM 上執行並產生 C，再與 [`runtime/lee.c`](runtime/lee.c) 一起編譯。
+`lee build` 把抹除後的程式（`lee dump --ir`）交給用 Lee 寫的後端 [`compiler/back`](crates/lee/dist/compiler/back/Back.lee)，後端在 VM 上執行並產生 C，再與 [`runtime/lee.c`](crates/lee/dist/runtime/lee.c) 一起編譯。
 
 ## 架構
 

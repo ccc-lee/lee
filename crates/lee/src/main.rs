@@ -2,6 +2,7 @@
 
 mod lsp;
 mod project;
+mod toolchain;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -41,6 +42,7 @@ commands:
                              @[unsafe] definitions, primitives, C functions
   lsp                        a language server on stdin/stdout: diagnostics
                              when a file is opened or saved
+  env                        print where lee finds its library and runtime
   help                       print this help
   version                    print the version
 
@@ -174,16 +176,15 @@ fn dump_ir(el: &lee_elab::Elaborator) -> ExitCode {
     }
 }
 
-/// The directory with `runtime/` and `compiler/`: `LEE_HOME`, else the
-/// first ancestor of the `lee` executable that has them.
+/// The directory with `runtime/` and `compiler/` (see `toolchain`).
 fn lee_home() -> Option<std::path::PathBuf> {
-    if let Ok(h) = std::env::var("LEE_HOME") {
-        return Some(h.into());
+    match toolchain::home() {
+        Ok((h, _)) => Some(h.clone()),
+        Err(e) => {
+            eprintln!("lee: {e}");
+            None
+        }
     }
-    let exe = std::env::current_exe().ok()?;
-    exe.ancestors()
-        .find(|d| d.join("runtime/lee.h").is_file() && d.join("compiler/back/Back.lee").is_file())
-        .map(|d| d.to_path_buf())
 }
 
 fn mtime(p: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -244,7 +245,7 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
 /// unless `LEE_VM_BACKEND` is set.
 fn build(o: &Opts) -> ExitCode {
     let Some(home) = lee_home() else {
-        eprintln!("lee build: cannot find the Lee runtime; set LEE_HOME");
+        eprintln!("lee build: cannot find the Lee runtime (see `lee env`); set LEE_HOME");
         return ExitCode::from(2);
     };
     let back = if std::env::var("LEE_VM_BACKEND").is_ok() {
@@ -491,6 +492,9 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // The standard library joins the module search path; before any
+    // thread starts, since it sets an environment variable.
+    toolchain::setup_path();
     // Elaboration recurses deeply (evaluation in `decide` and `run_tac`):
     // every command gets a larger stack. 256 MiB is reserved, not used:
     // evaluation stops at 20000 levels, about 70 MB in all.
@@ -514,6 +518,26 @@ fn real_main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "lsp" => lsp::serve(),
+        "env" => {
+            println!("version      {}", env!("CARGO_PKG_VERSION"));
+            match toolchain::home() {
+                Ok((h, src)) => println!("home         {} ({})", h.display(), src.describe()),
+                Err(e) => println!("home         none: {e}"),
+            }
+            if let Some(d) = toolchain::data_dir() {
+                println!("data         {}", d.display());
+            }
+            println!(
+                "LEE_PATH     {}",
+                std::env::var("LEE_PATH").unwrap_or_default()
+            );
+            match project::find() {
+                Some(Ok(p)) => println!("project      {} ({})", p.name, p.root.display()),
+                Some(Err(e)) => println!("project      error: {e}"),
+                None => println!("project      none"),
+            }
+            ExitCode::SUCCESS
+        }
         "new" => {
             let [_, name] = &args[..] else {
                 eprintln!("usage: lee new NAME");

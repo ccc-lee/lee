@@ -14,6 +14,7 @@ Status: programs run on the VM and compile to native code (`lee build`); proofs 
 
 ```sh
 lee new NAME                # a project: NAME/lee.toml, NAME/src/Main.lee; `lee init` for the current directory
+lee env                     # where lee finds lib/ (the standard library), compiler/, runtime/: the repo it was built in, LEE_HOME, or ~/.lee/toolchains/ unpacked from the executable
 lee run | check | build     # without FILE: the project's main file (lee.toml here or above); `lee run -- ARGS`; build → build/NAME
 lee check FILE.lee          # elaborate and kernel-check
 lee run FILE.lee            # run #eval commands and `main` on the VM
