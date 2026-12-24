@@ -1,0 +1,26 @@
+-- A match on a value that an earlier let uses: each branch defines the let
+-- again with the constructor in place of the value (leeda request #7).
+def f (xs : List Nat) (n : Nat) : Nat :=
+  let x := n + 1
+  match n with
+  | 0 => x
+  | k + 1 => x + k
+
+def g (vs : List Nat) : Nat → Nat := fun n =>
+  let v := fun i => vs.getD i 0
+  match n with
+  | 0 => v 0
+  | k + 1 => v k + 1
+
+def inDo (n : Nat) : IO Nat := do
+  let y := n * 2
+  match n with
+  | 0 => return y
+  | k + 1 => return y + k
+
+def main : IO Unit := do
+  IO.println (toString (f [] 0, f [] 3, g [5, 6] 0, g [5, 6] 2))
+  IO.println (toString (← inDo 0, ← inDo 4))
+
+-- expect: (1, 6, 5, 7)
+-- expect: (0, 11)

@@ -102,7 +102,6 @@ pub const KEYWORDS: &[&str] = &[
     "deriving",
     "private",
     "protected",
-    "export",
     "for",
     "unless",
     "mut",
@@ -183,8 +182,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
         }
         let tok = if c.is_ascii_digit() {
             let mut s = String::new();
-            if c == '0' && matches!(cs.get(i + 1), Some('x') | Some('b')) {
-                let radix = if cs[i + 1] == 'x' { 16 } else { 2 };
+            let radix_lit =
+                c == '0' && matches!(cs.get(i + 1), Some('x' | 'X' | 'b' | 'B' | 'o' | 'O'));
+            if radix_lit {
+                let radix = match cs[i + 1] {
+                    'x' | 'X' => 16,
+                    'o' | 'O' => 8,
+                    _ => 2,
+                };
                 bump!();
                 bump!();
                 let mut digits = String::new();
@@ -211,13 +216,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             }
             // A fraction or an exponent makes a decimal literal, except right
             // after a `.` (`p.1.2` is two projections).
-            let after_dot = matches!(
-                out.last(),
-                Some(Token {
-                    tok: Tok::Sym("."),
-                    ..
-                })
-            );
+            let after_dot = radix_lit
+                || matches!(
+                    out.last(),
+                    Some(Token {
+                        tok: Tok::Sym("."),
+                        ..
+                    })
+                );
             let digit_at = |k: usize| cs.get(k).is_some_and(|c| c.is_ascii_digit());
             let mut frac = String::new();
             let mut exp: i64 = 0;
@@ -283,11 +289,29 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                         pos,
                         msg: "unterminated string".into(),
                     })?;
-                    s.push(unescape(e).ok_or(LexError {
-                        pos: Pos { line, col },
-                        msg: format!("unknown escape `\\{e}`"),
-                    })?);
-                    bump!();
+                    // After `s!` the text stays as written: the parser
+                    // splits out `{…}` and then unescapes (`\{` is a brace).
+                    let interp =
+                        matches!(out.last(), Some(Token { tok: Tok::Ident(w), .. }) if w == "s!");
+                    let (c, n) = if interp && e == '{' {
+                        ('{', 1)
+                    } else {
+                        escape_at(&cs, i).ok_or(LexError {
+                            pos: Pos { line, col },
+                            msg: format!("unknown escape `\\{e}`"),
+                        })?
+                    };
+                    if interp {
+                        s.push('\\');
+                        for k in 0..n {
+                            s.push(cs[i + k]);
+                        }
+                    } else {
+                        s.push(c);
+                    }
+                    for _ in 0..n {
+                        bump!();
+                    }
                 } else {
                     s.push(d);
                     bump!();
@@ -299,10 +323,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             let ch = if cs[i] == '\\' {
                 bump!();
                 let e = cs[i];
-                unescape(e).ok_or(LexError {
+                let (c, n) = escape_at(&cs, i).ok_or(LexError {
                     pos,
                     msg: format!("unknown escape `\\{e}`"),
-                })?
+                })?;
+                for _ in 1..n {
+                    bump!();
+                }
+                c
             } else {
                 cs[i]
             };
@@ -321,6 +349,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             while i < cs.len() && cs[i] != '»' {
                 s.push(cs[i]);
                 bump!();
+            }
+            if i >= cs.len() {
+                return Err(LexError {
+                    pos,
+                    msg: "unterminated `«`".into(),
+                });
             }
             bump!();
             Tok::Ident(s)
@@ -391,6 +425,42 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
         space_before: true,
     });
     Ok(out)
+}
+
+/// The escape whose letter is at `cs[i]` (after the backslash): the
+/// character and how many characters it takes. `\xHH` (two hex digits,
+/// below 0x80) and `\u{H…}` (a Unicode scalar value) as in Lean.
+pub fn escape_at(cs: &[char], i: usize) -> Option<(char, usize)> {
+    match cs.get(i)? {
+        'x' => {
+            let h: String = cs.get(i + 1..i + 3)?.iter().collect();
+            let v = u32::from_str_radix(&h, 16).ok()?;
+            if h.len() != 2 || v >= 0x80 {
+                return None;
+            }
+            Some((char::from_u32(v)?, 3))
+        }
+        'u' => {
+            if cs.get(i + 1) != Some(&'{') {
+                return None;
+            }
+            let mut j = i + 2;
+            let mut h = String::new();
+            while let Some(c) = cs.get(j) {
+                if *c == '}' {
+                    break;
+                }
+                h.push(*c);
+                j += 1;
+            }
+            if cs.get(j) != Some(&'}') || h.is_empty() || h.len() > 6 {
+                return None;
+            }
+            let v = u32::from_str_radix(&h, 16).ok()?;
+            Some((char::from_u32(v)?, j + 1 - i))
+        }
+        e => Some((unescape(*e)?, 1)),
+    }
 }
 
 fn unescape(e: char) -> Option<char> {

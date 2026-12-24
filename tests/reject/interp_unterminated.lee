@@ -1,0 +1,2 @@
+-- error: unterminated `{` in the string
+def s := s!"a {1"

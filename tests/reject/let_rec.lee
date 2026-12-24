@@ -1,0 +1,4 @@
+-- error: `let rec` is not supported
+def f (i : Nat) : Bool :=
+  let rec go (j : Nat) : Bool := j == i
+  go 0

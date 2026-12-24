@@ -2,49 +2,61 @@
 
 namespace List
 
+-- Whether the list has no elements.
 def isEmpty {α : Type u} : List α → Bool
   | [] => true
   | _ :: _ => false
 
+-- The first element, or `none` for an empty list.
 def head? {α : Type u} : List α → Option α
   | [] => none
   | a :: _ => some a
 
+-- The first element, or the default `d` for an empty list.
 def headD {α : Type u} : List α → α → α
   | [], d => d
   | a :: _, _ => a
 
+-- The first element; panics on an empty list.
 def head! {α : Type u} [Inhabited α] : List α → α
   | [] => panic "List.head!: empty list"
   | a :: _ => a
 
+-- All but the first element; the empty list stays empty.
 def tail {α : Type u} : List α → List α
   | [] => []
   | _ :: as => as
 
+-- Element `i` (from 0), or `none` when `i` is out of range.
 def get? {α : Type u} : List α → Nat → Option α
   | [], _ => none
   | a :: _, 0 => some a
   | _ :: as, n + 1 => get? as n
 
+-- Element `i` (from 0), or the default `d` when `i` is out of range.
 def getD {α : Type u} (xs : List α) (i : Nat) (d : α) : α := (xs.get? i).getD d
 
+-- Element `i` (from 0); panics when `i` is out of range.
 def get! {α : Type u} [Inhabited α] (xs : List α) (i : Nat) : α :=
   match xs.get? i with
   | some a => a
   | none => panic "List.get!: index out of bounds"
 
+-- The last element, or `none` for an empty list.
 def getLast? {α : Type u} : List α → Option α
   | [] => none
   | [a] => some a
   | _ :: as => getLast? as
 
+-- The last element, or the default `d` for an empty list.
 def getLastD {α : Type u} (xs : List α) (d : α) : α := (getLast? xs).getD d
 
+-- The elements that `p` accepts, in order.
 def filter {α : Type u} (p : α → Bool) : List α → List α
   | [] => []
   | a :: as => if p a then a :: filter p as else filter p as
 
+-- The `b` for every element where `f` gives `some b`, in order.
 def filterMap {α : Type u} {β : Type v} (f : α → Option β) : List α → List β
   | [] => []
   | a :: as =>
@@ -52,10 +64,12 @@ def filterMap {α : Type u} {β : Type v} (f : α → Option β) : List α → L
     | none => filterMap f as
     | some b => b :: filterMap f as
 
+-- Folds from the left: `f (f (f init a) b) c` for `[a, b, c]`.
 def foldl {α : Type u} {β : Type v} (f : β → α → β) (init : β) : List α → β
   | [] => init
   | a :: as => foldl f (f init a) as
 
+-- Folds from the right: `f a (f b (f c init))` for `[a, b, c]`.
 def foldr {α : Type u} {β : Type v} (f : α → β → β) (b : β) : List α → β
   | [] => b
   | a :: as => f a (foldr f b as)
@@ -64,44 +78,55 @@ def reverseAux {α : Type u} : List α → List α → List α
   | [], acc => acc
   | a :: as, acc => reverseAux as (a :: acc)
 
+-- The elements in reverse order.
 def reverse {α : Type u} (as : List α) : List α := reverseAux as []
 
+-- The first `n` elements (the whole list if it is shorter).
 def take {α : Type u} : Nat → List α → List α
   | 0, _ => []
   | _, [] => []
   | n + 1, a :: as => a :: take n as
 
+-- Without the first `n` elements (empty if the list is shorter).
 def drop {α : Type u} : Nat → List α → List α
   | 0, as => as
   | _, [] => []
   | n + 1, _ :: as => drop n as
 
+-- Pairs of corresponding elements; stops at the end of the shorter list.
 def zip {α : Type u} {β : Type v} : List α → List β → List (α × β)
   | a :: as, b :: bs => (a, b) :: zip as bs
   | _, _ => []
 
+-- Whether `p` accepts some element (`false` for an empty list).
 def any {α : Type u} (p : α → Bool) : List α → Bool
   | [] => false
   | a :: as => p a || any p as
 
+-- Whether `p` accepts every element (`true` for an empty list).
 def all {α : Type u} (p : α → Bool) : List α → Bool
   | [] => true
   | a :: as => p a && all p as
 
+-- Whether `a` occurs in the list (compared with `==`).
 def elem {α : Type u} [BEq α] (a : α) : List α → Bool
   | [] => false
   | b :: bs => a == b || elem a bs
 
+-- Whether `a` occurs in `as` (compared with `==`).
 def contains {α : Type u} [BEq α] (as : List α) (a : α) : Bool := elem a as
 
+-- The first element that `p` accepts, or `none`.
 def find? {α : Type u} (p : α → Bool) : List α → Option α
   | [] => none
   | a :: as => if p a then some a else find? p as
 
+-- The value paired with the first key equal to `k` in an association list, or `none`.
 def lookup {α : Type u} {β : Type v} [BEq α] (k : α) : List (α × β) → Option β
   | [] => none
   | (a, b) :: rest => if k == a then some b else lookup k rest
 
+-- The list of `n` copies of `a`.
 def replicate {α : Type u} : Nat → α → List α
   | 0, _ => []
   | n + 1, a => a :: replicate n a
@@ -113,14 +138,18 @@ def rangeAux : Nat → List Nat → List Nat
 -- `[0, 1, …, n-1]`
 def range (n : Nat) : List Nat := rangeAux n []
 
+-- Concatenates a list of lists.
 def join {α : Type u} : List (List α) → List α
   | [] => []
   | xs :: xss => xs ++ join xss
 
+-- Maps `f` over `xs` and concatenates the results (same as `flatMap`).
 def bind' {α : Type u} {β : Type v} (xs : List α) (f : α → List β) : List β := join (xs.map f)
 
+-- The sum of a list of naturals (0 for an empty list).
 def sum (xs : List Nat) : Nat := List.foldl (· + ·) 0 xs
 
+-- Puts `sep` between every two neighboring elements.
 def intersperse {α : Type u} (sep : α) : List α → List α
   | [] => []
   | [a] => [a]
@@ -130,8 +159,10 @@ def enumFromAux {α : Type u} : Nat → List α → List (Nat × α)
   | _, [] => []
   | n, a :: as => (n, a) :: enumFromAux (n + 1) as
 
+-- Each element paired with its index, starting at 0.
 def enum {α : Type u} (xs : List α) : List (Nat × α) := enumFromAux 0 xs
 
+-- Element-wise equality with `==`; lists of different lengths are unequal.
 def beq {α : Type u} [BEq α] : List α → List α → Bool
   | [], [] => true
   | a :: as, b :: bs => a == b && beq as bs
@@ -144,9 +175,11 @@ def eraseDupsAux {α : Type u} [BEq α] : List α → List α → List α
 -- Keeps the first copy of each element.
 def eraseDups {α : Type u} [BEq α] (xs : List α) : List α := eraseDupsAux xs []
 
+-- The elements `p` accepts and those it rejects, each in order.
 def partition {α : Type u} (p : α → Bool) (xs : List α) : List α × List α :=
   (xs.filter p, xs.filter (fun a => !(p a)))
 
+-- Inserts `a` before the first element `b` with `lt b a` false; keeps a list sorted by `lt` sorted.
 def insertBy {α : Type u} (lt : α → α → Bool) (a : α) : List α → List α
   | [] => [a]
   | b :: bs => if lt b a then b :: insertBy lt a bs else a :: b :: bs
@@ -175,24 +208,29 @@ def List.reprAux {α : Type u} [Repr α] : List α → String
 
 instance {α : Type u} [Repr α] : Repr (List α) := ⟨fun xs => "[" ++ List.reprAux xs ++ "]"⟩
 
+-- The one-element list `[a]`.
 def List.pure {α : Type u} (a : α) : List α := [a]
 
 namespace List
 
+-- `f` applied to corresponding elements; stops at the end of the shorter list.
 def zipWith {α : Type u} {β : Type v} {γ : Type w} (f : α → β → γ) : List α → List β → List γ
   | a :: as, b :: bs => f a b :: zipWith f as bs
   | _, _ => []
 
+-- Splits a list of pairs into the list of first and the list of second components.
 def unzip {α : Type u} {β : Type v} : List (α × β) → List α × List β
   | [] => ([], [])
   | (a, b) :: ps =>
     let r := unzip ps
     (a :: r.1, b :: r.2)
 
+-- The longest prefix whose elements all satisfy `p`.
 def takeWhile {α : Type u} (p : α → Bool) : List α → List α
   | [] => []
   | a :: as => if p a then a :: takeWhile p as else []
 
+-- Without the longest prefix whose elements all satisfy `p`.
 def dropWhile {α : Type u} (p : α → Bool) : List α → List α
   | [] => []
   | a :: as => if p a then dropWhile p as else a :: as
@@ -201,6 +239,7 @@ def dropWhile {α : Type u} (p : α → Bool) : List α → List α
 def span {α : Type u} (p : α → Bool) (xs : List α) : List α × List α :=
   (xs.takeWhile p, xs.dropWhile p)
 
+-- The first `n` elements and the rest: `(xs.take n, xs.drop n)`.
 def splitAt {α : Type u} (n : Nat) (xs : List α) : List α × List α := (xs.take n, xs.drop n)
 
 /-- Runs of neighbors related by `r`: `[1, 1, 2].groupBy (· == ·)` is
@@ -212,10 +251,12 @@ def groupBy {α : Type u} (r : α → α → Bool) : List α → List (List α)
     | (b :: bs) :: gs => if r a b then (a :: b :: bs) :: gs else [a] :: (b :: bs) :: gs
     | gs => [a] :: gs
 
+-- The largest element (the first of equal ones), or `none` for an empty list.
 def maximum? {α : Type u} [Ord α] : List α → Option α
   | [] => none
   | a :: as => some (as.foldl (fun m x => if compare x m == .gt then x else m) a)
 
+-- The smallest element (the first of equal ones), or `none` for an empty list.
 def minimum? {α : Type u} [Ord α] : List α → Option α
   | [] => none
   | a :: as => some (as.foldl (fun m x => if compare x m == .lt then x else m) a)
@@ -225,16 +266,20 @@ def iota : Nat → List Nat
   | 0 => []
   | n + 1 => (n + 1) :: iota n
 
+-- Moves the first `n % length` elements to the end; the empty list stays empty.
 def rotateLeft {α : Type u} (xs : List α) (n : Nat) : List α :=
   let k := if xs.length == 0 then 0 else n % xs.length
   xs.drop k ++ xs.take k
 
+-- Moves the last `n % length` elements to the front; the empty list stays empty.
 def rotateRight {α : Type u} (xs : List α) (n : Nat) : List α :=
   let k := if xs.length == 0 then 0 else n % xs.length
   xs.rotateLeft (xs.length - k)
 
+-- How many elements `p` accepts.
 def countP {α : Type u} (p : α → Bool) (xs : List α) : Nat := (xs.filter p).length
 
+-- How many elements equal `a`.
 def count {α : Type u} [BEq α] (a : α) (xs : List α) : Nat := xs.countP (fun x => x == a)
 
 /-- Adds `a` in front unless it is already there. -/
@@ -245,25 +290,31 @@ def erase {α : Type u} [BEq α] : List α → α → List α
   | [], _ => []
   | x :: xs, a => if x == a then xs else x :: erase xs a
 
+-- The last element; panics on an empty list.
 def getLast! {α : Type u} [Inhabited α] (xs : List α) : α :=
   match xs.getLast? with
   | some a => a
   | none => panic "List.getLast!: empty list"
 
+-- All but the last element; the empty list stays empty.
 def dropLast {α : Type u} : List α → List α
   | [] => []
   | [_] => []
   | a :: as => a :: dropLast as
 
+-- Whether the first list is a prefix of the second (`[]` is a prefix of every list).
 def isPrefixOf {α : Type u} [BEq α] : List α → List α → Bool
   | [], _ => true
   | _, [] => false
   | a :: as, b :: bs => a == b && isPrefixOf as bs
 
+-- Whether `xs` is a suffix of `ys`.
 def isSuffixOf {α : Type u} [BEq α] (xs ys : List α) : Bool := isPrefixOf xs.reverse ys.reverse
 
+-- Concatenates a list of lists.
 def flatten {α : Type u} (xss : List (List α)) : List α := xss.foldr (· ++ ·) []
 
+-- Maps `f` over `xs` and concatenates the results.
 def flatMap {α : Type u} {β : Type v} (xs : List α) (f : α → List β) : List β := (xs.map f).flatten
 
 /-- Element `i` replaced by `a` (unchanged when out of range). -/
@@ -276,19 +327,47 @@ def findIdxAux {α : Type u} (p : α → Bool) : List α → Nat → Option Nat
   | [], _ => none
   | a :: as, i => if p a then some i else findIdxAux p as (i + 1)
 
+-- The index of the first element `p` accepts, or `none`.
 def findIdx? {α : Type u} (p : α → Bool) (xs : List α) : Option Nat := findIdxAux p xs 0
 
+-- The index of the first element equal to `a`, or `none`.
 def indexOf? {α : Type u} [BEq α] (a : α) (xs : List α) : Option Nat := xs.findIdx? (fun x => x == a)
 
+-- Whether every element is `true` (`true` for an empty list).
 def and (xs : List Bool) : Bool := xs.all (fun b => b)
+-- Whether some element is `true` (`false` for an empty list).
 def or (xs : List Bool) : Bool := xs.any (fun b => b)
 
+-- Maps `f` over the elements together with their indices (from 0).
 def mapIdx {α : Type u} {β : Type v} (f : Nat → α → β) (xs : List α) : List β :=
   zipWith f (List.range xs.length) xs
 
-/-- Sorted by `lt`, stably (merge sort). -/
-def mergeSort {α : Type u} (xs : List α) (lt : α → α → Bool) : List α := xs.sortBy lt
+-- Merges two sorted lists, taking from the left one on ties; `n` bounds the
+-- steps (the sum of the lengths is enough).
+def mergeN {α : Type u} (lt : α → α → Bool) : Nat → List α → List α → List α
+  | 0, xs, ys => xs ++ ys
+  | _ + 1, [], ys => ys
+  | _ + 1, x :: xs, [] => x :: xs
+  | n + 1, x :: xs, y :: ys =>
+    if lt y x then y :: mergeN lt n (x :: xs) ys else x :: mergeN lt n xs (y :: ys)
 
+-- Merges neighbouring runs: `[a, b, c]` becomes `[merge a b, c]`.
+def mergePairs {α : Type u} (lt : α → α → Bool) : List (List α) → List (List α)
+  | a :: b :: rest => mergeN lt (a.length + b.length) a b :: mergePairs lt rest
+  | rs => rs
+
+-- Merges the runs into one; `n` bounds the rounds.
+def mergeRuns {α : Type u} (lt : α → α → Bool) : Nat → List (List α) → List α
+  | 0, rs => rs.foldr (· ++ ·) []
+  | _ + 1, [] => []
+  | _ + 1, [r] => r
+  | n + 1, rs => mergeRuns lt n (mergePairs lt rs)
+
+/-- Sorted by `lt`, stably (merge sort, `O(n log n)` comparisons). -/
+def mergeSort {α : Type u} (xs : List α) (lt : α → α → Bool) : List α :=
+  mergeRuns lt (xs.length + 1) (xs.map (fun x => [x]))
+
+-- Runs `f` on each element in order and collects the results.
 def mapM {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u} (f : α → m β) : List α → m (List β)
   | [] => _root_.pure []
   | a :: as => do
@@ -296,6 +375,7 @@ def mapM {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u} (f : α �
     let bs ← mapM f as
     _root_.pure (b :: bs)
 
+-- Runs `f` on each element in order, discarding the results.
 def forM {m : Type → Type v} [Monad m] {α : Type w} (xs : List α) (f : α → m Unit) : m Unit :=
   match xs with
   | [] => _root_.pure ()
@@ -303,12 +383,14 @@ def forM {m : Type → Type v} [Monad m] {α : Type w} (xs : List α) (f : α �
     f a
     forM as f
 
+-- A monadic `foldl`: runs `f` on the accumulator and each element in order.
 def foldlM {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u} (f : β → α → m β) (init : β) : List α → m β
   | [] => _root_.pure init
   | a :: as => do
     let b ← f init a
     foldlM f b as
 
+-- The elements the monadic predicate `p` accepts, running `p` on each in order.
 def filterM {m : Type → Type v} [Monad m] {α : Type} (p : α → m Bool) : List α → m (List α)
   | [] => _root_.pure []
   | a :: as => do

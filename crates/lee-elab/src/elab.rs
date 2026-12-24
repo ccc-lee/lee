@@ -1139,7 +1139,7 @@ impl<'a> Elab<'a> {
             "||" => ("or", false),
             "×" => ("Prod", false),
             "∘" => ("Function.comp", false),
-            ">>=" => ("Bind.bind", false),
+            ">>=" => ("Monad.bind", false),
             "<$>" => ("Functor.map", false),
             "|>" => {
                 // a |>.f x  =  a.f x
@@ -2120,7 +2120,7 @@ impl<'a> Elab<'a> {
     /// `let`'s type: `let s := HashSet.ofList [1, 2]` is a `HashSet Nat`.
     /// Otherwise the holes of a chain of such lets pile up, each over the
     /// locals before it, and elaboration takes exponential time.
-    fn default_let_numerals(&mut self, ty: &Expr) -> EResult<()> {
+    pub(crate) fn default_let_numerals(&mut self, ty: &Expr) -> EResult<()> {
         if !self.m.instantiate(ty).has_mvar() {
             return Ok(());
         }

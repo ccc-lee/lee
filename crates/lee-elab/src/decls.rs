@@ -1094,6 +1094,7 @@ fn command(st: &mut State, c: &str, e: &ast::Expr, pos: Pos) -> EResult<()> {
             Ok(())
         }
         "eval" => {
+            let mut raw = false;
             let cmd = {
                 let mut el = Elab::new(st, vec![], pos);
                 el.auto_univ = false;
@@ -1111,9 +1112,45 @@ fn command(st: &mut State, c: &str, e: &ast::Expr, pos: Pos) -> EResult<()> {
                 check_solved(&mut el, &t, pos)?;
                 zero_levels(&mut el, &t);
                 zero_levels(&mut el, &ty);
-                let t = crate::meta::clean(&el.m.instantiate(&t));
-                let ty = crate::meta::clean(&el.m.instantiate(&ty));
-                crate::EvalCmd { value: t, ty, pos }
+                let mut t = crate::meta::clean(&el.m.instantiate(&t));
+                let mut ty = crate::meta::clean(&el.m.instantiate(&ty));
+                // As in Lean, a value is shown with its `Repr` instance when
+                // it has one (`Nat`, `String`, `Bool` and actions print the
+                // same without it).
+                let head = el
+                    .whnf(&ty, pos)?
+                    .head()
+                    .const_name()
+                    .map(|n| n.to_string());
+                let plain = matches!(
+                    head.as_deref(),
+                    Some("Nat" | "String" | "Bool" | "IO" | "PUnit" | "Unit")
+                );
+                if !plain {
+                    let sort = el.infer(&ty, pos)?;
+                    let sort = el.whnf(&sort, pos)?;
+                    if let Kind::Sort(lee_core::level::Level::Succ(u)) = sort.kind() {
+                        let u = (**u).clone();
+                        let goal =
+                            Expr::app(Expr::cnst("Repr".into(), vec![u.clone()]), ty.clone());
+                        let ctx = el.m.live.clone();
+                        if let Some(inst) = el.synth(&goal, &ctx, 0, pos)? {
+                            let inst = el.m.instantiate(&inst);
+                            t = Expr::apps(
+                                Expr::cnst("repr".into(), vec![u]),
+                                vec![ty.clone(), inst, t],
+                            );
+                            ty = Expr::cnst("String".into(), vec![]);
+                            raw = true;
+                        }
+                    }
+                }
+                crate::EvalCmd {
+                    value: t,
+                    ty,
+                    pos,
+                    raw,
+                }
             };
             st.evals.push(cmd);
             Ok(())

@@ -199,7 +199,9 @@ impl<'a> Elab<'a> {
         };
         let mut exp = self.m.instantiate(exp);
         if self.m.first_unassigned(&exp).is_some() {
-            self.synthesize(false)?;
+            // The goal's numerals get their default type (`Nat`) first, as
+            // in Lean: `show 1 + 1 = 2 by decide`.
+            self.default_let_numerals(&exp)?;
             exp = self.m.instantiate(&exp);
         }
         let saved = (self.m.live.clone(), self.scope.clone());

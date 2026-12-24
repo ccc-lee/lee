@@ -131,6 +131,8 @@ pub struct EvalCmd {
     pub value: lee_core::expr::Expr,
     pub ty: lee_core::expr::Expr,
     pub pos: Pos,
+    /// `value` is the `repr` of the value: print the string as it is.
+    pub raw: bool,
 }
 
 /// What a declaration left for the back end: the definition with its

@@ -1396,6 +1396,7 @@ rv lee_IO_fsKind(rv path, rv w) {
     lee_dec(path);
     struct stat st;
     uint64_t k = stat(p, &st) != 0 ? 0 : S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : 3;
+    if (lstat(p, &st) == 0 && S_ISLNK(st.st_mode)) k += 8;
     free(p);
     return LEE_NAT(k);
 }

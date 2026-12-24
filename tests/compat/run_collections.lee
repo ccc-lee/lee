@@ -1,0 +1,101 @@
+-- Std.HashMap, HashSet, TreeMap, TreeSet: lookups, updates, iteration in
+-- order (tree), bounds, set algebra, and an AVL tree staying balanced.
+-- sem: slow on Sem.lee (a thousand-element tree)
+import Std.HashMap
+import Std.TreeMap
+import Std.Deque
+
+def wordCounts (ws : List String) : HashMap String Nat :=
+  ws.foldl (fun m w => m.alter w (fun c => some (c.getD 0 + 1))) HashMap.empty
+
+-- 0..n-1 in a scrambled order (multiplying by 7919 modulo the prime 1009).
+def scrambled (n : Nat) : List Nat :=
+  ((List.range 1009).map (fun i => i * 7919 % 1009)).filter (fun k => k < n)
+
+def main : IO Unit := do
+  -- HashMap
+  let m := wordCounts ["a", "b", "a", "c", "a", "b"]
+  IO.println (toString (m.get? "a"))
+  IO.println (toString (m.getD "z" 0))
+  IO.println (toString m.size)
+  IO.println (toString (m.contains "c"))
+  let m := (m.erase "c").modify "b" (fun n => n * 10)
+  IO.println (toString ((m.toList.map (fun p => p.1 ++ "=" ++ toString p.2)).sortBy (fun a b => compare a b == .lt)))
+  let m2 := (m.insertIfNew "a" 100).insertIfNew "d" 4
+  IO.println (toString (m2.get! "a", m2.get! "d"))
+  let mut total := 0
+  for (_, v) in m2 do
+    total := total + v
+  IO.println (toString total)
+  IO.println (toString ((m2.filter (fun _ v => v > 3)).size))
+  -- HashSet
+  let s := HashSet.ofList [1, 2, 3, 2, 1]
+  let t := HashSet.ofList [2, 3, 4]
+  IO.println (toString s.size)
+  IO.println (toString ((s.union t).size, (s.inter t).size, (s.diff t).toList))
+  -- TreeMap: in order of keys
+  let tm := TreeMap.ofList [(30, "c"), (10, "a"), (20, "b"), (40, "d")]
+  IO.println (repr tm)
+  IO.println (toString tm.keys)
+  IO.println (toString (tm.lowerBound? 25, tm.upperBound? 25, tm.lowerBound? 5))
+  IO.println (toString (tm.min?, tm.max?))
+  for (k, v) in tm.erase 20 do
+    IO.println (toString k ++ " " ++ v)
+  -- A thousand keys: balanced, sorted, and right after removals.
+  let big := (scrambled 1000).foldl (fun t k => t.insert k (k * k)) (TreeMap.empty : TreeMap Nat Nat)
+  IO.println (toString (big.size, decide (big.height ≤ 15), big.keys == List.range 1000))
+  let odd := (List.range 500).foldl (fun t i => t.erase (2 * i)) big
+  IO.println (toString (odd.size, decide (odd.height ≤ 14), odd.get? 999, odd.get? 998))
+  IO.println (toString (odd.keys == (List.range 500).map (fun i => 2 * i + 1)))
+  -- TreeSet
+  let ts := TreeSet.ofList ["pear", "apple", "fig", "apple"]
+  IO.println (toString ts.toList)
+  IO.println (toString ((ts.union (TreeSet.ofList ["kiwi"])).toList))
+  IO.println (toString (ts.lowerBound? "b", ts.upperBound? "b"))
+  -- Deque: both ends; popping from the front empties the back.
+  let q := ((Deque.empty.pushBack 1).pushBack 2).pushFront 0
+  IO.println (toString q.toList)
+  let mut d : Deque Nat := Deque.empty
+  for i in List.range 6 do
+    d := d.pushBack i
+  let mut out : List Nat := []
+  for _ in List.range 3 do
+    match d.popFront? with
+    | some (a, rest) =>
+      out := out ++ [a]
+      d := rest
+    | none => pure ()
+  match d.popBack? with
+  | some (a, rest) =>
+    out := out ++ [a]
+    d := rest
+  | none => pure ()
+  IO.println (toString (out, d.toList, d.size))
+  IO.println (toString ((Deque.empty : Deque Nat).popFront?.isNone))
+
+-- expect: (some 3)
+-- expect: 0
+-- expect: 3
+-- expect: true
+-- expect: [a=3, b=20]
+-- expect: (3, 4)
+-- expect: 27
+-- expect: 2
+-- expect: 3
+-- expect: (4, 2, [1])
+-- expect: TreeMap.ofList [(10, "a"), (20, "b"), (30, "c"), (40, "d")]
+-- expect: [10, 20, 30, 40]
+-- expect: ((some (20, b)), (some (30, c)), none)
+-- expect: ((some (10, a)), (some (40, d)))
+-- expect: 10 a
+-- expect: 30 c
+-- expect: 40 d
+-- expect: (1000, true, true)
+-- expect: (500, true, (some 998001), none)
+-- expect: true
+-- expect: [apple, fig, pear]
+-- expect: [apple, fig, kiwi, pear]
+-- expect: ((some apple), (some fig))
+-- expect: [0, 1, 2]
+-- expect: ([0, 1, 2, 5], [3, 4], 2)
+-- expect: true

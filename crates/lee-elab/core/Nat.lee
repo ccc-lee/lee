@@ -2,11 +2,15 @@
 
 namespace Nat
 
+-- The smaller of `a` and `b`.
 def min (a b : Nat) : Nat := if a ≤ b then a else b
+-- The larger of `a` and `b`.
 def max (a b : Nat) : Nat := if a ≤ b then b else a
 
+-- `a < b` as a `Bool`.
 def blt (a b : Nat) : Bool := Nat.ble (a + 1) b
 
+-- Compares `a` with `b`.
 def compare' (a b : Nat) : Ordering :=
   if a < b then .lt else if a == b then .eq else .gt
 
@@ -29,14 +33,19 @@ def toDigits (base n : Nat) : List Char := toDigitsAux base (n + 1) n []
 
 end Nat
 
+-- Types with a `<<<` operator.
 class ShiftLeft (α : Type u) where
   shiftLeft : α → α → α
+-- Types with a `>>>` operator.
 class ShiftRight (α : Type u) where
   shiftRight : α → α → α
+-- Types with a `&&&` operator.
 class AndOp (α : Type u) where
   and : α → α → α
+-- Types with a `|||` operator.
 class OrOp (α : Type u) where
   or : α → α → α
+-- Types with a `^^^` operator.
 class Xor (α : Type u) where
   xor : α → α → α
 

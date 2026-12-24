@@ -1,0 +1,75 @@
+-- Tactic macros: `macro "name" params : tactic => `(tactic| tactics)`.
+-- A parameter is `x:term`, `x:ident` or `x:num`; `$x` in the body is the
+-- argument. Macros work in the rest of the file and in importing files.
+import Std.Arith
+
+macro "arith" : tactic => `(tactic| first | omega | decide | rfl)
+
+example (a b : Nat) (h : a < b) : a + 1 ≤ b := by arith
+example : 2 + 2 = 4 := by arith
+
+-- several tactics, one per line
+macro "split_both" : tactic => `(tactic|
+  constructor
+  · arith
+  · arith)
+
+example (n : Nat) : n ≤ n + 1 ∧ 0 < n + 1 := by split_both
+
+-- a term argument (parenthesised where it is used)
+macro "use_twice" h:term : tactic => `(tactic| constructor <;> exact $h)
+
+example (p : Prop) (hp : p) : p ∧ p := by use_twice hp
+example (p q : Prop) (hp : p) (hq : q) : (p ∧ q) ∧ (p ∧ q) := by use_twice ⟨hp, hq⟩
+
+-- an identifier argument (used as a name)
+macro "intro_exact" x:ident : tactic => `(tactic| intro $x; exact $x)
+
+example (p : Prop) : p → p := by intro_exact h
+
+-- a macro using another macro
+macro "arith2" : tactic => `(tactic| (arith))
+
+example (a : Nat) : a * 2 = a + a := by arith2
+
+-- a tactic argument (parenthesised where it is used)
+macro "twice" t:tactic : tactic => `(tactic| $t; $t)
+
+example (p q : Prop) (hp : p) (hq : q) : p → q → p ∧ q := by
+  twice intro
+  exact ⟨hp, hq⟩
+
+-- Term macros: `: term` and `` `(body) ``. An argument is a single argument,
+-- so `dbl 3 + 1` is `(dbl 3) + 1`.
+macro "dbl" x:term : term => `($x + $x)
+
+example : dbl 3 + 1 = 7 := rfl
+example : dbl (1 + 2) = 6 := rfl
+example (n : Nat) : dbl n = 2 * n := by omega
+
+macro "ifz" c:term a:term b:term : term => `(if $c = 0 then $a else $b)
+
+def sign (n : Nat) : Nat := ifz n 0 1
+
+example : sign 0 = 0 ∧ sign 5 = 1 unfolding sign := by decide
+
+-- Keywords between parameters (mixfix). A parameter before a keyword takes
+-- everything up to it, so `bigger x + 1 than y` compares `x + 1`; the last
+-- one, after a keyword, is still a single argument.
+macro "bigger" a:term "than" b:term : term => `(decide ($b < $a))
+
+example : bigger 3 + 1 than 2 = true := rfl
+example : bigger 1 than (2 * 2) = false := rfl
+
+macro "from" h:term "get" "left" : tactic => `(tactic| exact $h.1)
+
+example (p q : Prop) (h : p ∧ q) : p := by from h get left
+
+-- a tactic sequence: `;`-separated tactics, or one per line
+macro "on_both" t:tacticSeq : tactic => `(tactic| constructor <;> ($t))
+
+example (a b : Nat) (h : a < b) : a ≤ b ∧ a + 1 ≤ b := by on_both skip; omega
+
+macro "attempt" t:tacticSeq "else" u:tactic : tactic => `(tactic| first | ($t) | $u)
+
+example (p : Prop) (hp : p) : p := by attempt omega; rfl else exact hp

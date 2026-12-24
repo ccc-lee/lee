@@ -12,14 +12,17 @@ for (k, v) in m do IO.println s!"{k} {v}"
 ```
 -/
 
+-- A hash map from keys `κ` to values `ν`: `size` pairs in buckets of key-value lists.
 structure HashMap (κ : Type) (ν : Type) where
   buckets : Array (List (κ × ν))
   size : Nat
 
 namespace HashMap
 
+-- The map with no pairs (8 empty buckets).
 def empty {κ ν : Type} : HashMap κ ν := ⟨Array.mkArray 8 [], 0⟩
 
+-- The bucket `k` belongs in.
 def idx {κ ν : Type} [Hashable κ] (m : HashMap κ ν) (k : κ) : Nat :=
   hash k % m.buckets.size
 
@@ -27,6 +30,7 @@ def idx {κ ν : Type} [Hashable κ] (m : HashMap κ ν) (k : κ) : Nat :=
 def get? {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : Option ν :=
   (m.buckets.getD (m.idx k) []).lookup k
 
+-- Whether `k` has a value.
 def contains {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : Bool :=
   (m.get? k).isSome
 
@@ -40,6 +44,7 @@ def get! {κ ν : Type} [BEq κ] [Hashable κ] [Inhabited ν] (m : HashMap κ ν
   | some v => v
   | none => panic "HashMap.get!: key not found"
 
+-- The bucket without the pair for `k`, if any.
 def eraseFrom {κ ν : Type} [BEq κ] (k : κ) : List (κ × ν) → List (κ × ν)
   | [] => []
   | p :: ps => if p.1 == k then ps else p :: eraseFrom k ps
@@ -55,10 +60,13 @@ def putRaw {κ ν : Type} [BEq κ] [Hashable κ] (bs : Array (List (κ × ν))) 
 def toList {κ ν : Type} (m : HashMap κ ν) : List (κ × ν) :=
   m.buckets.foldl (fun acc b => b ++ acc) []
 
+-- The keys, in no particular order.
 def keys {κ ν : Type} (m : HashMap κ ν) : List κ := m.toList.map (fun p => p.1)
 
+-- The values, in no particular order.
 def values {κ ν : Type} (m : HashMap κ ν) : List ν := m.toList.map (fun p => p.2)
 
+-- The same pairs in twice as many buckets.
 def grow {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) : HashMap κ ν :=
   let start : Array (List (κ × ν)) := Array.mkArray (2 * m.buckets.size) []
   ⟨m.toList.foldl (fun bs p => putRaw bs p.1 p.2) start, m.size⟩
@@ -73,6 +81,7 @@ def insert {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (v
 def insertIfNew {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (v : ν) : HashMap κ ν :=
   if m.contains k then m else m.insert k v
 
+-- Removes `k` and its value; a missing `k` leaves the map as it is.
 def erase {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) : HashMap κ ν :=
   if m.contains k then
     let i := m.idx k
@@ -93,11 +102,14 @@ def modify {κ ν : Type} [BEq κ] [Hashable κ] (m : HashMap κ ν) (k : κ) (f
   | some v => m.insert k (f v)
   | none => m
 
+-- The map of the pairs in `ps`; a later pair for the same key wins.
 def ofList {κ ν : Type} [BEq κ] [Hashable κ] (ps : List (κ × ν)) : HashMap κ ν :=
   ps.foldl (fun m p => m.insert p.1 p.2) empty
 
+-- Whether the map has no pairs.
 def isEmpty {κ ν : Type} (m : HashMap κ ν) : Bool := m.size == 0
 
+-- Folds `f` over the pairs, in no particular order.
 def fold {κ ν β : Type} (f : β → κ → ν → β) (init : β) (m : HashMap κ ν) : β :=
   m.toList.foldl (fun b p => f b p.1 p.2) init
 
@@ -126,40 +138,52 @@ instance {κ ν : Type} [Repr κ] [Repr ν] : Repr (HashMap κ ν) :=
 Hash sets: a `HashMap α Unit`. `import Std.HashMap`.
 -/
 
+-- A hash set of `α`s: a `HashMap α Unit`.
 structure HashSet (α : Type) where
   map : HashMap α Unit
 
 namespace HashSet
 
+-- The set with no elements.
 def empty {α : Type} : HashSet α := ⟨HashMap.empty⟩
 
+-- The number of elements.
 def size {α : Type} (s : HashSet α) : Nat := s.map.size
 
+-- Whether the set has no elements.
 def isEmpty {α : Type} (s : HashSet α) : Bool := s.map.isEmpty
 
+-- Whether `a` is in the set.
 def contains {α : Type} [BEq α] [Hashable α] (s : HashSet α) (a : α) : Bool := s.map.contains a
 
+-- The set with `a` added.
 def insert {α : Type} [BEq α] [Hashable α] (s : HashSet α) (a : α) : HashSet α :=
   ⟨s.map.insert a ()⟩
 
+-- The set without `a`.
 def erase {α : Type} [BEq α] [Hashable α] (s : HashSet α) (a : α) : HashSet α :=
   ⟨s.map.erase a⟩
 
 /-- The elements, in no particular order. -/
 def toList {α : Type} (s : HashSet α) : List α := s.map.keys
 
+-- The set of the elements of `xs` (duplicates kept once).
 def ofList {α : Type} [BEq α] [Hashable α] (xs : List α) : HashSet α :=
   xs.foldl (fun s a => s.insert a) empty
 
+-- Folds `f` over the elements, in no particular order.
 def fold {α β : Type} (f : β → α → β) (init : β) (s : HashSet α) : β :=
   s.toList.foldl f init
 
+-- The elements `p` accepts.
 def filter {α : Type} (p : α → Bool) (s : HashSet α) : HashSet α :=
   ⟨s.map.filter (fun a _ => p a)⟩
 
+-- The elements in `s` or in `t`.
 def union {α : Type} [BEq α] [Hashable α] (s t : HashSet α) : HashSet α :=
   t.fold (fun u a => u.insert a) s
 
+-- The elements in both `s` and `t`.
 def inter {α : Type} [BEq α] [Hashable α] (s t : HashSet α) : HashSet α :=
   s.filter (fun a => t.contains a)
 
@@ -167,6 +191,7 @@ def inter {α : Type} [BEq α] [Hashable α] (s t : HashSet α) : HashSet α :=
 def diff {α : Type} [BEq α] [Hashable α] (s t : HashSet α) : HashSet α :=
   s.filter (fun a => !t.contains a)
 
+-- `for a in s do …`, in no particular order.
 def forIn {mo : Type → Type} [Monad mo] {α β : Type} (s : HashSet α) (b : β)
     (f : α → β → mo (ForInStep β)) : mo β :=
   s.toList.forIn b f

@@ -13,6 +13,7 @@ q.popFront?     -- some (0, rest)
 
 import Std.List
 
+-- A double-ended queue of `size` elements: `front` first to last, then `back` last to first.
 structure Deque (α : Type) where
   front : List α
   back : List α
@@ -20,12 +21,16 @@ structure Deque (α : Type) where
 
 namespace Deque
 
+-- The queue with no elements.
 def empty {α : Type} : Deque α := ⟨[], [], 0⟩
 
+-- Whether the queue has no elements.
 def isEmpty {α : Type} (q : Deque α) : Bool := q.size == 0
 
+-- The queue with `a` added at the back (after the last element).
 def pushBack {α : Type} (q : Deque α) (a : α) : Deque α := ⟨q.front, a :: q.back, q.size + 1⟩
 
+-- The queue with `a` added at the front (before the first element).
 def pushFront {α : Type} (q : Deque α) (a : α) : Deque α := ⟨a :: q.front, q.back, q.size + 1⟩
 
 /-- The first element and the rest. -/
@@ -51,15 +56,19 @@ def popBack? {α : Type} (q : Deque α) : Option (α × Deque α) :=
     | a :: b => some (a, ⟨q.front.take k, b, q.size - 1⟩)
     | [] => none
 
+-- The first element, or `none` when empty.
 def peekFront? {α : Type} (q : Deque α) : Option α := (q.popFront?).map (fun p => p.1)
 
+-- The last element, or `none` when empty.
 def peekBack? {α : Type} (q : Deque α) : Option α := (q.popBack?).map (fun p => p.1)
 
 /-- First to last. -/
 def toList {α : Type} (q : Deque α) : List α := q.front ++ q.back.reverse
 
+-- The queue of the elements of `xs`, first to last.
 def ofList {α : Type} (xs : List α) : Deque α := ⟨xs, [], xs.length⟩
 
+-- `for a in q do …`, first to last.
 def forIn {mo : Type → Type} [Monad mo] {α β : Type} (q : Deque α) (b : β)
     (f : α → β → mo (ForInStep β)) : mo β :=
   q.toList.forIn b f

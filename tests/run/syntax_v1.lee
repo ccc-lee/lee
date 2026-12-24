@@ -1,0 +1,53 @@
+-- Syntax fixed before the v1.0 freeze: universe names after `Type`,
+-- operator declarations with spaces, `deriving` at column 1, `fun x : T`,
+-- a multi-line `else if` in `do`, radix literals, string escapes, `>>=`,
+-- `!` at precedence 40, numerals in `show … by decide`.
+
+universe u₁ w
+def F (α : Type u₁) := α
+def G (α : Type (w+1)) := α
+def H (α : Type _) := α
+def K := Prod Nat (List Nat)
+
+infixl : 65 " ⊕ " => Nat.add
+
+inductive C where
+  | a
+  | b
+deriving Repr
+
+def twice := fun x y : Nat => x + y
+
+def pick (n : Nat) : IO Unit := do
+  if n > 2 then
+    IO.println "big"
+  else if n > 0 then
+    IO.println "small"
+  else
+    IO.println "zero"
+
+theorem t1 : 1 + 1 = 2 := show 1 + 1 = 2 by decide
+example : 2 + 2 = 4 := (by decide : 2 + 2 = 4)
+
+def flag : Bool := false
+
+def main : IO Unit := do
+  pick 5; pick 1; pick 0
+  IO.println (toString (1 ⊕ 2, twice 3 4, 0x1F, 0b101, 0o17, 0XfF))
+  IO.println s!"brace \{ {1 + 1} } and {\"q\"} \x41 \u{3b1}"
+  IO.println (repr C.b)
+  let r ← (pure 3 : IO Nat) >>= fun x => pure (x + 1)
+  IO.println (toString r)
+  IO.println (toString (!flag == true, !flag && false))
+  let (a, b) := (1, 2)
+  IO.println (toString (a + b))
+
+-- expect: big
+-- expect: small
+-- expect: zero
+-- expect: (3, 7, 31, 5, 15, 255)
+-- expect: brace { 2 } and q A α
+-- expect: C.b
+-- expect: 4
+-- expect: (true, false)
+-- expect: 3

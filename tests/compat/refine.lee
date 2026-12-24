@@ -1,0 +1,57 @@
+-- Std.Refine: a decimal counter (tens and units) refines a plain counter.
+import Std.Refine
+import Std.Arith
+
+open Refine
+
+/-- The specification: a number that each tick increments. -/
+def spec : System Nat Unit := ⟨fun n => n = 0, fun n _ m => m = n + 1⟩
+
+/-- The implementation: two digits, the units wrapping at 10. -/
+def tick (p : Nat × Nat) : Nat × Nat := if p.2 = 9 then (p.1 + 1, 0) else (p.1, p.2 + 1)
+
+def impl : System (Nat × Nat) Unit := ⟨fun p => p = (0, 0), fun p _ q => q = tick p⟩
+
+def value (p : Nat × Nat) : Nat := 10 * p.1 + p.2
+
+theorem impl_refines_spec : Refines impl spec := by
+  apply mapping_refines value
+  · intro a h
+    unfold impl at h
+    subst h
+    unfold spec value
+    rfl
+  · intro a e a' h
+    unfold impl at h
+    subst h
+    unfold spec value tick
+    by_cases h9 : a.2 = 9
+    · rw [if_pos h9]
+      show 10 * (a.1 + 1) + 0 = 10 * a.1 + a.2 + 1
+      omega
+    · rw [if_neg h9]
+      show 10 * a.1 + (a.2 + 1) = 10 * a.1 + a.2 + 1
+      omega
+
+/-- The units digit stays below 10 in every reachable state. -/
+theorem units_lt (p : Nat × Nat) (h : Reachable impl p) : p.2 < 10 := by
+  refine inductive_reachable (P := fun (p : Nat × Nat) => p.2 < 10) ?_ h
+  constructor
+  · intro s hs
+    unfold impl at hs
+    subst hs
+    decide
+  · intro s e t hs ht
+    unfold impl at ht
+    subst ht
+    unfold tick
+    by_cases h9 : s.2 = 9
+    · rw [if_pos h9]
+      decide
+    · rw [if_neg h9]
+      show s.2 + 1 < 10
+      omega
+
+#check @sim_refines
+#check @sim_trans
+#check @sim_prod

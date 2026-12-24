@@ -1,7 +1,9 @@
 -- Core classes and the basic types: loaded after the prelude, in every file.
 
+-- The default value of an inhabited type, as an abbreviation.
 abbrev Inhabited.default' {α : Sort u} [Inhabited α] : α := Inhabited.default
 
+-- The result of a three-way comparison: less, equal or greater.
 inductive Ordering where
   | lt
   | eq
@@ -9,6 +11,7 @@ inductive Ordering where
 
 instance : Inhabited Ordering := ⟨.eq⟩
 
+-- Whether two orderings are the same.
 def Ordering.beq : Ordering → Ordering → Bool
   | .lt, .lt => true
   | .eq, .eq => true
@@ -17,23 +20,28 @@ def Ordering.beq : Ordering → Ordering → Bool
 
 instance : BEq Ordering := ⟨Ordering.beq⟩
 
+-- Types with a three-way comparison `compare`.
 class Ord (α : Type u) where
   compare : α → α → Ordering
 
+-- Compares `a` with `b` by the type's `Ord` instance.
 abbrev compare {α : Type u} [Ord α] (a b : α) : Ordering := Ord.compare a b
 
+-- Types with a hash function to `Nat`, for hash maps.
 class Hashable (α : Type u) where
   hash : α → Nat
 
 -- Combines hashes, for `deriving Hashable`.
 def mixHash (a b : Nat) : Nat := (a * 1000003 + b) % 18446744073709551557
 
+-- The hash of `a` by the type's `Hashable` instance.
 abbrev hash {α : Type u} [Hashable α] (a : α) : Nat := Hashable.hash a
 
 -- How a value prints in `#eval` style; `deriving Repr` writes these.
 class Repr (α : Type u) where
   repr : α → String
 
+-- How `a` prints in `#eval` style, by the type's `Repr` instance.
 abbrev repr {α : Type u} [Repr α] (a : α) : String := Repr.repr a
 
 instance : Repr Nat := ⟨Nat.repr⟩
@@ -42,7 +50,9 @@ instance : Hashable Bool := ⟨fun b => cond b 1 0⟩
 
 -- Functions
 
+-- The function that ignores its argument and returns `a`.
 abbrev Function.const {α : Sort u} (β : Sort v) (a : α) : β → α := fun _ => a
+-- `f` with its first two arguments swapped.
 abbrev flip {α : Sort u} {β : Sort v} {γ : Sort w} (f : α → β → γ) (b : β) (a : α) : γ := f a b
 
 -- Option
@@ -51,14 +61,17 @@ export Option (none some)
 
 namespace Option
 
+-- `f` applied to the value, if there is one.
 def map {α : Type u} {β : Type v} (f : α → β) : Option α → Option β
   | none => none
   | some a => some (f a)
 
+-- `f` applied to the value, if there is one; `none` stays `none`.
 def bind {α : Type u} {β : Type v} : Option α → (α → Option β) → Option β
   | none, _ => none
   | some a, f => f a
 
+-- The value, or the default `d` for `none`.
 def getD {α : Type u} : Option α → α → α
   | none, d => d
   | some a, _ => a
@@ -68,6 +81,7 @@ def filter {α : Type u} (p : α → Bool) : Option α → Option α
   | some a => if p a then some a else none
   | none => none
 
+-- `[a]` for `some a`, `[]` for `none`.
 def toList {α : Type u} : Option α → List α
   | some a => [a]
   | none => []
@@ -87,22 +101,27 @@ def any {α : Type u} (p : α → Bool) : Option α → Bool
   | some a => p a
   | none => false
 
+-- Flattens `some o` to `o`.
 def join {α : Type u} : Option (Option α) → Option α
   | some o => o
   | none => none
 
+-- Whether there is a value.
 def isSome {α : Type u} : Option α → Bool
   | none => false
   | some _ => true
 
+-- Whether there is no value.
 def isNone {α : Type u} : Option α → Bool
   | none => true
   | some _ => false
 
+-- The value; panics on `none`.
 def get! {α : Type u} [Inhabited α] : Option α → α
   | none => panic "Option.get!: none"
   | some a => a
 
+-- Equality: both `none`, or both `some` with equal values.
 def beq {α : Type u} [BEq α] : Option α → Option α → Bool
   | none, none => true
   | some a, some b => a == b
@@ -112,9 +131,11 @@ end Option
 
 instance {α : Type u} [BEq α] : BEq (Option α) := ⟨Option.beq⟩
 
+-- `some a`.
 def Option.pure {α : Type u} (a : α) : Option α := .some a
 instance : Monad Option := ⟨Option.pure, Option.bind⟩
 
+-- `"none"`, or `"(some x)"` with the value printed by `ToString`.
 def Option.toString {α : Type u} [ToString α] : Option α → String
   | .none => "none"
   | .some a => "(some " ++ ToString.toString a ++ ")"
@@ -123,32 +144,38 @@ instance {α : Type u} [ToString α] : ToString (Option α) := ⟨Option.toStrin
 
 -- Except
 
+-- A computation's result: `ok a` on success or `error e` on failure.
 inductive Except (ε : Type u) (α : Type v) where
   | error (e : ε)
   | ok (a : α)
 
-instance {ε : Type u} {α : Type v} [Inhabited α] : Inhabited (Except ε α) := ⟨.ok default⟩
 
 namespace Except
 
+-- `ok a`.
 def pure {ε : Type u} {α : Type v} (a : α) : Except ε α := .ok a
 
+-- Runs `f` on the value of `ok a`; an `error` is passed along.
 def bind {ε : Type u} {α β : Type v} : Except ε α → (α → Except ε β) → Except ε β
   | .error e, _ => .error e
   | .ok a, f => f a
 
+-- `f` applied to the value of `ok a`; an `error` is passed along.
 def map {ε : Type u} {α β : Type v} (f : α → β) : Except ε α → Except ε β
   | .error e => .error e
   | .ok a => .ok (f a)
 
+-- `f` applied to the error; an `ok` is passed along.
 def mapError {ε ε' : Type u} {α : Type v} (f : ε → ε') : Except ε α → Except ε' α
   | .error e => .error (f e)
   | .ok a => .ok a
 
+-- `some a` for `ok a`, `none` for an `error`.
 def toOption {ε : Type u} {α : Type v} : Except ε α → Option α
   | .error _ => .none
   | .ok a => .some a
 
+-- Whether the result is `ok`.
 def isOk {ε : Type u} {α : Type v} : Except ε α → Bool
   | .error _ => false
   | .ok _ => true
@@ -157,12 +184,16 @@ end Except
 
 instance {ε : Type u} : Monad (Except ε) := ⟨Except.pure, Except.bind⟩
 
+-- Fails with the error `e`.
 abbrev throw {ε : Type u} {α : Type v} (e : ε) : Except ε α := .error e
 
+-- Either error or value may supply the default.
+instance {ε : Type u} {α : Type v} [Inhabited α] : Inhabited (Except ε α) := ⟨.ok default⟩
 instance {ε : Type u} {α : Type v} [Inhabited ε] : Inhabited (Except ε α) := ⟨.error Inhabited.default⟩
 
 -- Pairs
 
+-- The first component of a pair.
 def Prod.fst' {α : Type u} {β : Type v} (p : α × β) : α := p.1
 
 instance {α : Type u} {β : Type v} [BEq α] [BEq β] : BEq (α × β) :=

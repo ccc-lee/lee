@@ -1,0 +1,48 @@
+-- String searching, replacing, splitting, padding, and number text.
+import Std.Int
+
+def main : IO Unit := do
+  let s := "the cat sat on the mat"
+  IO.println (toString (s.splitOn " "))
+  IO.println (toString ("a--b----c".splitOn "--"))
+  IO.println (toString ("abc".splitOn ""))
+  IO.println (s.replace "at" "og")
+  IO.println ("aaaa".replace "aa" "b")
+  IO.println ("x".replace "" "y")
+  IO.println (toString (s.indexOf? "the", s.lastIndexOf? "the", s.indexOf? "dog"))
+  IO.println (toString ("at".isInfixOf s, "dog".isInfixOf s, "".isInfixOf ""))
+  IO.println (toString ("one\ntwo\r\nthree\n".lines))
+  IO.println (toString ("a\n\nb".lines))
+  IO.println (toString ("  hello   wide \t world ".words))
+  IO.println ("12abc".takeWhile Char.isDigit ++ "|" ++ "12abc".dropWhile Char.isDigit)
+  IO.println ("filename.txt".takeRight 3 ++ "|" ++ "filename.txt".dropRight 4)
+  IO.println (toString ("abc".front, "abc".back))
+  IO.println ("hello".capitalize ++ " " ++ "World".decapitalize)
+  IO.println ("[" ++ String.leftpad 6 ' ' "42" ++ "][" ++ String.rightpad 6 '.' "ab" ++ "]")
+  IO.println (String.leftpad 2 '0' "12345")
+  IO.println (String.replicate 3 '*' ++ "x".pushn '!' 2)
+  IO.println (String.mk (Nat.toDigits 16 255) ++ " " ++ String.mk (Nat.toDigits 2 10) ++ " " ++ String.mk (Nat.toDigits 10 0))
+  IO.println (toString ("-17".toInt?, "+5".toInt?, "4x".toInt?, "".toInt?))
+  IO.println (toString ("007".toNat?, "-1".toNat?))
+
+-- expect: [the, cat, sat, on, the, mat]
+-- expect: [a, b, , c]
+-- expect: [abc]
+-- expect: the cog sog on the mog
+-- expect: bb
+-- expect: x
+-- expect: ((some 0), (some 15), none)
+-- expect: (true, false, true)
+-- expect: [one, two, three]
+-- expect: [a, , b]
+-- expect: [hello, wide, world]
+-- expect: 12|abc
+-- expect: txt|filename
+-- expect: (a, c)
+-- expect: Hello world
+-- expect: [    42][ab....]
+-- expect: 12345
+-- expect: ***x!!
+-- expect: ff 1010 0
+-- expect: ((some -17), (some 5), none, none)
+-- expect: ((some 7), none)

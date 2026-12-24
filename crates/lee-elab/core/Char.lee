@@ -2,24 +2,39 @@
 
 namespace Char
 
+-- The code point of `c`.
 def toNat (c : Char) : Nat := c.val
+-- The character with code point `n` (not checked to be a valid scalar value).
 def ofNat (n : Nat) : Char := ⟨n⟩
 
+-- Whether `a` and `b` are the same character.
 def beq (a b : Char) : Bool := a.val == b.val
 
+-- Whether `c` is an ASCII digit `0`–`9`.
 def isDigit (c : Char) : Bool := 48 ≤ c.val && c.val ≤ 57
+-- Whether `c` is an ASCII upper-case letter `A`–`Z`.
 def isUpper (c : Char) : Bool := 65 ≤ c.val && c.val ≤ 90
+-- Whether `c` is an ASCII lower-case letter `a`–`z`.
 def isLower (c : Char) : Bool := 97 ≤ c.val && c.val ≤ 122
+-- Whether `c` is an ASCII letter.
 def isAlpha (c : Char) : Bool := isUpper c || isLower c
+-- Whether `c` is an ASCII letter or digit.
 def isAlphanum (c : Char) : Bool := isAlpha c || isDigit c
+-- Whether `c` is a space, tab, newline or carriage return.
 def isWhitespace (c : Char) : Bool := c.val == 32 || c.val == 9 || c.val == 10 || c.val == 13
 
+-- The lower-case letter for an ASCII upper-case one; other characters are unchanged.
 def toLower (c : Char) : Char := if isUpper c then ⟨c.val + 32⟩ else c
+-- The upper-case letter for an ASCII lower-case one; other characters are unchanged.
 def toUpper (c : Char) : Char := if isLower c then ⟨c.val - 32⟩ else c
 
 end Char
 
 instance : BEq Char := ⟨Char.beq⟩
+instance : LT Char := ⟨fun a b => a.val < b.val⟩
+instance : LE Char := ⟨fun a b => a.val ≤ b.val⟩
+instance (a b : Char) : Decidable (a < b) := Nat.decLt a.val b.val
+instance (a b : Char) : Decidable (a ≤ b) := Nat.decLe a.val b.val
 instance : Ord Char := ⟨fun a b => Nat.compare' a.val b.val⟩
 instance : Hashable Char := ⟨fun c => c.val⟩
 instance : Repr Char := ⟨fun c => "'" ++ ToString.toString c ++ "'"⟩

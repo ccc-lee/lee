@@ -1,0 +1,53 @@
+-- User-defined operators: `infixl`, `infixr`, `infix` and `prefix` with a
+-- precedence, a symbol and the function it stands for. They work in the
+-- rest of the file and in every file that imports it.
+import Std.Arith
+
+def dist (a b : Nat) : Nat := (a - b) + (b - a)
+
+infixl:65 " ⊕ " => dist
+infixr:67 " +> " => List.cons
+infix:50 " ≈ " => Eq
+
+-- left-associative, at the precedence of `+`
+example : 2 ⊕ 5 ⊕ 10 = 7 unfolding dist := rfl
+example (a : Nat) : a ⊕ a + 1 = 1 unfolding dist := by
+  show (a - a) + (a - a) + 1 = 1
+  omega
+-- right-associative
+example : (1 +> 2 +> []) = [1, 2] := rfl
+-- an operator for a relation
+example : 3 ⊕ 7 ≈ 4 unfolding dist := rfl
+
+-- `prefix`: one operand after the symbol; `max` takes an argument, so
+-- `♯3 + 1` is `(♯3) + 1`.
+def double (n : Nat) : Nat := n + n
+
+prefix:max "♯" => double
+
+example : ♯3 + 1 = 7 unfolding double := rfl
+example : ♯(1 + 2) = 6 unfolding double := rfl
+example : ♯♯1 = 4 unfolding double := rfl
+
+-- a low precedence takes the whole sum
+prefix:60 "♮" => double
+
+example : ♮1 + 2 = 6 unfolding double := rfl
+
+-- `postfix`: one operand before the symbol. `postfix:max` binds like a
+-- projection, so `double 2⁺` is `double (2⁺)`.
+def succ (n : Nat) : Nat := n + 1
+
+postfix:max "⁺" => succ
+
+example : 3⁺ = 4 unfolding succ := rfl
+example : 2⁺ * 2 = 6 unfolding succ := rfl
+example : double 2⁺ = 6 unfolding succ double := rfl
+example : 2⁺⁺ = 4 unfolding succ := rfl
+
+-- a lower precedence takes the whole sum before it
+def half (n : Nat) : Nat := n / 2
+
+postfix:60 " ⇂" => half
+
+example : 3 + 5 ⇂ = 4 unfolding half := rfl

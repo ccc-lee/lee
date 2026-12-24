@@ -1,0 +1,11 @@
+-- `induction … with | c x y ih` names the explicit fields and the induction
+-- hypotheses; implicit fields stay inaccessible, as with `cases`.
+inductive Path {α : Type} (r : α → α → Prop) : α → α → Prop where
+  | refl (a : α) : Path r a a
+  | step {a b c : α} (h : r a b) (p : Path r b c) : Path r a c
+
+theorem Path.trans {α : Type} {r : α → α → Prop} {a b c : α}
+    (p : Path r a b) (q : Path r b c) : Path r a c := by
+  induction p with
+  | refl a => exact q
+  | step h p ih => exact Path.step h (ih q)

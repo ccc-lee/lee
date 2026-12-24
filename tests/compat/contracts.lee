@@ -1,0 +1,45 @@
+-- `requires` / `ensures`: each contract becomes the theorem `f.spec`, the
+-- preconditions its hypotheses and `result` the value of `f`.
+import Std.Arith
+
+def clamp (lo hi x : Nat) : Nat
+    requires h : lo ≤ hi
+    ensures lo ≤ result
+    ensures result ≤ hi :=
+  if x < lo then lo else if hi < x then hi else x
+  ensures_by
+    unfold clamp
+    refine ⟨?_, ?_⟩
+    · split
+      · omega
+      · split <;> omega
+    · split
+      · omega
+      · split <;> omega
+
+-- One `ensures` and the default proof (unfold, then `rfl`, `decide`,
+-- `omega` or `simp`).
+def double (n : Nat) : Nat
+    ensures result = n + n := 2 * n
+
+def pred' (n : Nat) : Nat
+    requires 0 < n
+    ensures result + 1 = n := n - 1
+
+namespace Buf
+-- A contract in a namespace: `Buf.push.spec`.
+def push (xs : List Nat) (x : Nat) : List Nat
+    ensures result.length = xs.length + 1 :=
+  x :: xs
+  ensures_by
+    unfold push List.length
+    rfl
+end Buf
+
+#check @clamp.spec
+#check @double.spec
+#check @pred'.spec
+#check @Buf.push.spec
+
+-- Using a contract: callers get the guarantee without unfolding.
+theorem clamp_le (x : Nat) : clamp 3 7 x ≤ 7 := (clamp.spec 3 7 x (by decide)).2

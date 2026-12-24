@@ -1,0 +1,68 @@
+-- The environment, the clock and child processes.
+-- sem: Sem.lee has no process, environment or clock primitives
+def main : IO Unit := do
+  IO.println (toString (← IO.getEnv "LEE_NO_SUCH_VARIABLE"))
+  let home ← IO.getEnv "HOME"
+  IO.println (toString home.isSome)
+  let dir ← IO.currentDir
+  IO.println (toString (dir.startsWith "/"))
+  let t0 ← IO.monoMsNow
+  IO.sleep 20
+  let t1 ← IO.monoMsNow
+  IO.println (toString (decide (t1 - t0 ≥ 20)))
+  let now ← IO.unixNanos
+  IO.println (toString (decide (now / 1000000000 > 1700000000)))
+  match ← IO.Process.output { cmd := "sh", args := ["-c", "echo out; echo err >&2; exit 3"] } with
+  | .ok o => IO.println (toString o.exitCode ++ " [" ++ o.stdout.trim ++ "] [" ++ o.stderr.trim ++ "]")
+  | .error e => IO.println (toString e)
+  match ← IO.Process.run { cmd := "tr", args := ["a-z", "A-Z"], stdin := "hello\n" } with
+  | .ok s => IO.print s
+  | .error e => IO.println (toString e)
+  match ← IO.Process.run { cmd := "pwd", cwd := some "/" } with
+  | .ok s => IO.print s
+  | .error e => IO.println (toString e)
+  match ← IO.Process.run { cmd := "false" } with
+  | .ok _ => IO.println "?"
+  | .error e => IO.println (toString e)
+  match ← IO.Process.run { cmd := "lee-no-such-command" } with
+  | .ok _ => IO.println "?"
+  | .error e => IO.println (toString (e.kind == .notFound))
+  -- A large output and input do not deadlock.
+  let big := String.replicate 200000 'x'
+  match ← IO.Process.run { cmd := "cat", stdin := big } with
+  | .ok s => IO.println (toString s.length)
+  | .error e => IO.println (toString e)
+  -- Environment changes, a timeout that kills what the command started too,
+  -- and output shown as it comes (leeda requests #1, #2, #8).
+  match ← IO.Process.run { cmd := "sh", args := ["-c", "echo $LEE_T1-${HOME:-unset}"],
+      env := #[("LEE_T1", some "set"), ("HOME", none)] } with
+  | .ok s => IO.print s
+  | .error e => IO.println (toString e)
+  let t0 ← IO.monoMsNow
+  match ← IO.Process.output { cmd := "sh", args := ["-c", "sleep 5; echo late"], timeoutMs := some 200 } with
+  | .ok o => IO.println (toString o.exitCode ++ " [" ++ o.stdout ++ "]")
+  | .error e => IO.println (toString e)
+  let t1 ← IO.monoMsNow
+  IO.println (toString (decide (t1 - t0 < 3000)))
+  IO.println "before"
+  match ← IO.Process.exec { cmd := "sh", args := ["-c", "echo streamed; exit 4"] } with
+  | .ok c => IO.println ("exit " ++ toString c)
+  | .error e => IO.println (toString e)
+
+-- expect: none
+-- expect: true
+-- expect: true
+-- expect: true
+-- expect: true
+-- expect: 3 [out] [err]
+-- expect: HELLO
+-- expect: /
+-- expect: cannot run false: exit code 1
+-- expect: true
+-- expect: 200000
+-- expect: set-unset
+-- expect: 137 []
+-- expect: true
+-- expect: before
+-- expect: streamed
+-- expect: exit 4

@@ -38,6 +38,10 @@ pub struct Parser {
     frames: Vec<Frame>,
     /// Inside `for x in e do` and `unless c do`: `do` ends `e`.
     no_trailing_do: bool,
+    /// The column of the `if` whose `else if` is being parsed in a `do`.
+    else_if_col: Option<u32>,
+    /// Names declared with `universe`: `Type u` takes them as levels.
+    universes: Vec<String>,
     /// Macro expansions in progress (a bound stops a macro that expands to
     /// itself).
     expansions: usize,
@@ -97,6 +101,8 @@ impl Parser {
         })?;
         Ok(Parser {
             no_trailing_do: false,
+            else_if_col: None,
+            universes: Vec::new(),
             expansions: 0,
             toks,
             i: 0,
@@ -607,9 +613,11 @@ impl Parser {
                 kind: ExprKind::UnOp("-", Box::new(e)),
             });
         }
+        // As in Lean, `!` takes its operand at precedence 40: `!a == b` is
+        // `!(a == b)`, `!a && b` is `(!a) && b`.
         if self.is_sym("!") {
             self.next();
-            let e = self.expr(1024)?;
+            let e = self.expr(40)?;
             return Ok(Expr {
                 pos,
                 kind: ExprKind::UnOp("!", Box::new(e)),
@@ -779,6 +787,14 @@ impl Parser {
         if binders.is_empty() {
             return self.err("expected binders after `fun`");
         }
+        // `fun x y : T => e`: one type for the untyped names.
+        if self.is_sym(":") && !has_pat {
+            self.next();
+            let ty = self.term()?;
+            for b in binders.iter_mut().filter(|b| b.ty.is_none()) {
+                b.ty = Some(ty.clone());
+            }
+        }
         if !self.is_fatarrow() {
             return self.err(format!("expected `=>`, found {}", self.describe()));
         }
@@ -812,10 +828,24 @@ impl Parser {
         })
     }
 
+    /// `let rec` is reserved (local recursive functions may come in v1.x).
+    fn no_let_rec(&self) -> PResult<()> {
+        if matches!(self.peek(), Tok::Ident(s) if s == "rec")
+            && matches!(self.peek_at(1), Tok::Ident(_))
+        {
+            return self.err(
+                "`let rec` is not supported: write the recursive function as a `where` helper \
+                 or a separate `def`, passing it what it uses",
+            );
+        }
+        Ok(())
+    }
+
     fn let_expr(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         let col = pos.col;
         self.expect_kw("let")?;
+        self.no_let_rec()?;
         if self.is_sym("⟨") || self.is_sym("(") {
             let pat = self.pattern_atom()?;
             self.expect_sym(":=")?;
@@ -1014,6 +1044,10 @@ impl Parser {
             Tok::Ident(s) if s == "_" => Ok(Pattern::Wild(pos)),
             Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => Ok(Pattern::Var(s, pos)),
             Tok::Num(n) => Ok(Pattern::Num(n, pos)),
+            Tok::Sci(..) => Err(ParseError {
+                pos,
+                msg: "a decimal literal cannot be a pattern: compare with `==`".into(),
+            }),
             Tok::Str(s) => Ok(Pattern::Str(s, pos)),
             Tok::Char(c) => Ok(Pattern::Char(c, pos)),
             Tok::Sym(".") => {
@@ -1268,6 +1302,17 @@ impl Parser {
                 self.next();
                 let l = if self.starts_level_arg() {
                     Some(self.level_atom()?)
+                } else if self.is_sym("(") {
+                    // `Type (u + 1)`; `Type` is no function, so a bracket that
+                    // is not a level is left for the caller.
+                    let save = self.i;
+                    match self.level_atom() {
+                        Ok(l) => Some(l),
+                        Err(_) => {
+                            self.i = save;
+                            None
+                        }
+                    }
                 } else {
                     None
                 };
@@ -1393,10 +1438,21 @@ impl Parser {
     fn starts_level_arg(&self) -> bool {
         match self.peek() {
             Tok::Num(_) => true,
+            // `_`, a declared universe, or a short lowercase name (`u`,
+            // `v₁`, `u'`): universes are named so by convention, and a type
+            // argument after `Type` would be an error anyway.
             Tok::Ident(s) => {
-                s.len() <= 2
-                    && s.chars().all(|c| c.is_lowercase() || c.is_ascii_digit())
-                    && !KEYWORDS.contains(&s.as_str())
+                s == "_"
+                    || self.universes.contains(s)
+                    || (s.chars().count() <= 3
+                        && s.chars().next().is_some_and(|c| c.is_lowercase())
+                        && s.chars().all(|c| {
+                            c.is_lowercase()
+                                || c.is_ascii_digit()
+                                || ('₀'..='₉').contains(&c)
+                                || c == '\''
+                        })
+                        && !KEYWORDS.contains(&s.as_str()))
             }
             _ => false,
         }
@@ -1447,15 +1503,33 @@ impl Parser {
         })
     }
 
+    /// `s!"…{e}…"`: `lit` is the text as written (escapes not yet undone).
     fn interp(&mut self, lit: &str, pos: Pos) -> PResult<Expr> {
         let mut parts = Vec::new();
         let mut cur = String::new();
-        let mut chars = lit.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '{' {
+        let cs: Vec<char> = lit.chars().collect();
+        let mut i = 0;
+        while i < cs.len() {
+            let c = cs[i];
+            if c == '\\' {
+                if cs.get(i + 1) == Some(&'{') {
+                    cur.push('{');
+                    i += 2;
+                    continue;
+                }
+                let (u, n) = crate::lexer::escape_at(&cs, i + 1).ok_or(ParseError {
+                    pos,
+                    msg: "unknown escape in the string".into(),
+                })?;
+                cur.push(u);
+                i += 1 + n;
+            } else if c == '{' {
                 let mut inner = String::new();
                 let mut depth = 1;
-                for d in chars.by_ref() {
+                i += 1;
+                while i < cs.len() {
+                    let d = cs[i];
+                    i += 1;
                     if d == '{' {
                         depth += 1;
                     }
@@ -1467,9 +1541,17 @@ impl Parser {
                     }
                     inner.push(d);
                 }
+                if depth != 0 {
+                    return Err(ParseError {
+                        pos,
+                        msg: "unterminated `{` in the string (write `\\{` for a brace)".into(),
+                    });
+                }
                 if !cur.is_empty() {
                     parts.push(InterpPart::Str(std::mem::take(&mut cur)));
                 }
+                // The expression's own escapes (string literals in it).
+                let inner = unescape_inner(&inner);
                 let mut p = Parser::new(&inner).map_err(|e| ParseError { pos, msg: e.msg })?;
                 let e = p.term().map_err(|e| ParseError {
                     pos,
@@ -1478,6 +1560,7 @@ impl Parser {
                 parts.push(InterpPart::Expr(e));
             } else {
                 cur.push(c);
+                i += 1;
             }
         }
         if !cur.is_empty() {
@@ -2162,6 +2245,7 @@ impl Parser {
         let pos = self.pos();
         if self.is_kw("let") {
             self.next();
+            self.no_let_rec()?;
             let mutable = self.eat_kw("mut");
             if self.is_sym("⟨") || self.is_sym("(") {
                 let pat = self.pattern_atom()?;
@@ -2275,7 +2359,8 @@ impl Parser {
             return Ok(DoStmt::Return(e, pos));
         }
         if self.is_kw("if") {
-            let col = pos.col;
+            // `else if` chains: the inner `if` lines up with the outer one.
+            let col = self.else_if_col.take().unwrap_or(pos.col);
             self.next();
             let ex = Frame {
                 min_col: self.frame().min_col.max(col + 1),
@@ -2291,6 +2376,7 @@ impl Parser {
                     Ok(())
                 })?;
                 if self.is_kw("if") {
+                    self.else_if_col = Some(col);
                     Some(vec![self.do_stmt()?])
                 } else {
                     Some(self.do_branch()?)
@@ -2890,6 +2976,7 @@ impl Parser {
                 while let Tok::Ident(_) = self.peek() {
                     ns.push(self.ident()?);
                 }
+                self.universes.extend(ns.iter().cloned());
                 Ok(Decl::Universe(ns, pos))
             }
             "variable" => Ok(Decl::Variable(self.binder_groups(false)?, pos)),
@@ -2909,16 +2996,27 @@ impl Parser {
     }
 
     fn deriving(&mut self) -> PResult<Vec<String>> {
-        let mut out = Vec::new();
-        if self.eat_kw("deriving") {
+        // Possibly at column 1 under the declaration, like `termination_by`.
+        if !matches!(&self.toks[self.i].tok, Tok::Ident(w) if w == "deriving") {
+            return Ok(Vec::new());
+        }
+        let col = self.toks[self.i].pos.col;
+        self.i += 1;
+        let f = Frame {
+            min_col: col + 1,
+            exc_col: None,
+            start: Some(self.i),
+        };
+        self.with_frame(f, |p| {
+            let mut out = Vec::new();
             loop {
-                out.push(self.ident()?);
-                if !self.eat_sym(",") {
+                out.push(p.ident()?);
+                if !p.eat_sym(",") {
                     break;
                 }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     fn def_rest(&mut self, kind: DefKind, pos: Pos, mut mods: Modifiers) -> PResult<Decl> {
@@ -3278,6 +3376,12 @@ fn tok_text(t: &Tok) -> Option<String> {
     }
 }
 
+/// The text of an interpolated expression is source as written, except
+/// that inside the outer string a `\"` stands for `"`.
+fn unescape_inner(s: &str) -> String {
+    s.replace("\\\"", "\"")
+}
+
 /// A tactic sequence written as text (what `run_tac` evaluates to).
 pub fn parse_tactics(src: &str) -> PResult<Vec<Tactic>> {
     let mut p = Parser::new(src)?;
@@ -3291,16 +3395,13 @@ pub fn parse_tactics(src: &str) -> PResult<Vec<Tactic>> {
 pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
     // Operators declared in this file, before lexing it.
     for line in src.lines() {
-        if [
-            "infixl:",
-            "infixr:",
-            "infix:",
-            "prefix:",
-            "postfix:",
-            "notation:",
-        ]
-        .iter()
-        .any(|k| line.starts_with(k))
+        // `infixl:65`, also `infixl : 65`.
+        if ["infixl", "infixr", "infix", "prefix", "postfix", "notation"]
+            .iter()
+            .any(|k| {
+                line.strip_prefix(k)
+                    .is_some_and(|r| r.trim_start().starts_with(':'))
+            })
         {
             if let Ok(mut p) = Parser::new(line) {
                 let _ = p.decl();

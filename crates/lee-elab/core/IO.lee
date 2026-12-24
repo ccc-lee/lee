@@ -44,6 +44,7 @@ structure Error where
   path : String
   detail : String
 
+-- `cannot OP PATH: DETAIL`.
 def Error.toString (e : Error) : String :=
   "cannot " ++ e.op ++ " " ++ e.path ++ ": " ++ e.detail
 
@@ -87,6 +88,7 @@ def appendFile (path contents : String) : IO (Except Error Unit) := do
   fsAppend path contents
   result "append to" path ()
 
+-- Removes a file (not a directory).
 def removeFile (path : String) : IO (Except Error Unit) := do
   fsRemoveFile path
   result "remove" path ()
@@ -96,6 +98,7 @@ def removeDir (path : String) : IO (Except Error Unit) := do
   fsRemoveDir path
   result "remove directory" path ()
 
+-- Creates a directory; its parent must exist (see `createDirAll`).
 def createDir (path : String) : IO (Except Error Unit) := do
   fsCreateDir path
   result "create directory" path ()
@@ -105,21 +108,30 @@ def readDir (path : String) : IO (Except Error (List String)) := do
   let names ← fsReadDir path
   result "list" path names
 
+-- Renames or moves `src` to `dst`, replacing `dst` if it is a file.
 def rename (src dst : String) : IO (Except Error Unit) := do
   fsRename src dst
   result "rename" src ()
 
+-- Whether something (a file, a directory, …) exists at `path`.
 def exists (path : String) : IO Bool := do
   let k ← fsKind path
-  return k != 0
+  return k % 8 != 0
 
+-- Whether `path` is a regular file.
 def isFile (path : String) : IO Bool := do
   let k ← fsKind path
-  return k == 1
+  return k % 8 == 1
 
+-- Whether `path` is a directory.
 def isDir (path : String) : IO Bool := do
   let k ← fsKind path
-  return k == 2
+  return k % 8 == 2
+
+-- Whether `path` itself is a symbolic link (even one to nothing).
+def isSymlink (path : String) : IO Bool := do
+  let k ← fsKind path
+  return k ≥ 8
 
 end FS
 
@@ -208,6 +220,7 @@ namespace Path
 def components (p : String) : List String :=
   (p.splitOn "/").filter (fun c => !c.isEmpty)
 
+-- Whether `p` starts with `/`.
 def isAbsolute (p : String) : Bool := p.startsWith "/"
 
 /-- `b` inside `a`; an absolute `b` stays as it is. -/
@@ -276,8 +289,10 @@ def createDirAll (path : String) : IO (Except Error Unit) :=
 partial def removeEach : List String → IO (Except Error Unit)
   | [] => pure (.ok ())
   | p :: ps => do
+    -- A link is removed itself, never what it points to.
+    let l ← isSymlink p
     let d ← isDir p
-    if d then
+    if d && !l then
       match ← readDir p with
       | .error e => return .error e
       | .ok names =>

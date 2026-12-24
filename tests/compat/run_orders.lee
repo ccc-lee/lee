@@ -1,0 +1,27 @@
+-- Orders on characters and strings, Repr Ordering, ToString Except, and
+-- closures in a let that compare numbers.
+def step (cs : Array Char) (i : Nat) : Except (Nat × String) (Nat × Nat) :=
+  if i < cs.size then .ok (i, i + 1) else .error (i, "eof")
+
+def parse (s : String) : Except String Nat :=
+  let cs := s.data.toArray
+  let err := fun k msg => Except.error (toString k ++ ": " ++ msg)
+  match step cs 0 with
+  | .ok (j, rest) =>
+    let k := rest + 0
+    if k == cs.size then .ok j else err k "trailing input"
+  | .error (i, msg) => err i msg
+
+
+def isDigit' := fun c => c ≥ '0' && c ≤ '9'
+
+def main : IO Unit := do
+  IO.println (toString (parse "a", parse "ab", parse ""))
+  IO.println (toString (decide ("ab" < "b"), decide ("ab" ≤ "ab"), decide ('a' < 'b'), isDigit' '7', isDigit' 'x'))
+  IO.println (repr (compare "a" "b"))
+  if "x" < "y" then IO.println "lt" else IO.println "ge"
+
+-- expect: (ok: 0, error: 1: trailing input, error: 0: eof)
+-- expect: (true, true, true, true, false)
+-- expect: Ordering.lt
+-- expect: lt

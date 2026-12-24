@@ -1,0 +1,99 @@
+-- Tactics build proof terms; the kernel checks them like any other term.
+
+theorem and_intro (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
+  constructor
+  · exact hp
+  · exact hq
+
+theorem and_swap (p q : Prop) : p ∧ q → q ∧ p := by
+  intro h
+  obtain ⟨hp, hq⟩ := h
+  exact ⟨hq, hp⟩
+
+theorem or_swap (p q : Prop) : p ∨ q → q ∨ p := by
+  intro h
+  cases h with
+  | inl hp => right; exact hp
+  | inr hq => left; assumption
+
+theorem or_swap' (p q : Prop) : p ∨ q → q ∨ p := by
+  intro h
+  rcases h with hp | hq
+  · exact Or.inr hp
+  · exact Or.inl hq
+
+theorem zero_add' (n : Nat) : 0 + n = n := by
+  induction n with
+  | zero => rfl
+  | succ k ih => rw [Nat.add_succ, ih]
+
+theorem succ_add' (n m : Nat) : (n + 1) + m = (n + m) + 1 := by
+  induction m with
+  | zero => rfl
+  | succ k ih => rw [Nat.add_succ, ih, Nat.add_succ]
+
+theorem add_comm' (n m : Nat) : n + m = m + n := by
+  induction m with
+  | zero => rw [zero_add']
+  | succ k ih => rw [Nat.add_succ, ih, succ_add']
+
+theorem four : 2 + 2 = 4 := by decide
+
+theorem trans3 (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by
+  rw [h1, h2]
+
+theorem symm' (a b : Nat) (h : a = b) : b = a := by
+  rw [← h]
+
+theorem from_false (p : Prop) (h : False) : p := by contradiction
+
+theorem succ_ne (n : Nat) (h : n + 1 = 0) : False := by contradiction
+
+theorem ex : ∃ n : Nat, n + 1 = 3 := by exists 2
+
+theorem chain (p q r : Prop) (hpq : p → q) (hqr : q → r) : p → r := by
+  intro hp
+  apply hqr
+  apply hpq
+  exact hp
+
+theorem subst' (a b : Nat) (h : a = b) : a + 1 = b + 1 := by
+  subst h
+  rfl
+
+theorem have' (a : Nat) : a + 0 = a := by
+  have h : a = a := rfl
+  exact h
+
+theorem calc' (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by
+  calc a = b := h1
+    _ = c := h2
+
+theorem first' (p : Prop) (hp : p) : p ∧ True := by
+  constructor <;> first | exact hp | trivial
+
+-- `unfold` adds the definition to the declaration's `unfolding` list.
+def double (n : Nat) : Nat := n + n
+
+theorem double_eq (n : Nat) : double n = n + n := by
+  unfold double
+  rfl
+
+-- `simp` rewrites with `@[simp]` lemmas and the given rules.
+@[simp] theorem zero_add_simp (n : Nat) : 0 + n = n := zero_add' n
+
+theorem simp1 (a b : Nat) (h : a = b) : 0 + a = b := by
+  simp [h]
+
+theorem refine' (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
+  refine ⟨?_, hq⟩
+  exact hp
+
+-- A dependent `cases`: the impossible constructor needs no goal.
+inductive Vec (α : Type) : Nat → Type where
+  | nil : Vec α 0
+  | cons : α → Vec α n → Vec α (n + 1)
+
+theorem vec_succ_cons {α : Type} {n : Nat} (v : Vec α (n + 1)) : ∃ a w, v = Vec.cons a w := by
+  cases v with
+  | cons a w => exact ⟨a, w, rfl⟩

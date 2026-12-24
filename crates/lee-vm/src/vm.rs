@@ -893,12 +893,16 @@ impl Machine {
             }
             Prim::FsKind => {
                 let path = self.str_arg(base, 0)?;
-                Value::Nat(match std::fs::metadata(&path) {
-                    Ok(m) if m.is_file() => 1,
-                    Ok(m) if m.is_dir() => 2,
-                    Ok(_) => 3,
-                    Err(_) => 0,
-                })
+                let link =
+                    std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+                Value::Nat(
+                    match std::fs::metadata(&path) {
+                        Ok(m) if m.is_file() => 1,
+                        Ok(m) if m.is_dir() => 2,
+                        Ok(_) => 3,
+                        Err(_) => 0,
+                    } + if link { 8 } else { 0 },
+                )
             }
             Prim::FsRead
             | Prim::FsWrite

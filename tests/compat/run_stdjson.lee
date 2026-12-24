@@ -1,0 +1,75 @@
+-- Std.Json: parsing (numbers, escapes, errors), printing, access, conversion.
+import Std.Json
+
+def res (r : Except String Json) : String :=
+  match r with
+  | .ok j => j.compress
+  | .error e => "error " ++ e
+
+structure Point where
+  x : Int
+  y : Int
+  label : Option String
+
+instance : ToJson Point := ⟨fun p =>
+  .obj [("x", toJson p.x), ("y", toJson p.y), ("label", toJson p.label)]⟩
+
+instance : FromJson Point := ⟨fun j => do
+  let x ← j.getField "x"
+  let y ← j.getField "y"
+  let label ← j.getField "label"
+  pure ⟨x, y, label⟩⟩
+
+def main : IO Unit := do
+  IO.println (res (Json.parse "{ \"a\" : [1, -2, 3.50, 0.125, 1e3, 25e-1, -0.0], \"b\": null }"))
+  IO.println (res (Json.parse "\"tab\\tq\\\"\\u00e9\\ud83d\\ude00\\n\""))
+  IO.println (res (Json.parse "[1, 2"))
+  IO.println (res (Json.parse "{\"a\": 1,\n \"b\" 2}"))
+  IO.println (res (Json.parse "[01]"))
+  IO.println (res (Json.parse "[1] x"))
+  IO.println (res (Json.parse "{\"k\": 1, \"k\": 2}"))
+  IO.println (Json.quote (String.mk [Char.mk 1, 'a']))
+  match Json.parse "{\"name\": \"lee\", \"n\": 42, \"xs\": [true, false], \"o\": {}}" with
+  | .ok j =>
+    IO.println j.pretty
+    IO.println (toString ((j.get? "name").bind Json.getStr?, (j.get? "n").bind Json.getNat?))
+    IO.println (toString (((j.get? "xs").bind (fun a => a.getIdx? 1)).bind Json.getBool?))
+    IO.println ((j.setObjVal "n" (toJson (7 : Nat))).setObjVal "z" Json.null).compress
+  | .error e => IO.println e
+  let p : Point := ⟨3, Int.neg 4, some "p"⟩
+  IO.println (toJson p).compress
+  match (fromJson? (toJson [p, ⟨0, 1, none⟩]) : Except String (List Point)) with
+  | .ok ps => IO.println (toString (ps.map (fun q => q.y)))
+  | .error e => IO.println e
+  match Json.parse "{\"x\": 1, \"y\": \"no\", \"label\": null}" with
+  | .ok j =>
+    match (fromJson? j : Except String Point) with
+    | .ok _ => IO.println "?"
+    | .error e => IO.println e
+  | .error e => IO.println e
+  IO.println (toString ((Json.parse "2.50").toOption.bind Json.getNat?, (Json.parse "2.00").toOption.bind Json.getNat?))
+
+-- expect: {"a":[1,-2,3.5,0.125,1000,2.5,0],"b":null}
+-- expect: "tab\tq\"é😀\n"
+-- expect: error 1:6: expected `,` or `]`
+-- expect: error 2:6: expected `:`
+-- expect: error 1:2: leading zero
+-- expect: error 1:5: trailing input
+-- expect: {"k":1}
+-- expect: "\u0001a"
+-- expect: {
+-- expect:   "name": "lee",
+-- expect:   "n": 42,
+-- expect:   "xs": [
+-- expect:     true,
+-- expect:     false
+-- expect:   ],
+-- expect:   "o": {}
+-- expect: }
+-- expect: ((some lee), (some 42))
+-- expect: (some false)
+-- expect: {"name":"lee","n":7,"xs":[true,false],"o":{},"z":null}
+-- expect: {"x":3,"y":-4,"label":"p"}
+-- expect: [-4, 1]
+-- expect: y: expected an integer, got "no"
+-- expect: (none, (some 2))

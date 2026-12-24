@@ -594,6 +594,9 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
                 let s = prog.show(&r, &args[0]);
                 let _ = writeln!(prog.m.out, "{s}");
             }
+        } else if ev.raw {
+            let s = v.to_string_value().unwrap_or_default();
+            let _ = writeln!(prog.m.out, "{s}");
         } else {
             let s = prog.show(&v, &ev.ty);
             let _ = writeln!(prog.m.out, "{s}");

@@ -595,6 +595,7 @@ flowchart LR
 | v0.143 ✅ | MS 行程與時間（核心 `IO`，名稱仿 Lean）：`IO.getEnv`、`IO.currentDir`、`IO.monoNanosNow`／`monoMsNow`、`IO.unixNanos`、`IO.sleep`；`IO.Process.output`（`SpawnArgs`：`cmd`、`args`、`stdin`、`cwd`；`Output`：`exitCode`、`stdout`、`stderr`，訊號結束為 128 + n）與 `IO.Process.run`（結束碼非 0 為錯誤）。VM 以另一條執行緒寫入標準輸入，C runtime 以 `fork`／`execvp` 加 `poll` 同時讀寫，大量輸入輸出不會卡住；裸機 RISC-V 為失敗的空實作。`tests/run/process.lee` 在 VM 與原生比對。語法規格書的寫法不限 EBNF。另加 **`Float`**（核心 `lib/core/Float.lee`）：IEEE-754 double，以 `toBits : Nat` 表示，運算是原語（`Float.un`、`Float.bin` 依編號分派，`Float.ofSciPos`／`ofSciNeg` 以 `strtod` 正確捨入，`Float.toSci` 給最短往返的位數；NaN 統一為同一組位元，VM 與原生輸出相同）；`+ - * / ^`、`sqrt`、`exp`、`log`、三角與雙曲函數、`floor`、`ceil`、`round`、`trunc`、`min`、`max`、`mod`、`isNaN`、`isInf`、比較（`<` 可 `decide`）、`toNat`、`Nat.toFloat`、`Float.pi`；`toString` 是最短往返的十進位（`0.1`、`2.0`、`1e21`），在 Lee 中組字串。**小數字面值**：`2.5`、`1e-3`、`6.02e23` 是 `OfScientific.ofScientific m neg e`（與 Lean 相同），`p.1.2` 仍是投影；沒有其他型別時小數預設為 `Float`，且先於整數預設為 `Nat`（`1.5 + 1` 是 `Float`）。`tests/run/floats.lee`。原生程式連結 `-lm`。Float 目前裝箱（位元是 Nat，大於 2⁶² 時是大數），unboxing 在 v1.1 | 標準函式庫 |
 | v0.144 ✅ | MS 核心型別：多元組印成 `(1, 2, 3)`（與 Lean 的 `ReprTuple` 相同，`ToStringTuple`／`ReprTuple` 收集右巢狀的各部分；最後一個位置的 pair 與多元組是同一個值，所以 `(1, (2, 3))` 也印成 `(1, 2, 3)`）。`List`：`zipWith`、`unzip`、`takeWhile`、`dropWhile`、`span`、`splitAt`、`groupBy`、`maximum?`、`minimum?`、`iota`、`rotateLeft`／`Right`、`count`、`countP`、`insert`、`erase`、`getLast!`、`dropLast`、`isPrefixOf`、`isSuffixOf`、`flatten`、`flatMap`、`set`、`findIdx?`、`indexOf?`、`and`、`or`、`mapIdx`、`mergeSort`、`mapM`、`forM`、`foldlM`、`filterM`；`Option`：`filter`、`toList`、`orElse`、`all`、`any`、`join`；`Array`：`back!`、`foldr`、`extract`、`zip`、`zipWith`、`mapIdx`、`findIdx?`、`find?`、`swap`、`qsort`。語法：`#[a, b]` 陣列字面值（`List.toArray [a, b]`，與 Lean 相同）。`tests/run/coreapi.lee` | 標準函式庫 |
 | v0.145 ✅ | leeda 的需求與語法修正：`match` 一個前面 `let` 用到的值時，該 `let` 在各分支以建構子代入重新定義（原本報 `the let-bound x depends on the matched value`）；`requires` 可以不搭配 `ensures`；`where` 輔助函式回呼非 `partial` 的外層時，錯誤訊息提示改用 `partial def`；`IO.Process.SpawnArgs` 加上 `env`（`(k, some v)` 設定、`(k, none)` 移除，與 Lean 相同）與 `timeoutMs`（逾時以 SIGKILL 結束整個行程群組，結束碼 137），`IO.Process.exec` 讓子行程的輸出直接到終端並傳回結束碼。語法：`return if …`、`return match …`、`(← a, ← b)`。`lee doc` 也把檔案開頭的 `--` 註解當模組說明、宣告上方的 `--` 註解當宣告說明（標準函式庫多用 `--`）。`tests/run/match_let.lee`、`tests/run/process.lee`、`tests/reject/where_calls_back.lee`、`tests/accept/requires_only.lee` | 標準函式庫 |
+| v0.146 ✅ | 語法凍結前的修正與規格：`doc/syntax.md`（詞法、縮排規則、文法、優先序表、與 Lean 的差異；48 個範例由 `syntax_doc` 測試逐一檢查）；`tests/compat/`（`compat` 測試）。語法：`!` 的優先序 40、`do` 多行 `else if`、`Type u₁`／`Type (u+1)`／`Type _`、`deriving` 在第 1 欄、`fun x : T`、`0o`、`\xHH`／`\u{…}`／`\{`、`>>=`、`let rec` 的明確錯誤。函式庫：`Char`／`String` 的順序、`#eval` 用 `Repr`、`List.mergeSort` 與 `Array.qsort` 改為真正的合併排序（原本是插入排序）、`IO.FS.removeAll` 不再跟隨符號連結刪除目標內容（`IO.FS.isSymlink`）、`Json.parse` 拒絕過大的指數、`repr` 跳脫控制字元、`"".lines` 是 `[]`；核心與常用 `Std` 模組的 API 說明。`tests/run/syntax_v1.lee`、`tests/run/orders.lee`、`tests/reject/let_rec.lee` 等 | 語法凍結 |
 
 ### M0：專案骨架
 
@@ -816,21 +817,24 @@ flowchart LR
 - [x] IO 的其餘部分（v0.143）：環境變數、目前目錄、子行程、時間
 - [x] 資料格式：JSON（v0.142，`Std.Json`）
 - [x] 浮點數 `Float`（v0.143）：IEEE-754 double、小數字面值、數學函數、最短往返的 `toString`
-- [ ] 文件：每個模組有 doc comment 與範例（`lee doc`），`skills/lee/SKILL.md` 列出 API
+- [x] 文件（v0.146）：每個模組有開頭說明，核心與常用 `Std` 模組（List、String、Array、Option、Float、IO、Char、Nat、HashMap、TreeMap、Deque、Json、Int）的公開函數都有說明（405 行），`lee doc` 顯示；`skills/lee/SKILL.md` 列出 API
 - [x] leeda 的需求（v0.145，`leeda/doc/lee-requests.md`）：#7 `let` 綁定依賴被比對的值時，每個分支以建構子代入重新定義該 `let`；#5 只有 `requires`；#1、#2、#8 `IO.Process` 的環境變數、串流輸出（`exec`）、逾時；#4 已可用（字串字面值的 `match`）；#3 非 `partial` 的 `where` 回呼外層要等 M8 的互遞迴，先給出提示改用 `partial def`；#6 動態載入與 #9 WebAssembly 排在 v1.x
 
 ### MF：語法凍結（v1.0）
 
 **版本規則（2026-12-24 決定）**：v1.0 之前語法可以隨時修改，該改的要盡早改；v1.0 之後，任何讓既有程式無法通過的語法改動都必須升主版本（v2.0、v3.0…），v1.x 只能增加、不能破壞。所以 v1.0 前要把語法檢視清楚。
 
-- [ ] 檢視語法：與 Lean 4 不同而容易出錯的地方、不一致的關鍵字、錯誤訊息差的寫法；先修改再凍結
-  - 已修（v0.145）：`return if …`／`return match …`、`(← a, ← b)`；`return (← e)` 其實可用。仍待修：`show` 是關鍵字而不能當函數名稱；`match` 的多個 scrutinee 有時要加型別標註；在 `let` 的值裡定義的閉包中 `==` 找不到 `BEq Nat`（v0.142 的 `Json.parse` 改寫才繞過）
-- [ ] 語法規格書 `doc/syntax.md`（語法固定之後寫）：
+- [x] 檢視語法（v0.145–v0.146）：與 Lean 4 不同而容易出錯的地方、不一致的關鍵字、錯誤訊息差的寫法；先修改再凍結
+  - 已修（v0.145）：`return if …`／`return match …`、`(← a, ← b)`；`return (← e)` 其實可用
+  - 已修（v0.146）：`!` 的運算元優先序改為 40（與 Lean 相同：`!a == b` 是 `!(a == b)`，原本是 `(!a) == b`，兩者都能通過型別檢查而結果不同）；`do` 裡多行的 `else if`；`Type u₁`、`Type (u+1)`、`Type _`；`infixl : 65` 有空白的運算子宣告；`deriving` 在第 1 欄；`fun x y : T => e`；`0o17` 與大寫前綴，進位前綴之後不讀小數與指數；跳脫 `\xHH`、`\u{H…}`，插值字串的 `\{`；`>>=` 是 `Monad.bind`；`let rec` 改為明確的錯誤（v1.x 再加入）；未結束的 `«` 不再讓 lexer panic；小數樣式的錯誤訊息；`show … by decide` 與 `(by decide : T)` 先套用數字預設型別；`Char` 與 `String` 的 `<`／`≤`；`#eval` 用型別的 `Repr`；`ToString (Except ε α)`、`Repr Ordering`
+  - 檢視後不改：`show` 是關鍵字（Lean 也是）；比較運算子左結合（Lean 不可結合，Lee 只是多接受）；多個 scrutinee 的 `match` 與 `let` 裡的閉包 `==` 已無法重現
+  - 延到 v1.x（只增加）：`let rec`、項中的 `calc`、項中不寫型別的 `have h := e`、預設值參數 `(x : Nat := 0)`、`rw … at *`、`match h : e with`
+- [x] 語法規格書 [syntax.md](syntax.md)（v0.146）：
   - 詞法：字元集、識別字、關鍵字、數字與字串字面值、註解、運算子，以及縮排（layout）規則的精確定義
   - 文法：完整寫出（宣告、項、模式、tactic、`do`、巨集與 notation），每條規則附範例；寫法自行選擇（EBNF 或其他更清楚的形式皆可），重點是精確且能對照 parser 驗證
   - 運算子優先序與結合性表
   - 與 parser 一致：規格中的每個範例都放進測試，由 parser 解析；文法與 `crates/lee-syntax/src/parser.rs` 不符即視為錯誤
-- [ ] 相容性測試：v1.0 的語法測試集，v1.x 必須全部通過
+- [x] 相容性測試（v0.146）：`tests/compat/`（`golden.rs::compat`），v1.0 起檔案凍結，v1.x 必須全部通過；`doc/syntax.md` 的範例由 `golden.rs::syntax_doc` 逐一檢查
 
 ### M9：系統程式
 

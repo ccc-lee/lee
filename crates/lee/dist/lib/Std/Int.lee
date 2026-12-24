@@ -5,6 +5,7 @@
 import Std.Arith
 import Std.Ring
 
+-- The integers: `ofNat n` is `n`, `negSucc n` is `-(n + 1)`.
 inductive Int where
   | ofNat (n : Nat)
   | negSucc (n : Nat)
@@ -20,20 +21,28 @@ def posPart : Int → Nat
   | .ofNat n => n
   | .negSucc _ => 0
 
+-- The negative part: `n + 1` for `negSucc n`, 0 for `ofNat n`.
 def negPart : Int → Nat
   | .ofNat _ => 0
   | .negSucc n => n + 1
 
+-- `-i`.
 def neg (i : Int) : Int := subNatNat (negPart i) (posPart i)
+-- `i + j`.
 def add (i j : Int) : Int := subNatNat (posPart i + posPart j) (negPart i + negPart j)
+-- `i - j`.
 def sub (i j : Int) : Int := add i (neg j)
+-- `i * j`.
 def mul (i j : Int) : Int :=
   subNatNat (posPart i * posPart j + negPart i * negPart j)
     (posPart i * negPart j + negPart i * posPart j)
 
+-- `i ≤ j`, stated on the natural-number parts.
 abbrev le (i j : Int) : Prop := posPart i + negPart j ≤ posPart j + negPart i
+-- `i < j`, stated on the natural-number parts.
 abbrev lt (i j : Int) : Prop := posPart i + negPart j + 1 ≤ posPart j + negPart i
 
+-- Whether `i` and `j` are the same integer.
 def beq : Int → Int → Bool
   | .ofNat a, .ofNat b => a == b
   | .negSucc a, .negSucc b => a == b
@@ -47,6 +56,7 @@ def divNat : Int → Nat → Int
   | .ofNat n, k => .ofNat (n / k)
   | .negSucc n, k => neg (.ofNat ((n + 1) / k))
 
+-- In decimal, with a leading `-` for negative numbers.
 def toString : Int → String
   | .ofNat n => Nat.repr n
   | .negSucc n => "-" ++ Nat.repr (n + 1)
@@ -300,6 +310,7 @@ def String.toInt? (s : String) : Option Int :=
   else if s.startsWith "+" then (s.drop 1).toNat?.map Int.ofNat
   else s.toNat?.map Int.ofNat
 
+-- The integer `s` (see `toInt?`); panics when `s` is not one.
 def String.toInt! (s : String) : Int :=
   match s.toInt? with
   | some i => i

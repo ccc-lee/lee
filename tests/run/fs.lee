@@ -31,6 +31,16 @@ def main : IO Unit := do
   IO.println (res (← IO.FS.readDir (Path.join dir "nope")))
   IO.println (res (← IO.FS.removeAll dir))
   IO.println (toString (← IO.FS.exists dir))
+  -- `removeAll` removes a link, never what it points to.
+  let keep := "target/lee-fs-keep"
+  let _ ← IO.FS.createDirAll keep
+  let _ ← IO.FS.writeFile (Path.join keep "k.txt") "k"
+  let _ ← IO.FS.createDirAll dir
+  let _ ← IO.Process.run { cmd := "ln", args := ["-s", "../lee-fs-keep", Path.join dir "link"] }
+  IO.println (toString (← IO.FS.isSymlink (Path.join dir "link"), ← IO.FS.isDir (Path.join dir "link")))
+  IO.println (res (← IO.FS.removeAll dir))
+  IO.println (toString (← IO.FS.exists (Path.join keep "k.txt"), ← IO.FS.exists dir))
+  let _ ← IO.FS.removeAll keep
   -- Paths.
   IO.println (Path.join "a/b" "c.txt")
   IO.println (Path.join "a/" "/etc")
@@ -61,6 +71,9 @@ def main : IO Unit := do
 -- expect: IO.ErrorKind.notFound (list nope)
 -- expect: ok
 -- expect: false
+-- expect: (true, true)
+-- expect: ok
+-- expect: (true, false)
 -- expect: a/b/c.txt
 -- expect: /etc
 -- expect: /usr/lib

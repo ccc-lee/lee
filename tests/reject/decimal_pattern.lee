@@ -1,0 +1,4 @@
+-- error: a decimal literal cannot be a pattern
+def f (x : Float) : Nat := match x with
+  | 1.5 => 1
+  | _ => 0

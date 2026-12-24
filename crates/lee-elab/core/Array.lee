@@ -2,23 +2,29 @@
 -- place when nothing else refers to it. Each `extern` below runs natively
 -- and must agree with its Lee body (doc/trust.md).
 
+-- A growable array; `toList` gives its elements in order.
 structure Array (α : Type u) where
   toList : List α
 
 namespace Array
 
+-- The array of the elements of `xs`, in order.
 @[extern "Array.ofList"]
 def ofList {α : Type u} (xs : List α) : Array α := ⟨xs⟩
 
+-- The array with no elements.
 @[extern "Array.empty"]
 def empty {α : Type u} : Array α := ⟨[]⟩
 
+-- The number of elements.
 @[extern "Array.size"]
 def size {α : Type u} (a : Array α) : Nat := a.toList.length
 
+-- Element `i` (from 0); panics when `i` is out of range.
 @[extern "Array.get!"]
 def get! {α : Type u} [Inhabited α] (a : Array α) (i : Nat) : α := a.toList.get! i
 
+-- Element `i` (from 0), or the default `d` when `i` is out of range.
 @[extern "Array.getD"]
 def getD {α : Type u} (a : Array α) (i : Nat) (d : α) : α := a.toList.getD i d
 
@@ -31,6 +37,7 @@ def setAux {α : Type u} : List α → Nat → α → List α
 @[extern "Array.set!"]
 def set! {α : Type u} (a : Array α) (i : Nat) (v : α) : Array α := ⟨setAux a.toList i v⟩
 
+-- `a` with `v` added at the end.
 @[extern "Array.push"]
 def push {α : Type u} (a : Array α) (v : α) : Array α := ⟨a.toList ++ [v]⟩
 
@@ -39,16 +46,21 @@ def dropLastAux {α : Type u} : List α → List α
   | [_] => []
   | x :: xs => x :: dropLastAux xs
 
+-- `a` without its last element; the empty array stays empty.
 @[extern "Array.pop"]
 def pop {α : Type u} (a : Array α) : Array α := ⟨dropLastAux a.toList⟩
 
+-- Element `i` (from 0), or `none` when `i` is out of range.
 @[extern "Array.get?"]
 def get? {α : Type u} (a : Array α) (i : Nat) : Option α := a.toList.get? i
 
+-- Whether the array has no elements.
 def isEmpty {α : Type u} (a : Array α) : Bool := a.size == 0
 
+-- The last element, or `none` when empty.
 def back? {α : Type u} (a : Array α) : Option α := a.get? (a.size - 1)
 
+-- Element `i` replaced by `f` of it; out of range leaves the array as it is.
 def modify {α : Type u} (a : Array α) (i : Nat) (f : α → α) : Array α :=
   match a.get? i with
   | some v => a.set! i (f v)
@@ -62,26 +74,36 @@ def foldlAux {α : Type u} {β : Type v} (f : β → α → β) (a : Array α) :
     | some x => foldlAux f a fuel (i + 1) (f b x)
     | none => b
 
+-- Folds from the left, from index 0 up.
 def foldl {α : Type u} {β : Type v} (f : β → α → β) (init : β) (a : Array α) : β :=
   foldlAux f a a.size 0 init
 
+-- `f` applied to every element.
 def map {α : Type u} {β : Type v} (f : α → β) (a : Array α) : Array β :=
   a.foldl (fun acc x => acc.push (f x)) empty
 
+-- Whether `p` accepts some element (`false` when empty).
 def any {α : Type u} (a : Array α) (p : α → Bool) : Bool := a.foldl (fun b x => b || p x) false
+-- Whether `p` accepts every element (`true` when empty).
 def all {α : Type u} (a : Array α) (p : α → Bool) : Bool := a.foldl (fun b x => b && p x) true
 
+-- Whether some element equals `v`.
 def contains {α : Type u} [BEq α] (a : Array α) (v : α) : Bool := a.any (fun x => x == v)
 
+-- The elements `p` accepts, in order.
 def filter {α : Type u} (p : α → Bool) (a : Array α) : Array α :=
   a.foldl (fun acc x => if p x then acc.push x else acc) empty
 
+-- The elements of `a` followed by those of `b`.
 def append {α : Type u} (a b : Array α) : Array α := b.foldl (fun acc x => acc.push x) a
 
+-- The array of `n` copies of `v`.
 def mkArray {α : Type u} (n : Nat) (v : α) : Array α := ofList (List.replicate n v)
 
+-- `#[0, 1, …, n-1]`.
 def range (n : Nat) : Array Nat := ofList (List.range n)
 
+-- The elements in reverse order.
 def reverse {α : Type u} (a : Array α) : Array α := ofList a.toList.reverse
 
 def forInAux {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
@@ -94,6 +116,7 @@ def forInAux {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
       | .done b => pure b
       | .yield b => forInAux a f fuel (i + 1) b : m β))
 
+-- Runs `f` on each element in order, for `for x in a do`; stops early on `.done`.
 def forIn {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
     (a : Array α) (b : β) (f : α → β → m (ForInStep β)) : m β :=
   forInAux a f a.size 0 b
@@ -102,9 +125,10 @@ end Array
 
 namespace Array
 
-/-- The last element (`default` when empty). -/
+/-- The last element; panics when empty. -/
 def back! {α : Type u} [Inhabited α] (a : Array α) : α := a.get! (a.size - 1)
 
+-- Folds from the right, from the last element down.
 def foldr {α : Type u} {β : Type v} (f : α → β → β) (init : β) (a : Array α) : β :=
   a.toList.foldr f init
 
@@ -112,12 +136,15 @@ def foldr {α : Type u} {β : Type v} (f : α → β → β) (init : β) (a : Ar
 def extract {α : Type u} (a : Array α) (start stop : Nat) : Array α :=
   ofList ((a.toList.drop start).take (stop - start))
 
+-- `f` applied to corresponding elements; stops at the end of the shorter array.
 def zipWith {α : Type u} {β : Type v} {γ : Type w} (a : Array α) (b : Array β) (f : α → β → γ) : Array γ :=
   ofList (List.zipWith f a.toList b.toList)
 
+-- Pairs of corresponding elements; stops at the end of the shorter array.
 def zip {α : Type u} {β : Type v} (a : Array α) (b : Array β) : Array (α × β) :=
   zipWith a b (fun x y => (x, y))
 
+-- Maps `f` over the elements together with their indices (from 0).
 def mapIdx {α : Type u} {β : Type v} (a : Array α) (f : Nat → α → β) : Array β :=
   ofList ((List.range a.size).zipWith (fun i x => f i x) a.toList)
 
@@ -142,13 +169,14 @@ def swap {α : Type u} [Inhabited α] (a : Array α) (i j : Nat) : Array α :=
   (a.set! i y).set! j x
 
 /-- Sorted by `lt` (stable). -/
-def qsort {α : Type u} (a : Array α) (lt : α → α → Bool) : Array α := ofList (a.toList.sortBy lt)
+def qsort {α : Type u} (a : Array α) (lt : α → α → Bool) : Array α := ofList (a.toList.mergeSort lt)
 
 /-- Sorted by `lt` (stable). -/
-def insertionSort {α : Type u} (a : Array α) (lt : α → α → Bool) : Array α := a.qsort lt
+def insertionSort {α : Type u} (a : Array α) (lt : α → α → Bool) : Array α := ofList (a.toList.sortBy lt)
 
 end Array
 
+-- The array of the elements of `xs`, in order.
 def List.toArray {α : Type u} (xs : List α) : Array α := Array.ofList xs
 
 instance {α : Type u} : Inhabited (Array α) := ⟨Array.empty⟩

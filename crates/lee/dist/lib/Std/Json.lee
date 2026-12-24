@@ -22,8 +22,10 @@ structure JsonNumber where
 
 namespace JsonNumber
 
+-- The natural number `n`, exactly.
 def ofNat (n : Nat) : JsonNumber := ⟨Int.ofNat n, 0⟩
 
+-- The integer `i`, exactly.
 def ofInt (i : Int) : JsonNumber := ⟨i, 0⟩
 
 /-- The digits of `n` with a decimal point `e` places from the right. -/
@@ -37,6 +39,7 @@ def pointed (n e : Nat) : String :=
     let frac := String.mk (String.dropWhileAux (fun c => c == (Char.mk 48)) frac.data.reverse).reverse
     if frac.isEmpty then int else int ++ "." ++ frac
 
+-- The number in decimal, without an exponent or trailing fractional zeros: `-0.25`, `2.5`, `100`.
 def toString (x : JsonNumber) : String :=
   match x.mantissa with
   | .ofNat n => pointed n x.exponent
@@ -60,6 +63,7 @@ end JsonNumber
 
 instance : ToString JsonNumber := ⟨JsonNumber.toString⟩
 
+-- A JSON value; an object is a list of key-value pairs in their order.
 inductive Json where
   | null
   | bool (b : Bool)
@@ -74,6 +78,7 @@ namespace Json
 
 /-! ### Printing -/
 
+-- The lower-case hex digit for `d` (below 16).
 def hexDigit (d : Nat) : Char := Nat.digitChar d
 
 /-- `c` inside a JSON string. -/
@@ -129,35 +134,43 @@ def getIdx? (j : Json) (i : Nat) : Option Json :=
   | arr xs => xs.get? i
   | _ => none
 
+-- The text of a string, or `none` for any other value.
 def getStr? (j : Json) : Option String :=
   match j with
   | str s => some s
   | _ => none
 
+-- The value of a boolean, or `none` for any other value.
 def getBool? (j : Json) : Option Bool :=
   match j with
   | bool b => some b
   | _ => none
 
+-- The number, or `none` for any other value.
 def getNum? (j : Json) : Option JsonNumber :=
   match j with
   | num n => some n
   | _ => none
 
+-- The number as a natural number, or `none` when it is not one (negative, fractional, or not a number).
 def getNat? (j : Json) : Option Nat := (getNum? j).bind JsonNumber.toNat?
 
+-- The number as an integer, or `none` when it is not one (fractional, or not a number).
 def getInt? (j : Json) : Option Int := (getNum? j).bind JsonNumber.toInt?
 
+-- The elements of an array, or `none` for any other value.
 def getArr? (j : Json) : Option (List Json) :=
   match j with
   | arr xs => some xs
   | _ => none
 
+-- The key-value pairs of an object, in order, or `none` for any other value.
 def getObj? (j : Json) : Option (List (String × Json)) :=
   match j with
   | obj kvs => some kvs
   | _ => none
 
+-- Whether `j` is `null`.
 def isNull (j : Json) : Bool :=
   match j with
   | null => true
@@ -182,15 +195,19 @@ namespace Json.Parse
 /-- The text, a position in it, and the result or the error. -/
 abbrev Result (α : Type) := Except (Nat × String) (α × Nat)
 
+-- The character at `i`, or `none` past the end.
 def peek? (cs : Array Char) (i : Nat) : Option Char := cs.get? i
 
+-- The first position at or after `i` that is not a space, tab, newline or carriage return.
 partial def skipWs (cs : Array Char) (i : Nat) : Nat :=
   match peek? cs i with
   | some c => if c == ' ' || c == '\n' || c == '\r' || c == '\t' then skipWs cs (i + 1) else i
   | none => i
 
+-- The error `msg` at position `i`.
 def fail {α : Type} (i : Nat) (msg : String) : Result α := .error (i, msg)
 
+-- The value of the hex digit `c` (either case), or `none`.
 def hexVal (c : Char) : Option Nat :=
   if c.isDigit then some (c.val - 48)
   else if 'a'.val ≤ c.val && c.val ≤ 'f'.val then some (c.val - 87)
@@ -266,18 +283,22 @@ def number (cs : Array Char) (i : Nat) : Result JsonNumber :=
         let k := if sgn == some '+' || sgn == some '-' then j + 2 else j + 1
         let (x, xk, j3) := digits cs k 0 0
         if xk == 0 then fail k "expected a digit"
+        -- Numbers are exact, so `1e1000000000` would need a billion digits.
+        else if x > 100000 then fail k "exponent too large"
         else
           let (m, e) :=
             if sgn == some '-' then (m, e + x)
             else if x ≥ e then (m * 10 ^ (x - e), 0) else (m, e - x)
           .ok (⟨if neg then Int.neg (Int.ofNat m) else Int.ofNat m, e⟩, j3)
 
+-- The value `v` if the text at `i` is the word `w`, else an error.
 def word (cs : Array Char) (w : String) (v : Json) (i : Nat) : Result Json :=
   if w.data.enum.all (fun p => peek? cs (i + p.1) == some p.2) then .ok (v, i + w.length)
   else fail i "unexpected input"
 
 mutual
 
+-- One JSON value at `i` (after whitespace), and the position after it.
 partial def value (cs : Array Char) (i : Nat) : Result Json :=
   let i := skipWs cs i
   match peek? cs i with
@@ -298,6 +319,7 @@ partial def value (cs : Array Char) (i : Nat) : Result Json :=
       | .error e => .error e
     else fail i ("unexpected `" ++ toString c ++ "`")
 
+-- The rest of an array after its `[`, with the elements so far in `acc` (reversed).
 partial def array (cs : Array Char) (i : Nat) (acc : List Json) : Result Json :=
   if peek? cs i == some ']' && acc.isEmpty then .ok (.arr [], i + 1) else
     match value cs i with
@@ -309,6 +331,7 @@ partial def array (cs : Array Char) (i : Nat) (acc : List Json) : Result Json :=
       | some ']' => .ok (.arr (v :: acc).reverse, j + 1)
       | _ => fail j "expected `,` or `]`"
 
+-- The rest of an object after its `{`, with the pairs so far in `acc` (reversed).
 partial def object (cs : Array Char) (i : Nat) (acc : List (String × Json)) : Result Json :=
   if peek? cs i == some '}' && acc.isEmpty then .ok (.obj [], i + 1) else
     let i := skipWs cs i
@@ -338,12 +361,12 @@ end Json.Parse
 
 namespace Json
 
-/-- Parses one JSON value (with surrounding whitespace). Errors say
-`line:column: what`. -/
+-- The error for position `i`: `line:column: msg`.
 def parseError (cs : Array Char) (i : Nat) (msg : String) : Except String Json :=
   let lc := Parse.lineCol cs i
   .error (toString lc.1 ++ ":" ++ toString lc.2 ++ ": " ++ msg)
 
+-- Parses one JSON value (with surrounding whitespace); errors say `line:column: what`.
 def parse (s : String) : Except String Json :=
   let cs := s.data.toArray
   match Parse.value cs 0 with
@@ -356,9 +379,11 @@ end Json
 
 /-! ### Conversion -/
 
+-- Types that convert to `Json`.
 class ToJson (α : Type) where
   toJson : α → Json
 
+-- Types that convert from `Json`, with an error message when the value does not fit.
 class FromJson (α : Type) where
   fromJson? : Json → Except String α
 
@@ -386,6 +411,7 @@ instance : FromJson String := ⟨fun j => match j.getStr? with
 
 instance {α : Type} [ToJson α] : ToJson (List α) := ⟨fun xs => .arr (xs.map toJson)⟩
 
+-- Converts every element; the first error wins.
 def Json.listFrom {α : Type} [FromJson α] : List Json → Except String (List α)
   | [] => .ok []
   | x :: xs =>

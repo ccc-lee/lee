@@ -28,6 +28,7 @@ def main : IO Unit := do
   IO.println (res (Json.parse "[01]"))
   IO.println (res (Json.parse "[1] x"))
   IO.println (res (Json.parse "{\"k\": 1, \"k\": 2}"))
+  IO.println (res (Json.parse "1e1000000000"))
   IO.println (Json.quote (String.mk [Char.mk 1, 'a']))
   match Json.parse "{\"name\": \"lee\", \"n\": 42, \"xs\": [true, false], \"o\": {}}" with
   | .ok j =>
@@ -56,6 +57,7 @@ def main : IO Unit := do
 -- expect: error 1:2: leading zero
 -- expect: error 1:5: trailing input
 -- expect: {"k":1}
+-- expect: error 1:3: exponent too large
 -- expect: "\u0001a"
 -- expect: {
 -- expect:   "name": "lee",

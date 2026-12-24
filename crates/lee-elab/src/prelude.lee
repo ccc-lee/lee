@@ -529,7 +529,8 @@ opaque IO.fsCreateDir (path : String) : IO Unit
 opaque IO.fsReadDir (path : String) : IO (List String)
 @[extern "IO.fsRename"]
 opaque IO.fsRename (src dst : String) : IO Unit
--- 0: nothing there, 1: a file, 2: a directory, 3: something else. Sets no
+-- 0: nothing there, 1: a file, 2: a directory, 3: something else (after
+-- following links); plus 8 when `path` itself is a symbolic link. Sets no
 -- error.
 @[extern "IO.fsKind"]
 opaque IO.fsKind (path : String) : IO Nat

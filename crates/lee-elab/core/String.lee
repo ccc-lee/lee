@@ -2,26 +2,36 @@
 
 namespace String
 
+-- The characters of `s`, in order.
 @[extern "String.toList"]
 def toList (s : String) : List Char := s.data
+-- The string made of the characters `cs`.
 @[extern "String.ofList"]
 def ofList (cs : List Char) : String := ⟨cs⟩
+-- The one-character string of `c`.
 @[extern "String.singleton"]
 def singleton (c : Char) : String := ⟨[c]⟩
 
+-- Whether `a` and `b` have the same characters.
 @[extern "String.beq"]
 def beq (a b : String) : Bool := List.beq a.data b.data
+-- Whether `s` is `""`.
 def isEmpty (s : String) : Bool := s.length == 0
 
+-- `s` with the character `c` added at the end.
 @[extern "String.push"]
 def push (s : String) (c : Char) : String := ⟨s.data ++ [c]⟩
 
+-- Character `i` (from 0), or `none` when `i` is out of range.
 @[extern "String.get?"]
 def get? (s : String) (i : Nat) : Option Char := s.data.get? i
+-- Character `i` (from 0), or `'\0'` when `i` is out of range.
 def get (s : String) (i : Nat) : Char := s.data.getD i ⟨0⟩
 
+-- The first `n` characters (all of `s` if it is shorter).
 @[extern "String.take"]
 def take (s : String) (n : Nat) : String := ⟨s.data.take n⟩
+-- Without the first `n` characters (`""` if `s` is shorter).
 @[extern "String.drop"]
 def drop (s : String) (n : Nat) : String := ⟨s.data.drop n⟩
 
@@ -29,12 +39,18 @@ def drop (s : String) (n : Nat) : String := ⟨s.data.drop n⟩
 @[extern "String.extract"]
 def extract (s : String) (b e : Nat) : String := ⟨(s.data.drop b).take (e - b)⟩
 
+-- `f` applied to every character.
 def map (f : Char → Char) (s : String) : String := ⟨s.data.map f⟩
+-- Whether `p` accepts some character (`false` for `""`).
 def any (s : String) (p : Char → Bool) : Bool := s.data.any p
+-- Whether `p` accepts every character (`true` for `""`).
 def all (s : String) (p : Char → Bool) : Bool := s.data.all p
+-- Whether the character `c` occurs in `s` (for a substring, use `isInfixOf`).
 def contains (s : String) (c : Char) : Bool := s.data.elem c
 
+-- `s` with every character upper-cased by `Char.toUpper`.
 def toUpper (s : String) : String := s.map Char.toUpper
+-- `s` with every character lower-cased by `Char.toLower`.
 def toLower (s : String) : String := s.map Char.toLower
 
 def isPrefixOfAux : List Char → List Char → Bool
@@ -42,9 +58,12 @@ def isPrefixOfAux : List Char → List Char → Bool
   | _, [] => false
   | a :: as, b :: bs => a == b && isPrefixOfAux as bs
 
+-- Whether `p` is a prefix of `s` (note the order: pattern first).
 @[extern "String.isPrefixOf"]
 def isPrefixOf (p s : String) : Bool := isPrefixOfAux p.data s.data
+-- Whether `s` starts with `p`.
 def startsWith (s p : String) : Bool := isPrefixOf p s
+-- Whether `s` ends with `p`.
 def endsWith (s p : String) : Bool := p.length ≤ s.length && isPrefixOf p (s.drop (s.length - p.length))
 
 /-- `sub` occurs in `s`. -/
@@ -52,6 +71,7 @@ def isInfixOfAux (sub : List Char) : List Char → Bool
   | [] => sub.isEmpty
   | c :: cs => isPrefixOfAux sub (c :: cs) || isInfixOfAux sub cs
 
+-- Whether `sub` occurs in `s`; `""` occurs in every string.
 def isInfixOf (sub s : String) : Bool := isInfixOfAux sub.data s.data
 
 def indexOfAux (sub : List Char) : List Char → Nat → Option Nat
@@ -73,15 +93,20 @@ def dropWhileAux (p : Char → Bool) : List Char → List Char
   | [] => []
   | c :: cs => if p c then dropWhileAux p cs else c :: cs
 
+-- `s` without leading whitespace.
 def trimLeft (s : String) : String := ⟨dropWhileAux Char.isWhitespace s.data⟩
 
 def takeWhileAux (p : Char → Bool) : List Char → List Char
   | [] => []
   | c :: cs => if p c then c :: takeWhileAux p cs else []
 
+-- The longest prefix of `s` whose characters `p` accepts.
 def takeWhile (s : String) (p : Char → Bool) : String := ⟨takeWhileAux p s.data⟩
+-- `s` without the longest prefix whose characters `p` accepts.
 def dropWhile (s : String) (p : Char → Bool) : String := ⟨dropWhileAux p s.data⟩
+-- The last `n` characters (all of `s` if it is shorter).
 def takeRight (s : String) (n : Nat) : String := s.drop (s.length - n)
+-- Without the last `n` characters (`""` if `s` is shorter).
 def dropRight (s : String) (n : Nat) : String := s.take (s.length - n)
 
 /-- The first character (`'\0'` for `""`). -/
@@ -89,11 +114,13 @@ def front (s : String) : Char := s.get 0
 /-- The last character (`'\0'` for `""`). -/
 def back (s : String) : Char := s.get (s.length - 1)
 
+-- `s` with its first character upper-cased.
 def capitalize (s : String) : String :=
   match s.data with
   | c :: cs => ⟨c.toUpper :: cs⟩
   | [] => s
 
+-- `s` with its first character lower-cased.
 def decapitalize (s : String) : String :=
   match s.data with
   | c :: cs => ⟨c.toLower :: cs⟩
@@ -110,8 +137,10 @@ def leftpad (n : Nat) (c : Char) (s : String) : String := replicate (n - s.lengt
 
 /-- `s` padded on the right with `c` to `n` characters. -/
 def rightpad (n : Nat) (c : Char) (s : String) : String := s ++ replicate (n - s.length) c
+-- `s` without trailing whitespace.
 def trimRight (s : String) : String :=
   ⟨(dropWhileAux Char.isWhitespace s.data.reverse).reverse⟩
+-- `s` without leading and trailing whitespace.
 def trim (s : String) : String := s.trimLeft.trimRight
 
 -- Splits on every character `p` accepts; keeps empty pieces.
@@ -120,6 +149,7 @@ def splitAux (p : Char → Bool) : List Char → List Char → List String → L
   | c :: cs, cur, acc =>
     if p c then splitAux p cs [] (⟨cur.reverse⟩ :: acc) else splitAux p cs (c :: cur) acc
 
+-- Splits on every character `p` accepts; keeps empty pieces (`""` gives `[""]`).
 def split (s : String) (p : Char → Bool) : List String := splitAux p s.data [] []
 
 /-- Splits at every occurrence of `sep` (not overlapping, left to right);
@@ -132,6 +162,7 @@ def splitOnAux (sep : List Char) : Nat → List Char → List Char → List Stri
       splitOnAux sep fuel ((c :: cs).drop sep.length) [] (⟨cur.reverse⟩ :: acc)
     else splitOnAux sep fuel cs (c :: cur) acc
 
+-- Splits at every occurrence of `sep`, left to right, keeping empty pieces; an empty `sep` gives `[s]`.
 def splitOn (s sep : String) : List String :=
   if sep.isEmpty then [s] else splitOnAux sep.data (s.length + 1) s.data [] []
 
@@ -143,6 +174,7 @@ def replaceAux (pat rep : List Char) : Nat → List Char → List Char
     if isPrefixOfAux pat (c :: cs) then rep ++ replaceAux pat rep fuel ((c :: cs).drop pat.length)
     else c :: replaceAux pat rep fuel cs
 
+-- Every occurrence of `pat` replaced by `rep`, left to right; an empty `pat` leaves `s` unchanged.
 def replace (s pat rep : String) : String :=
   if pat.isEmpty then s else ⟨replaceAux pat.data rep.data (s.length + 1) s.data⟩
 
@@ -151,7 +183,7 @@ last line rather than starting an empty one. -/
 def lines (s : String) : List String :=
   let ls := (s.split (fun c => c == '\n')).map (fun l =>
     if l.endsWith "\r" then l.take (l.length - 1) else l)
-  if s.endsWith "\n" then ls.take (ls.length - 1) else ls
+  if s.isEmpty then [] else if s.endsWith "\n" then ls.take (ls.length - 1) else ls
 
 /-- The pieces between runs of whitespace. -/
 def words (s : String) : List String :=
@@ -162,16 +194,20 @@ def joinAux (sep : String) : List String → String
   | [a] => a
   | a :: as => a ++ sep ++ joinAux sep as
 
+-- The strings of `xs` joined with `sep` between them.
 def intercalate (sep : String) (xs : List String) : String := joinAux sep xs
+-- The strings of `xs` concatenated.
 def join (xs : List String) : String := joinAux "" xs
 
 def toNatAux : List Char → Nat → Option Nat
   | [], n => some n
   | c :: cs, n => if c.isDigit then toNatAux cs (10 * n + (c.val - 48)) else none
 
+-- The decimal number `s` (digits only, no sign), or `none` for `""` or any other character.
 def toNat? (s : String) : Option Nat :=
   if s.isEmpty then none else toNatAux s.data 0
 
+-- The decimal number `s`; panics when `s` is not one (see `toNat?`).
 def toNat! (s : String) : Nat :=
   match s.toNat? with
   | some n => n
@@ -181,6 +217,7 @@ def hashAux : List Char → Nat → Nat
   | [], h => h
   | c :: cs, h => hashAux cs ((h * 31 + c.val) % 18446744073709551557)
 
+-- A hash of the characters of `s`.
 @[extern "String.hash"]
 def hash (s : String) : Nat := hashAux s.data 7
 
@@ -190,19 +227,38 @@ def ltAux : List Char → List Char → Bool
   | _ :: _, [] => false
   | a :: as, b :: bs => if a.val < b.val then true else if a.val == b.val then ltAux as bs else false
 
+-- Lexicographic comparison by character code.
 def compare' (a b : String) : Ordering :=
   if ltAux a.data b.data then .lt else if a.beq b then .eq else .gt
 
+-- `c` as it appears inside a string literal: `"`, `\`, newline and tab are escaped.
 def escapeChar (c : Char) : String :=
   if c.val == 34 then "\\\"" else if c.val == 92 then "\\\\"
-  else if c.val == 10 then "\\n" else if c.val == 9 then "\\t" else singleton c
+  else if c.val == 10 then "\\n" else if c.val == 9 then "\\t" else if c.val == 13 then "\\r"
+  else if c.val < 32 || c.val == 127 then
+    "\\x" ++ singleton (Nat.digitChar (c.val / 16)) ++ singleton (Nat.digitChar (c.val % 16))
+  else singleton c
 
+-- `s` as a double-quoted string literal, with `escapeChar` escapes.
 def quote (s : String) : String := "\"" ++ join (s.data.map escapeChar) ++ "\""
+
+-- Lexicographic order on the characters.
+def ltb (a b : String) : Bool := match String.compare' a b with
+  | .lt => true
+  | _ => false
+-- Lexicographic `≤` on the characters.
+def leb (a b : String) : Bool := match String.compare' a b with
+  | .gt => false
+  | _ => true
 
 end String
 
 instance : BEq String := ⟨String.beq⟩
 instance : Ord String := ⟨String.compare'⟩
+instance : LT String := ⟨fun a b => String.ltb a b = true⟩
+instance : LE String := ⟨fun a b => String.leb a b = true⟩
+instance (a b : String) : Decidable (a < b) := Bool.decEq (String.ltb a b) true
+instance (a b : String) : Decidable (a ≤ b) := Bool.decEq (String.leb a b) true
 instance : Hashable String := ⟨String.hash⟩
 instance : Repr String := ⟨String.quote⟩
 
@@ -234,6 +290,7 @@ instance {α : Type u} {β : Type v} [ToString α] [ToStringTuple β] : ToString
 instance {α : Type u} {β : Type v} [ToString α] [ToStringTuple β] : ToString (α × β) :=
   ⟨fun p => "(" ++ ", ".intercalate (ToStringTuple.toStringTuple p.2 [toString p.1]).reverse ++ ")"⟩
 
+-- The printed parts of a tuple's tail for `Repr`, added in front of `acc` (last first).
 class ReprTuple (α : Type u) where
   reprTuple : α → List String → List String
 
@@ -244,3 +301,12 @@ instance {α : Type u} {β : Type v} [Repr α] [ReprTuple β] : ReprTuple (α ×
 
 instance {α : Type u} {β : Type v} [Repr α] [ReprTuple β] : Repr (α × β) :=
   ⟨fun p => "(" ++ ", ".intercalate (ReprTuple.reprTuple p.2 [repr p.1]).reverse ++ ")"⟩
+
+instance : Repr Ordering := ⟨fun o => match o with
+  | .lt => "Ordering.lt"
+  | .eq => "Ordering.eq"
+  | .gt => "Ordering.gt"⟩
+
+instance [ToString ε] [ToString α] : ToString (Except ε α) := ⟨fun e => match e with
+  | .ok a => "ok: " ++ toString a
+  | .error x => "error: " ++ toString x⟩

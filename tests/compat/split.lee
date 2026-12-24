@@ -1,0 +1,39 @@
+-- `split` and `by_cases`.
+import Std.Arith
+
+def maxN (a b : Nat) : Nat := if a ≤ b then b else a
+
+theorem le_maxN_left (a b : Nat) : a ≤ maxN a b := by
+  unfold maxN
+  split
+  · omega
+  · exact Nat.le_refl a
+
+theorem le_maxN_right (a b : Nat) : b ≤ maxN a b := by
+  unfold maxN
+  split
+  · exact Nat.le_refl b
+  · omega
+
+def clamp (x : Nat) : Nat := if h : x < 10 then x else 9
+
+theorem clamp_lt (x : Nat) : clamp x < 10 := by
+  unfold clamp
+  split
+  · assumption
+  · decide
+
+theorem em_nat (n : Nat) : n = 0 ∨ 0 < n := by
+  by_cases h : n = 0
+  · exact Or.inl h
+  · right
+    omega
+
+-- Nested: the outer condition first.
+def sign (a b : Nat) : Nat := if a < b then 0 else if a = b then 1 else 2
+
+theorem sign_le (a b : Nat) : sign a b ≤ 2 := by
+  unfold sign
+  split
+  · decide
+  · split <;> decide

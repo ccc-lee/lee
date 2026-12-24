@@ -620,3 +620,72 @@ fn trust_report() {
     assert!(out.contains("\"Raw.load64\""), "{out}");
     assert!(out.contains("\"axioms\":[]"), "{out}");
 }
+
+/// Every ```lee block of `doc/syntax.md` is a whole file that checks: the
+/// specification's examples cannot drift from the parser.
+#[test]
+fn syntax_doc() {
+    let doc = root().join("../doc/syntax.md");
+    let Ok(text) = std::fs::read_to_string(&doc) else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("lee-syntax-doc-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mut blocks = Vec::new();
+    let mut cur: Option<(usize, String)> = None;
+    for (i, line) in text.lines().enumerate() {
+        match &mut cur {
+            None if line.trim_start() == "```lee" => cur = Some((i + 1, String::new())),
+            Some((start, body)) if line.trim_start() == "```" => {
+                blocks.push((*start, std::mem::take(body)));
+                cur = None;
+            }
+            Some((_, body)) => {
+                body.push_str(line);
+                body.push('\n');
+            }
+            None => {}
+        }
+    }
+    assert!(cur.is_none(), "doc/syntax.md: an unclosed ```lee block");
+    let files: Vec<PathBuf> = blocks
+        .iter()
+        .map(|(line, body)| {
+            let f = tmp.join(format!("line{line}.lee"));
+            std::fs::write(&f, body).unwrap();
+            f
+        })
+        .collect();
+    let failures = par(&files, |f| {
+        let out = lee(&["check"], f);
+        if out.status.success() {
+            return vec![];
+        }
+        let line = f.file_stem().unwrap().to_string_lossy().replace("line", "");
+        vec![format!(
+            "doc/syntax.md:{line}: the example does not check:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        )]
+    });
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `tests/compat`: programs written against the v1.0 syntax. From v1.0 on
+/// they are never edited; every v1.x must still check them all.
+#[test]
+fn compat() {
+    let failures = par(&files("compat"), |f| {
+        let out = lee(&["check"], f);
+        if out.status.success() {
+            vec![]
+        } else {
+            vec![format!(
+                "{}: no longer checks:\n{}",
+                f.display(),
+                String::from_utf8_lossy(&out.stderr)
+            )]
+        }
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

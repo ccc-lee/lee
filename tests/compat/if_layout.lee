@@ -1,0 +1,18 @@
+-- Inside brackets an `if` ignores layout: `then` and `else` may start a
+-- line at any column (here left of the `if`).
+def f (n : Nat) : Nat := if n == 0 then 1 else 2
+
+theorem t : f 0 = 1 unfolding f := by
+  show (if 0 == 0 then 1
+    else 2) = 1
+  rfl
+
+theorem t2 (n : Nat) : f (n + 1) = 2 unfolding f := by
+  show (if n + 1 == 0
+    then 1
+    else 2) = 2
+  rfl
+
+-- Nested in brackets, each `else` goes to the nearest `if`.
+example : (if true then if false then 1 else 2
+  else 3) = 2 := rfl
