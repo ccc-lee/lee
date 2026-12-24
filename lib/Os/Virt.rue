@@ -35,4 +35,17 @@ def puts (s : String) : IO Unit := putChars s.toList
 @[trusted]
 def mtime : IO Nat := Raw.load64 mtimeAddr
 
+/-- Timer interrupts handled in Rue: arms the CLINT for `first` ticks and
+waits; each interrupt calls the program's function exported as
+`rue_on_timer` (`@[export_c "rue_on_timer"] def f (k : UInt64) : UInt64`,
+called with k = 0, 1, …), which returns the delay to the next interrupt,
+or 0 to stop. Interrupts are enabled only while waiting, so the handler
+never interrupts other Rue code. Returns the number of interrupts. -/
+@[extern_c "rue_virt_timer"]
+opaque runTimer (first : UInt64) : IO UInt64
+
+/-- The handler's result for interrupt `k` (the first 64). -/
+@[extern_c "rue_virt_tick_log"]
+opaque tickLog (k : UInt64) : IO UInt64
+
 end Virt

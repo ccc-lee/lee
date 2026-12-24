@@ -315,6 +315,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
             "-T".into(),
             v.join("link.ld").into(),
             v.join("crt.S").into(),
+            v.join("trap.S").into(),
             v.join("sys.c").into(),
             "-lc".into(),
             "-lm".into(),
