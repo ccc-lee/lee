@@ -364,7 +364,7 @@ def lexWords : List String → Option (List Tok)
 /-- The tokens of a text: parentheses, words and numbers, separated by
 white space; `;` starts a comment to the end of the line. -/
 def lex (s : String) : Option (List Tok) :=
-  let noComments := "\n".intercalate ((s.splitOn '\n').map (fun l => (l.splitOn ';').headD ""))
+  let noComments := "\n".intercalate ((s.splitOn "\n").map (fun l => (l.splitOn ";").headD ""))
   let spaced := String.join (noComments.toList.map (fun c =>
     if c == '(' then " ( " else if c == ')' then " ) " else String.singleton c))
   lexWords ((spaced.split Char.isWhitespace).filter (fun w => !w.isEmpty))

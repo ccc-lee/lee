@@ -14,11 +14,18 @@ def compare' (a b : Nat) : Ordering :=
 -- (and `Nat.bitwiseRec f a b`) are in the kernel's prelude, which computes
 -- them natively on literals; the VM and the C runtime too.
 
-def toDigitsAux : Nat → Nat → List Char → List Char
+/-- The digit `d` (below 36): `0`–`9`, then `a`–`z`. -/
+def digitChar (d : Nat) : Char := if d < 10 then Char.mk (48 + d) else Char.mk (87 + d)
+
+def toDigitsAux (base : Nat) : Nat → Nat → List Char → List Char
   | 0, _, acc => acc
   | fuel + 1, n, acc =>
-    let acc := Char.mk (48 + n % 10) :: acc
-    if n < 10 then acc else toDigitsAux fuel (n / 10) acc
+    let acc := digitChar (n % base) :: acc
+    if n < base then acc else toDigitsAux base fuel (n / base) acc
+
+/-- The digits of `n` in `base` (2 to 36), most significant first:
+`Nat.toDigits 16 255 = ['f', 'f']`. -/
+def toDigits (base n : Nat) : List Char := toDigitsAux base (n + 1) n []
 
 end Nat
 

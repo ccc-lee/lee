@@ -49,8 +49,8 @@ def firstEven (xs : List Nat) : Option Nat := Id.run do
 #eval [1, 2, 3].getLast?
 #eval ([] : List Nat).head?
 #eval List.range 5
-#eval "a,bb,,c".splitOn ','
-#eval "-".intercalate ("a,bb,,c".splitOn ',')
+#eval "a,bb,,c".splitOn ","
+#eval "-".intercalate ("a,bb,,c".splitOn ",")
 #eval "42".toNat!
 #eval "hello".toUpper
 #eval [1, 2, 1, 3, 2].eraseDups

@@ -294,6 +294,17 @@ instance : Inhabited Int := ⟨.ofNat 0⟩
 instance {n : Nat} : OfNat Int n := ⟨.ofNat n⟩
 instance : ToString Int := ⟨Int.toString⟩
 
+/-- An optional `-` (or `+`) and decimal digits. -/
+def String.toInt? (s : String) : Option Int :=
+  if s.startsWith "-" then (s.drop 1).toNat?.map (fun n => Int.neg (Int.ofNat n))
+  else if s.startsWith "+" then (s.drop 1).toNat?.map Int.ofNat
+  else s.toNat?.map Int.ofNat
+
+def String.toInt! (s : String) : Int :=
+  match s.toInt? with
+  | some i => i
+  | none => panic ("String.toInt!: not an integer: " ++ s)
+
 /-! ## The laws in operator form (`rw` matches `a + b`, not `Int.add a b`) -/
 
 namespace Int

@@ -449,7 +449,7 @@ def boxArgs (n : Nat) : String :=
 or `u`, and `!` for an `IO` action). -/
 def ffiParse (p : String) : Option (String × String) :=
   if p.startsWith "ffi:" then
-    match (p.drop 4).splitOn ':' with
+    match (p.drop 4).splitOn ":" with
     | codes :: rest => some (codes, ":".intercalate rest)
     | [] => none
   else none
@@ -503,7 +503,7 @@ def u64Params (n : Nat) : String :=
 NUL-terminated copies freed after the call; for `IO` the world argument
 is dropped (the arguments are consumed, as by every primitive). -/
 def ffiWrapper (o : Out) (sym codes : String) : Out :=
-  let parts : List Char × List Char := match codes.splitOn '>' with
+  let parts : List Char × List Char := match codes.splitOn ">" with
     | [a, r] => (a.toList, r.toList)
     | _ => ([], ['n'])
   let argc := parts.1

@@ -128,7 +128,7 @@ namespace Path
 
 /-- The parts between `/`s (empty ones dropped). -/
 def components (p : String) : List String :=
-  (p.splitOn '/').filter (fun c => !c.isEmpty)
+  (p.splitOn "/").filter (fun c => !c.isEmpty)
 
 def isAbsolute (p : String) : Bool := p.startsWith "/"
 
@@ -152,7 +152,7 @@ def parent (p : String) : String :=
 
 /-- The file name's extension, after its last `.` (none for `.bashrc`). -/
 def extension (p : String) : Option String :=
-  let parts := (fileName p).splitOn '.'
+  let parts := (fileName p).splitOn "."
   match parts with
   | [] => none
   | [_] => none

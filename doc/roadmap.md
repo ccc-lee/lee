@@ -590,6 +590,7 @@ flowchart LR
 | v0.138 ✅ | MT/T10 套件登錄：`registry/index.toml` 是以 git 管理的索引（每個版本一筆 `[[package]]`：name、version、git、description；版本就是套件 repo 的 `vX.Y.Z` 標籤），`LEE_REGISTRY` 可換成別的檔案或 URL（URL 的副本快取在 `~/.lee/registry/`）。`lee search [QUERY]`；`lee add NAME [--version V]` 從索引加上 git 依賴（該版本的標籤）；`lee publish [--dry-run]` 檢查（`lee.toml` 有 X.Y.Z 版本與 description、沒有 path 依賴、git 工作區乾淨、`lee check` 與 `lee test` 通過、名稱屬於同一個 repo、版本沒發佈過）後打標籤並推到 origin，索引是本機檔案時直接加入，否則印出要以 PR 加入的項目。macOS 的 release 改由 `scripts/release-mac.sh` 在 Mac 上建置上傳（GitHub 的 macOS runner 不可用）；`lee self update` 以數字比較版本。**MT 工具鏈完成** | 工具 |
 | v0.139 ✅ | MS 第一步，IO 的錯誤與檔案系統（`lib/core/IO.lee`，自動載入）：`IO.FS` 的 `readFile`、`writeFile`、`appendFile`、`removeFile`、`removeDir`、`removeAll`、`createDir`、`createDirAll`、`readDir`（排序）、`rename` 回傳 `Except IO.Error α`，`exists`／`isFile`／`isDir`；`IO.Error` 有 `kind`（`notFound`、`permissionDenied`、`alreadyExists`、`isDirectory`、`notDirectory`、`directoryNotEmpty`、`other`）、操作、路徑與系統的說明；`IO.ofExcept` 遇到錯誤時印到標準錯誤並以 1 結束；`IO.eprint`／`eprintln`、`IO.exit code`。`Path`：`join`、`parent`、`fileName`、`extension`、`stem`、`withExtension`、`components`、`isAbsolute`。原語在 VM（Rust）與 runtime（C）各一份，`tests/run/fs.lee` 比對兩者；裸機（RISC-V newlib）沒有檔案系統，原語回報錯誤。新語法：`do` 中的 `match ← e with`。另外補上 `String.endsWith`、`List.getLastD`、`Inhabited (Except ε α)` | 標準函式庫 |
 | v0.140 ✅ | MS 集合型別：`Std.HashMap` 改用 Lean 4 的名稱（`get?`、`getD`、`get!`，取代 `find?`／`findD`），加上 `insertIfNew`、`alter`、`modify`、`keys`、`values`、`map`、`filter`、`for (k, v) in m`、`Repr`；`HashSet`（`union`、`inter`、`diff`）。`Std.TreeMap`：以 `Ord` 排序的 AVL 樹，`get?`、`insert`、`erase`、`alter`、`min?`／`max?`、`lowerBound?`（≤ k 的最大鍵）／`upperBound?`、依鍵遞增的 `toList`／`fold`／`for`；`TreeSet`。`Std.Deque`：兩端推入與取出，攤銷常數時間，定理 `toList_pushBack`、`toList_pushFront`。`tests/run/collections.lee` 在 VM 與原生比對，含一千個亂序插入的鍵（樹高在 AVL 界限內、刪除後仍有序）。核心補上 `Repr (α × β)`。Elaborator：沒有型別標註的 `let` 在值 elaborate 完後就把數字的型別定下來（預設 `Nat`，與 Lean 相同）；原本要等到宣告結束，一串這樣的 `let` 留下的 metavariable 對前面的區域變數層層抽象，檢查時間指數成長（`tests/accept/let_numeral_chain.lee`） | 標準函式庫 |
+| v0.141 ✅ | MS 字串（核心，名稱與 Lean 相同）：`splitOn` 改成以字串分隔（原本是字元，與 Lean 不同；呼叫處一併更新），`replace`、`lines`（`\r\n` 亦可，結尾的換行不產生空行）、`words`、`isInfixOf`、`indexOf?`、`lastIndexOf?`、`takeWhile`、`dropWhile`、`takeRight`、`dropRight`、`front`、`back`、`capitalize`、`decapitalize`、`replicate`、`pushn`、`leftpad`、`rightpad`；`Nat.toDigits base n`、`Nat.digitChar`；`Std.Int` 的 `String.toInt?`／`toInt!`。`tests/run/text.lee` 在 VM 與原生比對 | 標準函式庫 |
 
 ### M0：專案骨架
 
@@ -806,7 +807,7 @@ flowchart LR
 - [ ] 核心型別整理：`Option`、`Except`／`Result`、`List`、`Array`、`String`、`Char`、整數型別的完整 API（命名與 Lean 相容）
   - [ ] 多元組的 `toString`／`repr` 印成 `(a, b, c)`（目前是 `(a, (b, c))`）
 - [x] 集合（v0.140）：`HashMap`、`HashSet`、`TreeMap`／`TreeSet`（有序，AVL）、`Deque`
-- [ ] 字串：切割、搜尋、取代、格式化、`toString`／`parse`
+- [x] 字串（v0.141）：切割、搜尋、取代、補齊、數字的進位制與解析（浮點數的格式化隨 `Float` 一起做）
 - [x] IO 的錯誤與檔案系統（v0.139）：`IO.Error`、`IO.FS`、`Path`、`IO.eprintln`、`IO.exit`、`IO.ofExcept`
 - [ ] IO 的其餘部分：行程（環境變數、執行子行程）、時間
 - [ ] 資料格式：JSON（解析與輸出）
