@@ -4,7 +4,7 @@ A Programming Language like Lean but Run Very Fast.
 
 Lee 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫作業系統、應用程式、AI 程式，也可以當作高階綜合（HLS）語言設計電路，並且**證明作業系統與電路的正確性**。
 
-> **狀態：v0.x，朝 v1.0 前進。** `lee` 可以檢查證明、在 VM 上執行程式、編譯成原生執行檔；v1.0 之前的重點是工具鏈、標準函式庫與固定語法，見 [路線圖](doc/roadmap.md)。
+> **狀態：v0.x，朝 v1.0 前進。** `lee` 可以檢查證明、在 VM 上執行程式、編譯成原生執行檔；v1.0 之前的重點是工具鏈、標準函式庫與固定語法，見 [路線圖](https://github.com/ccc2027/lee/blob/main/doc/roadmap.md)。
 
 ```sh
 cargo install lee
@@ -90,12 +90,16 @@ lee check            # 型別檢查整個專案（從主程式 import 到的模�
 lee build            # 編譯成 build/hello
 lee test             # 執行 tests/ 中的測試（`-- expect:` 比對輸出、`-- error:` 預期錯誤）
 lee init             # 在目前的目錄建立專案
+lee new --lib json   # 函式庫（src/Lib.lee，沒有 main）
+lee add json --path ../json                 # 相依套件：import json、import json.Parse
+lee add web --git https://… --tag v1.0      # git 相依，commit 記在 lee.lock
+lee update / lee tree / lee remove json
 lee help             # 所有指令
 ```
 
 `src/Main.lee` 的 `import Util.Math` 會找 `src/Util/Math.lee`。
 
-`lee build` 把抹除後的程式（`lee dump --ir`）交給用 Lee 寫的後端 [`compiler/back`](crates/lee/dist/compiler/back/Back.lee)，後端在 VM 上執行並產生 C，再與 [`runtime/lee.c`](crates/lee/dist/runtime/lee.c) 一起編譯。
+`lee build` 把抹除後的程式（`lee dump --ir`）交給用 Lee 寫的後端 [`compiler/back`](https://github.com/ccc2027/lee/blob/main/crates/lee/dist/compiler/back/Back.lee)，後端在 VM 上執行並產生 C，再與 [`runtime/lee.c`](https://github.com/ccc2027/lee/blob/main/crates/lee/dist/runtime/lee.c) 一起編譯。
 
 ## 架構
 
@@ -132,12 +136,12 @@ flowchart LR
 
 ## 文件
 
-- [路線圖](doc/roadmap.md)：目標、核心型別論、作業系統、HLS、端到端驗證、信任基礎、里程碑 M0–M14
+- [路線圖](https://github.com/ccc2027/lee/blob/main/doc/roadmap.md)：目標、核心型別論、作業系統、HLS、端到端驗證、信任基礎、里程碑 M0–M14
 
 ## 參考
 
-Rattle / AnTT、Lean 4、Idris 2、Koka、seL4、Clash、Kami、Kôika、CakeML。詳見 [路線圖 §15](doc/roadmap.md#15-參考)。
+Rattle / AnTT、Lean 4、Idris 2、Koka、seL4、Clash、Kami、Kôika、CakeML。詳見 [路線圖 §15](https://github.com/ccc2027/lee/blob/main/doc/roadmap.md#15-參考)。
 
 ## 授權
 
-[MIT](LICENSE)
+[MIT](https://github.com/ccc2027/lee/blob/main/LICENSE)

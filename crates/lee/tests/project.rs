@@ -243,3 +243,105 @@ fn lee_test() {
     assert!(ok(&lee(&p, &["test", "Math"])).contains("1 passed; 0 failed"));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Dependencies: a path library that depends on another one, a git
+/// library at a tag (kept in lee.lock, moved by `lee update`), `tree`,
+/// `remove`.
+#[test]
+fn dependencies() {
+    let tmp = scratch("deps");
+    let data = tmp.join("data");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lee = |dir: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_lee"))
+            .args(args)
+            .current_dir(dir)
+            .env("LEE_PATH", root.join("lib"))
+            .env("LEE_HOME", &root)
+            .env("LEE_DATA_DIR", &data)
+            .output()
+            .expect("run lee")
+    };
+    let write = |p: PathBuf, s: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap()
+    };
+    ok(&lee(&tmp, &["new", "--lib", "base"]));
+    write(tmp.join("base/src/Lib.lee"), "def one : Nat := 1\n");
+    ok(&lee(&tmp, &["new", "--lib", "mid"]));
+    ok(&lee(
+        &tmp.join("mid"),
+        &["add", "base", "--path", "../base"],
+    ));
+    write(
+        tmp.join("mid/src/Lib.lee"),
+        "import base\n\ndef two : Nat := one + one\n",
+    );
+    write(
+        tmp.join("mid/src/Extra/Three.lee"),
+        "def three : Nat := 3\n",
+    );
+    ok(&lee(&tmp, &["new", "app"]));
+    let app = tmp.join("app");
+    ok(&lee(&app, &["add", "mid", "--path", "../mid"]));
+    write(
+        app.join("src/Main.lee"),
+        "import mid\nimport mid.Extra.Three\n\ndef main : IO Unit := IO.println s!\"{two} {three}\"\n",
+    );
+    assert_eq!(ok(&lee(&app, &["run"])), "2 3\n");
+    let tree = ok(&lee(&app, &["tree"]));
+    assert!(
+        tree.contains("  mid ") && tree.contains("    base "),
+        "{tree}"
+    );
+    // A git library: v1 is tagged, v2 is newer.
+    let git = |dir: &Path, args: &[&str]| {
+        Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    if git(&tmp, &["--version"]) {
+        ok(&lee(&tmp, &["new", "--lib", "gl"]));
+        let gl = tmp.join("gl");
+        write(gl.join("src/Lib.lee"), "def ver : String := \"v1\"\n");
+        assert!(git(&gl, &["init", "-q"]) && git(&gl, &["add", "-A"]));
+        assert!(git(&gl, &["commit", "-qm", "v1"]) && git(&gl, &["tag", "v1"]));
+        write(gl.join("src/Lib.lee"), "def ver : String := \"v2\"\n");
+        assert!(git(&gl, &["commit", "-qam", "v2"]));
+        let url = gl.to_string_lossy().into_owned();
+        ok(&lee(&app, &["add", "gl", "--git", &url, "--tag", "v1"]));
+        assert!(std::fs::read_to_string(app.join("lee.lock"))
+            .unwrap()
+            .contains("name = \"gl\""));
+        write(
+            app.join("src/Main.lee"),
+            "import mid\nimport gl\n\ndef main : IO Unit := IO.println s!\"{two} {ver}\"\n",
+        );
+        assert_eq!(ok(&lee(&app, &["run"])), "2 v1\n");
+        // Without a tag: the lock keeps v1 until `lee update`.
+        let toml = std::fs::read_to_string(app.join("lee.toml")).unwrap();
+        std::fs::write(app.join("lee.toml"), toml.replace(", tag = \"v1\"", "")).unwrap();
+        assert_eq!(ok(&lee(&app, &["run"])), "2 v1\n");
+        ok(&lee(&app, &["update", "gl"]));
+        assert_eq!(ok(&lee(&app, &["run"])), "2 v2\n");
+        ok(&lee(&app, &["remove", "gl"]));
+        assert!(!app.join("lee.lock").exists());
+    }
+    // Errors leave lee.toml as it was.
+    let before = std::fs::read_to_string(app.join("lee.toml")).unwrap();
+    assert!(!lee(&app, &["add", "nope", "--path", "../nope"])
+        .status
+        .success());
+    assert!(!lee(&app, &["add", "bad-name", "--path", "../base"])
+        .status
+        .success());
+    assert_eq!(
+        std::fs::read_to_string(app.join("lee.toml")).unwrap(),
+        before
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

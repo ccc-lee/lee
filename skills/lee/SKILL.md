@@ -17,6 +17,8 @@ lee new NAME                # a project: NAME/lee.toml, NAME/src/Main.lee; `lee 
 lee env                     # where lee finds lib/ (the standard library), compiler/, runtime/: the repo it was built in, LEE_HOME, or ~/.lee/toolchains/ unpacked from the executable
 lee test [FILTER]           # every tests/**/*.lee of the project in its own process: must run and print its `-- expect: TEXT` lines, or fail check with its `-- error: TEXT` lines; tests/ may import the project's src/ modules
 lee clean [--cache]         # remove the project's build/; --cache also clears the proof cache (~/.lee/cache: theorems' kernel terms, reused when the source text and statement are unchanged; the kernel still checks them)
+lee new --lib NAME          # a library: src/Lib.lee, no main
+lee add NAME --path DIR | --git URL [--tag T|--rev R|--branch B]   # a dependency: `import NAME` is its main file, `import NAME.A.B` its A/B.lee; git commits go to lee.lock; also lee remove / update / tree
 lee run | check | build     # without FILE: the project's main file (lee.toml here or above); `lee run -- ARGS`; build → build/NAME
 lee check FILE.lee          # elaborate and kernel-check
 lee run FILE.lee            # run #eval commands and `main` on the VM

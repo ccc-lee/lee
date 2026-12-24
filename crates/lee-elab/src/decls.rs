@@ -437,6 +437,33 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
     }
 }
 
+/// A module of a dependency: `LEE_PACKAGES` lists packages as
+/// `NAME=SRC_DIR=MAIN_FILE`, separated by `;` (the `lee` command sets it
+/// from `lee.toml`). `import NAME` is the main file, `import NAME.A.B` is
+/// `SRC_DIR/A/B.lee`.
+fn package_module(m: &str) -> Option<std::path::PathBuf> {
+    let pkgs = std::env::var("LEE_PACKAGES").ok()?;
+    let (head, rest) = match m.split_once('.') {
+        Some((h, r)) => (h, Some(r)),
+        None => (m, None),
+    };
+    for entry in pkgs.split(';') {
+        let mut parts = entry.splitn(3, '=');
+        let (Some(name), Some(src), Some(main)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if name != head {
+            continue;
+        }
+        let p = match rest {
+            None => std::path::PathBuf::from(main),
+            Some(r) => std::path::Path::new(src).join(format!("{}.lee", r.replace('.', "/"))),
+        };
+        return p.is_file().then_some(p);
+    }
+    None
+}
+
 /// Where `import A.B` looks for `A/B.lee`: the importing file's directory,
 /// every `lib/` directory above it, then the directories in `LEE_PATH`.
 fn search_roots(file: &str) -> Vec<std::path::PathBuf> {
@@ -985,11 +1012,12 @@ fn import(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
 
 fn import_lee(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
     let rel = format!("{}.lee", m.replace('.', "/"));
-    let Some(path) = search_roots(&st.file)
-        .into_iter()
-        .map(|r| r.join(&rel))
-        .find(|p| p.is_file())
-    else {
+    let Some(path) = package_module(m).or_else(|| {
+        search_roots(&st.file)
+            .into_iter()
+            .map(|r| r.join(&rel))
+            .find(|p| p.is_file())
+    }) else {
         return err(pos, format!("cannot find module `{m}` (looked for `{rel}` beside this file, in `lib/` and in LEE_PATH)"));
     };
     let key = std::fs::canonicalize(&path)

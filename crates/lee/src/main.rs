@@ -1,5 +1,6 @@
 //! `lee`: the Lee command: projects, checking, running, building.
 
+mod deps;
 mod lsp;
 mod project;
 mod test;
@@ -16,8 +17,16 @@ around the current directory (its lee.toml): its main file, and for build
 the executable build/NAME.
 
 projects:
-  new NAME                   create the project NAME in a new directory
-  init [NAME]                create a project in the current directory
+  new [--lib] NAME           create the project NAME in a new directory
+                             (--lib: a library, src/Lib.lee, no main)
+  init [--lib] [NAME]        create a project in the current directory
+  add NAME --path DIR        depend on a project: `import NAME` (its main
+  add NAME --git URL [--tag T | --rev R | --branch B]
+                             file), `import NAME.Module`; git commits are
+                             kept in lee.lock
+  remove NAME                drop a dependency
+  update [NAME...]           move git dependencies to their newest commit
+  tree                       print the dependencies
 
 commands:
   check [--json] FILE        elaborate and kernel-check a file
@@ -535,7 +544,28 @@ fn real_main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    // The project's dependencies, for the commands that read Lee code.
+    if matches!(
+        cmd.as_str(),
+        "check" | "dump" | "run" | "build" | "report" | "test" | "lsp"
+    ) {
+        if let Err(e) = deps::setup() {
+            eprintln!("lee: {e}");
+            return ExitCode::from(2);
+        }
+    }
+    let dep_cmd = |r: Result<(), String>| match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("lee {cmd}: {e}");
+            ExitCode::from(2)
+        }
+    };
     match cmd.as_str() {
+        "add" => dep_cmd(deps::add(&args[1..])),
+        "remove" => dep_cmd(deps::remove(&args[1..])),
+        "update" => dep_cmd(deps::update(&args[1..])),
+        "tree" => dep_cmd(deps::tree()),
         "version" | "--version" => {
             println!("lee {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -598,8 +628,10 @@ fn real_main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "new" => {
-            let [_, name] = &args[..] else {
-                eprintln!("usage: lee new NAME");
+            let lib = args[1..].iter().any(|a| a == "--lib");
+            let rest: Vec<&String> = args[1..].iter().filter(|a| *a != "--lib").collect();
+            let [name] = rest[..] else {
+                eprintln!("usage: lee new [--lib] NAME");
                 return ExitCode::from(2);
             };
             let dir = std::path::Path::new(name);
@@ -607,7 +639,11 @@ fn real_main() -> ExitCode {
                 eprintln!("lee new: {name} already exists (use `lee init` inside it)");
                 return ExitCode::from(2);
             }
-            match project::create(dir, name) {
+            match project::create(dir, name, lib) {
+                Ok(()) if lib => {
+                    println!("created library `{name}`: cd {name} && lee test");
+                    ExitCode::SUCCESS
+                }
                 Ok(()) => {
                     println!("created project `{name}`: cd {name} && lee run");
                     ExitCode::SUCCESS
@@ -619,18 +655,24 @@ fn real_main() -> ExitCode {
             }
         }
         "init" => {
-            let name = match &args[1..] {
+            let lib = args[1..].iter().any(|a| a == "--lib");
+            let rest: Vec<String> = args[1..]
+                .iter()
+                .filter(|a| *a != "--lib")
+                .cloned()
+                .collect();
+            let name = match &rest[..] {
                 [] => std::env::current_dir()
                     .ok()
                     .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .unwrap_or_default(),
                 [n] => n.clone(),
                 _ => {
-                    eprintln!("usage: lee init [NAME]");
+                    eprintln!("usage: lee init [--lib] [NAME]");
                     return ExitCode::from(2);
                 }
             };
-            match project::create(std::path::Path::new("."), &name) {
+            match project::create(std::path::Path::new("."), &name, lib) {
                 Ok(()) => {
                     println!("created project `{name}`: lee run");
                     ExitCode::SUCCESS
