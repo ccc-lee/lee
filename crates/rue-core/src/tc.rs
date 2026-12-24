@@ -52,9 +52,61 @@ pub mod names {
     pub const BOOL_TRUE: &str = "Bool.true";
     pub const BOOL_FALSE: &str = "Bool.false";
     /// Binary operations on `Nat` that the kernel computes on literals.
-    pub const NAT_BINOPS: [&str; 8] = [
-        "Nat.add", "Nat.sub", "Nat.mul", "Nat.div", "Nat.mod", "Nat.pow", "Nat.beq", "Nat.ble",
+    pub const NAT_BINOPS: [&str; 13] = [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.div",
+        "Nat.mod",
+        "Nat.pow",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.land",
+        "Nat.lor",
+        "Nat.xor",
+        "Nat.shiftLeft",
+        "Nat.shiftRight",
     ];
+}
+
+/// A built-in binary operation (`names::NAT_BINOPS`) on literals, as the
+/// kernel computes it; `None` when the result would be too large.
+pub fn nat_binop(op: &str, a: &BigNat, b: &BigNat) -> Option<Expr> {
+    let bool_ = |v: bool| {
+        Expr::cnst(
+            if v {
+                names::BOOL_TRUE
+            } else {
+                names::BOOL_FALSE
+            }
+            .into(),
+            vec![],
+        )
+    };
+    Some(match op {
+        "Nat.add" => Expr::nat(a.add(b)),
+        "Nat.sub" => Expr::nat(a.sub(b)),
+        "Nat.mul" => Expr::nat(a.mul(b)),
+        "Nat.div" => Expr::nat(a.divmod(b).0),
+        "Nat.mod" => Expr::nat(a.divmod(b).1),
+        "Nat.pow" => Expr::nat(a.pow(b, POW_MAX_BITS)?),
+        "Nat.beq" => bool_(a == b),
+        "Nat.ble" => bool_(a <= b),
+        "Nat.land" => Expr::nat(a.and(b)),
+        "Nat.lor" => Expr::nat(a.or(b)),
+        "Nat.xor" => Expr::nat(a.xor(b)),
+        "Nat.shiftLeft" => {
+            let k = b
+                .to_u64()
+                .filter(|k| a.is_zero() || a.bits() + k <= POW_MAX_BITS)?;
+            Expr::nat(a.shl(k))
+        }
+        "Nat.shiftRight" => match b.to_u64() {
+            Some(k) => Expr::nat(a.shr(k)),
+            None => Expr::nat(BigNat::zero()),
+        },
+        _ => return None,
+    })
 }
 
 /// The result of lazy delta reduction: decided, or both sides with no more
@@ -489,31 +541,7 @@ impl<'a> TypeChecker<'a> {
             lits[i] = v;
         }
         let [a, b] = lits;
-        let bool_ = |v: bool| {
-            Expr::cnst(
-                if v {
-                    names::BOOL_TRUE
-                } else {
-                    names::BOOL_FALSE
-                }
-                .into(),
-                vec![],
-            )
-        };
-        Ok(Some(match &**n {
-            "Nat.add" => Expr::nat(a.add(&b)),
-            "Nat.sub" => Expr::nat(a.sub(&b)),
-            "Nat.mul" => Expr::nat(a.mul(&b)),
-            "Nat.div" => Expr::nat(a.divmod(&b).0),
-            "Nat.mod" => Expr::nat(a.divmod(&b).1),
-            "Nat.pow" => match a.pow(&b, POW_MAX_BITS) {
-                Some(p) => Expr::nat(p),
-                None => return Ok(None),
-            },
-            "Nat.beq" => bool_(a == b),
-            "Nat.ble" => bool_(a <= b),
-            _ => unreachable!(),
-        }))
+        Ok(nat_binop(n, &a, &b))
     }
 
     /// One step of a recursor applied to a constructor.

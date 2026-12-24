@@ -63,3 +63,36 @@ abbrev Nat.div : Nat → Nat → Nat :=
 -- mod x y = x - y * (x / y); mod x 0 = x
 abbrev Nat.mod : Nat → Nat → Nat :=
   fun (x y : Nat) => Nat.sub x (Nat.mul y (Nat.div x y))
+
+-- Bitwise operations, bit by bit from the lowest, with a + b + 1 as fuel
+-- (each step halves both). The kernel computes them natively.
+abbrev Nat.bitwiseRec : (Bool → Bool → Bool) → Nat → Nat → Nat :=
+  fun (f : Bool → Bool → Bool) (a b : Nat) =>
+    Nat.rec.{1} (fun (x : Nat) => Nat → Nat → Nat)
+      (fun (x y : Nat) => Nat.zero)
+      (fun (fuel : Nat) (ih : Nat → Nat → Nat) (x y : Nat) =>
+        Nat.cond (Bool.and (Nat.beq x Nat.zero) (Nat.beq y Nat.zero)) Nat.zero
+          (Nat.add
+            (Nat.mul (Nat.succ (Nat.succ Nat.zero))
+              (ih (Nat.div x (Nat.succ (Nat.succ Nat.zero))) (Nat.div y (Nat.succ (Nat.succ Nat.zero)))))
+            (Nat.cond
+              (f (Nat.beq (Nat.mod x (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero))
+                 (Nat.beq (Nat.mod y (Nat.succ (Nat.succ Nat.zero))) (Nat.succ Nat.zero)))
+              (Nat.succ Nat.zero) Nat.zero)))
+      (Nat.succ (Nat.add a b)) a b
+
+abbrev Nat.land : Nat → Nat → Nat :=
+  fun (a b : Nat) => Nat.bitwiseRec Bool.and a b
+
+abbrev Nat.lor : Nat → Nat → Nat :=
+  fun (a b : Nat) => Nat.bitwiseRec (fun (p q : Bool) => Bool.rec.{1} (fun (x : Bool) => Bool) q Bool.true p) a b
+
+abbrev Nat.xor : Nat → Nat → Nat :=
+  fun (a b : Nat) => Nat.bitwiseRec (fun (p q : Bool) =>
+    Bool.rec.{1} (fun (x : Bool) => Bool) q (Bool.rec.{1} (fun (x : Bool) => Bool) Bool.true Bool.false q) p) a b
+
+abbrev Nat.shiftLeft : Nat → Nat → Nat :=
+  fun (a b : Nat) => Nat.mul a (Nat.pow (Nat.succ (Nat.succ Nat.zero)) b)
+
+abbrev Nat.shiftRight : Nat → Nat → Nat :=
+  fun (a b : Nat) => Nat.div a (Nat.pow (Nat.succ (Nat.succ Nat.zero)) b)

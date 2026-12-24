@@ -1,0 +1,14 @@
+-- The kernel computes `Nat.land`, `lor`, `xor`, `shiftLeft` and
+-- `shiftRight` natively on literals (like `Nat.add`), so proofs by `rfl`
+-- or `decide` about large numbers are immediate; the VM and the C runtime
+-- run them natively too.
+-- expect: 999936 1000063 127 3802951800684688204490109616128 1
+example : Nat.land 1000000 999999 = 999936 := rfl
+example : Nat.lor 1000000 999999 = 1000063 := rfl
+example : Nat.xor 1000000 999999 = 127 := by decide
+example : Nat.shiftLeft 3 100 = 3802951800684688204490109616128 := rfl
+example : Nat.shiftRight 3802951800684688204490109616128 101 = 1 := by decide
+example : Nat.land (2 ^ 64 - 1) (2 ^ 70 + 5) = 5 := rfl
+
+def main : IO Unit :=
+  IO.println s!"{Nat.land 1000000 999999} {Nat.lor 1000000 999999} {Nat.xor 1000000 999999} {Nat.shiftLeft 3 100} {Nat.shiftRight 3802951800684688204490109616128 101}"

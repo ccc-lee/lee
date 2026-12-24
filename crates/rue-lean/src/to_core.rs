@@ -58,7 +58,15 @@ pub const RENAMED_PREFIX: &str = "Lean.Builtin.";
 /// match, but Lean's proofs only use how they reduce on constructors, as
 /// Rue's do: those are identified by type, and keep the kernel's native
 /// arithmetic.
-pub const RENAME_BUILTINS: [&str; 2] = ["Nat.div", "Nat.mod"];
+pub const RENAME_BUILTINS: [&str; 7] = [
+    "Nat.div",
+    "Nat.mod",
+    "Nat.land",
+    "Nat.lor",
+    "Nat.xor",
+    "Nat.shiftLeft",
+    "Nat.shiftRight",
+];
 
 /// A Lean name as a Rue name: components that Rue's `.core` syntax would
 /// not read are mangled (`0` → `_0`, `x@y` → `x_x40_y`).

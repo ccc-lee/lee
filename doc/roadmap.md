@@ -549,6 +549,7 @@ flowchart LR
 | v0.114 ✅ | IR 最佳化：instance 方法內聯、已知建構子的 `case`、高階遞迴函數對已知函數引數的特化；mapfold 快 30%、quicksort 快 21% | M9 效能 |
 | v0.115 ✅ | 巨集的替代形式（可選部分、多種關鍵字組合）與參數優先順序 `x:term:N` | M6 |
 | v0.116 ✅ | 巨集的重複參數 `xs:term,*` | M6 |
+| v0.117 ✅ | kernel 原生計算位元運算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight` | M8 |
 
 ### M0：專案骨架
 
@@ -724,7 +725,7 @@ flowchart LR
   - [x] `Std.LeanList`（v0.9）：Lean 的遞迴定義以 `brecOn` 編譯，與 Rue 的不是定義相等，所以匯入成 `Lean.List.length`、`Lean.List.append`、`Lean.List.map`、`Lean.List.reverse`。`length_eq`、`append_eq`、`map_eq`、`reverse_eq` 以歸納法（用 Lean 自己的 `length_cons` 等方程式）證明兩者相等，再把 Lean 的定理搬到 Rue 的運算上：`length_append'`、`reverse_reverse'`、`length_reverse'`、`length_map'`、`map_append'`。`tests/lean/list_lemmas.rue`
   - [x] `import Lean.…` 讓 Rue 程式直接使用匯入的定理（`import Lean.Init.Data.Nat.Basic`）：`rue-elab` 依賴 `rue-lean`。檔案提到的每個 `Lean.n` 連同依賴由 kernel 檢查後加入環境（掃描原始碼裡的 `Lean.` 名稱，取最長的宣告名稱前綴；匯入 `.rue` 模組後也掃描，所以 `import Std.LeanNat` 的檔案也能寫 `Lean.n`）。Lean 的宣告若與 Rue 同名者相同（定理：型別相同；定義：型別與值定義相等；inductive：型別與建構子都相同）就是 Rue 的那個，`Lean.n` 是它的別名（`Lean.Eq.symm` 即 `Eq.symm`，`Lean.instAddNat` 即 Rue 的 `instAddNat`）；否則以 `Lean.n` 宣告（`Lean.HAdd`、`Lean.Nat.le`、`Lean.Nat.div`）。因為 `Add`、`instAddNat` 相同，Lean 的 `+` 展開後就是 Rue 的，`Lean.Nat.add_comm a b : a + b = b + a` 直接可用。被拒絕的名稱報出最初被拒絕的宣告與原因（`tests/lean/reject_sorry.rue`）。順帶修正：elaborator 的 `whnf_core` 不歸約套用在引數上的投影 `(proj S i x) a`（kernel 會）。測試 `tests/lean/*.rue`（`golden.rs::lean`，沒有 Lean 工具鏈時略過）。尚未：Lean 的 instance 不登記為 Rue 的 instance、Lean 的 structure 不能用 `.1`／欄位語法、`open Lean`
   - [x] 更大的匯入（v0.113）：`Init.Data.Array.Basic`（新增 7981）、`Init.Data.Fin.Basic`（5675）、`Init.Data.Option.Lemmas`（10274）整批匯入，拒絕的只有預期的種類與已知的兩個（`crates/rue-lean/tests/olean.rs::import_array_fin_option`）。`rue-lean` 改在 512 MiB 堆疊的執行緒中執行（`Lean.Data.Json.Basic` 的深層項原本會讓它堆疊溢位），`RUE_LEAN_TRACE=1` 逐一印出正在檢查的宣告
-  - [ ] kernel 原生計算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight`（Lean 的 kernel 有，Rue 的只在 VM）：`Lean.Data.Json.Basic` 的匯入卡在 `Nat.trailingZeros_lowWord_eq_mod`（`land (2^64 - 1) n = n % 2^64`），匯入器的環境只有 kernel 的 prelude，所以這裡的 `Nat.land` 是 Lean 自己以良基遞迴定義的版本，kernel 逐步展開它，耗盡 5000 萬步的上限要好幾分鐘（Lean 的 kernel 以名稱對 `Nat.land` 做 GMP 計算，信任它與定義一致）。可行的做法：Rue 的 kernel prelude 加入原生的位元運算，Lean 的定義改名（同 `Nat.div`）再證明兩者相等，或接受這類定理被拒絕
+  - [x] kernel 原生計算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight`（v0.117）：定義移到 kernel 的 `prelude.core`（`Nat.bitwiseRec f a b` 以 `a + b + 1` 為燃料逐位元計算；位移是乘、除以 `2 ^ b`），`tc.rs` 的 `nat_binop`（elaborator 也用它）在字面量上以 `bignum.rs` 原生計算，`tests.rs` 比對兩者；`rfl`／`decide` 證明大數的位元事實立即完成（`tests/run/bitwise_kernel.rue`）。Lean 匯入時這五個與 `Nat.div` 一樣比對定義，不同就以 `Lean.Builtin.` 改名，所以 Lean 自己的定義與證明照舊；`Lean.Data.Json.Basic` 的 `trailingZeros_lowWord_eq_mod` 談的是 Lean 的 `Nat.land`，仍然要逐步展開，另外處理
   - [ ] Rue kernel 尚缺而 Lean 有的其他功能（nested／mutual inductive 的完整支援等）依匯入的需要補上
 - [x] LSP 第一步（v0.31）：`ruec lsp` 在 stdin/stdout 上說 LSP。開檔（`didOpen`）與存檔（`didSave`）時以新的 elaborator 檢查整個檔案（在 1 GB 堆疊的執行緒中，panic 也回報成診斷），把第一個錯誤以 `publishDiagnostics` 送出，檔案通過時送空清單；`didChange` 只記下文字（大檔案每次按鍵都檢查太慢）；`shutdown`／`exit` 照規範，不支援的 request 回 `-32601`。JSON 與 URI 解碼自己寫，`ruec` 仍不需外部套件。`crates/ruec/tests/lsp.rs` 跑完整的一次對話
 - [x] 一個檔案回報多個錯誤（v0.32）：`decls::elab_source_all` 在宣告失敗時記下錯誤、跳過它、繼續下一個宣告（之後用到它的宣告也會失敗）；LSP 用它，`ruec check` 仍在第一個錯誤停下

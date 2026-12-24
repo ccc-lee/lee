@@ -969,21 +969,7 @@ impl<'e> Meta<'e> {
             lits[i] = v;
         }
         let [a, b] = lits;
-        let r = match &**n {
-            "Nat.add" => Expr::nat(a.add(&b)),
-            "Nat.sub" => Expr::nat(a.sub(&b)),
-            "Nat.mul" => Expr::nat(a.mul(&b)),
-            "Nat.div" => Expr::nat(a.divmod(&b).0),
-            "Nat.mod" => Expr::nat(a.divmod(&b).1),
-            "Nat.pow" => match a.pow(&b, 1 << 24) {
-                Some(p) => Expr::nat(p),
-                None => return Ok(None),
-            },
-            "Nat.beq" => bool_expr(a == b),
-            "Nat.ble" => bool_expr(a <= b),
-            _ => return Ok(None),
-        };
-        Ok(Some(r))
+        Ok(rue_core::tc::nat_binop(n, &a, &b))
     }
 
     pub fn whnf(&mut self, e: &Expr) -> MResult<Expr> {
@@ -1753,18 +1739,6 @@ pub fn lit_of(e: &Expr) -> Option<BigNat> {
         Kind::Const(n, _) if &**n == names::NAT_ZERO => Some(BigNat::zero()),
         _ => None,
     }
-}
-
-fn bool_expr(b: bool) -> Expr {
-    Expr::cnst(
-        if b {
-            names::BOOL_TRUE
-        } else {
-            names::BOOL_FALSE
-        }
-        .into(),
-        vec![],
-    )
 }
 
 /// `n` as `Nat.succ (n-1)` or `Nat.zero`.
