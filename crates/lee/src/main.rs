@@ -1,6 +1,7 @@
 //! `lee`: the Lee command: projects, checking, running, building.
 
 mod deps;
+mod fmt;
 mod lsp;
 mod project;
 mod test;
@@ -56,6 +57,10 @@ commands:
                              and directories given): each file must run
                              and print its `-- expect: TEXT` lines, or
                              fail with its `-- error: TEXT` lines
+  fmt [--check] [PATH...]    format the project's src/ and tests/ (or the
+                             files given): spacing and blank lines only,
+                             never indentation; --check lists what would
+                             change and exits 1
   clean [--cache]            remove the project's build/ (--cache: and the
                              proof cache, ~/.lee/cache)
   env                        print where lee finds its library and runtime
@@ -628,6 +633,7 @@ fn real_main() -> ExitCode {
         }
         "lsp" => lsp::serve(),
         "test" => test::main(&args[1..]),
+        "fmt" => fmt::main(&args[1..]),
         "clean" => {
             let cache = match &args[1..] {
                 [] => false,

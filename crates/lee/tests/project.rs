@@ -345,3 +345,25 @@ fn dependencies() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// `lee fmt --check` fails on an unformatted project and changes nothing;
+/// `lee fmt` formats it; then `--check` passes and the project still runs.
+#[test]
+fn fmt_check() {
+    let tmp = scratch("fmt");
+    ok(&lee(&tmp, &["new", "demo"]));
+    let p = tmp.join("demo");
+    let main = p.join("src/Main.lee");
+    let messy = "def two:Nat:=2   \n\n\n\ndef main : IO Unit :=\n  IO.println s!\"{two}\"";
+    std::fs::write(&main, messy).unwrap();
+    assert_eq!(lee(&p, &["fmt", "--check"]).status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&main).unwrap(), messy);
+    ok(&lee(&p, &["fmt"]));
+    assert_eq!(
+        std::fs::read_to_string(&main).unwrap(),
+        "def two:Nat := 2\n\ndef main : IO Unit :=\n  IO.println s!\"{two}\"\n"
+    );
+    ok(&lee(&p, &["fmt", "--check"]));
+    assert_eq!(ok(&lee(&p, &["run"])), "2\n");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

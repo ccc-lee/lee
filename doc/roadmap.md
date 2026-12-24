@@ -583,6 +583,7 @@ flowchart LR
 | v0.131 ✅ | MT/T3 `lee test`：專案 `tests/` 中每個檔案在自己的行程中平行執行（預設最多 4 個，`-j N`），`-- expect:` 比對輸出並印出差異，`-- error:` 要求檢查失敗且錯誤訊息包含指定文字；`lee test NAME` 篩選；先確認主程式能通過檢查。專案模式下主程式所在目錄（`src/`）加入模組搜尋路徑，`tests/` 可以 import 專案的模組；`lee new` 附上 `tests/Basic.lee` | 工具 |
 | v0.132 ✅ | MT/T4 相依套件：`lee.toml` 的 `[dependencies]`（`path`，或 `git` 加 `tag`／`rev`／`branch`），遞迴解析相依的相依；git 相依以 commit 為單位放在 `~/.lee/git/checkouts/`，commit 記在 `lee.lock`，`lee update` 才移動；`import NAME` 是套件的主程式、`import NAME.A.B` 是它的 `A/B.lee`（`LEE_PACKAGES`）。`lee add`／`remove`／`update`／`tree`；`lee new --lib` 建立函式庫（`src/Lib.lee`，沒有 `main`）。README 的連結改成絕對網址（crates.io 上相對連結會壞） | 工具 |
 | v0.133 ✅ | MT/T5 錯誤訊息：第一行維持 `檔案:行:列: error: 訊息`（編輯器可點），接著印出原始碼那一行並用 `^^^` 標出位置，再印出其餘說明；終端機上有顏色（`NO_COLOR` 關閉）。名稱打錯時附上 `help: did you mean …?`：未知的識別字比對區域變數與全域名稱、`x.f`／`T.f` 比對該型別命名空間中的名稱（編輯距離，相鄰字母對調算一次） | 工具 |
+| v0.134 ✅ | MT/T6 `lee fmt [--check]`：保守的格式化，不改縮排（Lee 依縮排解析）也不刪空白（對齊的欄位保留）：去掉行尾空白、連續空行留一行、檔尾一個換行、CRLF 改 LF，在 `:=`、`=>`、`←`、`→`、`↔`、`∧`、`∨` 兩側與 `,` 之後補上缺少的空白（字串、註解、語法宣告除外）。每個改動都要讓檔案解析出相同的宣告（不計位置），否則逐行退回；單獨無法解析的檔案只去掉行尾空白。`--check` 給 CI 用 | 工具 |
 
 ### M0：專案骨架
 
@@ -784,7 +785,7 @@ flowchart LR
 - [x] T3 `lee test`（v0.131）：專案的 `tests/*.lee`（以及 `src/` 中的 `#eval`、`theorem`）逐檔檢查並執行，以 `-- expect:` 註解比對輸出（golden 測試的機制給使用者用），平行執行、失敗時印差異；`lee test NAME` 篩選
 - [x] T4 相依套件（v0.132）：`lee.toml` 的 `[dependencies]`（`path`、`git` 加 `rev`／`tag`），`lee.lock` 鎖定版本，`lee add`／`remove`／`update`／`tree`；git 相依快取在 `~/.lee/git/`；相依套件的模組以套件名稱為前綴匯入
 - [x] T5 錯誤訊息（v0.133）：像 rustc 一樣印出原始碼片段與底線，`lee check` 的輸出有顏色（終端機時）；常見錯誤附上建議
-- [ ] T6 `lee fmt`：格式化（縮排、運算子空白、行寬），`--check` 給 CI 用
+- [x] T6 `lee fmt`（v0.134；保守版：只補空白、不改縮排）：格式化（縮排、運算子空白、行寬），`--check` 給 CI 用
 - [ ] T7 `lee doc`：從 doc comment 產生 HTML（定義、定理與型別），`--open`
 - [ ] T8 編輯器：VS Code 擴充套件（語法高亮、啟動 `lee lsp`）；LSP 加上 hover 型別、跳到定義、補全
 - [ ] T9 發佈與安裝：預先編好的執行檔（GitHub Releases，macOS／Linux），`curl … | sh` 安裝腳本，`lee self update`
