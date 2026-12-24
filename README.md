@@ -59,9 +59,19 @@ theorem counter_spec : ∀ t, (counter (pure true)).at t = Bits.ofNat t := by
 
 ## 安裝
 
+預先編好的執行檔（macOS、Linux；arm64、x86_64），裝到 `~/.lee/bin`：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ccc2027/lee/main/install.sh | sh
+```
+
+或用 cargo 從原始碼編譯：
+
 ```sh
 cargo install lee
 ```
+
+更新：`lee self update`（cargo 安裝的請再執行一次 `cargo install lee`）。
 
 不需要 repo：標準函式庫、後端與 C runtime 都嵌入在執行檔裡，第一次執行時展開到 `~/.lee/`。`lee env` 印出 `lee` 用到的路徑。`lee build` 需要 C 編譯器（`cc`）。
 

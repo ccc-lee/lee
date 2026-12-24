@@ -586,6 +586,7 @@ flowchart LR
 | v0.134 ✅ | MT/T6 `lee fmt [--check]`：保守的格式化，不改縮排（Lee 依縮排解析）也不刪空白（對齊的欄位保留）：去掉行尾空白、連續空行留一行、檔尾一個換行、CRLF 改 LF，在 `:=`、`=>`、`←`、`→`、`↔`、`∧`、`∨` 兩側與 `,` 之後補上缺少的空白（字串、註解、語法宣告除外）。每個改動都要讓檔案解析出相同的宣告（不計位置），否則逐行退回；單獨無法解析的檔案只去掉行尾空白。`--check` 給 CI 用 | 工具 |
 | v0.135 ✅ | MT/T7 `lee doc [--open] [-o DIR] [FILE]`：專案（或檔案）的 HTML 文件，寫到 `build/doc/`：每個模組一頁，列出宣告的種類（def、theorem、structure、field、class、instance…）、完整名稱、型別、`/-- -/` 註解（段落、`code`、粗體、程式碼區塊），歸納型別附建構子，`/-! -/` 是模組說明；首頁可即時搜尋所有名稱；深淺色主題。匯入的模組有錯時，錯誤顯示在該模組的位置並附上 `note: imported as … by …` | 工具 |
 | v0.136 ✅ | MT/T8 編輯器：`lee lsp` 加上補全（`List.rev` → `List.reverse`，取代整個帶點的前綴、附型別；名稱的最後一段也能比對；關鍵字），原有診斷、hover（型別與證明目標）、跳到定義。VS Code 擴充套件 `editors/vscode/`：語法高亮（TextMate grammar）、括號與註解設定、啟動 `lee lsp`（`lee.path` 設定） | 工具 |
+| v0.137 ✅ | MT/T9 安裝：GitHub Actions `release.yml`，推送 `vX.Y.Z` 標籤時為 macOS（arm64、x86_64）與 Linux（x86_64、arm64）建置 `lee`，打包成 `lee-vX.Y.Z-TARGET.tar.gz` 附在 release 上（標準函式庫與 runtime 都嵌在執行檔裡）；`install.sh`（`curl … \| sh`，裝到 `~/.lee/bin`，`LEE_VERSION`、`LEE_INSTALL_DIR`）；`lee self update [--check]` 下載最新 release、先執行確認再原子替換（cargo 安裝的請用 `cargo install lee`） | 工具 |
 
 ### M0：專案骨架
 
@@ -790,7 +791,7 @@ flowchart LR
 - [x] T6 `lee fmt`（v0.134；保守版：只補空白、不改縮排）：格式化（縮排、運算子空白、行寬），`--check` 給 CI 用
 - [x] T7 `lee doc`（v0.135）：從 doc comment 產生 HTML（定義、定理與型別），`--open`
 - [x] T8 編輯器（v0.136）：VS Code 擴充套件（語法高亮、啟動 `lee lsp`）；LSP 加上 hover 型別、跳到定義、補全
-- [ ] T9 發佈與安裝：預先編好的執行檔（GitHub Releases，macOS／Linux），`curl … | sh` 安裝腳本，`lee self update`
+- [x] T9 （v0.137）發佈與安裝：預先編好的執行檔（GitHub Releases，macOS／Linux），`curl … | sh` 安裝腳本，`lee self update`
 - [ ] T10 套件登錄：`lee publish` 發佈 Lee 套件、`lee search`（先用 git 倉庫當索引）
 
 **驗收**：在沒有 repo 的機器上，`cargo install lee`（或安裝腳本）之後，`lee new demo && cd demo && lee add <git 套件> && lee test && lee build` 都能用；第二次 `lee check` 因為快取而明顯變快。

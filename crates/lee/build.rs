@@ -26,6 +26,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn main() {
+    // `lee self update` downloads the release built for this target.
+    println!(
+        "cargo:rustc-env=LEE_TARGET={}",
+        std::env::var("TARGET").unwrap_or_default()
+    );
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("dist");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut files = Vec::new();

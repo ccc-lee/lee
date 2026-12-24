@@ -1,0 +1,49 @@
+# A tag vX.Y.Z builds `lee` for macOS and Linux and attaches the archives
+# to the GitHub release of that tag: lee-vX.Y.Z-TARGET.tar.gz, each with
+# the `lee` executable (the standard library and runtime are inside it).
+# install.sh and `lee self update` download these.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "See doc/roadmap.md for what changed. Install: curl -fsSL https://raw.githubusercontent.com/ccc2027/lee/main/install.sh | sh" || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+  build:
+    needs: create
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-14, target: aarch64-apple-darwin }
+          - { os: macos-14, target: x86_64-apple-darwin, cross: true }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release -p lee --target ${{ matrix.target }}
+      - name: Check the executable outside the repository
+        if: ${{ !matrix.cross }}
+        run: |
+          mkdir -p /tmp/lee-check && cp target/${{ matrix.target }}/release/lee /tmp/lee-check/
+          cd /tmp/lee-check && LEE_DATA_DIR=/tmp/lee-check/data ./lee new demo && cd demo && LEE_DATA_DIR=/tmp/lee-check/data ../lee run
+      - name: Package and upload
+        run: |
+          name="lee-$GITHUB_REF_NAME-${{ matrix.target }}"
+          mkdir "$name"
+          cp target/${{ matrix.target }}/release/lee README.md LICENSE "$name"/
+          tar czf "$name.tar.gz" "$name"
+          gh release upload "$GITHUB_REF_NAME" "$name.tar.gz" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

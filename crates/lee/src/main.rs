@@ -5,6 +5,7 @@ mod doc;
 mod fmt;
 mod lsp;
 mod project;
+mod selfupdate;
 mod test;
 mod toolchain;
 
@@ -68,6 +69,8 @@ commands:
   clean [--cache]            remove the project's build/ (--cache: and the
                              proof cache, ~/.lee/cache)
   env                        print where lee finds its library and runtime
+  self update [--check]      replace lee with the latest release (not
+                             for `cargo install`: run that again)
   help                       print this help
   version                    print the version
 
@@ -664,6 +667,7 @@ fn real_main() -> ExitCode {
         "lsp" => lsp::serve(),
         "test" => test::main(&args[1..]),
         "fmt" => fmt::main(&args[1..]),
+        "self" => selfupdate::main(&args[1..]),
         "doc" => {
             let a = args[1..].to_vec();
             let h = std::thread::Builder::new()
