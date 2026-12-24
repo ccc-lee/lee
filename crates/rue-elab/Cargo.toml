@@ -8,3 +8,4 @@ license.workspace = true
 rue-syntax = { path = "../rue-syntax" }
 rue-core = { path = "../rue-core" }
 rue-lean = { path = "../rue-lean" }
+rue-vm = { path = "../rue-vm" }

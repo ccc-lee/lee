@@ -531,6 +531,7 @@ flowchart LR
 | v0.96 ✅ | 以 Rue 改寫 `split`：`split_if h`（`Meta.splitIf`）在 `split.rue` 的證明上行為相同 | M6 擴充 |
 | v0.97 ✅ | `split_if` 也處理 `if h : c`（`dite`，以 `dif_pos`／`dif_neg` 改寫）；`split.rue` 的四個證明都能用 Rue 版完成 | M6 擴充 |
 | v0.98 ✅ | Meta API 的組合：統一與型別推導經由程式回傳的內建 tactic（`apply`、`have … ; run_tac k`），多目標用 `all_goals run_tac`；`Meta.applyHyps` | M6 擴充 |
+| v0.99 ✅ | `run_tac` 的程式在 VM 上執行（`rue-elab` 依賴 `rue-vm`），程式含 local 或 VM 無法執行時才退回 whnf | M6 擴充 |
 
 ### M0：專案骨架
 
@@ -626,7 +627,7 @@ flowchart LR
 - [x] Meta API 第一步（v0.94）：`lib/Std/Meta.rue` 的 `Meta.Expr`、`Meta.Hyp`、`Meta.Goal`；`run_tac f` 把目標（local context 與 target）反射成 `Meta.Goal`，在所有定義都可展開的模式下以 elaborator 的 whnf 求值 `f goal`，把得到的字串解析成 tactic 再執行，證明仍由 kernel 檢查，程式錯了只會失敗。新 tactic `fail "訊息"`；巨集本體中的字串 `"$h"` 換成 `ident` 參數的名稱。`fin_cases h`（`h : x < k`）與 `Meta.assumption'` 都是 Rue 寫的。`tests/accept/meta_tactic.rue`、`tests/reject/meta_*.rue`
 - [x] 建立證明項（v0.95）：`Meta.Expr.toTerm` 把 `Meta.Expr` 印成可 elaborate 的原始碼（應用寫成一條 `(@f a b)`，所有引數都明確；數字 `(3 : Nat)`；束縛變數依名稱），Rue 程式組出證明項後回傳 `exact …`；`Meta.natText`（`toString` 在 whnf 求值下得到空字串）。`Meta.conj` 為每個合取項找假設，組出 `And.intro` 證明項
 - [x] Meta API 的其餘部分（v0.98）：不另開回呼，而以組合完成：統一交給程式回傳的 `apply`（`Meta.applyHyps`：依序 `apply` 每個假設再以 `assumption` 收尾），型別推導以接續的方式（回傳 `have x := e; run_tac k`，`k` 讀到 `x` 的型別），多個目標以 `all_goals run_tac f`。`tests/accept/meta_tactic.rue` 的 `chain`、`inst`、`cont`、`both`
-- [ ] 較重的 Meta 程式改由 VM 執行（目前以 elaborator 的 whnf 求值，適合小程式）
+- [x] 較重的 Meta 程式由 VM 執行（v0.99）：`run_tac` 以 `st.runtime` 的定義建立 `rue_vm::Program` 執行 `f goal`，結果以 `to_string_value` 取回；程式含 local（fvar）或 VM 失敗時退回 whnf（`RUE_META_WHNF=1` 強制使用 whnf）。`tests/accept/meta_vm.rue` 的 `sumTo 20000` 在 whnf 下會堆疊溢位，在 VM 上不到一秒
 - [x] 中序運算子（v0.30）：`infixl:65 " ⊕ " => f`、`infixr`、`infix`。符號必須由非字母數字的字元組成；比內建符號長時優先（`<+>` 不會被切成 `<`）。parser 在詞法分析前先掃描檔案裡的運算子宣告，`elab_source` 先處理 `import` 再詞法分析整個檔案，所以匯入的運算子也認得；登記的是解析後的全名，在沒有 `open` 該 namespace 的檔案中也能用。像 Lean 的 notation 一樣是全域的。`tests/accept/notation.rue`，`tests/reject/notation_*.rue`
 - [x] 前序運算子（v0.41）：`prefix:N "sym" => f`，運算元以優先順序 `N` 解析；`prefix:max` 的運算元是一個引數（`♯3 + 1` 是 `(♯3) + 1`）。與中序運算子共用登記表
 - [x] 括號內的 `if`（v0.35）：括號、方括號等以 `no_layout` 解析的地方，`if` 的 `then`／`else` 不再要求比 `if` 更右邊；括號已經界定範圍，巢狀的 `else` 照文法歸給最近的 `if`。do 區塊與一般縮排下的規則不變。`tests/accept/if_layout.rue`

@@ -1118,9 +1118,18 @@ impl<'a> Elab<'a> {
         let target = self.goal_ty(g);
         let goal = Expr::apps(c("Meta.Goal.mk"), [hyps, self.reflect(&target)]);
         let prog = Expr::app(f, goal);
-        let saved = std::mem::replace(&mut self.m.unfold_all, true);
-        let text = self.eval_string(&prog);
-        self.m.unfold_all = saved;
+        // The VM when the program is closed (fast); otherwise, or if the VM
+        // cannot run it, weak head normalization with everything unfolding.
+        let mut text = if prog.has_fvar() || prog.has_mvar() {
+            None
+        } else {
+            self.eval_string_vm(&prog)
+        };
+        if text.is_none() {
+            let saved = std::mem::replace(&mut self.m.unfold_all, true);
+            text = self.eval_string(&prog);
+            self.m.unfold_all = saved;
+        }
         let Some(text) = text else {
             return err(pos, "`run_tac`: the program did not evaluate to a string");
         };
@@ -1195,6 +1204,27 @@ impl<'a> Elab<'a> {
             }
             _ => c("Meta.Expr.other"),
         }
+    }
+
+    /// The text of a closed `String` term, run on the VM.
+    fn eval_string_vm(&mut self, e: &Expr) -> Option<String> {
+        if std::env::var("RUE_META_WHNF").is_ok_and(|v| !v.is_empty()) {
+            return None;
+        }
+        let defs: std::collections::HashMap<_, _> = self
+            .st
+            .runtime
+            .iter()
+            .map(|(n, d)| (n.clone(), (d.lparams.clone(), d.value.clone())))
+            .collect();
+        let src = rue_vm::Source {
+            env: &self.st.env,
+            defs: &defs,
+            externs: &self.st.externs,
+            inline: &self.st.macro_inline,
+        };
+        let mut prog = rue_vm::Program::new(src, Box::new(std::io::sink()));
+        prog.eval(e).ok()?.to_string_value()
     }
 
     /// The text of a closed `String` term, by evaluation.

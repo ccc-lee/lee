@@ -1,0 +1,12 @@
+-- A heavy `run_tac` program runs on the VM (whnf would overflow the stack).
+import Std.Meta
+
+def sumTo : Nat → Nat
+  | 0 => 0
+  | n + 1 => n + 1 + sumTo n
+
+def heavy (_ : Meta.Goal) : String :=
+  if sumTo 20000 == 200010000 then "decide" else "fail \"wrong sum\""
+
+theorem t : 2 + 2 = 4 := by
+  run_tac heavy
