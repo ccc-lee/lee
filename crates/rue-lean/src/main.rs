@@ -90,6 +90,18 @@ fn import(args: &[String]) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Deep terms (long chains in large modules) recurse deeply in the
+    // kernel and the decoder: run on a thread with a large stack (address
+    // space only; untouched pages cost no memory).
+    std::thread::Builder::new()
+        .stack_size(512 << 20)
+        .spawn(real_main)
+        .expect("spawn")
+        .join()
+        .unwrap_or(ExitCode::FAILURE)
+}
+
+fn real_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("import") {
         return import(&args[1..]);

@@ -225,3 +225,63 @@ fn list_lemmas() {
             .unwrap_or_else(|e| panic!("`{}` refused on recheck: {e}", c.name()));
     }
 }
+
+/// `Array`, `Fin` and `Option`: every refusal is an expected one (unsafe,
+/// partial, compiler axioms, the two kernel-builtin differences), and a
+/// few theorems are in.
+#[test]
+fn import_array_fin_option() {
+    std::thread::Builder::new()
+        .stack_size(1 << 28)
+        .spawn(array_fin_option)
+        .expect("spawn")
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn array_fin_option() {
+    use rue_lean::to_core::{Importer, Outcome};
+    let Some(lib) = lean_libdir() else {
+        eprintln!("no Lean toolchain: skipped");
+        return;
+    };
+    let mods = [
+        "Init.Data.Array.Basic",
+        "Init.Data.Fin.Basic",
+        "Init.Data.Option.Lemmas",
+    ];
+    if mods
+        .iter()
+        .any(|m| !lib.join(format!("{}.olean", m.replace('.', "/"))).exists())
+    {
+        eprintln!("modules missing: skipped");
+        return;
+    }
+    let mut im = Importer::new(lib);
+    for m in mods {
+        im.load(m).expect("load");
+    }
+    for n in im.names() {
+        im.import(&n);
+    }
+    let known = ["Nat.beq.eq_def", "Nat.rec_eq_recCompiled"];
+    for (n, o) in &im.outcomes {
+        if let Outcome::Refused(why) = o {
+            assert!(
+                known.contains(&n.as_str())
+                    || why.contains("unsafe")
+                    || why.contains("partial")
+                    || why.contains("axiom Rue does not accept")
+                    || why.contains("which was refused"),
+                "{n}: {why}"
+            );
+        }
+    }
+    for n in ["Option.mem_some", "Fin.ne_of_val_ne", "Array.size_push"] {
+        assert!(
+            matches!(im.outcome(n), Some(Outcome::Added | Outcome::Matched)),
+            "{n}: {:?}",
+            im.outcome(n)
+        );
+    }
+}

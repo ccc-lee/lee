@@ -602,6 +602,9 @@ impl Importer {
                 self.settle(&n, Outcome::Refused(why));
                 continue;
             }
+            if std::env::var_os("RUE_LEAN_TRACE").is_some() {
+                eprintln!("checking {n}");
+            }
             let o = self.add_one(&n);
             self.settle(&n, o);
         }
