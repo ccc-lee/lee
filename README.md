@@ -1,6 +1,4 @@
-# Lee
-
-A Programming Language like Lean but Run Very Fast.
+# Lee -- Progrmming Language
 
 Lee 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫作業系統、應用程式、AI 程式，也可以當作高階綜合（HLS）語言設計電路，並且**證明作業系統與電路的正確性**。
 
@@ -88,6 +86,7 @@ lee run              # 不給檔案時，用目前目錄（或上層）lee.toml 
 lee run -- a b       # 傳參數給程式
 lee check            # 型別檢查整個專案（從主程式 import 到的模組）
 lee build            # 編譯成 build/hello
+lee doc --open       # 產生 HTML 文件（build/doc/）
 lee fmt              # 格式化（--check 給 CI 用）
 lee test             # 執行 tests/ 中的測試（`-- expect:` 比對輸出、`-- error:` 預期錯誤）
 lee init             # 在目前的目錄建立專案

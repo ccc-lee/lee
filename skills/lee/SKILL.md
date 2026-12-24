@@ -18,6 +18,7 @@ lee env                     # where lee finds lib/ (the standard library), compi
 lee test [FILTER]           # every tests/**/*.lee of the project in its own process: must run and print its `-- expect: TEXT` lines, or fail check with its `-- error: TEXT` lines; tests/ may import the project's src/ modules
 lee clean [--cache]         # remove the project's build/; --cache also clears the proof cache (~/.lee/cache: theorems' kernel terms, reused when the source text and statement are unchanged; the kernel still checks them)
 lee fmt [--check] [PATH]    # conservative formatter: trailing spaces, blank lines, a missing space around := => ← → and after `,`; never indentation; --check exits 1 if anything would change
+lee doc [--open]            # HTML docs in build/doc/: every declaration's type and its /-- doc comment -/ (Markdown: `code`, **bold**, ``` blocks); /-! module doc -/
 lee new --lib NAME          # a library: src/Lib.lee, no main
 lee add NAME --path DIR | --git URL [--tag T|--rev R|--branch B]   # a dependency: `import NAME` is its main file, `import NAME.A.B` its A/B.lee; git commits go to lee.lock; also lee remove / update / tree
 lee run | check | build     # without FILE: the project's main file (lee.toml here or above); `lee run -- ARGS`; build → build/NAME

@@ -367,3 +367,41 @@ fn fmt_check() {
     assert_eq!(ok(&lee(&p, &["run"])), "2\n");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// `lee doc`: one page per module of the project, with types and doc
+/// comments, and an index with every name.
+#[test]
+fn lee_doc() {
+    let tmp = scratch("doc");
+    ok(&lee(&tmp, &["new", "--lib", "shapes"]));
+    let p = tmp.join("shapes");
+    std::fs::create_dir_all(p.join("src/Geo")).unwrap();
+    std::fs::write(
+        p.join("src/Geo/Area.lee"),
+        "/-! Areas of **shapes**. -/\n\n/-- A shape. -/\ninductive Shape where\n  | square (side : Nat)\n\n\
+         /-- The area of `s`. -/\ndef area : Shape → Nat\n  | .square a => a * a\n\n\
+         structure Point where\n  x : Nat\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("src/Lib.lee"),
+        "import Geo.Area\n\n/-- Twice `n`. -/\ndef double (n : Nat) : Nat := 2 * n\n",
+    )
+    .unwrap();
+    assert!(ok(&lee(&p, &["doc"])).contains("in 2 modules"));
+    let page = std::fs::read_to_string(p.join("build/doc/Geo.Area.html")).unwrap();
+    for want in [
+        "<strong>shapes</strong>",
+        "A shape.",
+        "The area of <code>s</code>.",
+        "Shape → Nat",
+        "Shape.square : Nat → Shape",
+        ">structure</span>",
+        ">field</span>",
+    ] {
+        assert!(page.contains(want), "lacks {want}:\n{page}");
+    }
+    let index = std::fs::read_to_string(p.join("build/doc/index.html")).unwrap();
+    assert!(index.contains("Geo.Area.html#area") && index.contains("Lib.html#double"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}

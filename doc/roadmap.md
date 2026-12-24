@@ -584,6 +584,7 @@ flowchart LR
 | v0.132 ✅ | MT/T4 相依套件：`lee.toml` 的 `[dependencies]`（`path`，或 `git` 加 `tag`／`rev`／`branch`），遞迴解析相依的相依；git 相依以 commit 為單位放在 `~/.lee/git/checkouts/`，commit 記在 `lee.lock`，`lee update` 才移動；`import NAME` 是套件的主程式、`import NAME.A.B` 是它的 `A/B.lee`（`LEE_PACKAGES`）。`lee add`／`remove`／`update`／`tree`；`lee new --lib` 建立函式庫（`src/Lib.lee`，沒有 `main`）。README 的連結改成絕對網址（crates.io 上相對連結會壞） | 工具 |
 | v0.133 ✅ | MT/T5 錯誤訊息：第一行維持 `檔案:行:列: error: 訊息`（編輯器可點），接著印出原始碼那一行並用 `^^^` 標出位置，再印出其餘說明；終端機上有顏色（`NO_COLOR` 關閉）。名稱打錯時附上 `help: did you mean …?`：未知的識別字比對區域變數與全域名稱、`x.f`／`T.f` 比對該型別命名空間中的名稱（編輯距離，相鄰字母對調算一次） | 工具 |
 | v0.134 ✅ | MT/T6 `lee fmt [--check]`：保守的格式化，不改縮排（Lee 依縮排解析）也不刪空白（對齊的欄位保留）：去掉行尾空白、連續空行留一行、檔尾一個換行、CRLF 改 LF，在 `:=`、`=>`、`←`、`→`、`↔`、`∧`、`∨` 兩側與 `,` 之後補上缺少的空白（字串、註解、語法宣告除外）。每個改動都要讓檔案解析出相同的宣告（不計位置），否則逐行退回；單獨無法解析的檔案只去掉行尾空白。`--check` 給 CI 用 | 工具 |
+| v0.135 ✅ | MT/T7 `lee doc [--open] [-o DIR] [FILE]`：專案（或檔案）的 HTML 文件，寫到 `build/doc/`：每個模組一頁，列出宣告的種類（def、theorem、structure、field、class、instance…）、完整名稱、型別、`/-- -/` 註解（段落、`code`、粗體、程式碼區塊），歸納型別附建構子，`/-! -/` 是模組說明；首頁可即時搜尋所有名稱；深淺色主題。匯入的模組有錯時，錯誤顯示在該模組的位置並附上 `note: imported as … by …` | 工具 |
 
 ### M0：專案骨架
 
@@ -786,7 +787,7 @@ flowchart LR
 - [x] T4 相依套件（v0.132）：`lee.toml` 的 `[dependencies]`（`path`、`git` 加 `rev`／`tag`），`lee.lock` 鎖定版本，`lee add`／`remove`／`update`／`tree`；git 相依快取在 `~/.lee/git/`；相依套件的模組以套件名稱為前綴匯入
 - [x] T5 錯誤訊息（v0.133）：像 rustc 一樣印出原始碼片段與底線，`lee check` 的輸出有顏色（終端機時）；常見錯誤附上建議
 - [x] T6 `lee fmt`（v0.134；保守版：只補空白、不改縮排）：格式化（縮排、運算子空白、行寬），`--check` 給 CI 用
-- [ ] T7 `lee doc`：從 doc comment 產生 HTML（定義、定理與型別），`--open`
+- [x] T7 `lee doc`（v0.135）：從 doc comment 產生 HTML（定義、定理與型別），`--open`
 - [ ] T8 編輯器：VS Code 擴充套件（語法高亮、啟動 `lee lsp`）；LSP 加上 hover 型別、跳到定義、補全
 - [ ] T9 發佈與安裝：預先編好的執行檔（GitHub Releases，macOS／Linux），`curl … | sh` 安裝腳本，`lee self update`
 - [ ] T10 套件登錄：`lee publish` 發佈 Lee 套件、`lee search`（先用 git 倉庫當索引）
@@ -807,7 +808,11 @@ flowchart LR
 ### MF：語法凍結（v1.0）
 
 - [ ] 檢視語法：與 Lean 4 不同而容易出錯的地方、不一致的關鍵字、錯誤訊息差的寫法；先修改再凍結
-- [ ] `doc/syntax.md`：完整的語法參考（文法與範例）
+- [ ] 語法規格書 `doc/syntax.md`（語法固定之後寫）：
+  - 詞法：字元集、識別字、關鍵字、數字與字串字面值、註解、運算子，以及縮排（layout）規則的精確定義
+  - 文法：以 **EBNF** 寫出完整文法（宣告、項、模式、tactic、`do`、巨集與 notation），每條規則附範例
+  - 運算子優先序與結合性表
+  - 與 parser 一致：規格中的每個範例都放進測試，由 parser 解析；文法與 `crates/lee-syntax/src/parser.rs` 不符即視為錯誤
 - [ ] 相容性測試：v1.0 的語法測試集，v1.x 必須全部通過
 
 ### M9：系統程式

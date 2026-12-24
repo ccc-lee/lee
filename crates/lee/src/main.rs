@@ -1,6 +1,7 @@
 //! `lee`: the Lee command: projects, checking, running, building.
 
 mod deps;
+mod doc;
 mod fmt;
 mod lsp;
 mod project;
@@ -57,6 +58,9 @@ commands:
                              and directories given): each file must run
                              and print its `-- expect: TEXT` lines, or
                              fail with its `-- error: TEXT` lines
+  doc [--open] [-o DIR] [FILE]  HTML documentation of the project (or the
+                             file): declarations, types and /-- -/
+                             comments, in build/doc/
   fmt [--check] [PATH...]    format the project's src/ and tests/ (or the
                              files given): spacing and blank lines only,
                              never indentation; --check lists what would
@@ -175,6 +179,32 @@ fn elaborate(o: &Opts) -> Result<lee_elab::Elaborator, ExitCode> {
 /// with the place underlined, then the rest of the message. In color when
 /// stderr is a terminal (and `NO_COLOR` is not set).
 fn render(d: &lee_elab::Diagnostic) -> String {
+    // An error in an imported module: `in module `M`: FILE:L:C: error: MSG`;
+    // shown at its own place, with the chain of imports after it.
+    if let Some(rest) = d.msg.strip_prefix("in module `") {
+        if let Some((m, inner)) = rest.split_once("`: ") {
+            if let Some((loc, msg)) = inner.split_once(": error: ") {
+                let mut parts = loc.rsplitn(3, ':');
+                let (c, l, f) = (parts.next(), parts.next(), parts.next());
+                if let (Some(c), Some(l), Some(f)) = (c, l, f) {
+                    if let (Ok(line), Ok(col)) = (l.parse(), c.parse()) {
+                        let inner = lee_elab::Diagnostic {
+                            file: f.to_string(),
+                            pos: lee_syntax::lexer::Pos { line, col },
+                            msg: msg.to_string(),
+                        };
+                        return format!(
+                            "{}note: imported as `{m}` by {}:{}:{}\n",
+                            render(&inner),
+                            d.file,
+                            d.pos.line,
+                            d.pos.col
+                        );
+                    }
+                }
+            }
+        }
+    }
     use std::io::IsTerminal;
     let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let paint = |code: &str, s: &str| {
@@ -608,7 +638,7 @@ fn real_main() -> ExitCode {
     // The project's dependencies, for the commands that read Lee code.
     if matches!(
         cmd.as_str(),
-        "check" | "dump" | "run" | "build" | "report" | "test" | "lsp"
+        "check" | "dump" | "run" | "build" | "report" | "test" | "lsp" | "doc"
     ) {
         if let Err(e) = deps::setup() {
             eprintln!("lee: {e}");
@@ -634,6 +664,14 @@ fn real_main() -> ExitCode {
         "lsp" => lsp::serve(),
         "test" => test::main(&args[1..]),
         "fmt" => fmt::main(&args[1..]),
+        "doc" => {
+            let a = args[1..].to_vec();
+            let h = std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn(move || doc::main(&a, render))
+                .expect("spawn");
+            h.join().unwrap_or(ExitCode::from(3))
+        }
         "clean" => {
             let cache = match &args[1..] {
                 [] => false,
