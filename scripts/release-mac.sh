@@ -6,6 +6,9 @@
 set -eu
 tag="$1"
 cd "$(dirname "$0")/.."
+# The release may not exist yet (release.yml creates it too).
+gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" \
+  --notes "See doc/roadmap.md for what changed. Install with: curl -fsSL https://raw.githubusercontent.com/ccc2027/lee/main/install.sh | sh" || true
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
   rustup target list --installed | grep -qx "$target" || { echo "skip $target (not installed)"; continue; }
   cargo build --release -p lee --target "$target"
