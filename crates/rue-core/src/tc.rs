@@ -488,11 +488,43 @@ impl<'a> TypeChecker<'a> {
                 cur = r;
                 continue;
             }
+            if self.big_nat_test(&cur) {
+                return Ok(cur);
+            }
             match self.delta(&cur) {
                 Some(r) => cur = r,
                 None => return Ok(cur),
             }
         }
+    }
+
+    /// A builtin comparison, division or remainder of Nat, not on literals
+    /// alone, with a literal over 2^24 in its arguments
+    /// (`Nat.ble (A + 2147483648) B`): unfolding it would step through the
+    /// literal one `succ` at a time, past any step limit, so whnf leaves it
+    /// folded and conversion compares its arguments instead. This only
+    /// makes the check give up sooner; it accepts nothing new.
+    fn big_nat_test(&self, e: &Expr) -> bool {
+        let (head, args) = e.unfold_apps();
+        let Kind::Const(n, _) = head.kind() else {
+            return false;
+        };
+        if !matches!(&**n, "Nat.ble" | "Nat.beq" | "Nat.mod" | "Nat.div")
+            || !self.env.get(n).is_some_and(|d| d.builtin)
+        {
+            return false;
+        }
+        fn big(e: &Expr) -> bool {
+            match e.kind() {
+                Kind::Nat(z) => z.bits() > 24,
+                Kind::App(..) => {
+                    let (h, args) = e.unfold_apps();
+                    big(&h) || args.iter().any(big)
+                }
+                _ => false,
+            }
+        }
+        !args.iter().all(|a| matches!(a.kind(), Kind::Nat(_))) && args.iter().any(big)
     }
 
     /// `Nat.zero` as `0` and `Nat.succ n` as `n + 1` when `n` is a literal.

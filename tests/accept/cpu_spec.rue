@@ -1,4 +1,4 @@
--- The ALU's adder, subtractor and unsigned comparison of `Std.Cpu`, run on
+-- The ALU's adder, subtractor and comparisons of `Std.Cpu`, run on
 -- `Bool`, agree with `Models.RiscV` on every pair of 32-bit operands.
 import Std.CpuSpec
 
@@ -15,3 +15,9 @@ example (a b : List Bool) (ha : a.length = 32) (hb : b.length = 32) :
 example (a b : List Bool) (ha : a.length = 32) (hb : b.length = 32) :
     Bits.bit (Bit.bnot (addc a (Cpu.notN b) true).2) = if val a < val b then 1 else 0 :=
   CpuSpec.ltu_spec a b (by rw [ha, hb])
+
+example (a b : List Bool) (ha : a.length = 32) (hb : b.length = 32) :
+    Bits.bit (mux (Bit.bxor (Cpu.getB a 31) (Cpu.getB b 31)) (Cpu.getB a 31)
+        (Bit.bnot (addc a (Cpu.notN b) Cpu.hi).2))
+      = if RiscV.slt (val a) (val b) then 1 else 0 :=
+  CpuSpec.lt_spec a b ha hb

@@ -558,6 +558,7 @@ flowchart LR
 | v0.123 ✅ | QEMU 上的使用者模式工作：C／組合語言的機制、Rue 的排程策略（`Sched.next_alive` 已證明） | M10 |
 | v0.124 ✅ | 系統呼叫由 Rue 決定（`@[export_c]` 可回傳 `IO`）；`Os.Syscall` 的編碼與 C 的解碼一致已證明 | M10 |
 | v0.125 ✅ | M12 起步：CPU 的加法、減法、無號比較對 ISA 已證明；elaborator：只是提到自己名字的定義不再編成遞迴、大偏移量的 Nat 運算不再逐步展開 | M12 |
+| v0.126 ✅ | CPU 的有號比較對 ISA 已證明；kernel 對大偏移量的比較、除法、取餘不再逐步展開 | M12 |
 
 ### M0：專案骨架
 
@@ -849,7 +850,7 @@ flowchart LR
 
 ### M12：驗證 CPU（`examples/cpu`）
 
-- [ ] 先證明 M11 的 RV32I CPU 符合 ISA 規格（練習抽象函數的寫法）。v0.125 起步：`lib/Std/CpuSpec.rue` 證明 `Std.Cpu` 執行階段的電路在 `Bool` 上對任意 32 位元運算元符合 `Models.RiscV`：加法 `add_spec32`、減法 `sub_spec`（`a + ~b + 1`，`val_notN`）、無號比較 `ltu_spec`（進位取反，即 `sltu`／`bltu`／`bgeu`）、符號位元 `top_bit`。尚未：`slt`（kernel 對 `decide (A + 2147483648 < …)` 逐個 `succ` 求值而超過步數）、邏輯運算、shifter、解碼、整個 `step`
+- [ ] 先證明 M11 的 RV32I CPU 符合 ISA 規格（練習抽象函數的寫法）。v0.125 起步：`lib/Std/CpuSpec.rue` 證明 `Std.Cpu` 執行階段的電路在 `Bool` 上對任意 32 位元運算元符合 `Models.RiscV`：加法 `add_spec32`、減法 `sub_spec`（`a + ~b + 1`，`val_notN`）、無號比較 `ltu_spec`（進位取反，即 `sltu`／`bltu`／`bgeu`）、符號位元 `top_bit`；v0.126 加上有號比較 `lt_spec`（即 `slt`／`blt`／`bge`，先要 kernel 不再對大偏移量的 `Nat.ble`／`Nat.mod` 逐一展開 `succ`）。尚未：邏輯運算、shifter、解碼、整個 `step`
 - [ ] RV64IMA + Zicsr + S 模式 + Sv39 的管線化 CPU（作業系統需要這些功能）
 - [ ] 證明定理 ③：CPU 在指令退出時符合 `models/riscv`（Burch–Dill flushing）
 - [ ] 周邊電路（UART、CLINT、PLIC）證明符合 `models/platform`

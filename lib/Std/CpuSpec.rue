@@ -3,9 +3,8 @@ execute stage, run on `Bool`, compute what `Models.RiscV` says. Here the
 adder (`add_spec32`) and the subtractor (`sub_spec`: `a + ~b + 1`) on
 32-bit operands, the unsigned comparison (`ltu_spec`: the negated carry
 out, as `sltu`, `bltu` and `bgeu` use it) and the sign bit (`top_bit`);
-the circuit expressions are copied from `Cpu.step`. Not yet: `slt` (the
-kernel evaluates `decide` on `A + 2147483648` one `succ` at a time),
-the logic operations, the shifter, decoding, and the whole step. -/
+the circuit expressions are copied from `Cpu.step`. `lt_spec`: the
+signed comparison is `slt`. Not yet: the logic operations, the shifter, decoding, and the whole step. -/
 import Std.Cpu
 import Std.HdlSpec
 import Models.RiscV
@@ -203,5 +202,96 @@ theorem top_bit : (n : Nat) → (xs : List Bool) → xs.length = n + 1 →
       have i1 := ih.1
       have i2 := ih.2
       exact ⟨by omega, by omega⟩
+
+theorem wrap_eq (x : Nat) : RiscV.wrap x = x % 4294967296 unfolding RiscV.wrap RiscV.wordMod := rfl
+
+theorem slt_eq (A B : Nat) :
+    RiscV.slt A B = decide (RiscV.wrap (A + 2147483648) < RiscV.wrap (B + 2147483648))
+    unfolding RiscV.slt := rfl
+
+/-- The signed comparison: different signs decide by the sign of `a`,
+equal signs by the unsigned comparison. -/
+theorem slt_core (sa sb l : Bool) (A B : Nat)
+    (ha : bit sa * 2147483648 ≤ A ∧ A < bit sa * 2147483648 + 2147483648)
+    (hb : bit sb * 2147483648 ≤ B ∧ B < bit sb * 2147483648 + 2147483648)
+    (hl : bit l = if A < B then 1 else 0) :
+    bit (mux (Bit.bxor sa sb) sa l) = if RiscV.slt A B then 1 else 0 := by
+  rw [slt_eq, wrap_eq, wrap_eq]
+  have a1 := ha.1
+  have a2 := ha.2
+  have b1 := hb.1
+  have b2 := hb.2
+  rw [mux_spec]
+  by_cases hs : sa = true
+  · by_cases ht : sb = true
+    · have es : sa = true := hs
+      have et : sb = true := ht
+      rw [es, et]
+      rw [es, bit_true] at a1
+      rw [es, bit_true] at a2
+      rw [et, bit_true] at b1
+      rw [et, bit_true] at b2
+      show bit l = (if decide ((A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296) then 1 else 0)
+      by_cases h : A < B
+      · rw [if_pos h] at hl
+        have hp : (A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296 := by omega
+        rw [decide_pos hp]
+        exact hl
+      · rw [if_neg h] at hl
+        have hp : ¬((A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296) := by omega
+        rw [decide_neg hp]
+        exact hl
+    · have es : sa = true := hs
+      have et : sb = false := false_of_ne_true ht
+      rw [es, et]
+      rw [es, bit_true] at a1
+      rw [es, bit_true] at a2
+      rw [et, bit_false] at b1
+      rw [et, bit_false] at b2
+      show bit true = (if decide ((A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296) then 1 else 0)
+      have hp : (A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296 := by omega
+      rw [decide_pos hp, bit_true]
+  · by_cases ht : sb = true
+    · have es : sa = false := false_of_ne_true hs
+      have et : sb = true := ht
+      rw [es, et]
+      rw [es, bit_false] at a1
+      rw [es, bit_false] at a2
+      rw [et, bit_true] at b1
+      rw [et, bit_true] at b2
+      show bit false = (if decide ((A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296) then 1 else 0)
+      have hp : ¬((A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296) := by omega
+      rw [decide_neg hp, bit_false]
+    · have es : sa = false := false_of_ne_true hs
+      have et : sb = false := false_of_ne_true ht
+      rw [es, et]
+      rw [es, bit_false] at a1
+      rw [es, bit_false] at a2
+      rw [et, bit_false] at b1
+      rw [et, bit_false] at b2
+      show bit l = (if decide ((A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296) then 1 else 0)
+      by_cases h : A < B
+      · rw [if_pos h] at hl
+        have hp : (A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296 := by omega
+        rw [decide_pos hp]
+        exact hl
+      · rw [if_neg h] at hl
+        have hp : ¬((A + 2147483648) % 4294967296 < (B + 2147483648) % 4294967296) := by omega
+        rw [decide_neg hp]
+        exact hl
+
+/-- `lt` of `Cpu.step`, on 32-bit operands, is `slt`. -/
+theorem lt_spec (a b : List Bool) (ha : a.length = 32) (hb : b.length = 32) :
+    bit (mux (Bit.bxor (Cpu.getB a 31) (Cpu.getB b 31)) (Cpu.getB a 31)
+        (Bit.bnot (addc a (Cpu.notN b) Cpu.hi).2))
+      = if RiscV.slt (val a) (val b) then 1 else 0
+    unfolding Cpu.getB Cpu.hi Cpu.lo := by
+  have sa := top_bit 31 a ha
+  have sb := top_bit 31 b hb
+  have e : (2 : Nat) ^ 31 = 2147483648 := rfl
+  rw [e] at sa
+  rw [e] at sb
+  exact slt_core (a.getD 31 false) (b.getD 31 false) _ (val a) (val b) sa sb
+    (ltu_spec a b (by rw [ha, hb]))
 
 end CpuSpec
