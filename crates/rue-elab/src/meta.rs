@@ -78,6 +78,7 @@ pub struct Meta<'e> {
     pub unfold: Vec<Name>,
     /// Every definition unfolds (evaluating a `run_tac` program).
     pub unfold_all: bool,
+    whnf_depth: u32,
     /// Let-bound locals that weak head normalization must not unfold.
     pub opaque: HashSet<u64>,
     /// Unification problems that were not patterns yet: (lhs, rhs).
@@ -108,6 +109,7 @@ impl<'e> Meta<'e> {
             trail: Vec::new(),
             unfold,
             unfold_all: false,
+            whnf_depth: 0,
             opaque: HashSet::new(),
             postponed: Vec::new(),
             lpostponed: Vec::new(),
@@ -921,6 +923,18 @@ impl<'e> Meta<'e> {
     }
 
     pub fn whnf(&mut self, e: &Expr) -> MResult<Expr> {
+        // Nested evaluation (a recursive function on a large argument) is
+        // reported instead of overflowing the stack.
+        if self.whnf_depth >= 20_000 {
+            return Err("evaluation nests too deeply (more than 20000 levels)".into());
+        }
+        self.whnf_depth += 1;
+        let r = self.whnf_go(e);
+        self.whnf_depth -= 1;
+        r
+    }
+
+    fn whnf_go(&mut self, e: &Expr) -> MResult<Expr> {
         let mut e = self.whnf_core(e)?;
         loop {
             if let Some(r) = self.reduce_nat(&e)? {

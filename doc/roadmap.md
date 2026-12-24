@@ -532,6 +532,7 @@ flowchart LR
 | v0.97 ✅ | `split_if` 也處理 `if h : c`（`dite`，以 `dif_pos`／`dif_neg` 改寫）；`split.rue` 的四個證明都能用 Rue 版完成 | M6 擴充 |
 | v0.98 ✅ | Meta API 的組合：統一與型別推導經由程式回傳的內建 tactic（`apply`、`have … ; run_tac k`），多目標用 `all_goals run_tac`；`Meta.applyHyps` | M6 擴充 |
 | v0.99 ✅ | `run_tac` 的程式在 VM 上執行（`rue-elab` 依賴 `rue-vm`），程式含 local 或 VM 無法執行時才退回 whnf | M6 擴充 |
+| v0.100 ✅ | 深層求值不再讓 `ruec` 崩潰：`whnf` 巢狀超過 20000 層時回報錯誤；所有命令都在 1 GiB 堆疊的執行緒中執行 | 穩健性 |
 
 ### M0：專案骨架
 

@@ -451,6 +451,17 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // Elaboration recurses deeply (evaluation in `decide` and `run_tac`):
+    // every command gets a large stack, not only `run` and `build`.
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(real_main)
+        .expect("spawn")
+        .join()
+        .unwrap_or(ExitCode::from(3))
+}
+
+fn real_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprintln!("{USAGE}");

@@ -1,0 +1,9 @@
+-- error: evaluation nests too deeply
+-- Deep evaluation is an error, not a stack overflow.
+def sumTo : Nat → Nat
+  | 0 => 0
+  | n + 1 => n + 1 + sumTo n
+
+theorem big : sumTo 100000 = 5000050000 := by
+  unfold sumTo
+  decide
