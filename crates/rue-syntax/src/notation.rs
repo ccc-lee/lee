@@ -123,26 +123,51 @@ pub struct Macro {
     pub name: String,
     /// `tactic` or `term`.
     pub cat: String,
-    /// Parameter names and kinds (`term`, `ident`, `num`).
+    /// Parameter names and kinds (`term`, `ident`, `num`, …; `lit` for a
+    /// keyword).
     pub params: Vec<(String, String)>,
+    /// A `term` parameter's precedence (`x:term:65`), else `None`.
+    pub precs: Vec<Option<u32>>,
     /// The expansion, with `$x` for parameter `x`.
     pub body: Vec<crate::lexer::Token>,
 }
 
 static MACROS: Mutex<Vec<Macro>> = Mutex::new(Vec::new());
 
-/// Adds or replaces the tactic macro `m.name`.
+/// The keywords and parameter kinds of a macro: two macros of one name
+/// and shape are the same macro.
+fn shape(m: &Macro) -> Vec<String> {
+    m.params
+        .iter()
+        .map(|(x, k)| {
+            if k == "lit" {
+                format!("\"{x}")
+            } else {
+                k.clone()
+            }
+        })
+        .collect()
+}
+
+/// Adds the macro `m`, replacing one of the same name, category and shape.
+/// Macros of one name with different shapes are alternatives
+/// (`"sum" x:term` and `"sum" x:term "with" y:term`).
 pub fn register_macro(m: Macro) {
     let mut v = MACROS.lock().unwrap();
-    v.retain(|x| x.name != m.name || x.cat != m.cat);
+    let sh = shape(&m);
+    v.retain(|x| x.name != m.name || x.cat != m.cat || shape(x) != sh);
     v.push(m);
 }
 
-pub fn lookup_macro(name: &str, cat: &str) -> Option<Macro> {
-    MACROS
+/// The alternatives named `name`, the longest first.
+pub fn lookup_macros(name: &str, cat: &str) -> Vec<Macro> {
+    let mut v: Vec<Macro> = MACROS
         .lock()
         .unwrap()
         .iter()
-        .find(|m| m.name == name && m.cat == cat)
+        .filter(|m| m.name == name && m.cat == cat)
         .cloned()
+        .collect();
+    v.sort_by_key(|m| std::cmp::Reverse(m.params.len()));
+    v
 }

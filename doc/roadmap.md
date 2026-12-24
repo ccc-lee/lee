@@ -547,6 +547,7 @@ flowchart LR
 | v0.112 ✅ | `Models.Plic`：多來源、優先權與門檻的 PLIC 模型，證明 claim 選出優先權最高（同優先權取編號最小）的可服務來源 | M10 平台模型 |
 | v0.113 ✅ | Lean 匯入：Array、Fin、Option 整批匯入的回歸測試，`rue-lean` 的大堆疊與 `RUE_LEAN_TRACE`；找出 kernel 缺原生位元運算的問題 | M8 Lean 匯入 |
 | v0.114 ✅ | IR 最佳化：instance 方法內聯、已知建構子的 `case`、高階遞迴函數對已知函數引數的特化；mapfold 快 30%、quicksort 快 21% | M9 效能 |
+| v0.115 ✅ | 巨集的替代形式（可選部分、多種關鍵字組合）與參數優先順序 `x:term:N` | M6 |
 
 ### M0：專案骨架
 
@@ -654,7 +655,8 @@ flowchart LR
 - [x] 巨集的關鍵字（v0.48）：參數之間可以寫字串 `"than"`（必須是一個名稱或已有的符號 token）；關鍵字前的參數讀到同一層括號內的那個關鍵字為止（暫時把它換成檔尾再解析），所以 `bigger x + 1 than y` 比較的是 `x + 1`；呼叫處缺少關鍵字時報錯（`tests/reject/macro_keyword.rue`）
 - [x] 後序運算子與 tactic 序列參數（v0.49）：`postfix:N "sym" => f`；`postfix:max` 在 `postfix`（投影那一層）結合，所以 `double 2⁺` 是 `double (2⁺)`，較低的優先順序在二元運算子的迴圈裡處理（`3 + 5 ⇂` 是 `(3 + 5) ⇂`）。運算子的符號不能含 Unicode 的數字字元（`²`、`½`，`tests/reject/notation_digit.rue`）。巨集參數 `t:tacticSeq`（`;` 分隔或每行一個）。代入的引數保留自己的相對排版、移到 `$x` 所在之處，同一行本體後面的 token 依引數的寬度往右移
 - [x] `notation`（v0.89）：`notation:N x " sym " y => body`（左結合）。parser 讀到符號就登記，讓逐行預掃描的詞法分析認得它，本體解析後與兩個參數名一起存進登記表；使用處展開成 `let x✝l := lhs; let y✝r := rhs; let x := x✝l; let y := y✝r; body`，型別是哨兵 `✝notation`，elaborator 遇到時直接代入值而不留下 `let`，所以目標裡看到的是代入後的本體，運算元裡同名的變數也不會被捕捉。`tests/run/notation.rue`、`tests/reject/notation_same_names.rue`
-- [ ] `syntax`：前序以外更一般的形式（多個關鍵字、可選部分）、參數的優先順序
+- [x] 巨集的多種形式與參數優先順序（v0.115）：同名、同類別但形狀（關鍵字與參數種類）不同的巨集是彼此的替代，呼叫處從最長的開始試，引數解析失敗就換下一個，都失敗時回報走得最遠的錯誤；所以 `"bump" x:term` 與 `"bump" x:term "by" k:term` 一起定義就是「`by k` 可省略」。`x:term:65` 以優先順序 65 解析引數（`wide 3 + 4` 讀入 `3 + 4`），沒寫時 term 巨集的引數仍是單一引數。`tests/run/macro_alt.rue`
+- [ ] `syntax` 宣告（新的語法類別、重複 `*`／`,*`）
 - [x] 以 Rue 改寫現有的 tactic（v0.96）：`split_if h`（`Meta.splitIf`）找目標中第一個 `ite`（不進入束縛子），以 `toTerm` 印出條件，產生 `by_cases h : c <;> first | rw [if_pos h] | rw [if_neg h]`；`split.rue` 的 `le_maxN_left`、`sign_le` 與 `omega.rue` 的 `i2` 用它照樣證出（`tests/accept/meta_tactic.rue`）；v0.97 起也處理 `dite`（`if h : c`，以 `dif_pos`／`dif_neg`），`clamp_lt` 也照樣證出
 
 不做（除非日後被 Rust 前端卡住）：用 Rue 改寫 parser 與 elaborator、S4 不動點、`stage0/*.c`、Rust 前端與 VM 退役。
@@ -740,6 +742,7 @@ flowchart LR
 
 - [x] 已知 lambda 的直接呼叫（v0.114，`crates/rue-vm/src/opt.rs`，`dump --ir` 的輸出經過它）：小的非遞迴全域函數內聯（class 方法是 instance 紀錄的投影，`Add.add _ instAddNat x y` 變成 `Nat.add x y`）、beta 歸約、已知建構子上的 `case`；遞迴的高階函數收到已知函數、且遞迴時原樣傳遞時，產生特化的副本（函數的自由變數成為額外參數），裡面的呼叫成為直接呼叫。引數不是原子時以 `let` 綁定，保持嚴格求值的順序與效果。`bench/`：mapfold 0.54→0.38 秒、quicksort 0.52→0.38、json 0.32→0.28；`RUE_NO_OPT=1` 關閉
 - [ ] 從 M5 延後：單態化與 unboxing、Perceus 的借用推論與記憶體重用；驗收加上 `bench/` 與 Rust 相比在 $1.5\times$ 以內
+  - 試過（未採用）：Perceus 的 reuse（`case` 的 scrutinee 死掉後，同一路徑上配置的建構子重用它的格子）。產生的程式正確，但 mapfold 從 0.38 秒變成 1.83 秒：filter 的重用讓 token 跨過遞迴呼叫、不保留的格子依序回到 free list，之後配置的串列失去空間局部性（指令數少了 7%，週期數多了 5 倍）；其他基準沒有變快。要先改配置器（例如依位址排序的 free list 或 bump 配置區）再試
 
 - [ ] Freestanding 模式、`#[no_alloc]` 子集、自訂 allocator
 - [x] 裸指標（v0.108）：`lib/Std/Raw.rue` 的 `Raw.alloc`／`free`／`load64`／`store64`／`load8`／`store8` 是 VM（`vm.rs` 的 `raw`，unsafe Rust 與 libc 的 `calloc`／`free`）與原生 runtime（`rue_Raw_*`）的 primitive，位址是位元組位址的 `Nat`，只拒絕位址 0。`Std.SepRun` 加上 `Sep.rawMem`：分離邏輯證明的程式不必寫 C 就能在機器記憶體上執行。`tests/run/raw_list.rue`（VM 與原生都印出反轉後的串列；超過 64 位元的值取模 $2^{64}$ 存入）

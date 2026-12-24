@@ -1118,12 +1118,13 @@ impl Parser {
     fn app(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         if let Tok::Ident(name) = self.peek() {
-            if let Some(m) = crate::notation::lookup_macro(name, "term") {
+            let ms = crate::notation::lookup_macros(name, "term");
+            if !ms.is_empty() {
                 if self.expansions >= 64 {
-                    return self.err(format!("macro `{}` expands without end", m.name));
+                    return self.err(format!("macro `{}` expands without end", ms[0].name));
                 }
                 self.next();
-                self.expand_macro(m, pos)?;
+                self.expand_macros(ms, pos)?;
                 self.expansions += 1;
                 let r = self.app();
                 self.expansions -= 1;
@@ -1807,9 +1808,11 @@ impl Parser {
                 }
                 k(TacticKind::Calc(steps))
             }
-            _ => match crate::notation::lookup_macro(&name, "tactic") {
-                Some(m) => {
-                    self.expand_macro(m, pos)?;
+            _ => match Some(crate::notation::lookup_macros(&name, "tactic"))
+                .filter(|v| !v.is_empty())
+            {
+                Some(ms) => {
+                    self.expand_macros(ms, pos)?;
                     self.expansions += 1;
                     let r = self.tactic();
                     self.expansions -= 1;
@@ -1845,6 +1848,28 @@ impl Parser {
             }
         }
         None
+    }
+
+    /// The first of the alternatives `ms` (the longest first) whose
+    /// arguments parse; if none does, the error that got furthest.
+    fn expand_macros(&mut self, ms: Vec<crate::notation::Macro>, pos: Pos) -> PResult<()> {
+        let start = self.i;
+        let mut best: Option<ParseError> = None;
+        for m in ms {
+            match self.expand_macro(m, pos) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    self.i = start;
+                    let later = |a: &ParseError, b: &ParseError| {
+                        (a.pos.line, a.pos.col) > (b.pos.line, b.pos.col)
+                    };
+                    if best.as_ref().is_none_or(|b| later(&e, b)) {
+                        best = Some(e);
+                    }
+                }
+            }
+        }
+        Err(best.expect("an alternative"))
     }
 
     /// The macro `m`, whose name was just read at `pos`: reads its
@@ -1897,6 +1922,9 @@ impl Parser {
                 continue;
             }
             match kind.as_str() {
+                "term" if m.precs.get(n).copied().flatten().is_some() => {
+                    self.expr(m.precs[n].unwrap())?;
+                }
                 "term" if m.cat == "term" => {
                     self.postfix()?;
                 }
@@ -2384,6 +2412,7 @@ impl Parser {
                     }
                 };
                 let mut params = Vec::new();
+                let mut precs = Vec::new();
                 loop {
                     // A keyword between parameters: `"and"`.
                     if let Tok::Str(w) = self.raw().tok.clone() {
@@ -2395,6 +2424,7 @@ impl Parser {
                         }
                         self.next();
                         params.push((w, "lit".to_string()));
+                        precs.push(None);
                         continue;
                     }
                     if !(matches!(self.raw().tok, Tok::Ident(_))
@@ -2413,7 +2443,26 @@ impl Parser {
                             "a macro parameter is a `term`, `ident`, `num`, `tactic` or `tacticSeq`, not `{kind}`"
                         ));
                     }
+                    // `x:term:65`: the argument is parsed at that precedence.
+                    let prec = if kind == "term"
+                        && self.is_sym(":")
+                        && matches!(self.peek_at(1), Tok::Num(_))
+                    {
+                        self.next();
+                        match self.next() {
+                            Tok::Num(k) => {
+                                Some(k.to_string().parse::<u32>().map_err(|_| ParseError {
+                                    pos: self.pos(),
+                                    msg: "a precedence must be a small number".into(),
+                                })?)
+                            }
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        None
+                    };
                     params.push((x, kind));
+                    precs.push(prec);
                 }
                 self.expect_sym(":")?;
                 let cat = self.ident_any()?;
@@ -2454,6 +2503,7 @@ impl Parser {
                     name,
                     cat,
                     params,
+                    precs,
                     body,
                 });
                 Ok(Decl::Macro(pos))

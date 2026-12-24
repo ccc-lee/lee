@@ -1,0 +1,22 @@
+-- Macros of one name with different shapes are alternatives, tried the
+-- longest first: `"sum" x` and `"sum" x "from" y` give an optional part.
+-- A `term` parameter may have a precedence: `x:term:65` reads `3 + 4`.
+-- expect: [7, 17, 14, 10, 24]
+-- expect: ok
+import Std.Arith
+
+macro "bump" x:term : term => `($x + 1)
+macro "bump" x:term "by" k:term : term => `($x + $k)
+
+macro "wide" x:term:65 : term => `(2 * $x)
+macro "narrow" x:term : term => `(2 * $x)
+
+macro "solve" : tactic => `(tactic| omega)
+macro "solve" "using" h:term : tactic => `(tactic| exact $h)
+
+theorem t1 (a : Nat) (h : 3 < a) : 2 < a := by solve
+theorem t2 (p : Prop) (hp : p) : p := by solve using hp
+
+def main : IO Unit := do
+  IO.println (toString [(bump 6), (bump 7 by 10), (wide 3 + 4), (narrow 3 + 4), (narrow 3 * 4)])
+  IO.println "ok"
