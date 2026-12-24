@@ -1,0 +1,11 @@
+-- A use of a `syntax` rule that no `macro_rules` alternative covers.
+declare_syntax_cat color
+syntax "red" : color
+syntax "blue" : color
+syntax "[Color| " color "]" : term
+
+macro_rules
+  | `([Color| red]) => `(1)
+
+def x : Nat := [Color| blue]
+-- error: no `macro_rules` alternative matches this syntax

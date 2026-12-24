@@ -78,7 +78,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 ## v1.2：證明工具
 
-- [ ] `syntax` 宣告：使用者定義新的語法類別（目前只有 `macro` 與 `notation`）
+- [x] `syntax` 宣告：使用者定義新的語法類別（目前只有 `macro` 與 `notation`）：v1.2.0，`declare_syntax_cat`、`syntax`（含優先序與左遞迴）、`macro_rules`（`term` 類別的模式，`$x`、`$x:c`）；`doc/syntax.md` 3.13、`tests/run/syntax_cat.lee`
 - [ ] 完整的 Presburger：`omega` 的 dark shadow 與係數不是 ±1 時的消去（Omega test 的 σ 技巧）
   - 現況（v1.2 檢查）：v0.93 的 branch and bound、gcd 矛盾（`omega_mod`）與等式消去（`omega_elim`）已能證明 Pugh 論文的例子（有理解、無整數解，`tests/accept/omega_pugh.lee`）；dark shadow 留給無界變數的情形
 - [ ] 匯入 Lean 證明項：沿用 ruolean 讀 `.olean`，翻成 `.core`，由 Lee 的 kernel 重新檢查（Lee 不信任 Lean）；需要時補上 kernel 的 nested／mutual inductive

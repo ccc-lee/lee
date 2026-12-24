@@ -1,0 +1,3 @@
+-- A `syntax` rule over a category that was not declared.
+syntax "[Q| " quux "]" : term
+-- error: unknown syntax category `quux`

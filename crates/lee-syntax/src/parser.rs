@@ -1152,6 +1152,7 @@ impl Parser {
 
     fn app(&mut self) -> PResult<Expr> {
         let pos = self.pos();
+
         if let Tok::Ident(name) = self.peek() {
             let ms = crate::notation::lookup_macros(name, "term");
             if !ms.is_empty() {
@@ -1250,6 +1251,16 @@ impl Parser {
     }
 
     fn atom(&mut self) -> PResult<Expr> {
+        // A `syntax` rule of category `term`: its expansion is parsed.
+        if let Some(w) = tok_text(&self.raw().tok) {
+            let pos = self.pos();
+            if crate::notation::starts_term_syntax(&w) && self.expand_syntax(pos)? {
+                self.expansions += 1;
+                let r = self.atom();
+                self.expansions -= 1;
+                return r;
+            }
+        }
         let pos = self.pos();
         let t = self.peek().clone();
         let kind = match t {
@@ -1992,6 +2003,255 @@ impl Parser {
         }
     }
 
+    // ---- syntax categories ----------------------------------------------------
+
+    /// A `syntax` rule of category `term` at the current token: parses it,
+    /// picks the first `macro_rules` alternative that matches and puts its
+    /// expansion in place. `false` (nothing read) when no rule parses.
+    fn expand_syntax(&mut self, pos: Pos) -> PResult<bool> {
+        if self.expansions >= 64 {
+            return self.err("a `syntax` rule expands without end");
+        }
+        let start = self.i;
+        let node = match self.syn_parse_cat("term", false, 0) {
+            Ok(n) => n,
+            Err(_) => {
+                self.i = start;
+                return Ok(false);
+            }
+        };
+        let end = self.i;
+        let mut binds = Vec::new();
+        let Some(m) = crate::notation::syn_macros().into_iter().find(|m| {
+            binds.clear();
+            crate::notation::syn_match(&m.pattern, &node, &mut binds)
+        }) else {
+            self.i = start;
+            return self.err("no `macro_rules` alternative matches this syntax");
+        };
+        // The expansion, in parentheses, on the line of the use.
+        let mut flat: Vec<Token> = vec![Token {
+            tok: Tok::Sym("("),
+            pos,
+            space_before: true,
+        }];
+        let mut j = 0;
+        while j < m.body.len() {
+            let t = &m.body[j];
+            if let (Tok::Sym("$"), Some(Tok::Ident(x))) =
+                (&t.tok, m.body.get(j + 1).map(|t| &t.tok))
+            {
+                if let Some((_, ts)) = binds.iter().find(|(y, _)| y == x) {
+                    flat.extend(ts.iter().cloned());
+                    j += 2;
+                    // `$x:cat` in the body: the annotation is dropped.
+                    if matches!(m.body.get(j).map(|t| &t.tok), Some(Tok::Sym(":")))
+                        && matches!(m.body.get(j + 1).map(|t| &t.tok), Some(Tok::Ident(c)) if crate::notation::is_cat(c))
+                    {
+                        j += 2;
+                    }
+                    continue;
+                }
+            }
+            flat.push(t.clone());
+            j += 1;
+        }
+        flat.push(Token {
+            tok: Tok::Sym(")"),
+            pos,
+            space_before: true,
+        });
+        let mut col = pos.col;
+        let out: Vec<Token> = flat
+            .into_iter()
+            .map(|t| {
+                let len = tok_text(&t.tok).map_or(1, |w| w.chars().count() as u32);
+                let p = Pos {
+                    line: pos.line,
+                    col,
+                };
+                col += len + 1;
+                Token {
+                    pos: p,
+                    space_before: true,
+                    ..t
+                }
+            })
+            .collect();
+        self.toks.splice(start..end, out);
+        self.i = start;
+        Ok(true)
+    }
+
+    /// Syntax of category `cat`: a rule that does not start with `cat`,
+    /// then rules that do (left recursion), as long as one applies. In a
+    /// pattern (`pat`), `$x` stands for an argument.
+    fn syn_parse_cat(
+        &mut self,
+        cat: &str,
+        pat: bool,
+        min: u32,
+    ) -> PResult<crate::notation::SynNode> {
+        use crate::notation::{SynItem, SynNode};
+        let rules = crate::notation::syn_rules();
+        let start = self.i;
+        let mut order: Vec<usize> = (0..rules.len()).filter(|&r| rules[r].cat == cat).collect();
+        order.sort_by_key(|&r| std::cmp::Reverse(rules[r].items.len()));
+        let left_rec =
+            |r: usize| matches!(rules[r].items.first(), Some(SynItem::Cat(c, _)) if c == cat);
+        let mut node = None;
+        let mut best: Option<ParseError> = None;
+        // `$x` in a pattern: any syntax of the category.
+        if pat && self.is_sym("$") && matches!(self.peek_at(1), Tok::Ident(_)) {
+            self.next();
+            let x = self.ident_any()?;
+            let mut ann = None;
+            if self.is_sym(":") && matches!(self.peek_at(1), Tok::Ident(_)) {
+                self.next();
+                ann = Some(self.ident_any()?);
+            }
+            node = Some(SynNode {
+                rule: usize::MAX,
+                kids: vec![crate::notation::SynKid::Var(x, ann)],
+                toks: vec![],
+            });
+        }
+        let mut node_prec = 1024;
+        for &r in order
+            .iter()
+            .filter(|&&r| !left_rec(r) && node.is_none() && rules[r].prec >= min)
+        {
+            self.i = start;
+            match self.syn_items(&rules[r].items[..], pat) {
+                Ok(kids) => {
+                    node = Some(SynNode {
+                        rule: r,
+                        kids,
+                        toks: self.toks[start..self.i].to_vec(),
+                    });
+                    node_prec = rules[r].prec;
+                    break;
+                }
+                Err(e) => {
+                    if best
+                        .as_ref()
+                        .is_none_or(|b| (e.pos.line, e.pos.col) > (b.pos.line, b.pos.col))
+                    {
+                        best = Some(e);
+                    }
+                }
+            }
+        }
+        let Some(mut node) = node else {
+            self.i = start;
+            return Err(best.unwrap_or_else(|| ParseError {
+                pos: self.pos(),
+                msg: format!("expected syntax of category `{cat}`"),
+            }));
+        };
+        loop {
+            let save = self.i;
+            let mut grown = false;
+            for &r in order.iter().filter(|&&r| {
+                left_rec(r)
+                    && rules[r].prec >= min
+                    && matches!(rules[r].items.first(), Some(SynItem::Cat(_, q)) if *q <= node_prec)
+            }) {
+                self.i = save;
+                if let Ok(kids) = self.syn_items(&rules[r].items[1..], pat) {
+                    let mut all = vec![crate::notation::SynKid::Node(node.clone())];
+                    all.extend(kids);
+                    node = SynNode {
+                        rule: r,
+                        kids: all,
+                        toks: self.toks[start..self.i].to_vec(),
+                    };
+                    node_prec = rules[r].prec;
+                    grown = true;
+                    break;
+                }
+            }
+            if !grown {
+                self.i = save;
+                return Ok(node);
+            }
+        }
+    }
+
+    fn syn_items(
+        &mut self,
+        items: &[crate::notation::SynItem],
+        pat: bool,
+    ) -> PResult<Vec<crate::notation::SynKid>> {
+        use crate::notation::{SynItem, SynKid};
+        let mut kids = Vec::new();
+        for (n, it) in items.iter().enumerate() {
+            match it {
+                SynItem::Lit(ws) => {
+                    for w in ws {
+                        if tok_text(&self.raw().tok).as_deref() != Some(w.as_str()) {
+                            return self.err(format!("expected `{w}`, found {}", self.describe()));
+                        }
+                        self.next();
+                    }
+                }
+                SynItem::Cat(c, q) => {
+                    let builtin = matches!(c.as_str(), "num" | "ident" | "str" | "term");
+                    if pat
+                        && builtin
+                        && self.is_sym("$")
+                        && matches!(self.peek_at(1), Tok::Ident(_))
+                    {
+                        self.next();
+                        let x = self.ident_any()?;
+                        if self.is_sym(":") && matches!(self.peek_at(1), Tok::Ident(_)) {
+                            self.next();
+                            self.next();
+                        }
+                        kids.push(SynKid::Var(x, None));
+                        continue;
+                    }
+                    let s = self.i;
+                    match c.as_str() {
+                        "num" | "ident" | "str" => {
+                            let ok = matches!(
+                                (c.as_str(), &self.raw().tok),
+                                ("num", Tok::Num(_))
+                                    | ("ident", Tok::Ident(_))
+                                    | ("str", Tok::Str(_))
+                            );
+                            if !ok {
+                                return self
+                                    .err(format!("expected a `{c}`, found {}", self.describe()));
+                            }
+                            self.next();
+                            kids.push(SynKid::Leaf(self.toks[s..self.i].to_vec()));
+                        }
+                        "term" => {
+                            // Up to the next keyword of the rule, hidden while parsing.
+                            let stop = match items.get(n + 1) {
+                                Some(SynItem::Lit(ws)) => self.find_word(&ws[0]),
+                                Some(SynItem::Cat(..)) | None => None,
+                            };
+                            let r = if let Some(k) = stop {
+                                let saved = std::mem::replace(&mut self.toks[k].tok, Tok::Eof);
+                                let r = self.term().map(|_| ());
+                                self.toks[k].tok = saved;
+                                r
+                            } else {
+                                self.postfix().map(|_| ())
+                            };
+                            r?;
+                            kids.push(SynKid::Leaf(self.toks[s..self.i].to_vec()));
+                        }
+                        _ => kids.push(SynKid::Node(self.syn_parse_cat(c, pat, *q)?)),
+                    }
+                }
+            }
+        }
+        Ok(kids)
+    }
+
     /// The first of the alternatives `ms` (the longest first) whose
     /// arguments parse; if none does, the error that got furthest.
     fn expand_macros(&mut self, ms: Vec<crate::notation::Macro>, pos: Pos) -> PResult<()> {
@@ -2563,6 +2823,109 @@ impl Parser {
         };
         self.next();
         match kw.as_str() {
+            "declare_syntax_cat" => {
+                let c = self.ident_any()?;
+                crate::notation::declare_cat(&c);
+                Ok(Decl::Macro(pos))
+            }
+            "syntax" => {
+                use crate::notation::SynItem;
+                // `syntax:65 …`, and `arith:66` for a category argument.
+                let prec_num = |p: &mut Self| -> PResult<u32> {
+                    match p.next() {
+                        Tok::Num(k) => k.parse::<u32>().map_err(|_| ParseError {
+                            pos: p.pos(),
+                            msg: "a precedence must be a small number".into(),
+                        }),
+                        _ => unreachable!(),
+                    }
+                };
+                let mut prec = 1024;
+                if self.is_sym(":") && matches!(self.peek_at(1), Tok::Num(_)) {
+                    self.next();
+                    prec = prec_num(self)?;
+                }
+                let mut items = Vec::new();
+                loop {
+                    match self.raw().tok.clone() {
+                        Tok::Str(w) => {
+                            self.next();
+                            let ws: Vec<String> = match lex(&w) {
+                                Ok(ts) => ts.iter().filter_map(|t| tok_text(&t.tok)).collect(),
+                                Err(_) => vec![],
+                            };
+                            if ws.is_empty() {
+                                return self.err(format!("a `syntax` keyword cannot be \"{w}\""));
+                            }
+                            items.push(SynItem::Lit(ws));
+                        }
+                        Tok::Ident(c) if !self.is_sym(":") => {
+                            if !crate::notation::is_cat(&c) {
+                                return self.err(format!(
+                                    "unknown syntax category `{c}` (declare it with `declare_syntax_cat {c}`)"
+                                ));
+                            }
+                            self.next();
+                            let mut q = 0;
+                            if self.is_sym(":") && matches!(self.peek_at(1), Tok::Num(_)) {
+                                self.next();
+                                q = prec_num(self)?;
+                            }
+                            items.push(SynItem::Cat(c, q));
+                        }
+                        _ => break,
+                    }
+                }
+                self.expect_sym(":")?;
+                let cat = self.ident_any()?;
+                if cat != "term" && !crate::notation::is_cat(&cat) {
+                    return self.err(format!("unknown syntax category `{cat}`"));
+                }
+                if items.is_empty() {
+                    return self.err("a `syntax` rule needs at least one part");
+                }
+                if cat == "term" && !matches!(items.first(), Some(SynItem::Lit(_))) {
+                    return self
+                        .err("a `syntax` rule of category `term` must start with a keyword");
+                }
+                crate::notation::add_syn_rule(crate::notation::SynRule { cat, prec, items });
+                Ok(Decl::Macro(pos))
+            }
+            "macro_rules" => {
+                let mut n = 0;
+                while self.eat_sym("|") {
+                    self.expect_sym("`(")?;
+                    let pattern = self.syn_parse_cat("term", true, 0)?;
+                    self.expect_sym(")")?;
+                    self.expect_sym("=>")?;
+                    self.expect_sym("`(")?;
+                    let mut depth = 1;
+                    let mut body = Vec::new();
+                    loop {
+                        let t = self.toks[self.i].clone();
+                        match t.tok {
+                            Tok::Eof => return self.err("unclosed `macro_rules` body"),
+                            Tok::Sym("(") | Tok::Sym("`(") => depth += 1,
+                            Tok::Sym(")") => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    self.next();
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        body.push(t);
+                        self.i += 1;
+                    }
+                    crate::notation::add_syn_macro(crate::notation::SynMacro { pattern, body });
+                    n += 1;
+                }
+                if n == 0 {
+                    return self.err("expected `| `(pattern) => `(expansion)` after `macro_rules`");
+                }
+                Ok(Decl::Macro(pos))
+            }
             "macro" => {
                 let name = match self.next() {
                     Tok::Str(s) => s,

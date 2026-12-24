@@ -599,6 +599,7 @@ flowchart LR
 | v1.0 ✅ | **v1.0.0**：MT 工具鏈、MS 標準函式庫、MF 語法凍結都完成。語法以 [syntax.md](syntax.md) 為準，`tests/compat/` 的 71 個檔案（含語法文件的 45 個範例）從此凍結：v1.x 只增加，不破壞。之後依 [roadmap1.x.md](roadmap1.x.md) 進行 | v1.0 |
 | v1.1.0 ✅ | 效能第一步（[roadmap1.x.md](roadmap1.x.md) v1.1）：8 位元組物件標頭、`-flto`、單一欄位型別 unboxed（`Char` 不再配置）、建構子就地拆開、單方法類別的 instance 換成方法、十進位字面值快速路徑。bintree 0.24→0.15 秒、json 0.28→0.14、floats 3.1→0.96（`bench/README.md`） | v1.1.0 |
 | v1.1.1 ✅ | 效能：建構子不存證明與型別欄位（`Decidable` 是標籤）、IR 的 case of case 與 `let` 外提、Float 位元的快速配置、`bench/` 進 CI。quicksort 0.34→0.24 秒、floats 0.96→0.27。試過 TRMC（未採用：mapfold 變慢一倍，見 roadmap1.x.md） | v1.1.1 |
+| v1.2.0 ✅ | 證明工具第一步（[roadmap1.x.md](roadmap1.x.md) v1.2）：使用者的語法類別（`declare_syntax_cat`、`syntax` 含優先序、`macro_rules`）；`lee cache stats`／`prune`；`omega` 以 Pugh 的例子測試整數推理 | v1.2.0 |
 
 ### M0：專案骨架
 

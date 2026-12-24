@@ -171,3 +171,134 @@ pub fn lookup_macros(name: &str, cat: &str) -> Vec<Macro> {
     v.sort_by_key(|m| std::cmp::Reverse(m.params.len()));
     v
 }
+
+/// One part of a `syntax` rule: keyword tokens, or a category (`term`,
+/// `num`, `ident`, `str` or one from `declare_syntax_cat`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SynItem {
+    Lit(Vec<String>),
+    /// A category and the least precedence of what it accepts there
+    /// (`arith:61`; 0 when not given).
+    Cat(String, u32),
+}
+
+/// `syntax ITEMS : CAT`.
+#[derive(Clone, Debug)]
+pub struct SynRule {
+    pub cat: String,
+    /// `syntax:60 …` (the highest, 1024, when not given).
+    pub prec: u32,
+    pub items: Vec<SynItem>,
+}
+
+/// A parsed piece of syntax: the rule, its category arguments in order,
+/// and the tokens it covers.
+#[derive(Clone, Debug)]
+pub struct SynNode {
+    pub rule: usize,
+    pub kids: Vec<SynKid>,
+    pub toks: Vec<crate::lexer::Token>,
+}
+
+#[derive(Clone, Debug)]
+pub enum SynKid {
+    Node(SynNode),
+    /// A `term`, `num`, `ident` or `str`: its tokens.
+    Leaf(Vec<crate::lexer::Token>),
+    /// In a `macro_rules` pattern: `$x`, or `$x:c` (only syntax of
+    /// category `c`, or of the rule `syntax c : …`).
+    Var(String, Option<String>),
+}
+
+/// `macro_rules | `(PATTERN) => `(BODY)`.
+#[derive(Clone, Debug)]
+pub struct SynMacro {
+    pub pattern: SynNode,
+    pub body: Vec<crate::lexer::Token>,
+}
+
+static CATS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static SYN_RULES: Mutex<Vec<SynRule>> = Mutex::new(Vec::new());
+static SYN_MACROS: Mutex<Vec<SynMacro>> = Mutex::new(Vec::new());
+
+pub fn declare_cat(c: &str) {
+    let mut v = CATS.lock().unwrap();
+    if !v.iter().any(|x| x == c) {
+        v.push(c.to_string());
+    }
+}
+
+pub fn is_cat(c: &str) -> bool {
+    matches!(c, "term" | "num" | "ident" | "str") || CATS.lock().unwrap().iter().any(|x| x == c)
+}
+
+pub fn add_syn_rule(r: SynRule) {
+    SYN_RULES.lock().unwrap().push(r);
+}
+
+pub fn syn_rules() -> Vec<SynRule> {
+    SYN_RULES.lock().unwrap().clone()
+}
+
+/// Whether a `term` rule starts with the keyword `w`.
+pub fn starts_term_syntax(w: &str) -> bool {
+    SYN_RULES
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.cat == "term" && matches!(r.items.first(), Some(SynItem::Lit(ws)) if ws[0] == w))
+}
+
+pub fn add_syn_macro(m: SynMacro) {
+    SYN_MACROS.lock().unwrap().push(m);
+}
+
+pub fn syn_macros() -> Vec<SynMacro> {
+    SYN_MACROS.lock().unwrap().clone()
+}
+
+/// Matches `node` against `pat`, binding the pattern's variables.
+pub fn syn_match(
+    pat: &SynNode,
+    node: &SynNode,
+    out: &mut Vec<(String, Vec<crate::lexer::Token>)>,
+) -> bool {
+    if pat.rule == usize::MAX {
+        if let [SynKid::Var(x, ann)] = &pat.kids[..] {
+            let rules = SYN_RULES.lock().unwrap();
+            let ok = match (ann, rules.get(node.rule)) {
+                (None, _) => true,
+                (Some(c), Some(r)) => {
+                    &r.cat == c || matches!(&r.items[..], [SynItem::Cat(d, _)] if d == c)
+                }
+                (Some(_), None) => false,
+            };
+            if ok {
+                out.push((x.clone(), node.toks.clone()));
+            }
+            return ok;
+        }
+    }
+    if pat.rule != node.rule || pat.kids.len() != node.kids.len() {
+        return false;
+    }
+    pat.kids.iter().zip(&node.kids).all(|(p, k)| match (p, k) {
+        (SynKid::Var(..), SynKid::Node(n)) => {
+            let var = SynNode {
+                rule: usize::MAX,
+                kids: vec![p.clone()],
+                toks: vec![],
+            };
+            syn_match(&var, n, out)
+        }
+        (SynKid::Var(x, _), SynKid::Leaf(t)) => {
+            out.push((x.clone(), t.clone()));
+            true
+        }
+        (SynKid::Node(p), SynKid::Node(n)) => syn_match(p, n, out),
+        (SynKid::Leaf(a), SynKid::Leaf(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.tok == y.tok)
+        }
+        _ => false,
+    })
+}

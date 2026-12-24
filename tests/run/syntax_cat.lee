@@ -1,0 +1,39 @@
+-- User syntax: a category, rules with precedences, macro_rules.
+inductive Arith where
+  | num (n : Nat)
+  | var (s : String)
+  | add (a b : Arith)
+  | mul (a b : Arith)
+  deriving Repr
+
+declare_syntax_cat arith
+syntax num : arith
+syntax ident : arith
+syntax:60 arith:60 " + " arith:61 : arith
+syntax:70 arith:70 " * " arith:71 : arith
+syntax "(" arith ")" : arith
+syntax "[Arith| " arith "]" : term
+
+macro_rules
+  | `([Arith| $n:num]) => `(Arith.num $n)
+  | `([Arith| $a + $b]) => `(Arith.add [Arith| $a] [Arith| $b])
+  | `([Arith| $a * $b]) => `(Arith.mul [Arith| $a] [Arith| $b])
+  | `([Arith| ($a)]) => `([Arith| $a])
+
+def Arith.eval : Arith → Nat
+  | .num n => n
+  | .var _ => 0
+  | .add a b => a.eval + b.eval
+  | .mul a b => a.eval * b.eval
+
+def main : IO Unit := do
+  IO.println (toString [Arith| 1 + 2].eval)
+  IO.println (toString [Arith| (2 + 3) * 4].eval)
+  IO.println (toString [Arith| 2 * 3 + 4].eval)
+  IO.println (toString [Arith| 2 + 3 * 4].eval)
+  IO.println (toString [Arith| 10 + 1 + 2 * 2 * 2].eval)
+-- expect: 3
+-- expect: 20
+-- expect: 10
+-- expect: 14
+-- expect: 19

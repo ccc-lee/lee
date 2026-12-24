@@ -114,7 +114,7 @@ Sort      termination_by          then        theorem     Type
 unfolding unless      universe    variable    where       with
 ```
 
-下列字只在特定位置有特殊意義，其他地方是普通名稱：`at`、`only`（tactic 中）、`rec`（`let` 之後，見 [4.9](#49-letshowhave)）、`max`、`imax`（universe 中）、`priority`、`low`、`mid`、`default`、`high`（`instance` 中）、`macro`、`notation`、`infix`、`infixl`、`infixr`、`prefix`、`postfix`（宣告開頭）、`result`（`ensures` 中，由 elaborator 處理）、所有 tactic 名稱。
+下列字只在特定位置有特殊意義，其他地方是普通名稱：`at`、`only`（tactic 中）、`rec`（`let` 之後，見 [4.9](#49-letshowhave)）、`max`、`imax`（universe 中）、`priority`、`low`、`mid`、`default`、`high`（`instance` 中）、`macro`、`macro_rules`、`syntax`、`declare_syntax_cat`、`notation`、`infix`、`infixl`、`infixr`、`prefix`、`postfix`（宣告開頭）、`result`（`ensures` 中，由 elaborator 處理）、所有 tactic 名稱。
 
 ### 1.5 數字
 
@@ -188,7 +188,7 @@ def bigA : Char := '\x41'
 - ASCII 寫法與 Unicode 寫法等價：`->` 即 `→`，`<-` 即 `←`，`<=` 即 `≤`，`>=` 即 `≥`，`$` 即 `<|`。
 - 使用者用 `infixl` 等宣告的運算子符號也是 token；比內建符號**長**時優先（例如使用者的 `+++` 勝過 `++`）。
 - `...`、`..`、`&` 會被切成 token，但目前沒有任何文法用到它們。
-- `` `( `` 只出現在 `macro` 的本體中。
+- `` `( `` 只出現在 `macro` 與 `macro_rules` 中。
 - `_` 實際上總是讀成名稱 token `_`（見 1.3）。
 
 ---
@@ -675,6 +675,47 @@ macro "triv" : tactic => `(tactic| first | rfl | decide)
 def six : Nat := dbl 3
 def sum3 : Nat := total 1, 2, 3
 theorem small : 2 + 2 = 4 := by triv
+```
+
+**語法類別**（v1.2）：自己的小語言用 `declare_syntax_cat` 宣告類別，`syntax` 寫它的規則，`macro_rules` 把用到它的項展開成一般的項。
+
+```text
+syntax_cat  = "declare_syntax_cat" NAME
+syntax_decl = "syntax" [ ":" NUM ] { STR | cat [ ":" NUM ] } ":" NAME
+cat         = NAME                  -- 宣告過的類別，或 term、num、ident、str
+macro_rules = "macro_rules" { "|" "`(" pattern ")" "=>" "`(" body ")" }
+```
+
+- `syntax:p` 是規則的優先序（沒寫是最高的 1024），規則中的 `cat:q` 只接受優先序至少 `q` 的語法；開頭是自己類別的規則是左遞迴的（`syntax:60 arith:60 " + " arith:61 : arith` 是左結合的加法）。
+- 類別 `term` 的規則必須以關鍵字開頭，那個關鍵字出現在項的位置時就照規則讀。
+- `macro_rules` 的模式寫在 `term` 類別中，`$x` 對應任何語法，`$x:c` 只對應類別 `c` 的語法或規則 `syntax c : …`。用到時取第一個符合的分支，本體中的 `$x` 換成對應的原文；本體可以再用同一個語法（`[Arith| $a]`），展開時遞迴處理。沒有分支符合是錯誤。
+- 與 `macro` 一樣是全域的；展開後的項放在使用處的同一行。
+
+```lee
+inductive Ex where
+  | lit (n : Nat)
+  | add (a b : Ex)
+  | mul (a b : Ex)
+
+def Ex.eval : Ex → Nat
+  | .lit n => n
+  | .add a b => a.eval + b.eval
+  | .mul a b => a.eval * b.eval
+
+declare_syntax_cat ex
+syntax num : ex
+syntax:60 ex:60 " + " ex:61 : ex
+syntax:70 ex:70 " * " ex:71 : ex
+syntax "(" ex ")" : ex
+syntax "[Ex| " ex "]" : term
+
+macro_rules
+  | `([Ex| $n:num]) => `(Ex.lit $n)
+  | `([Ex| $a + $b]) => `(Ex.add [Ex| $a] [Ex| $b])
+  | `([Ex| $a * $b]) => `(Ex.mul [Ex| $a] [Ex| $b])
+  | `([Ex| ($a)]) => `([Ex| $a])
+
+example : [Ex| 2 + 3 * 4] = Ex.add (Ex.lit 2) (Ex.mul (Ex.lit 3) (Ex.lit 4)) := rfl
 ```
 
 ### 3.14 命令
