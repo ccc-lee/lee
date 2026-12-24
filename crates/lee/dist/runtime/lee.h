@@ -118,6 +118,19 @@ rv lee_Raw_store64(rv a, rv v, rv w);
 rv lee_Raw_load8(rv a, rv w);
 rv lee_Raw_store8(rv a, rv v, rv w);
 rv lee_IO_writeFile(rv path, rv s, rv w);
+rv lee_IO_eprint(rv s, rv w);
+rv lee_IO_exit(rv code, rv w);
+rv lee_IO_errno(rv w);
+rv lee_IO_errmsg(rv w);
+rv lee_IO_fsRead(rv path, rv w);
+rv lee_IO_fsWrite(rv path, rv s, rv w);
+rv lee_IO_fsAppend(rv path, rv s, rv w);
+rv lee_IO_fsRemoveFile(rv path, rv w);
+rv lee_IO_fsRemoveDir(rv path, rv w);
+rv lee_IO_fsCreateDir(rv path, rv w);
+rv lee_IO_fsReadDir(rv path, rv w);
+rv lee_IO_fsRename(rv src, rv dst, rv w);
+rv lee_IO_fsKind(rv path, rv w);
 rv lee_panic_prim(rv ty, rv inst, rv msg);
 
 /* ---- Fast paths, inline. ---- */

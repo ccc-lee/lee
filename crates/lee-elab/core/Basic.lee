@@ -99,6 +99,8 @@ inductive Except (ε : Type u) (α : Type v) where
   | error (e : ε)
   | ok (a : α)
 
+instance {ε : Type u} {α : Type v} [Inhabited α] : Inhabited (Except ε α) := ⟨.ok default⟩
+
 namespace Except
 
 def pure {ε : Type u} {α : Type v} (a : α) : Except ε α := .ok a

@@ -1,0 +1,220 @@
+/-!
+Input and output that can fail. The file system is in `IO.FS`: each
+operation returns `Except IO.Error α`, so a program decides what to do
+when a file is missing:
+
+```
+match ← IO.FS.readFile "notes.txt" with
+| .ok text => IO.println text
+| .error e => IO.eprintln (toString e)
+```
+
+`IO.ofExcept` ends the program with the error instead. `Path` takes paths
+apart (`/` separated).
+-/
+
+namespace IO
+
+/-- What went wrong in a file system operation. -/
+inductive ErrorKind where
+  | notFound
+  | permissionDenied
+  | alreadyExists
+  | isDirectory
+  | notDirectory
+  | directoryNotEmpty
+  | other
+  deriving BEq, Repr
+
+/-- The code the primitives set (runtime/lee.c, crates/lee-vm). -/
+def ErrorKind.ofCode : Nat → ErrorKind
+  | 1 => .notFound
+  | 2 => .permissionDenied
+  | 3 => .alreadyExists
+  | 4 => .isDirectory
+  | 5 => .notDirectory
+  | 6 => .directoryNotEmpty
+  | _ => .other
+
+/-- An error: its kind, the operation (`read`, `write`, …), the path, and
+the system's description. -/
+structure Error where
+  kind : ErrorKind
+  op : String
+  path : String
+  detail : String
+
+def Error.toString (e : Error) : String :=
+  "cannot " ++ e.op ++ " " ++ e.path ++ ": " ++ e.detail
+
+instance : ToString Error := ⟨Error.toString⟩
+
+/-- Prints to standard error. -/
+def eprintln (s : String) : IO Unit := eprint (s ++ "\n")
+
+/-- The value, or, for an error, prints `error: ` and the error to
+standard error and ends the program with code 1. -/
+def ofExcept {ε α : Type} [ToString ε] [Inhabited α] (r : Except ε α) : IO α := do
+  match r with
+  | .ok a => return a
+  | .error e =>
+    eprintln ("error: " ++ toString e)
+    exit 1
+    return default
+
+namespace FS
+
+/-- The result of the primitive that just ran: `v`, or its error. -/
+def result {α : Type} (op path : String) (v : α) : IO (Except Error α) := do
+  let c ← errno
+  if c == 0 then
+    return .ok v
+  let d ← errmsg
+  return .error ⟨ErrorKind.ofCode c, op, path, d⟩
+
+/-- The whole file, as text (it must be UTF-8). -/
+def readFile (path : String) : IO (Except Error String) := do
+  let s ← fsRead path
+  result "read" path s
+
+/-- Replaces the file's contents (creating it). -/
+def writeFile (path contents : String) : IO (Except Error Unit) := do
+  fsWrite path contents
+  result "write" path ()
+
+/-- Adds to the end of the file (creating it). -/
+def appendFile (path contents : String) : IO (Except Error Unit) := do
+  fsAppend path contents
+  result "append to" path ()
+
+def removeFile (path : String) : IO (Except Error Unit) := do
+  fsRemoveFile path
+  result "remove" path ()
+
+/-- Removes an empty directory. -/
+def removeDir (path : String) : IO (Except Error Unit) := do
+  fsRemoveDir path
+  result "remove directory" path ()
+
+def createDir (path : String) : IO (Except Error Unit) := do
+  fsCreateDir path
+  result "create directory" path ()
+
+/-- The names in a directory, sorted, without `.` and `..`. -/
+def readDir (path : String) : IO (Except Error (List String)) := do
+  let names ← fsReadDir path
+  result "list" path names
+
+def rename (src dst : String) : IO (Except Error Unit) := do
+  fsRename src dst
+  result "rename" src ()
+
+def exists (path : String) : IO Bool := do
+  let k ← fsKind path
+  return k != 0
+
+def isFile (path : String) : IO Bool := do
+  let k ← fsKind path
+  return k == 1
+
+def isDir (path : String) : IO Bool := do
+  let k ← fsKind path
+  return k == 2
+
+end FS
+end IO
+
+namespace Path
+
+/-- The parts between `/`s (empty ones dropped). -/
+def components (p : String) : List String :=
+  (p.splitOn '/').filter (fun c => !c.isEmpty)
+
+def isAbsolute (p : String) : Bool := p.startsWith "/"
+
+/-- `b` inside `a`; an absolute `b` stays as it is. -/
+def join (a b : String) : String :=
+  if b.startsWith "/" || a.isEmpty then b
+  else if a.endsWith "/" then a ++ b
+  else a ++ "/" ++ b
+
+/-- The last component (`""` for `/` or `""`). -/
+def fileName (p : String) : String :=
+  (components p).getLastD ""
+
+/-- The path without its last component: `"a/b"` for `"a/b/c"`, `"/"`
+for `"/a"`, `""` for `"a"`. -/
+def parent (p : String) : String :=
+  let cs := components p
+  let init := cs.take (cs.length - 1)
+  if isAbsolute p then "/" ++ "/".intercalate init
+  else "/".intercalate init
+
+/-- The file name's extension, after its last `.` (none for `.bashrc`). -/
+def extension (p : String) : Option String :=
+  let parts := (fileName p).splitOn '.'
+  match parts with
+  | [] => none
+  | [_] => none
+  | "" :: [_] => none
+  | _ => some (parts.getLastD "")
+
+/-- The file name without its extension. -/
+def stem (p : String) : String :=
+  let n := fileName p
+  match extension p with
+  | none => n
+  | some e => n.take (n.length - e.length - 1)
+
+/-- The path with its extension replaced by `ext` (or added). -/
+def withExtension (p ext : String) : String :=
+  let base := match extension p with
+    | none => p
+    | some e => p.take (p.length - e.length - 1)
+  base ++ "." ++ ext
+
+end Path
+
+namespace IO.FS
+
+/-- Creates the directories `cur/c₁`, `cur/c₁/c₂`, … that are missing. -/
+def createDirsIn (cur : String) : List String → IO (Except Error Unit)
+  | [] => pure (.ok ())
+  | c :: cs => do
+    let p := Path.join cur c
+    let d ← isDir p
+    if d then
+      createDirsIn p cs
+    else
+      match ← createDir p with
+      | .error e => return .error e
+      | .ok _ => createDirsIn p cs
+
+/-- Creates the directory and any missing parents. -/
+def createDirAll (path : String) : IO (Except Error Unit) :=
+  createDirsIn (if Path.isAbsolute path then "/" else "") (Path.components path)
+
+/-- Removes each path: a file, or a directory and everything in it. -/
+partial def removeEach : List String → IO (Except Error Unit)
+  | [] => pure (.ok ())
+  | p :: ps => do
+    let d ← isDir p
+    if d then
+      match ← readDir p with
+      | .error e => return .error e
+      | .ok names =>
+        match ← removeEach (names.map (Path.join p)) with
+        | .error e => return .error e
+        | .ok _ =>
+          match ← removeDir p with
+          | .error e => return .error e
+          | .ok _ => removeEach ps
+    else
+      match ← removeFile p with
+      | .error e => return .error e
+      | .ok _ => removeEach ps
+
+/-- Removes a file, or a directory and everything in it. -/
+def removeAll (path : String) : IO (Except Error Unit) := removeEach [path]
+
+end IO.FS

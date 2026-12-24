@@ -8,6 +8,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+/* Bare metal (newlib without an OS) has no file system: the file system
+   primitives then fail with "no file system". */
+#ifdef LEE_NO_THREADS
+#define LEE_NO_FS
+#endif
+#ifndef LEE_NO_FS
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 typedef lee_ctor_t ctor_t;
 typedef struct { lee_obj h; lee_fn fn; uint32_t arity, n; rv a[]; } clos_t;
@@ -1185,6 +1196,220 @@ rv lee_IO_writeFile(rv path, rv s, rv w) {
     lee_dec(s);
     return LEE_UNIT;
 }
+
+rv lee_IO_eprint(rv s, rv w) {
+    lee_dec(w);
+    fflush(stdout);
+    str_t *t = as_str(s);
+    fwrite(t->s, 1, t->len, stderr);
+    lee_dec(s);
+    return LEE_UNIT;
+}
+
+rv lee_IO_exit(rv code, rv w) {
+    lee_dec(w);
+    uint64_t c = lee_ffi_arg(code);
+    exit((int)(c > 255 ? 255 : c));
+}
+
+/* The last file system primitive's error, as `IO.errno` and `IO.errmsg`
+   give it; the codes are `IO.ErrorKind`'s (lib/core/IO.lee). */
+static uint64_t g_io_code;
+static char g_io_msg[256];
+
+#ifndef LEE_NO_FS
+static void io_ok(void) {
+    g_io_code = 0;
+    g_io_msg[0] = 0;
+}
+#endif
+
+static void io_fail(int e, const char *msg) {
+    switch (e) {
+    case ENOENT: g_io_code = 1; break;
+    case EACCES: case EPERM: g_io_code = 2; break;
+    case EEXIST: g_io_code = 3; break;
+    case EISDIR: g_io_code = 4; break;
+    case ENOTDIR: g_io_code = 5; break;
+    case ENOTEMPTY: g_io_code = 6; break;
+    default: g_io_code = 7;
+    }
+    snprintf(g_io_msg, sizeof g_io_msg, "%s", msg ? msg : strerror(e));
+}
+
+rv lee_IO_errno(rv w) {
+    lee_dec(w);
+    return LEE_NAT(g_io_code);
+}
+
+rv lee_IO_errmsg(rv w) {
+    lee_dec(w);
+    return mk_str(g_io_msg, strlen(g_io_msg));
+}
+
+#ifndef LEE_NO_FS
+/* Well-formed lead and continuation bytes (as Rust's `from_utf8`, but
+   without its checks for overlong forms and surrogates). */
+static int utf8_ok(const unsigned char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned c = s[i];
+        size_t k = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2
+                 : (c & 0xF8) == 0xF0 ? 3 : 4;
+        if (k == 4 || k > n - i - 1) return 0;
+        for (size_t j = 1; j <= k; j++)
+            if ((s[i + j] & 0xC0) != 0x80) return 0;
+        i += k + 1;
+    }
+    return 1;
+}
+
+rv lee_IO_fsRead(rv path, rv w) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    struct stat st;
+    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) {
+        free(p);
+        io_fail(EISDIR, NULL);
+        return mk_str("", 0);
+    }
+    FILE *f = fopen(p, "rb");
+    free(p);
+    if (!f) {
+        io_fail(errno, NULL);
+        return mk_str("", 0);
+    }
+    size_t cap = 4096, len = 0, n;
+    char *buf = xmalloc(cap);
+    while ((n = fread(buf + len, 1, cap - len, f)) > 0) {
+        len += n;
+        if (len == cap) buf = xrealloc(buf, cap *= 2);
+    }
+    int bad = ferror(f) ? errno : 0;
+    fclose(f);
+    if (bad || !utf8_ok((unsigned char *)buf, len)) {
+        free(buf);
+        io_fail(bad ? bad : EILSEQ, bad ? NULL : "not UTF-8 text");
+        return mk_str("", 0);
+    }
+    io_ok();
+    rv r = mk_str(buf, len);
+    free(buf);
+    return r;
+}
+
+static rv fs_put(rv path, rv s, rv w, const char *mode) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    str_t *t = as_str(s);
+    FILE *f = fopen(p, mode);
+    free(p);
+    if (!f) {
+        io_fail(errno, NULL);
+    } else if (fwrite(t->s, 1, t->len, f) != t->len) {
+        io_fail(errno, NULL);
+        fclose(f);
+    } else if (fclose(f) != 0) {
+        io_fail(errno, NULL);
+    } else {
+        io_ok();
+    }
+    lee_dec(s);
+    return LEE_UNIT;
+}
+
+rv lee_IO_fsWrite(rv path, rv s, rv w) { return fs_put(path, s, w, "wb"); }
+rv lee_IO_fsAppend(rv path, rv s, rv w) { return fs_put(path, s, w, "ab"); }
+
+/* A call on a path: 0 on success, as unlink and the others. */
+static rv fs_call(rv path, rv w, int (*f)(const char *)) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    if (f(p) == 0) io_ok(); else io_fail(errno, NULL);
+    free(p);
+    return LEE_UNIT;
+}
+
+static int mkdir_one(const char *p) { return mkdir(p, 0777); }
+
+rv lee_IO_fsRemoveFile(rv path, rv w) { return fs_call(path, w, unlink); }
+rv lee_IO_fsRemoveDir(rv path, rv w) { return fs_call(path, w, rmdir); }
+rv lee_IO_fsCreateDir(rv path, rv w) { return fs_call(path, w, mkdir_one); }
+
+static int cmp_str(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+rv lee_IO_fsReadDir(rv path, rv w) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    DIR *d = opendir(p);
+    free(p);
+    if (!d) {
+        io_fail(errno, NULL);
+        return NIL;
+    }
+    size_t n = 0, cap = 16;
+    char **names = xmalloc(cap * sizeof *names);
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (n == cap) names = xrealloc(names, (cap *= 2) * sizeof *names);
+        names[n++] = strdup(e->d_name);
+    }
+    closedir(d);
+    qsort(names, n, sizeof *names, cmp_str);
+    rv l = NIL;
+    for (size_t i = n; i-- > 0;) {
+        l = CONS(mk_str(names[i], strlen(names[i])), l);
+        free(names[i]);
+    }
+    free(names);
+    io_ok();
+    return l;
+}
+
+rv lee_IO_fsRename(rv src, rv dst, rv w) {
+    lee_dec(w);
+    char *a = c_path(src), *b = c_path(dst);
+    lee_dec(src);
+    lee_dec(dst);
+    if (rename(a, b) == 0) io_ok(); else io_fail(errno, NULL);
+    free(a);
+    free(b);
+    return LEE_UNIT;
+}
+
+rv lee_IO_fsKind(rv path, rv w) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    struct stat st;
+    uint64_t k = stat(p, &st) != 0 ? 0 : S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : 3;
+    free(p);
+    return LEE_NAT(k);
+}
+
+#else
+static rv fs_none(rv w) {
+    lee_dec(w);
+    io_fail(ENOSYS, "no file system");
+    return LEE_UNIT;
+}
+rv lee_IO_fsRead(rv path, rv w) { lee_dec(path); fs_none(w); return mk_str("", 0); }
+rv lee_IO_fsWrite(rv path, rv s, rv w) { lee_dec(path); lee_dec(s); return fs_none(w); }
+rv lee_IO_fsAppend(rv path, rv s, rv w) { lee_dec(path); lee_dec(s); return fs_none(w); }
+rv lee_IO_fsRemoveFile(rv path, rv w) { lee_dec(path); return fs_none(w); }
+rv lee_IO_fsRemoveDir(rv path, rv w) { lee_dec(path); return fs_none(w); }
+rv lee_IO_fsCreateDir(rv path, rv w) { lee_dec(path); return fs_none(w); }
+rv lee_IO_fsReadDir(rv path, rv w) { lee_dec(path); fs_none(w); return NIL; }
+rv lee_IO_fsRename(rv src, rv dst, rv w) { lee_dec(src); lee_dec(dst); return fs_none(w); }
+rv lee_IO_fsKind(rv path, rv w) { lee_dec(path); lee_dec(w); return LEE_NAT(0); }
+#endif
 
 /* `Std.Raw`: memory at byte addresses, unchecked like C (address 0 is
    refused). */

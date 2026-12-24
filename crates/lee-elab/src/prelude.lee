@@ -502,6 +502,37 @@ opaque IO.getArgs : IO (List String)
 opaque IO.readFile (path : String) : IO String
 @[extern "IO.writeFile"]
 opaque IO.writeFile (path contents : String) : IO Unit
+@[extern "IO.eprint"]
+opaque IO.eprint (s : String) : IO Unit
+@[extern "IO.exit"]
+opaque IO.exit (code : Nat) : IO Unit
+-- File system primitives (`IO.FS` in lib/core/IO.lee wraps them): each
+-- sets the error code that `IO.errno` reads (0: none) and `IO.errmsg`
+-- describes, and returns an empty result on an error.
+@[extern "IO.errno"]
+opaque IO.errno : IO Nat
+@[extern "IO.errmsg"]
+opaque IO.errmsg : IO String
+@[extern "IO.fsRead"]
+opaque IO.fsRead (path : String) : IO String
+@[extern "IO.fsWrite"]
+opaque IO.fsWrite (path contents : String) : IO Unit
+@[extern "IO.fsAppend"]
+opaque IO.fsAppend (path contents : String) : IO Unit
+@[extern "IO.fsRemoveFile"]
+opaque IO.fsRemoveFile (path : String) : IO Unit
+@[extern "IO.fsRemoveDir"]
+opaque IO.fsRemoveDir (path : String) : IO Unit
+@[extern "IO.fsCreateDir"]
+opaque IO.fsCreateDir (path : String) : IO Unit
+@[extern "IO.fsReadDir"]
+opaque IO.fsReadDir (path : String) : IO (List String)
+@[extern "IO.fsRename"]
+opaque IO.fsRename (src dst : String) : IO Unit
+-- 0: nothing there, 1: a file, 2: a directory, 3: something else. Sets no
+-- error.
+@[extern "IO.fsKind"]
+opaque IO.fsKind (path : String) : IO Nat
 @[extern "panic"]
 opaque panic {α : Type u} [Inhabited α] (msg : String) : α
 

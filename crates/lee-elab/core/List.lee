@@ -39,6 +39,8 @@ def getLast? {α : Type u} : List α → Option α
   | [a] => some a
   | _ :: as => getLast? as
 
+def getLastD {α : Type u} (xs : List α) (d : α) : α := (getLast? xs).getD d
+
 def filter {α : Type u} (p : α → Bool) : List α → List α
   | [] => []
   | a :: as => if p a then a :: filter p as else filter p as

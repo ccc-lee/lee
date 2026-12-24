@@ -1,0 +1,73 @@
+-- The file system (IO.FS) and paths (Path): errors are values, so a
+-- missing file is a result to match on. Run on the VM and natively.
+-- sem: Sem.lee has no file system primitives
+
+def res {α : Type} (r : Except IO.Error α) : String :=
+  match r with
+  | .ok _ => "ok"
+  | .error e => repr e.kind ++ " (" ++ e.op ++ " " ++ Path.fileName e.path ++ ")"
+
+def main : IO Unit := do
+  let dir := "target/lee-fs-test"
+  let _ ← IO.FS.removeAll dir
+  IO.println (res (← IO.FS.createDirAll (Path.join dir "a/b")))
+  IO.println (toString (← IO.FS.isDir (Path.join dir "a/b")))
+  let f := Path.join dir "a/notes.txt"
+  IO.println (res (← IO.FS.writeFile f "one\n"))
+  IO.println (res (← IO.FS.appendFile f "two\n"))
+  match ← IO.FS.readFile f with
+  | .ok s => IO.print s
+  | .error e => IO.println (toString e)
+  IO.println (toString (← IO.FS.exists f))
+  IO.println (toString (← IO.FS.isFile f))
+  IO.println (res (← IO.FS.readFile (Path.join dir "missing.txt")))
+  IO.println (res (← IO.FS.readFile dir))
+  IO.println (res (← IO.FS.createDir dir))
+  IO.println (res (← IO.FS.removeDir (Path.join dir "a")))
+  IO.println (res (← IO.FS.rename f (Path.join dir "a/b/moved.txt")))
+  match ← IO.FS.readDir (Path.join dir "a/b") with
+  | .ok names => IO.println (", ".intercalate names)
+  | .error e => IO.println (toString e)
+  IO.println (res (← IO.FS.readDir (Path.join dir "nope")))
+  IO.println (res (← IO.FS.removeAll dir))
+  IO.println (toString (← IO.FS.exists dir))
+  -- Paths.
+  IO.println (Path.join "a/b" "c.txt")
+  IO.println (Path.join "a/" "/etc")
+  IO.println (Path.parent "/usr/lib/x.so")
+  IO.println (Path.parent "x")
+  IO.println (Path.fileName "src/Main.lee")
+  IO.println (toString (Path.extension "src/Main.lee"))
+  IO.println (toString (Path.extension ".bashrc"))
+  IO.println (Path.stem "a/archive.tar.gz")
+  IO.println (Path.withExtension "a/b.lee" "core")
+  IO.println (Path.withExtension "Makefile" "bak")
+  IO.eprintln "this line goes to standard error"
+
+-- expect: ok
+-- expect: true
+-- expect: ok
+-- expect: ok
+-- expect: one
+-- expect: two
+-- expect: true
+-- expect: true
+-- expect: IO.ErrorKind.notFound (read missing.txt)
+-- expect: IO.ErrorKind.isDirectory (read lee-fs-test)
+-- expect: IO.ErrorKind.alreadyExists (create directory lee-fs-test)
+-- expect: IO.ErrorKind.directoryNotEmpty (remove directory a)
+-- expect: ok
+-- expect: moved.txt
+-- expect: IO.ErrorKind.notFound (list nope)
+-- expect: ok
+-- expect: false
+-- expect: a/b/c.txt
+-- expect: /etc
+-- expect: /usr/lib
+-- expect: 
+-- expect: Main.lee
+-- expect: (some lee)
+-- expect: none
+-- expect: archive.tar
+-- expect: a/b.core
+-- expect: Makefile.bak

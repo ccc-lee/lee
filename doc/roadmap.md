@@ -588,6 +588,7 @@ flowchart LR
 | v0.136 ✅ | MT/T8 編輯器：`lee lsp` 加上補全（`List.rev` → `List.reverse`，取代整個帶點的前綴、附型別；名稱的最後一段也能比對；關鍵字），原有診斷、hover（型別與證明目標）、跳到定義。VS Code 擴充套件 `editors/vscode/`：語法高亮（TextMate grammar）、括號與註解設定、啟動 `lee lsp`（`lee.path` 設定） | 工具 |
 | v0.137 ✅ | MT/T9 安裝：GitHub Actions `release.yml`，推送 `vX.Y.Z` 標籤時為 macOS（arm64、x86_64）與 Linux（x86_64、arm64）建置 `lee`，打包成 `lee-vX.Y.Z-TARGET.tar.gz` 附在 release 上（標準函式庫與 runtime 都嵌在執行檔裡）；`install.sh`（`curl … \| sh`，裝到 `~/.lee/bin`，`LEE_VERSION`、`LEE_INSTALL_DIR`）；`lee self update [--check]` 下載最新 release、先執行確認再原子替換（cargo 安裝的請用 `cargo install lee`） | 工具 |
 | v0.138 ✅ | MT/T10 套件登錄：`registry/index.toml` 是以 git 管理的索引（每個版本一筆 `[[package]]`：name、version、git、description；版本就是套件 repo 的 `vX.Y.Z` 標籤），`LEE_REGISTRY` 可換成別的檔案或 URL（URL 的副本快取在 `~/.lee/registry/`）。`lee search [QUERY]`；`lee add NAME [--version V]` 從索引加上 git 依賴（該版本的標籤）；`lee publish [--dry-run]` 檢查（`lee.toml` 有 X.Y.Z 版本與 description、沒有 path 依賴、git 工作區乾淨、`lee check` 與 `lee test` 通過、名稱屬於同一個 repo、版本沒發佈過）後打標籤並推到 origin，索引是本機檔案時直接加入，否則印出要以 PR 加入的項目。macOS 的 release 改由 `scripts/release-mac.sh` 在 Mac 上建置上傳（GitHub 的 macOS runner 不可用）；`lee self update` 以數字比較版本。**MT 工具鏈完成** | 工具 |
+| v0.139 ✅ | MS 第一步，IO 的錯誤與檔案系統（`lib/core/IO.lee`，自動載入）：`IO.FS` 的 `readFile`、`writeFile`、`appendFile`、`removeFile`、`removeDir`、`removeAll`、`createDir`、`createDirAll`、`readDir`（排序）、`rename` 回傳 `Except IO.Error α`，`exists`／`isFile`／`isDir`；`IO.Error` 有 `kind`（`notFound`、`permissionDenied`、`alreadyExists`、`isDirectory`、`notDirectory`、`directoryNotEmpty`、`other`）、操作、路徑與系統的說明；`IO.ofExcept` 遇到錯誤時印到標準錯誤並以 1 結束；`IO.eprint`／`eprintln`、`IO.exit code`。`Path`：`join`、`parent`、`fileName`、`extension`、`stem`、`withExtension`、`components`、`isAbsolute`。原語在 VM（Rust）與 runtime（C）各一份，`tests/run/fs.lee` 比對兩者；裸機（RISC-V newlib）沒有檔案系統，原語回報錯誤。新語法：`do` 中的 `match ← e with`。另外補上 `String.endsWith`、`List.getLastD`、`Inhabited (Except ε α)` | 標準函式庫 |
 
 ### M0：專案骨架
 
@@ -804,7 +805,8 @@ flowchart LR
 - [ ] 核心型別整理：`Option`、`Except`／`Result`、`List`、`Array`、`String`、`Char`、整數型別的完整 API（命名與 Lean 相容）
 - [ ] 集合：`HashMap`、`HashSet`、`RBMap`（有序）、`Deque`
 - [ ] 字串：切割、搜尋、取代、格式化、`toString`／`parse`
-- [ ] IO：檔案（讀寫、目錄、路徑）、標準輸入、行程（引數、環境變數、結束碼、執行子行程）、時間
+- [x] IO 的錯誤與檔案系統（v0.139）：`IO.Error`、`IO.FS`、`Path`、`IO.eprintln`、`IO.exit`、`IO.ofExcept`
+- [ ] IO 的其餘部分：行程（環境變數、執行子行程）、時間
 - [ ] 資料格式：JSON（解析與輸出）
 - [ ] 文件：每個模組有 doc comment 與範例（`lee doc`），`skills/lee/SKILL.md` 列出 API
 

@@ -500,3 +500,42 @@ fn registry() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("no package `nothing`"));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// `IO.exit` ends the program with its code, after what it printed;
+/// `IO.ofExcept` reports an error on standard error and exits with 1. On the
+/// VM and natively.
+#[test]
+fn exit_codes() {
+    let tmp = scratch("exit");
+    std::fs::write(
+        tmp.join("e.lee"),
+        "def main : IO Unit := do\n  IO.println \"before\"\n  IO.exit 3\n  IO.println \"after\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("o.lee"),
+        "def main : IO Unit := do\n  let s ← IO.ofExcept (← IO.FS.readFile \"no-such-file\")\n  IO.println s\n",
+    )
+    .unwrap();
+    let native = Command::new("cc").arg("--version").output().is_ok();
+    for (file, code, out, err) in [
+        ("e.lee", 3, "before\n", ""),
+        ("o.lee", 1, "", "error: cannot read no-such-file: "),
+    ] {
+        let vm = lee(&tmp, &["run", file]);
+        assert_eq!(vm.status.code(), Some(code), "{file} on the VM");
+        assert_eq!(String::from_utf8_lossy(&vm.stdout), out);
+        assert!(String::from_utf8_lossy(&vm.stderr).starts_with(err));
+        if native {
+            ok(&lee(&tmp, &["build", "-o", "prog", file]));
+            let o = Command::new(tmp.join("prog"))
+                .current_dir(&tmp)
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(code), "{file} natively");
+            assert_eq!(String::from_utf8_lossy(&o.stdout), out);
+            assert!(String::from_utf8_lossy(&o.stderr).starts_with(err));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

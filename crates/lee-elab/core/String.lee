@@ -45,6 +45,7 @@ def isPrefixOfAux : List Char → List Char → Bool
 @[extern "String.isPrefixOf"]
 def isPrefixOf (p s : String) : Bool := isPrefixOfAux p.data s.data
 def startsWith (s p : String) : Bool := isPrefixOf p s
+def endsWith (s p : String) : Bool := p.length ≤ s.length && isPrefixOf p (s.drop (s.length - p.length))
 
 def dropWhileAux (p : Char → Bool) : List Char → List Char
   | [] => []

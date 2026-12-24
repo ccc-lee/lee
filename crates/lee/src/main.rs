@@ -566,6 +566,9 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
     let file = &o.files[0];
     let fail = |prog: &mut lee_vm::Program, pos: lee_syntax::lexer::Pos, msg: String| {
         prog.flush();
+        if let Some(c) = lee_vm::vm::exit_code(&msg) {
+            return ExitCode::from(c);
+        }
         eprintln!("{file}:{}:{}: {msg}", pos.line, pos.col);
         ExitCode::from(1)
     };
@@ -598,6 +601,9 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
             .and_then(|v| prog.run_io(v));
         if let Err(e) = r {
             prog.flush();
+            if let Some(c) = lee_vm::vm::exit_code(&e) {
+                return ExitCode::from(c);
+            }
             eprintln!("{file}: {e}");
             return ExitCode::from(1);
         }

@@ -30,11 +30,13 @@ flowchart LR
   V15 --> V19[v1.9 端到端]
   V17 --> V19
   V18 --> V19
-  V11 --> V110[v1.10 AI]
-  V12 --> V111[v1.11 Lee 寫的 tactic]
-  V19 --> V112[v1.12 收尾]
-  V110 --> V112
-  V111 --> V112
+  V11 --> V110[v1.10 MLIR 後端]
+  V110 --> V111[v1.11 神經網路套件]
+  V16 --> V111
+  V12 --> V112[v1.12 Lee 寫的 tactic]
+  V19 --> V113[v1.13 收尾]
+  V111 --> V113
+  V112 --> V113
 ```
 
 | 版本 | 主題 | 來自 roadmap.md |
@@ -48,9 +50,10 @@ flowchart LR
 | v1.7 | 驗證 CPU：定理 ③、管線、FPGA | M12 |
 | v1.8 | 驗證後端：定理 ②、④ | M14 |
 | v1.9 | 端到端定理（Capstone） | Capstone |
-| v1.10 | AI：一般函數的自動微分、Transformer、加速器 | M13 |
-| v1.11 | Lee 寫的 tactic 與巨集 | M6 |
-| v1.12 | 收尾：文件、效能、相容性總檢 | — |
+| v1.10 | MLIR 後端：浮點張量、自動微分、CPU 與 GPU | M13 |
+| v1.11 | 神經網路套件：CNN、Transformer、GPT、Diffusion | M13 |
+| v1.12 | Lee 寫的 tactic 與巨集 | M6 |
+| v1.13 | 收尾：文件、效能、相容性總檢 | — |
 
 版本號只表示順序；彼此獨立的主題（例如 v1.6 與 v1.2）可以交錯進行，完成時再依完成順序編號。每個主題通常需要好幾個 v1.x 小版本（v1.1 可能是 v1.1、v1.1.x 加上幾個中間版），表中的編號是目標，不是一版一個。
 
@@ -144,18 +147,40 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 **驗收**：`lee-check --show` 印出端到端定理，除了「模型符合真實硬體」這類明列的假設外沒有其他公理。
 
-## v1.10：AI
+## v1.10：MLIR 後端
 
-- [ ] 以編譯器轉換對一般 Lee 函數自動微分
-- [ ] `TensorAD` 與 `Std.AD` 的對應定理（每個元素的梯度等於純量運算式的梯度）
-- [ ] 浮點張量（目前是定點數）與基本的向量化
-- [ ] 範例：小型 Transformer 訓練
-- [ ] 用 HLS（v1.6）設計 systolic array 加速器
-- [ ] MLIR（linalg → GPU）後端（視 v1.1 之後的後端架構決定是否值得）
+神經網路需要浮點運算、大型張量與 GPU；現有的 C 後端與定點數（`Std.Nn`）只適合小例子。這一版讓張量程式經 MLIR 編譯到 CPU 與 GPU。
 
-**驗收**：小型 Transformer 在 `lee build` 的程式上訓練收斂；`TensorAD` 的對應定理通過 `lee-check`。
+- [ ] 浮點張量 `Tensor Float [d₀, …]`（形狀仍寫在型別裡），儲存是連續的記憶體，不是巢狀串列
+- [ ] 張量運算的 IR：逐項運算、broadcast、`matmul`、reduce、reshape／transpose、卷積、gather／scatter
+- [ ] 對一般 Lee 函數的自動微分（編譯器轉換，前向與反向模式）；`TensorAD` 與 `Std.AD` 的對應定理
+- [ ] MLIR 後端：張量 IR 降到 `linalg`／`tensor`／`arith`，再經 MLIR 的 pass 到 CPU（LLVM）與 GPU（`gpu` dialect：CUDA、Metal 或 Vulkan，視機器而定）
+- [ ] 執行時期：裝置記憶體、主機與裝置間的傳輸、與 C 後端的程式互相呼叫
+- [ ] 沒有 MLIR 時退回 C 後端（慢，但結果相同）；測試比對兩者的輸出（浮點容許誤差）
+- [ ] 基準測試：矩陣乘法、卷積與 PyTorch（CPU／GPU）相比
 
-## v1.11：Lee 寫的 tactic 與巨集
+**驗收**：一個 MLP 在 MLIR 後端（CPU 與 GPU）與 C 後端上訓練出相同的結果（誤差內）；`matmul` 在 GPU 上的速度與 PyTorch 同級。
+
+## v1.11：神經網路套件
+
+`Std.Nn` 擴充成完整的套件（可以是獨立的 `lee` 套件，以 `lee add` 使用），模型的形狀錯誤在編譯期報出。
+
+- [ ] 層：Linear、Conv1d／Conv2d、池化、Embedding、LayerNorm／BatchNorm／GroupNorm、Dropout、注意力（multi-head、causal mask）、殘差
+- [ ] 激活與損失：ReLU、GELU、SiLU、softmax、cross-entropy、MSE
+- [ ] 最佳化器：SGD（momentum）、Adam／AdamW；學習率排程；梯度裁剪
+- [ ] 資料：資料集與 batch、隨機打亂、讀取 MNIST 等常見格式；權重的儲存與載入（safetensors）
+- [ ] 模型與範例，每個都能訓練並收斂：
+  - [ ] CNN：MNIST 分類（LeNet）、CIFAR-10（小型 ResNet）
+  - [ ] Transformer：序列到序列的小任務
+  - [ ] GPT：字元級語言模型（nanoGPT 規模）訓練與文字生成（取樣、temperature、top-k）
+  - [ ] Diffusion：在 MNIST 上的 DDPM（U-Net、noise schedule、取樣）
+- [ ] 推論：載入預先訓練的權重（例如 GPT-2 small）並產生文字，結果與參考實作相同
+- [ ] 用 HLS（v1.6）設計 systolic array 加速器，執行矩陣乘法
+- [ ] 證明：層的形狀正確（型別已保證）；梯度的正確性（自動微分對應定理）；選幾個運算子（softmax、LayerNorm）證明數值性質
+
+**驗收**：上面四個範例在 GPU 上訓練並達到參考實作的準確率或 loss；GPT-2 small 推論與參考實作輸出相同的 token。
+
+## v1.12：Lee 寫的 tactic 與巨集
 
 不做完整自舉（2026-12-23 決定）；只讓使用者用 Lee 擴充證明工具。
 
@@ -166,7 +191,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 **驗收**：`ring` 或 `omega` 的一部分用 Lee 寫，在函式庫中與 Rust 版本結果相同。
 
-## v1.12：收尾
+## v1.13：收尾
 
 - [ ] 文件：語言教學、標準函式庫參考（`lee doc`）、證明教學
 - [ ] 相容性總檢：v1.0 的相容性測試集與所有 v1.x 的範例
@@ -183,3 +208,4 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 日期 | 改動 |
 |---|---|
 | 2026-12-24 | 初版：v1.1–v1.12，來自 roadmap.md 延到 v1.x 的 M6、M8 未完成項、M9–M14 與 Capstone |
+| 2026-12-24 | AI 擴大成兩版（使用者要求）：v1.10 MLIR 後端（浮點張量、自動微分、CPU 與 GPU），v1.11 完整的神經網路套件（CNN、Transformer、GPT、Diffusion）；tactic 改為 v1.12，收尾改為 v1.13 |

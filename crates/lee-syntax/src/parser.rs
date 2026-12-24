@@ -2301,7 +2301,18 @@ impl Parser {
             self.next();
             let mut discrs = Vec::new();
             loop {
-                discrs.push(self.term()?);
+                // `match ← e with`: the result of running `e`, as `(← e)`.
+                if self.is_larrow() {
+                    let lpos = self.pos();
+                    self.next();
+                    let e = self.term()?;
+                    discrs.push(Expr {
+                        pos: lpos,
+                        kind: ExprKind::Lift(Box::new(e)),
+                    });
+                } else {
+                    discrs.push(self.term()?);
+                }
                 if !self.eat_sym(",") {
                     break;
                 }

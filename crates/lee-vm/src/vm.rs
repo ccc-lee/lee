@@ -31,6 +31,31 @@ pub struct Machine {
     frames: Vec<Frame>,
     pub out: Box<dyn Write>,
     pub args: Vec<String>,
+    /// The last file system primitive's error: code (0: none) and text.
+    io_err: (u64, String),
+}
+
+/// The error with which `IO.exit` stops the machine: this prefix, then the
+/// code. `exit_code` reads it.
+pub const EXIT: &str = "\u{0}exit:";
+
+/// The code of an error that is an `IO.exit`.
+pub fn exit_code(e: &str) -> Option<u8> {
+    e.strip_prefix(EXIT).and_then(|c| c.parse().ok())
+}
+
+/// The error codes of `IO.ErrorKind` (lib/core/IO.lee, runtime/lee.c).
+fn io_code(e: &std::io::Error) -> u64 {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::NotFound => 1,
+        K::PermissionDenied => 2,
+        K::AlreadyExists => 3,
+        K::IsADirectory => 4,
+        K::NotADirectory => 5,
+        K::DirectoryNotEmpty => 6,
+        _ => 7,
+    }
 }
 
 pub type RResult<T> = Result<T, String>;
@@ -48,6 +73,7 @@ impl Machine {
             frames: Vec::new(),
             out,
             args: Vec::new(),
+            io_err: (0, String::new()),
         }
     }
 
@@ -559,6 +585,95 @@ impl Machine {
                 std::fs::write(&path, s)
                     .map_err(|e| format!("runtime error: cannot write {path}: {e}"))?;
                 Value::Tag(0)
+            }
+            Prim::EPrint => {
+                let s = self.str_arg(base, 0)?;
+                let _ = self.out.flush();
+                eprint!("{s}");
+                Value::Tag(0)
+            }
+            Prim::Exit => {
+                let code = self.u64_arg(base, 0)?.min(255);
+                let _ = self.out.flush();
+                return Err(format!("{EXIT}{code}"));
+            }
+            Prim::Errno => Value::Nat(self.io_err.0),
+            Prim::Errmsg => Value::string(&self.io_err.1.clone()),
+            Prim::FsKind => {
+                let path = self.str_arg(base, 0)?;
+                Value::Nat(match std::fs::metadata(&path) {
+                    Ok(m) if m.is_file() => 1,
+                    Ok(m) if m.is_dir() => 2,
+                    Ok(_) => 3,
+                    Err(_) => 0,
+                })
+            }
+            Prim::FsRead
+            | Prim::FsWrite
+            | Prim::FsAppend
+            | Prim::FsRemoveFile
+            | Prim::FsRemoveDir
+            | Prim::FsCreateDir
+            | Prim::FsReadDir
+            | Prim::FsRename => {
+                use std::io::Write as _;
+                let path = self.str_arg(base, 0)?;
+                let r: std::io::Result<Value> = match p {
+                    Prim::FsRead => std::fs::read(&path).and_then(|b| {
+                        String::from_utf8(b)
+                            .map(|s| Value::string(&s))
+                            .map_err(|_| std::io::Error::other("not UTF-8 text"))
+                    }),
+                    Prim::FsWrite => {
+                        let s = self.str_arg(base, 1)?;
+                        std::fs::write(&path, s).map(|_| Value::Tag(0))
+                    }
+                    Prim::FsAppend => {
+                        let s = self.str_arg(base, 1)?;
+                        std::fs::OpenOptions::new()
+                            .append(true)
+                            .create(true)
+                            .open(&path)
+                            .and_then(|mut f| f.write_all(s.as_bytes()))
+                            .map(|_| Value::Tag(0))
+                    }
+                    Prim::FsRemoveFile => std::fs::remove_file(&path).map(|_| Value::Tag(0)),
+                    Prim::FsRemoveDir => std::fs::remove_dir(&path).map(|_| Value::Tag(0)),
+                    Prim::FsCreateDir => std::fs::create_dir(&path).map(|_| Value::Tag(0)),
+                    Prim::FsRename => {
+                        let dst = self.str_arg(base, 1)?;
+                        std::fs::rename(&path, dst).map(|_| Value::Tag(0))
+                    }
+                    _ => std::fs::read_dir(&path).and_then(|rd| {
+                        let mut names = Vec::new();
+                        for e in rd {
+                            names.push(e?.file_name().to_string_lossy().into_owned());
+                        }
+                        names.sort();
+                        Ok(Value::list(
+                            names.iter().map(|n| Value::string(n)).collect(),
+                        ))
+                    }),
+                };
+                match r {
+                    Ok(v) => {
+                        self.io_err = (0, String::new());
+                        v
+                    }
+                    Err(e) => {
+                        let mut text = e.to_string();
+                        if let Some(i) = text.find(" (os error") {
+                            text.truncate(i);
+                        }
+                        self.io_err = (io_code(&e), text);
+                        // The empty result: "" or `[]` or `()`.
+                        if p == Prim::FsRead {
+                            Value::string("")
+                        } else {
+                            Value::Tag(0)
+                        }
+                    }
+                }
             }
             Prim::RawAlloc | Prim::RawFree | Prim::RawLoad64 | Prim::RawLoad8 => {
                 let a = self.u64_arg(base, 0)?;
