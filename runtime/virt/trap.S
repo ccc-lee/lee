@@ -1,12 +1,12 @@
-# Machine-mode trap entry for Rue programs on QEMU `virt`. Interrupts are
-# only enabled inside `rue_virt_timer`'s wait loop (sys.c), never while
-# Rue code runs, so the runtime is never re-entered mid-operation: the
+# Machine-mode trap entry for Lee programs on QEMU `virt`. Interrupts are
+# only enabled inside `lee_virt_timer`'s wait loop (sys.c), never while
+# Lee code runs, so the runtime is never re-entered mid-operation: the
 # entry saves the caller-saved registers on the current stack, calls
-# `rue_virt_trap(mcause, mepc)` and returns with `mret`.
+# `lee_virt_trap(mcause, mepc)` and returns with `mret`.
   .section .text
-  .globl rue_trap_entry
+  .globl lee_trap_entry
   .align 4
-rue_trap_entry:
+lee_trap_entry:
   addi sp, sp, -128
   sd ra, 0(sp)
   sd t0, 8(sp)
@@ -26,7 +26,7 @@ rue_trap_entry:
   sd a7, 120(sp)
   csrr a0, mcause
   csrr a1, mepc
-  call rue_virt_trap
+  call lee_virt_trap
   ld ra, 0(sp)
   ld t0, 8(sp)
   ld t1, 16(sp)
@@ -46,14 +46,14 @@ rue_trap_entry:
   addi sp, sp, 128
   mret
 
-# The trap entry for user tasks (`rue_virt_run_user` in sys.c). mscratch
+# The trap entry for user tasks (`lee_virt_run_user` in sys.c). mscratch
 # holds the top of the kernel's trap stack while a task runs: swap it
 # with the task's sp, save all 31 registers in a frame there, call
-# `rue_user_trap(frame, mcause, mepc)`, which may replace the frame with
+# `lee_user_trap(frame, mcause, mepc)`, which may replace the frame with
 # another task's registers and set mepc, then restore and mret.
-  .globl rue_user_trap_entry
+  .globl lee_user_trap_entry
   .align 4
-rue_user_trap_entry:
+lee_user_trap_entry:
   csrrw sp, mscratch, sp
   addi sp, sp, -256
   sd x1, 8(sp)
@@ -93,12 +93,12 @@ rue_user_trap_entry:
   .option norelax
   la gp, __global_pointer$
   .option pop
-  la t0, rue_kernel_tp
+  la t0, lee_kernel_tp
   ld tp, 0(t0)
   mv a0, sp
   csrr a1, mcause
   csrr a2, mepc
-  call rue_user_trap
+  call lee_user_trap
   addi t0, sp, 256
   csrw mscratch, t0
   ld x1, 8(sp)
@@ -136,8 +136,8 @@ rue_user_trap_entry:
 
 # Enters a task: a0 points to its 32 saved registers (x0 unused), mepc
 # and mstatus.MPP are set by the caller.
-  .globl rue_user_enter
-rue_user_enter:
+  .globl lee_user_enter
+lee_user_enter:
   mv t6, a0
   ld x1, 8(t6)
   ld x2, 16(t6)

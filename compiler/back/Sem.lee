@@ -1,0 +1,324 @@
+-- The meaning of the erased program (doc/ir.md), as a big-step evaluator
+-- written in Lee: what the VM and the native backend must agree with.
+--
+--   leec run compiler/back/Sem.lee IN.ir
+--
+-- runs `main` and prints what it prints. Each primitive is computed by the
+-- library definition that proofs see (`String.extract`, `Nat.land`, …), so
+-- comparing this evaluator with the VM on `tests/run` checks the VM's
+-- primitives against their specifications too.
+import Ir
+import Std.HashMap
+
+/-! ## Values -/
+
+inductive Val where
+  | nat (n : Nat)
+  | str (s : String)
+  | arr (xs : List Val)
+  | ctor (tag : Nat) (fs : List Val)
+  | clo (env : List (Nat × Val)) (ps : List Nat) (b : Ir)
+  | prim (p : String) (arity : Nat) (args : List Val)
+  | erased
+  deriving Inhabited
+
+def listV : List Val → Val
+  | [] => .ctor 0 []
+  | x :: xs => .ctor 1 [x, listV xs]
+
+def charV (c : Char) : Val := .ctor 0 [.nat c.val]
+
+def boolV (b : Bool) : Val := .ctor (if b then 1 else 0) []
+
+def optV : Option Val → Val
+  | none => .ctor 0 []
+  | some v => .ctor 1 [v]
+
+/-- The constructor and fields of a value, as `case` sees them: `Nat` is
+`zero | succ n`, a string `String.mk (List Char)`, an array `Array.mk`. -/
+def view : Val → Option (Nat × List Val)
+  | .ctor t fs => some (t, fs)
+  | .nat n => if n == 0 then some (0, []) else some (1, [.nat (n - 1)])
+  | .str s => some (0, [listV (s.data.map charV)])
+  | .arr xs => some (0, [listV xs])
+  | _ => none
+
+partial def listOf : Val → Option (List Val)
+  | .ctor 0 [] => some []
+  | .ctor 1 [x, t] => (listOf t).map (fun xs => x :: xs)
+  | _ => none
+
+def charOf : Val → Option Char
+  | .ctor 0 [.nat n] => some (Char.ofNat n)
+  | _ => none
+
+def charsOf (xs : List Val) : Option (List Char) :=
+  xs.foldr (fun x acc => match charOf x, acc with
+    | some c, some cs => some (c :: cs)
+    | _, _ => none) (some [])
+
+def strOf : Val → Option String
+  | .str s => some s
+  | .ctor 0 [l] => match listOf l with
+    | some xs => (charsOf xs).map String.ofList
+    | none => none
+  | _ => none
+
+def arrOf : Val → Option (List Val)
+  | .arr xs => some xs
+  | .ctor 0 [l] => listOf l
+  | _ => none
+
+def natOf : Val → Option Nat
+  | .nat n => some n
+  | _ => none
+
+/-! ## The evaluation monad: output so far, or a runtime error -/
+
+structure St where
+  out : String
+  deriving Inhabited
+
+abbrev E (α : Type) : Type := St → Except String α × St
+
+def E.pure {α : Type} (a : α) : E α := fun s => (.ok a, s)
+def E.bind {α β : Type} (m : E α) (f : α → E β) : E β := fun s =>
+  match m s with
+  | (.ok a, s) => f a s
+  | (.error e, s) => (.error e, s)
+instance : Monad E := ⟨E.pure, E.bind⟩
+instance {α : Type} : Inhabited (E α) := ⟨fun s => (.error "unreachable", s)⟩
+
+def fail {α : Type} (e : String) : E α := fun s => (.error e, s)
+
+def emit (t : String) : E Val := fun s => (.ok (.ctor 0 []), ⟨s.out ++ t⟩)
+
+def need {α : Type} (p : String) : Option α → E α
+  | some a => pure a
+  | none => fail ("runtime error: bad argument to `" ++ p ++ "`")
+
+/-! ## Primitives -/
+
+def natPrim (p : String) (f : Nat → Nat → Val) (a b : Val) : E Val := do
+  let x ← need p (natOf a)
+  let y ← need p (natOf b)
+  pure (f x y)
+
+/-- A primitive applied to all its arguments (erased ones included). -/
+def runPrim (p : String) (args : List Val) : E Val :=
+  match p, args with
+  | "Nat.add", [a, b] => natPrim p (fun x y => .nat (x + y)) a b
+  | "Nat.sub", [a, b] => natPrim p (fun x y => .nat (x - y)) a b
+  | "Nat.mul", [a, b] => natPrim p (fun x y => .nat (x * y)) a b
+  | "Nat.div", [a, b] => natPrim p (fun x y => .nat (x / y)) a b
+  | "Nat.mod", [a, b] => natPrim p (fun x y => .nat (x % y)) a b
+  | "Nat.pow", [a, b] => natPrim p (fun x y => .nat (x ^ y)) a b
+  | "Nat.beq", [a, b] => natPrim p (fun x y => boolV (x == y)) a b
+  | "Nat.ble", [a, b] => natPrim p (fun x y => boolV (Nat.ble x y)) a b
+  | "Nat.decEq", [a, b] => natPrim p (fun x y => .ctor (if x == y then 1 else 0) [.erased]) a b
+  | "Nat.land", [a, b] => natPrim p (fun x y => .nat (Nat.land x y)) a b
+  | "Nat.lor", [a, b] => natPrim p (fun x y => .nat (Nat.lor x y)) a b
+  | "Nat.xor", [a, b] => natPrim p (fun x y => .nat (Nat.xor x y)) a b
+  | "Nat.shiftLeft", [a, b] => natPrim p (fun x y => .nat (Nat.shiftLeft x y)) a b
+  | "Nat.shiftRight", [a, b] => natPrim p (fun x y => .nat (Nat.shiftRight x y)) a b
+  | "Nat.succ", [a] => do
+    let x ← need p (natOf a)
+    pure (.nat (x + 1))
+  | "Nat.repr", [a] => do
+    let x ← need p (natOf a)
+    pure (.str (toString x))
+  | "String.hash", [a] => do
+    let s ← need p (strOf a)
+    pure (.nat s.hash)
+  | "String.append", [a, b] => do
+    let s ← need p (strOf a)
+    let t ← need p (strOf b)
+    pure (.str (s ++ t))
+  | "String.length", [a] => do
+    let s ← need p (strOf a)
+    pure (.nat s.length)
+  | "String.toList", [a] => do
+    let s ← need p (strOf a)
+    pure (listV (s.data.map charV))
+  | "String.ofList", [a] => do
+    let xs ← need p (listOf a)
+    let cs ← need p (charsOf xs)
+    pure (.str (String.ofList cs))
+  | "String.singleton", [a] => do
+    let c ← need p (charOf a)
+    pure (.str (String.singleton c))
+  | "String.beq", [a, b] => do
+    let s ← need p (strOf a)
+    let t ← need p (strOf b)
+    pure (boolV (String.beq s t))
+  | "String.push", [a, b] => do
+    let s ← need p (strOf a)
+    let c ← need p (charOf b)
+    pure (.str (s.push c))
+  | "String.get?", [a, b] => do
+    let s ← need p (strOf a)
+    let i ← need p (natOf b)
+    pure (optV ((s.get? i).map charV))
+  | "String.take", [a, b] => do
+    let s ← need p (strOf a)
+    let n ← need p (natOf b)
+    pure (.str (s.take n))
+  | "String.drop", [a, b] => do
+    let s ← need p (strOf a)
+    let n ← need p (natOf b)
+    pure (.str (s.drop n))
+  | "String.extract", [a, b, c] => do
+    let s ← need p (strOf a)
+    let i ← need p (natOf b)
+    let j ← need p (natOf c)
+    pure (.str (s.extract i j))
+  | "String.isPrefixOf", [a, b] => do
+    let s ← need p (strOf a)
+    let t ← need p (strOf b)
+    pure (boolV (String.isPrefixOf s t))
+  | "Array.ofList", [_, l] => do
+    let xs ← need p (listOf l)
+    pure (.arr xs)
+  | "Array.empty", [_] => pure (.arr [])
+  | "Array.size", [_, a] => do
+    let xs ← need p (arrOf a)
+    pure (.nat xs.length)
+  | "Array.get!", [_, _, a, i] => do
+    let xs ← need p (arrOf a)
+    let k ← need p (natOf i)
+    match xs.get? k with
+    | some v => pure v
+    | none => fail "panic: Array.get!: index out of bounds"
+  | "Array.getD", [_, a, i, d] => do
+    let xs ← need p (arrOf a)
+    let k ← need p (natOf i)
+    pure (xs.getD k d)
+  | "Array.get?", [_, a, i] => do
+    let xs ← need p (arrOf a)
+    let k ← need p (natOf i)
+    pure (optV (xs.get? k))
+  | "Array.set!", [_, a, i, v] => do
+    let xs ← need p (arrOf a)
+    let k ← need p (natOf i)
+    pure (.arr (Array.setAux xs k v))
+  | "Array.push", [_, a, v] => do
+    let xs ← need p (arrOf a)
+    pure (.arr (xs ++ [v]))
+  | "Array.pop", [_, a] => do
+    let xs ← need p (arrOf a)
+    pure (.arr (Array.dropLastAux xs))
+  | "IO.print", [a, _] => do
+    let s ← need p (strOf a)
+    emit s
+  | "IO.println", [a, _] => do
+    let s ← need p (strOf a)
+    emit (s ++ "\n")
+  | _, _ => fail ("runtime error: the evaluator has no primitive `" ++ p ++ "`")
+
+/-! ## Evaluation -/
+
+structure Prog where
+  defs : HashMap String Ir
+  prims : HashMap String (String × Nat)
+
+def bindAll (env : List (Nat × Val)) : List Nat → List Val → List (Nat × Val)
+  | x :: xs, v :: vs => bindAll ((x, v) :: env) xs vs
+  | _, _ => env
+
+mutual
+/-- `e` in the local environment `env` (newest binding first). -/
+partial def eval (g : Prog) (env : List (Nat × Val)) : Ir → E Val
+  | .var x => match env.lookup x with
+    | some v => pure v
+    | none => fail ("runtime error: unbound x" ++ toString x)
+  | .glob n => match g.defs.find? n with
+    | some b => eval g [] b
+    | none => match g.prims.find? n with
+      | some (p, a) => if a == 0 then runPrim p [] else pure (.prim p a [])
+      | none => fail ("runtime error: unknown global " ++ n)
+  | .nat n => pure (.nat n)
+  | .str s => pure (.str s)
+  | .erased => pure .erased
+  | .lam ps b => pure (.clo env ps b)
+  | .app f args => do
+    let fv ← eval g env f
+    let vs ← evalAll g env args
+    apply g fv vs
+  | .elet x v b => do
+    let a ← eval g env v
+    eval g ((x, a) :: env) b
+  | .ctor t fs => do
+    let vs ← evalAll g env fs
+    pure (.ctor t vs)
+  | .cas s arms => do
+    let v ← eval g env s
+    let tf : Option (Nat × List Val) := match v with
+      | .erased => match arms with
+        -- A proof of a proposition with one constructor.
+        | (xs, _) :: _ => some (0, xs.map (fun _ => Val.erased))
+        | [] => none
+      | v => view v
+    match tf with
+    | none => fail "runtime error: case on a value that is not data"
+    | some (t, vs) => match arms.get? t with
+      | some (xs, b) => eval g (bindAll env xs vs) b
+      | none => fail "runtime error: constructor out of range"
+  | .panic m => fail ("runtime error: " ++ m)
+
+partial def evalAll (g : Prog) (env : List (Nat × Val)) : List Ir → E (List Val)
+  | [] => pure []
+  | e :: es => do
+    let v ← eval g env e
+    let vs ← evalAll g env es
+    pure (v :: vs)
+
+/-- `f` applied to `args`: closures and primitives take what they need and
+pass the rest to the result; too few arguments make a partial application. -/
+partial def apply (g : Prog) (f : Val) (args : List Val) : E Val :=
+  if args.isEmpty then pure f
+  else match f with
+    | .clo env ps b =>
+      if args.length < ps.length then
+        pure (.clo (bindAll env (ps.take args.length) args) (ps.drop args.length) b)
+      else do
+        let r ← eval g (bindAll env ps (args.take ps.length)) b
+        apply g r (args.drop ps.length)
+    | .prim p a got =>
+      let all := got ++ args
+      if all.length < a then pure (.prim p a all)
+      else do
+        let r ← runPrim p (all.take a)
+        apply g r (all.drop a)
+    | .erased => pure .erased
+    | _ => fail "runtime error: applied a value that is not a function"
+end
+
+def progOf (items : List Item) : Prog :=
+  items.foldl (fun g it => match it with
+    | .defn n b => { g with defs := g.defs.insert n b }
+    | .prim n p a => { g with prims := g.prims.insert n (p, a) }) ⟨HashMap.empty, HashMap.empty⟩
+
+/-- Runs `main` (an `IO` action: applied to the world) and returns what it
+printed, or the runtime error after it. -/
+def runMain (text : String) : String × Option String :=
+  let g := progOf (parseProgram text)
+  let m : E Val := do
+    let v ← eval g [] (.glob "main")
+    apply g v [.erased]
+  match m ⟨""⟩ with
+  | (.ok _, s) => (s.out, none)
+  | (.error e, s) => (s.out, some e)
+
+/-- Prints what `main` printed, then the runtime error, if any, on a line
+of its own starting with `error:`. -/
+def main : IO Unit := do
+  let args ← IO.getArgs
+  match args with
+  | path :: _ =>
+    let text ← IO.readFile path
+    let r := runMain text
+    IO.print r.1
+    match r.2 with
+    | some m => IO.println ("error: " ++ m)
+    | none => pure ()
+  | _ => IO.println "usage: leec run compiler/back/Sem.lee IN.ir"

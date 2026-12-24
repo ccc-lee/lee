@@ -1,0 +1,10 @@
+[package]
+name = "lee-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# lee-check must depend on lee-core alone: it is the independent checker,
+# and links no elaborator (see doc/trust.md).
+[dependencies]
+lee-core = { path = "../lee-core" }

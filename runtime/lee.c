@@ -1,0 +1,1309 @@
+/* The Lee runtime; see lee.h. */
+#include "lee.h"
+
+#ifndef LEE_NO_THREADS
+#include <pthread.h>
+#endif
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef lee_ctor_t ctor_t;
+typedef struct { lee_obj h; lee_fn fn; uint32_t arity, n; rv a[]; } clos_t;
+/* A natural number of at least 2^62, little-endian, without leading zeros. */
+typedef struct { lee_obj h; uint32_t len; uint32_t d[]; } big_t;
+typedef struct { lee_obj h; size_t len, cap; char *s; } str_t;
+typedef struct { lee_obj h; size_t size, cap; rv *a; } arr_t;
+
+#define OBJ(v) ((lee_obj *)(v))
+#define KIND(v) (OBJ(v)->kind)
+
+_Noreturn void lee_panic(const char *msg) {
+    fflush(stdout);
+    fprintf(stderr, "panic: %s\n", msg);
+    exit(1);
+}
+
+static void *xmalloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) lee_panic("out of memory");
+    return p;
+}
+
+static void *xrealloc(void *p, size_t n) {
+    p = realloc(p, n ? n : 1);
+    if (!p) lee_panic("out of memory");
+    return p;
+}
+
+/* Small objects come from per-size free lists (8-byte classes): the
+ * program runs on one thread, and most objects are a few words. */
+#ifdef LEE_PLAIN_MALLOC
+/* For memory checkers (Guard Malloc): every object goes back to malloc. */
+static void *obj_alloc(size_t size) { return xmalloc(size); }
+static void obj_release(void *p, size_t size) { (void)size; free(p); }
+#else
+#define NCLASS 32
+static void *free_lists[NCLASS + 1];
+
+static void *obj_alloc(size_t size) {
+    size_t k = (size + 7) / 8;
+    if (k <= NCLASS && free_lists[k]) {
+        void *p = free_lists[k];
+        free_lists[k] = *(void **)p;
+        return p;
+    }
+    return xmalloc(k * 8);
+}
+
+static void obj_release(void *p, size_t size) {
+    size_t k = (size + 7) / 8;
+    if (k <= NCLASS) {
+        *(void **)p = free_lists[k];
+        free_lists[k] = p;
+    } else {
+        free(p);
+    }
+}
+#endif
+
+static void *alloc_obj(size_t size, uint32_t kind, uint32_t tag) {
+    lee_obj *o = obj_alloc(size);
+    o->rc = 1;
+    o->kind = kind;
+    o->tag = tag;
+    return o;
+}
+
+/* ---------------------------------------------------------------------------
+ * Reference counting. Freeing walks an explicit stack, so that dropping a
+ * long list does not overflow the C stack. */
+
+static size_t obj_size(rv v) {
+    switch (KIND(v)) {
+    case LEE_CTOR: return sizeof(ctor_t) + ((ctor_t *)v)->n * sizeof(rv);
+    case LEE_CLOS: return sizeof(clos_t) + ((clos_t *)v)->n * sizeof(rv);
+    case LEE_BIG: return sizeof(big_t) + ((big_t *)v)->len * sizeof(uint32_t);
+    case LEE_STR: return sizeof(str_t);
+    default: return sizeof(arr_t);
+    }
+}
+
+static rv *free_stack;
+static size_t free_len, free_cap;
+
+
+static void release(rv v) {
+    if (LEE_IS_PTR(v) && OBJ(v)->rc > 0 && --OBJ(v)->rc == 0) {
+        if (free_len == free_cap) {
+            free_cap = free_cap ? 2 * free_cap : 256;
+            free_stack = xrealloc(free_stack, free_cap * sizeof(rv));
+        }
+        free_stack[free_len++] = v;
+    }
+}
+
+static void free_one(rv v) {
+    switch (KIND(v)) {
+    case LEE_CTOR: {
+        ctor_t *c = (ctor_t *)v;
+        for (uint32_t i = 0; i < c->n; i++) release(c->f[i]);
+        break;
+    }
+    case LEE_CLOS: {
+        clos_t *c = (clos_t *)v;
+        for (uint32_t i = 0; i < c->n; i++) release(c->a[i]);
+        break;
+    }
+    case LEE_STR:
+        free(((str_t *)v)->s);
+        break;
+    case LEE_ARR: {
+        arr_t *a = (arr_t *)v;
+        for (size_t i = 0; i < a->size; i++) release(a->a[i]);
+        free(a->a);
+        break;
+    }
+    default:
+        break;
+    }
+    obj_release((void *)v, obj_size(v));
+}
+
+/* Frees an object whose count just reached zero. */
+void lee_free(rv v) {
+    size_t base = free_len;
+    free_one(v);
+    while (free_len > base) free_one(free_stack[--free_len]);
+}
+
+rv lee_persist(rv v) {
+    if (LEE_IS_PTR(v)) OBJ(v)->rc = 0;
+    return v;
+}
+
+/* ---------------------------------------------------------------------------
+ * Constructors. */
+
+static rv mk_ctor(uint32_t tag, uint32_t n) {
+    ctor_t *c = alloc_obj(sizeof(ctor_t) + n * sizeof(rv), LEE_CTOR, tag);
+    c->n = n;
+    return (rv)c;
+}
+
+rv lee_ctor(uint32_t tag, uint32_t n, ...) {
+    if (n == 0) return LEE_TAG(tag);
+    rv r = mk_ctor(tag, n);
+    va_list ap;
+    va_start(ap, n);
+    for (uint32_t i = 0; i < n; i++) ((ctor_t *)r)->f[i] = va_arg(ap, rv);
+    va_end(ap);
+    return r;
+}
+
+static rv ctor2(uint32_t tag, rv a, rv b) {
+    rv r = mk_ctor(tag, 2);
+    ((ctor_t *)r)->f[0] = a;
+    ((ctor_t *)r)->f[1] = b;
+    return r;
+}
+
+static rv ctor1(uint32_t tag, rv a) {
+    rv r = mk_ctor(tag, 1);
+    ((ctor_t *)r)->f[0] = a;
+    return r;
+}
+
+#define BOOL(b) LEE_TAG((b) ? 1 : 0)
+#define NIL LEE_TAG(0)
+#define CONS(h, t) ctor2(1, (h), (t))
+#define SOME(v) ctor1(1, (v))
+#define NONE LEE_TAG(0)
+#define MK_CHAR(c) ctor1(0, LEE_NAT(c))
+
+static rv str_to_list(str_t *s);
+static rv arr_to_list(arr_t *a);
+static rv nat_pred(rv v);
+
+uint32_t lee_tag_slow(rv v) {
+    if ((v & 3) == 3) return (uint32_t)(v >> 2);
+    if (LEE_IS_SMALL(v)) return v == LEE_NAT(0) ? 0 : 1;
+    switch (KIND(v)) {
+    case LEE_CTOR: return OBJ(v)->tag;
+    case LEE_BIG: return 1;
+    default: return 0; /* String.mk, Array.mk */
+    }
+}
+
+rv lee_proj_slow(rv v, uint32_t i) {
+    if (LEE_IS_SMALL(v)) return LEE_NAT((v >> 2) - 1);
+    switch (KIND(v)) {
+    case LEE_CTOR: {
+        rv f = ((ctor_t *)v)->f[i];
+        lee_inc(f);
+        return f;
+    }
+    case LEE_BIG: return nat_pred(v);
+    case LEE_STR: return str_to_list((str_t *)v);
+    case LEE_ARR: return arr_to_list((arr_t *)v);
+    default: lee_panic("projection from a value that is not data");
+    }
+}
+
+/* ---------------------------------------------------------------------------
+ * Closures. */
+
+static rv mk_clos(lee_fn fn, uint32_t arity, uint32_t n) {
+    clos_t *c = alloc_obj(sizeof(clos_t) + n * sizeof(rv), LEE_CLOS, 0);
+    c->fn = fn;
+    c->arity = arity;
+    c->n = n;
+    return (rv)c;
+}
+
+rv lee_pap(lee_fn fn, uint32_t arity, uint32_t n, ...) {
+    rv r = mk_clos(fn, arity, n);
+    va_list ap;
+    va_start(ap, n);
+    for (uint32_t i = 0; i < n; i++) ((clos_t *)r)->a[i] = va_arg(ap, rv);
+    va_end(ap);
+    return r;
+}
+
+rv lee_apply_arr(rv f, uint32_t n, rv *args) {
+    while (n > 0) {
+        if (!LEE_IS_PTR(f) || KIND(f) != LEE_CLOS) {
+            /* An erased function: applying it gives an erased value. */
+            for (uint32_t i = 0; i < n; i++) lee_dec(args[i]);
+            lee_dec(f);
+            return LEE_UNIT;
+        }
+        clos_t *c = (clos_t *)f;
+        uint32_t need = c->arity - c->n;
+        int unique = c->h.rc == 1;
+        if (n < need) {
+            rv r = mk_clos(c->fn, c->arity, c->n + n);
+            clos_t *d = (clos_t *)r;
+            for (uint32_t i = 0; i < c->n; i++) {
+                d->a[i] = c->a[i];
+                if (!unique) lee_inc(c->a[i]);
+            }
+            memcpy(d->a + c->n, args, n * sizeof(rv));
+            if (unique) obj_release(c, obj_size(f)); else lee_dec(f);
+            return r;
+        }
+        rv buf[c->arity];
+        for (uint32_t i = 0; i < c->n; i++) {
+            buf[i] = c->a[i];
+            if (!unique) lee_inc(c->a[i]);
+        }
+        memcpy(buf + c->n, args, need * sizeof(rv));
+        lee_fn fn = c->fn;
+        if (unique) obj_release(c, obj_size(f)); else lee_dec(f);
+        f = fn(buf);
+        args += need;
+        n -= need;
+    }
+    return f;
+}
+
+rv lee_apply(rv f, uint32_t n, ...) {
+    rv args[n ? n : 1];
+    va_list ap;
+    va_start(ap, n);
+    for (uint32_t i = 0; i < n; i++) args[i] = va_arg(ap, rv);
+    va_end(ap);
+    return lee_apply_arr(f, n, args);
+}
+
+/* ---------------------------------------------------------------------------
+ * Natural numbers. Small values and values below 2^64 take fast paths;
+ * the rest goes through `bn`, a temporary little-endian limb vector. */
+
+typedef struct { uint32_t len; uint32_t *d; } bn;
+
+static void bn_trim(bn *a) {
+    while (a->len && a->d[a->len - 1] == 0) a->len--;
+}
+
+static bn bn_new(uint32_t len) {
+    bn r = {len, xmalloc((len ? len : 1) * sizeof(uint32_t))};
+    memset(r.d, 0, (len ? len : 1) * sizeof(uint32_t));
+    return r;
+}
+
+static bn bn_of(rv v) {
+    if (LEE_IS_SMALL(v)) {
+        uint64_t x = v >> 2;
+        bn r = bn_new(2);
+        r.d[0] = (uint32_t)x;
+        r.d[1] = (uint32_t)(x >> 32);
+        bn_trim(&r);
+        return r;
+    }
+    if (!LEE_IS_PTR(v) || KIND(v) != LEE_BIG) lee_panic("expected a natural number");
+    big_t *b = (big_t *)v;
+    bn r = bn_new(b->len);
+    memcpy(r.d, b->d, b->len * sizeof(uint32_t));
+    return r;
+}
+
+static rv bn_rv(bn a) {
+    bn_trim(&a);
+    if (a.len <= 2) {
+        uint64_t x = a.len == 0 ? 0 : a.len == 1 ? a.d[0] : ((uint64_t)a.d[1] << 32) | a.d[0];
+        if (x <= LEE_SMALL_MAX) {
+            free(a.d);
+            return LEE_NAT(x);
+        }
+    }
+    big_t *b = alloc_obj(sizeof(big_t) + a.len * sizeof(uint32_t), LEE_BIG, 0);
+    b->len = a.len;
+    memcpy(b->d, a.d, a.len * sizeof(uint32_t));
+    free(a.d);
+    return (rv)b;
+}
+
+static int bn_cmp(bn a, bn b) {
+    bn_trim(&a);
+    bn_trim(&b);
+    if (a.len != b.len) return a.len < b.len ? -1 : 1;
+    for (uint32_t i = a.len; i-- > 0;)
+        if (a.d[i] != b.d[i]) return a.d[i] < b.d[i] ? -1 : 1;
+    return 0;
+}
+
+static bn bn_add(bn a, bn b) {
+    uint32_t n = (a.len > b.len ? a.len : b.len) + 1;
+    bn r = bn_new(n);
+    uint64_t carry = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t s = carry + (i < a.len ? a.d[i] : 0) + (i < b.len ? b.d[i] : 0);
+        r.d[i] = (uint32_t)s;
+        carry = s >> 32;
+    }
+    return r;
+}
+
+/* a - b, for a >= b. */
+static bn bn_sub(bn a, bn b) {
+    bn r = bn_new(a.len);
+    int64_t borrow = 0;
+    for (uint32_t i = 0; i < a.len; i++) {
+        int64_t s = (int64_t)a.d[i] - (i < b.len ? b.d[i] : 0) - borrow;
+        borrow = s < 0;
+        r.d[i] = (uint32_t)(s + (borrow ? ((int64_t)1 << 32) : 0));
+    }
+    return r;
+}
+
+static bn bn_mul(bn a, bn b) {
+    bn r = bn_new(a.len + b.len);
+    for (uint32_t i = 0; i < a.len; i++) {
+        uint64_t carry = 0;
+        for (uint32_t j = 0; j < b.len; j++) {
+            uint64_t t = (uint64_t)a.d[i] * b.d[j] + r.d[i + j] + carry;
+            r.d[i + j] = (uint32_t)t;
+            carry = t >> 32;
+        }
+        r.d[i + b.len] += (uint32_t)carry;
+    }
+    return r;
+}
+
+static uint64_t bn_bits(bn a) {
+    bn_trim(&a);
+    if (a.len == 0) return 0;
+    uint32_t top = a.d[a.len - 1];
+    uint64_t bits = (uint64_t)(a.len - 1) * 32;
+    while (top) {
+        bits++;
+        top >>= 1;
+    }
+    return bits;
+}
+
+static int bn_bit(bn a, uint64_t i) {
+    return (i / 32 < a.len) && ((a.d[i / 32] >> (i % 32)) & 1);
+}
+
+/* Long division, one bit at a time; *q and *r are new. b > 0. */
+static void bn_divmod(bn a, bn b, bn *q, bn *r) {
+    bn_trim(&b);
+    *q = bn_new(a.len);
+    if (b.len == 1) {
+        uint64_t rem = 0;
+        for (uint32_t i = a.len; i-- > 0;) {
+            uint64_t cur = (rem << 32) | a.d[i];
+            q->d[i] = (uint32_t)(cur / b.d[0]);
+            rem = cur % b.d[0];
+        }
+        *r = bn_new(1);
+        r->d[0] = (uint32_t)rem;
+        return;
+    }
+    bn rem = bn_new(b.len + 1);
+    for (uint64_t i = bn_bits(a); i-- > 0;) {
+        /* rem = rem * 2 + bit */
+        uint32_t carry = (uint32_t)bn_bit(a, i);
+        for (uint32_t k = 0; k < rem.len; k++) {
+            uint32_t next = rem.d[k] >> 31;
+            rem.d[k] = (rem.d[k] << 1) | carry;
+            carry = next;
+        }
+        if (bn_cmp(rem, b) >= 0) {
+            bn t = bn_sub(rem, b);
+            memcpy(rem.d, t.d, rem.len * sizeof(uint32_t));
+            free(t.d);
+            q->d[i / 32] |= (uint32_t)1 << (i % 32);
+        }
+    }
+    *r = rem;
+}
+
+static int to_u64(rv v, uint64_t *out) {
+    if (LEE_IS_SMALL(v)) {
+        *out = v >> 2;
+        return 1;
+    }
+    if (LEE_IS_PTR(v) && KIND(v) == LEE_BIG && ((big_t *)v)->len <= 2) {
+        big_t *b = (big_t *)v;
+        *out = ((uint64_t)b->d[1] << 32) | b->d[0];
+        return 1;
+    }
+    return 0;
+}
+
+static rv from_u128(unsigned __int128 x) {
+    if (x <= LEE_SMALL_MAX) return LEE_NAT((uint64_t)x);
+    bn r = bn_new(4);
+    for (int i = 0; i < 4; i++) r.d[i] = (uint32_t)(x >> (32 * i));
+    return bn_rv(r);
+}
+
+/* Index arguments: a value too large for size_t is SIZE_MAX. */
+static size_t to_index(rv v) {
+    uint64_t x;
+    if (to_u64(v, &x) && x < SIZE_MAX) return (size_t)x;
+    return SIZE_MAX;
+}
+
+static rv nat_pred(rv v) {
+    bn a = bn_of(v), one = bn_new(1);
+    one.d[0] = 1;
+    rv r = bn_rv(bn_sub(a, one));
+    free(a.d);
+    free(one.d);
+    return r;
+}
+
+rv lee_nat_dec(const char *digits) {
+    bn r = bn_new(1);
+    for (const char *p = digits; *p; p++) {
+        bn ten = bn_new(1), d = bn_new(1);
+        ten.d[0] = 10;
+        d.d[0] = (uint32_t)(*p - '0');
+        bn m = bn_mul(r, ten);
+        bn s = bn_add(m, d);
+        free(r.d);
+        free(m.d);
+        free(ten.d);
+        free(d.d);
+        r = s;
+    }
+    return lee_persist(bn_rv(r));
+}
+
+typedef bn (*bn_op)(bn, bn);
+
+static rv nat_slow(rv a, rv b, bn_op op) {
+    bn x = bn_of(a), y = bn_of(b);
+    rv r = bn_rv(op(x, y));
+    free(x.d);
+    free(y.d);
+    lee_dec(a);
+    lee_dec(b);
+    return r;
+}
+
+uint64_t lee_ffi_arg(rv a) {
+    uint64_t x;
+    if (!to_u64(a, &x)) lee_panic("ffi: an argument does not fit in 64 bits");
+    lee_dec(a);
+    return x;
+}
+
+rv lee_ffi_ret(uint64_t x) { return from_u128(x); }
+
+rv lee_Nat_add_big(rv a, rv b) {
+    uint64_t x, y;
+    if (to_u64(a, &x) && to_u64(b, &y)) {
+        lee_dec(a);
+        lee_dec(b);
+        return from_u128((unsigned __int128)x + y);
+    }
+    return nat_slow(a, b, bn_add);
+}
+
+static bn bn_monus(bn a, bn b) {
+    if (bn_cmp(a, b) <= 0) return bn_new(1);
+    return bn_sub(a, b);
+}
+
+rv lee_Nat_sub_big(rv a, rv b) {
+    uint64_t x, y;
+    if (to_u64(a, &x) && to_u64(b, &y)) {
+        lee_dec(a);
+        lee_dec(b);
+        return from_u128(x > y ? x - y : 0);
+    }
+    return nat_slow(a, b, bn_monus);
+}
+
+rv lee_Nat_mul_big(rv a, rv b) {
+    uint64_t x, y;
+    if (to_u64(a, &x) && to_u64(b, &y)) {
+        lee_dec(a);
+        lee_dec(b);
+        return from_u128((unsigned __int128)x * y);
+    }
+    return nat_slow(a, b, bn_mul);
+}
+
+static bn bn_div(bn a, bn b) {
+    bn q, r;
+    if (bn_bits(b) == 0) return bn_new(1);
+    bn_divmod(a, b, &q, &r);
+    free(r.d);
+    return q;
+}
+
+static bn bn_mod(bn a, bn b) {
+    bn q, r;
+    if (bn_bits(b) == 0) {
+        bn c = bn_new(a.len);
+        memcpy(c.d, a.d, a.len * sizeof(uint32_t));
+        return c;
+    }
+    bn_divmod(a, b, &q, &r);
+    free(q.d);
+    return r;
+}
+
+rv lee_Nat_div_big(rv a, rv b) {
+    uint64_t x, y;
+    if (to_u64(a, &x) && to_u64(b, &y)) {
+        lee_dec(a);
+        lee_dec(b);
+        return from_u128(y == 0 ? 0 : x / y);
+    }
+    return nat_slow(a, b, bn_div);
+}
+
+rv lee_Nat_mod_big(rv a, rv b) {
+    uint64_t x, y;
+    if (to_u64(a, &x) && to_u64(b, &y)) {
+        lee_dec(a);
+        lee_dec(b);
+        return from_u128(y == 0 ? x : x % y);
+    }
+    return nat_slow(a, b, bn_mod);
+}
+
+#define POW_MAX_BITS ((uint64_t)1 << 32)
+
+rv lee_Nat_pow(rv a, rv b) {
+    bn base = bn_of(a);
+    uint64_t e;
+    lee_dec(a);
+    if (!to_u64(b, &e)) e = UINT64_MAX;
+    lee_dec(b);
+    bn r = bn_new(1);
+    r.d[0] = 1;
+    if (bn_bits(base) <= 1) {
+        /* 0^e and 1^e */
+        if (bn_bits(base) == 0 && e > 0) r.d[0] = 0;
+        free(base.d);
+        return bn_rv(r);
+    }
+    while (e > 0) {
+        if (e & 1) {
+            bn t = bn_mul(r, base);
+            free(r.d);
+            r = t;
+            if (bn_bits(r) > POW_MAX_BITS) lee_panic("runtime error: `Nat.pow` result too large");
+        }
+        e >>= 1;
+        if (e > 0) {
+            if (bn_bits(base) * 2 > POW_MAX_BITS + 1) lee_panic("runtime error: `Nat.pow` result too large");
+            bn t = bn_mul(base, base);
+            free(base.d);
+            base = t;
+        }
+    }
+    free(base.d);
+    return bn_rv(r);
+}
+
+static int nat_cmp(rv a, rv b) {
+    if (LEE_IS_SMALL(a) && LEE_IS_SMALL(b)) return a < b ? -1 : a > b;
+    bn x = bn_of(a), y = bn_of(b);
+    int c = bn_cmp(x, y);
+    free(x.d);
+    free(y.d);
+    return c;
+}
+
+rv lee_Nat_beq_big(rv a, rv b) {
+    int c = nat_cmp(a, b);
+    lee_dec(a);
+    lee_dec(b);
+    return BOOL(c == 0);
+}
+
+rv lee_Nat_ble_big(rv a, rv b) {
+    int c = nat_cmp(a, b);
+    lee_dec(a);
+    lee_dec(b);
+    return BOOL(c <= 0);
+}
+
+rv lee_Nat_decEq(rv a, rv b) {
+    int c = nat_cmp(a, b);
+    lee_dec(a);
+    lee_dec(b);
+    return ctor1(c == 0, LEE_UNIT);
+}
+
+rv lee_Nat_succ(rv a) {
+    if (LEE_IS_SMALL(a) && (a >> 2) < LEE_SMALL_MAX) return a + 4;
+    return lee_Nat_add(a, LEE_NAT(1));
+}
+
+static rv mk_str(const char *s, size_t len) {
+    str_t *r = alloc_obj(sizeof(str_t), LEE_STR, 0);
+    r->len = len;
+    r->cap = len;
+    r->s = xmalloc(len);
+    memcpy(r->s, s, len);
+    return (rv)r;
+}
+
+rv lee_Nat_repr(rv a) {
+    char buf[32];
+    if (LEE_IS_SMALL(a)) {
+        int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)(a >> 2));
+        return mk_str(buf, (size_t)n);
+    }
+    bn x = bn_of(a);
+    lee_dec(a);
+    /* Chunks of nine digits, least significant first. */
+    size_t cap = x.len * 10 + 16, n = 0;
+    uint32_t *chunks = xmalloc(cap * sizeof(uint32_t));
+    while (bn_bits(x) > 0) {
+        uint64_t rem = 0;
+        for (uint32_t i = x.len; i-- > 0;) {
+            uint64_t cur = (rem << 32) | x.d[i];
+            x.d[i] = (uint32_t)(cur / 1000000000u);
+            rem = cur % 1000000000u;
+        }
+        chunks[n++] = (uint32_t)rem;
+    }
+    free(x.d);
+    char *out = xmalloc(n * 9 + 1);
+    size_t len = (size_t)sprintf(out, "%u", chunks[n - 1]);
+    for (size_t i = n - 1; i-- > 0;) len += (size_t)sprintf(out + len, "%09u", chunks[i]);
+    free(chunks);
+    rv r = mk_str(out, len);
+    free(out);
+    return r;
+}
+
+static bn bn_land(bn a, bn b) {
+    uint32_t n = a.len < b.len ? a.len : b.len;
+    bn r = bn_new(n);
+    for (uint32_t i = 0; i < n; i++) r.d[i] = a.d[i] & b.d[i];
+    return r;
+}
+
+static bn bn_lor_xor(bn a, bn b, int xor) {
+    uint32_t n = a.len > b.len ? a.len : b.len;
+    bn r = bn_new(n);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t x = i < a.len ? a.d[i] : 0, y = i < b.len ? b.d[i] : 0;
+        r.d[i] = xor ? x ^ y : x | y;
+    }
+    return r;
+}
+
+static bn bn_lor(bn a, bn b) { return bn_lor_xor(a, b, 0); }
+static bn bn_xor(bn a, bn b) { return bn_lor_xor(a, b, 1); }
+
+rv lee_Nat_land(rv a, rv b) {
+    if (LEE_IS_SMALL(a) && LEE_IS_SMALL(b)) return a & b;
+    return nat_slow(a, b, bn_land);
+}
+
+rv lee_Nat_lor(rv a, rv b) {
+    if (LEE_IS_SMALL(a) && LEE_IS_SMALL(b)) return a | b;
+    return nat_slow(a, b, bn_lor);
+}
+
+rv lee_Nat_xor(rv a, rv b) {
+    if (LEE_IS_SMALL(a) && LEE_IS_SMALL(b)) return LEE_NAT((a >> 2) ^ (b >> 2));
+    return nat_slow(a, b, bn_xor);
+}
+
+rv lee_Nat_shiftLeft(rv a, rv b) {
+    uint64_t k;
+    bn x = bn_of(a);
+    lee_dec(a);
+    int ok = to_u64(b, &k);
+    lee_dec(b);
+    if (bn_bits(x) == 0) {
+        free(x.d);
+        return LEE_NAT(0);
+    }
+    if (!ok || bn_bits(x) + k > POW_MAX_BITS) lee_panic("runtime error: `Nat.shiftLeft` result too large");
+    uint32_t limbs = (uint32_t)(k / 32), bits = (uint32_t)(k % 32);
+    bn r = bn_new(x.len + limbs + 1);
+    for (uint32_t i = 0; i < x.len; i++) {
+        uint64_t t = (uint64_t)x.d[i] << bits;
+        r.d[i + limbs] |= (uint32_t)t;
+        r.d[i + limbs + 1] |= (uint32_t)(t >> 32);
+    }
+    free(x.d);
+    return bn_rv(r);
+}
+
+rv lee_Nat_shiftRight(rv a, rv b) {
+    uint64_t k;
+    int ok = to_u64(b, &k);
+    lee_dec(b);
+    if (LEE_IS_SMALL(a)) return LEE_NAT(ok && k < 64 ? (a >> 2) >> k : 0);
+    bn x = bn_of(a);
+    lee_dec(a);
+    if (!ok || k / 32 >= x.len) {
+        free(x.d);
+        return LEE_NAT(0);
+    }
+    uint32_t limbs = (uint32_t)(k / 32), bits = (uint32_t)(k % 32);
+    bn r = bn_new(x.len - limbs);
+    for (uint32_t i = 0; i < r.len; i++) {
+        uint64_t t = x.d[i + limbs];
+        if (i + limbs + 1 < x.len) t |= (uint64_t)x.d[i + limbs + 1] << 32;
+        r.d[i] = (uint32_t)(t >> bits);
+    }
+    free(x.d);
+    return bn_rv(r);
+}
+
+/* ---------------------------------------------------------------------------
+ * Strings: UTF-8; `Char` is `Char.mk n`. */
+
+static str_t *as_str(rv v) {
+    if (!LEE_IS_PTR(v) || KIND(v) != LEE_STR) lee_panic("runtime error: expected a string");
+    return (str_t *)v;
+}
+
+static uint32_t char_of(rv c) {
+    if (!LEE_IS_PTR(c) || KIND(c) != LEE_CTOR) lee_panic("runtime error: expected a char");
+    rv n = ((ctor_t *)c)->f[0];
+    return LEE_IS_SMALL(n) ? (uint32_t)(n >> 2) : 0xFFFD;
+}
+
+/* Decodes one character at s[*i], advancing *i. */
+static uint32_t utf8_next(const char *s, size_t len, size_t *i) {
+    unsigned char c = (unsigned char)s[*i];
+    uint32_t cp;
+    int extra;
+    if (c < 0x80) { cp = c; extra = 0; }
+    else if ((c >> 5) == 6) { cp = c & 0x1F; extra = 1; }
+    else if ((c >> 4) == 14) { cp = c & 0x0F; extra = 2; }
+    else { cp = c & 0x07; extra = 3; }
+    (*i)++;
+    while (extra-- > 0 && *i < len) cp = (cp << 6) | ((unsigned char)s[(*i)++] & 0x3F);
+    return cp;
+}
+
+static size_t utf8_put(char *out, uint32_t c) {
+    if (c < 0x80) { out[0] = (char)c; return 1; }
+    if (c < 0x800) { out[0] = (char)(0xC0 | (c >> 6)); out[1] = (char)(0x80 | (c & 0x3F)); return 2; }
+    if (c < 0x10000) {
+        out[0] = (char)(0xE0 | (c >> 12));
+        out[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (c & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (c >> 18));
+    out[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((c >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (c & 0x3F));
+    return 4;
+}
+
+/* Byte offset of character `n` (or the end). */
+static size_t utf8_offset(str_t *s, size_t n) {
+    size_t i = 0;
+    while (n > 0 && i < s->len) {
+        utf8_next(s->s, s->len, &i);
+        n--;
+    }
+    return i;
+}
+
+rv lee_str_lit(const char *utf8, size_t len) { return lee_persist(mk_str(utf8, len)); }
+
+static rv str_to_list(str_t *s) {
+    size_t n = 0, i = 0;
+    uint32_t *cs = xmalloc((s->len + 1) * sizeof(uint32_t));
+    while (i < s->len) cs[n++] = utf8_next(s->s, s->len, &i);
+    rv l = NIL;
+    while (n > 0) l = CONS(MK_CHAR(cs[--n]), l);
+    free(cs);
+    return l;
+}
+
+/* A string that may be changed: `s` itself when unshared. */
+static str_t *str_unique(rv s) {
+    str_t *t = as_str(s);
+    if (t->h.rc == 1) return t;
+    str_t *c = (str_t *)mk_str(t->s, t->len);
+    lee_dec(s);
+    return c;
+}
+
+static void str_reserve(str_t *s, size_t extra) {
+    if (s->len + extra > s->cap) {
+        s->cap = (s->len + extra) * 2;
+        s->s = xrealloc(s->s, s->cap);
+    }
+}
+
+rv lee_String_append(rv a, rv b) {
+    str_t *y = as_str(b);
+    str_t *x = str_unique(a);
+    str_reserve(x, y->len);
+    memcpy(x->s + x->len, y->s, y->len);
+    x->len += y->len;
+    lee_dec(b);
+    return (rv)x;
+}
+
+rv lee_String_push(rv s, rv c) {
+    uint32_t ch = char_of(c);
+    lee_dec(c);
+    str_t *x = str_unique(s);
+    str_reserve(x, 4);
+    x->len += utf8_put(x->s + x->len, ch);
+    return (rv)x;
+}
+
+rv lee_String_length(rv s) {
+    str_t *t = as_str(s);
+    size_t n = 0;
+    for (size_t i = 0; i < t->len; i++) n += ((unsigned char)t->s[i] & 0xC0) != 0x80;
+    lee_dec(s);
+    return LEE_NAT(n);
+}
+
+rv lee_String_toList(rv s) {
+    rv l = str_to_list(as_str(s));
+    lee_dec(s);
+    return l;
+}
+
+rv lee_String_ofList(rv l) {
+    size_t cap = 16, len = 0;
+    char *buf = xmalloc(cap);
+    for (rv p = l; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) {
+        if (len + 4 > cap) buf = xrealloc(buf, cap *= 2);
+        len += utf8_put(buf + len, char_of(((ctor_t *)p)->f[0]));
+    }
+    lee_dec(l);
+    rv r = mk_str(buf, len);
+    free(buf);
+    return r;
+}
+
+rv lee_String_singleton(rv c) {
+    char buf[4];
+    size_t n = utf8_put(buf, char_of(c));
+    lee_dec(c);
+    return mk_str(buf, n);
+}
+
+rv lee_String_beq(rv a, rv b) {
+    str_t *x = as_str(a), *y = as_str(b);
+    int eq = x->len == y->len && memcmp(x->s, y->s, x->len) == 0;
+    lee_dec(a);
+    lee_dec(b);
+    return BOOL(eq);
+}
+
+rv lee_String_get_q(rv s, rv i) {
+    str_t *t = as_str(s);
+    size_t n = to_index(i);
+    lee_dec(i);
+    size_t off = utf8_offset(t, n);
+    rv r = NONE;
+    if (n != SIZE_MAX && off < t->len) r = SOME(MK_CHAR(utf8_next(t->s, t->len, &off)));
+    lee_dec(s);
+    return r;
+}
+
+static rv str_slice(rv s, size_t b, size_t e) {
+    str_t *t = as_str(s);
+    size_t ob = utf8_offset(t, b), oe = e < b ? ob : utf8_offset(t, e);
+    rv r = mk_str(t->s + ob, oe > ob ? oe - ob : 0);
+    lee_dec(s);
+    return r;
+}
+
+rv lee_String_take(rv s, rv n) {
+    size_t k = to_index(n);
+    lee_dec(n);
+    return str_slice(s, 0, k);
+}
+
+rv lee_String_drop(rv s, rv n) {
+    size_t k = to_index(n);
+    lee_dec(n);
+    return str_slice(s, k, SIZE_MAX);
+}
+
+rv lee_String_extract(rv s, rv b, rv e) {
+    size_t x = to_index(b), y = to_index(e);
+    lee_dec(b);
+    lee_dec(e);
+    return str_slice(s, x, y);
+}
+
+rv lee_String_isPrefixOf(rv p, rv s) {
+    str_t *x = as_str(p), *y = as_str(s);
+    int ok = x->len <= y->len && memcmp(x->s, y->s, x->len) == 0;
+    lee_dec(p);
+    lee_dec(s);
+    return BOOL(ok);
+}
+
+rv lee_String_hash(rv s) {
+    /* The same function as `String.hashAux` in lib/core. */
+    str_t *t = as_str(s);
+    unsigned __int128 h = 7;
+    size_t i = 0;
+    while (i < t->len) h = (h * 31 + utf8_next(t->s, t->len, &i)) % 18446744073709551557ull;
+    lee_dec(s);
+    return from_u128(h);
+}
+
+/* ---------------------------------------------------------------------------
+ * Arrays. */
+
+static arr_t *mk_arr(size_t cap) {
+    arr_t *a = alloc_obj(sizeof(arr_t), LEE_ARR, 0);
+    a->size = 0;
+    a->cap = cap;
+    a->a = xmalloc((cap ? cap : 1) * sizeof(rv));
+    return a;
+}
+
+static arr_t *as_arr(rv v) {
+    if (!LEE_IS_PTR(v) || KIND(v) != LEE_ARR) lee_panic("runtime error: expected an array");
+    return (arr_t *)v;
+}
+
+static arr_t *arr_unique(rv v) {
+    arr_t *a = as_arr(v);
+    if (a->h.rc == 1) return a;
+    arr_t *c = mk_arr(a->size);
+    for (size_t i = 0; i < a->size; i++) {
+        c->a[i] = a->a[i];
+        lee_inc(a->a[i]);
+    }
+    c->size = a->size;
+    lee_dec(v);
+    return c;
+}
+
+static rv arr_to_list(arr_t *a) {
+    rv l = NIL;
+    for (size_t i = a->size; i-- > 0;) {
+        lee_inc(a->a[i]);
+        l = CONS(a->a[i], l);
+    }
+    return l;
+}
+
+rv lee_Array_ofList(rv ty, rv l) {
+    arr_t *a = mk_arr(8);
+    for (rv p = l; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) {
+        if (a->size == a->cap) a->a = xrealloc(a->a, (a->cap *= 2) * sizeof(rv));
+        rv h = ((ctor_t *)p)->f[0];
+        lee_inc(h);
+        a->a[a->size++] = h;
+    }
+    lee_dec(l);
+    lee_dec(ty);
+    return (rv)a;
+}
+
+rv lee_Array_empty(rv ty) {
+    lee_dec(ty);
+    return (rv)mk_arr(0);
+}
+
+rv lee_Array_size(rv ty, rv a) {
+    size_t n = as_arr(a)->size;
+    lee_dec(ty);
+    lee_dec(a);
+    return LEE_NAT(n);
+}
+
+rv lee_Array_get_x(rv ty, rv inst, rv a, rv i) {
+    arr_t *x = as_arr(a);
+    size_t k = to_index(i);
+    if (k >= x->size) lee_panic("Array.get!: index out of bounds");
+    rv r = x->a[k];
+    lee_inc(r);
+    lee_dec(ty);
+    lee_dec(inst);
+    lee_dec(a);
+    lee_dec(i);
+    return r;
+}
+
+rv lee_Array_getD(rv ty, rv a, rv i, rv d) {
+    arr_t *x = as_arr(a);
+    size_t k = to_index(i);
+    rv r;
+    if (k < x->size) {
+        r = x->a[k];
+        lee_inc(r);
+        lee_dec(d);
+    } else {
+        r = d;
+    }
+    lee_dec(ty);
+    lee_dec(a);
+    lee_dec(i);
+    return r;
+}
+
+rv lee_Array_get_q(rv ty, rv a, rv i) {
+    arr_t *x = as_arr(a);
+    size_t k = to_index(i);
+    rv r = NONE;
+    if (k < x->size) {
+        lee_inc(x->a[k]);
+        r = SOME(x->a[k]);
+    }
+    lee_dec(ty);
+    lee_dec(a);
+    lee_dec(i);
+    return r;
+}
+
+rv lee_Array_set_x(rv ty, rv a, rv i, rv v) {
+    size_t k = to_index(i);
+    lee_dec(ty);
+    lee_dec(i);
+    if (k >= as_arr(a)->size) {
+        lee_dec(v);
+        return a;
+    }
+    arr_t *x = arr_unique(a);
+    lee_dec(x->a[k]);
+    x->a[k] = v;
+    return (rv)x;
+}
+
+rv lee_Array_push(rv ty, rv a, rv v) {
+    lee_dec(ty);
+    arr_t *x = arr_unique(a);
+    if (x->size == x->cap) x->a = xrealloc(x->a, (x->cap = x->cap * 2 + 4) * sizeof(rv));
+    x->a[x->size++] = v;
+    return (rv)x;
+}
+
+rv lee_Array_pop(rv ty, rv a) {
+    lee_dec(ty);
+    arr_t *x = arr_unique(a);
+    if (x->size > 0) lee_dec(x->a[--x->size]);
+    return (rv)x;
+}
+
+/* ---------------------------------------------------------------------------
+ * IO: an action takes the world (an erased value) as its last argument. */
+
+static int g_argc;
+static char **g_argv;
+
+rv lee_IO_print(rv s, rv w) {
+    str_t *t = as_str(s);
+    fwrite(t->s, 1, t->len, stdout);
+    lee_dec(s);
+    lee_dec(w);
+    return LEE_UNIT;
+}
+
+rv lee_IO_println(rv s, rv w) {
+    lee_IO_print(s, w);
+    fputc('\n', stdout);
+#ifdef LEE_NO_THREADS
+    /* Bare metal: other output (a device driver in Lee) may follow. */
+    fflush(stdout);
+#endif
+    return LEE_UNIT;
+}
+
+rv lee_IO_getLine(rv w) {
+    lee_dec(w);
+    fflush(stdout);
+    size_t cap = 128, len = 0;
+    char *buf = xmalloc(cap);
+    int c;
+    while ((c = getchar()) != EOF && c != '\n') {
+        if (len == cap) buf = xrealloc(buf, cap *= 2);
+        buf[len++] = (char)c;
+    }
+    rv r = mk_str(buf, len);
+    free(buf);
+    return r;
+}
+
+rv lee_IO_getArgs(rv w) {
+    lee_dec(w);
+    rv l = NIL;
+    for (int i = g_argc; i-- > 1;) l = CONS(mk_str(g_argv[i], strlen(g_argv[i])), l);
+    return l;
+}
+
+static char *c_path(rv path) {
+    str_t *p = as_str(path);
+    char *s = xmalloc(p->len + 1);
+    memcpy(s, p->s, p->len);
+    s[p->len] = 0;
+    return s;
+}
+
+rv lee_IO_readFile(rv path, rv w) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    FILE *f = fopen(p, "rb");
+    if (!f) {
+        fprintf(stderr, "runtime error: cannot read %s\n", p);
+        exit(1);
+    }
+    size_t cap = 4096, len = 0, n;
+    char *buf = xmalloc(cap);
+    while ((n = fread(buf + len, 1, cap - len, f)) > 0) {
+        len += n;
+        if (len == cap) buf = xrealloc(buf, cap *= 2);
+    }
+    fclose(f);
+    free(p);
+    rv r = mk_str(buf, len);
+    free(buf);
+    return r;
+}
+
+rv lee_IO_writeFile(rv path, rv s, rv w) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    FILE *f = fopen(p, "wb");
+    str_t *t = as_str(s);
+    if (!f || fwrite(t->s, 1, t->len, f) != t->len) {
+        fprintf(stderr, "runtime error: cannot write %s\n", p);
+        exit(1);
+    }
+    fclose(f);
+    free(p);
+    lee_dec(s);
+    return LEE_UNIT;
+}
+
+/* `Std.Raw`: memory at byte addresses, unchecked like C (address 0 is
+   refused). */
+static uint8_t *raw_at(rv a) {
+    uint64_t x = lee_ffi_arg(a);
+    if (x == 0) lee_panic("Raw: address 0");
+    return (uint8_t *)(uintptr_t)x;
+}
+
+rv lee_Raw_alloc(rv n, rv w) {
+    lee_dec(w);
+    uint64_t k = lee_ffi_arg(n);
+    return lee_ffi_ret((uint64_t)(uintptr_t)calloc(k ? k : 1, 1));
+}
+
+rv lee_Raw_free(rv a, rv w) {
+    lee_dec(w);
+    uint64_t x = lee_ffi_arg(a);
+    if (x) free((void *)(uintptr_t)x);
+    return LEE_UNIT;
+}
+
+/* Aligned words and bytes are single volatile accesses, so that
+   memory-mapped device registers see exactly the program's loads and
+   stores (a device may refuse byte-wise access to a word register). */
+rv lee_Raw_load64(rv a, rv w) {
+    lee_dec(w);
+    uint8_t *p = raw_at(a);
+    uint64_t v;
+    if (((uintptr_t)p & 7) == 0) v = *(volatile uint64_t *)p;
+    else memcpy(&v, p, 8);
+    return lee_ffi_ret(v);
+}
+
+static uint64_t low64(rv v) {
+    uint64_t x;
+    if (to_u64(v, &x)) {
+        lee_dec(v);
+        return x;
+    }
+    rv m = lee_Nat_land(v, from_u128(UINT64_MAX));
+    to_u64(m, &x);
+    lee_dec(m);
+    return x;
+}
+
+rv lee_Raw_store64(rv a, rv v, rv w) {
+    lee_dec(w);
+    uint8_t *p = raw_at(a);
+    uint64_t x = low64(v);
+    if (((uintptr_t)p & 7) == 0) *(volatile uint64_t *)p = x;
+    else memcpy(p, &x, 8);
+    return LEE_UNIT;
+}
+
+rv lee_Raw_load8(rv a, rv w) {
+    lee_dec(w);
+    return lee_ffi_ret(*(volatile uint8_t *)raw_at(a));
+}
+
+rv lee_Raw_store8(rv a, rv v, rv w) {
+    lee_dec(w);
+    uint8_t *p = raw_at(a);
+    *(volatile uint8_t *)p = (uint8_t)low64(v);
+    return LEE_UNIT;
+}
+
+rv lee_panic_prim(rv ty, rv inst, rv msg) {
+    (void)ty;
+    (void)inst;
+    char *m = c_path(msg);
+    lee_panic(m);
+}
+
+/* ---------------------------------------------------------------------------
+ * Entry. */
+
+static rv (*g_run)(void);
+
+static void *run_thread(void *arg) {
+    (void)arg;
+    lee_dec(g_run());
+    return NULL;
+}
+
+int lee_main(int argc, char **argv, rv (*run)(void)) {
+    g_argc = argc;
+    g_argv = argv;
+    g_run = run;
+    static char outbuf[1 << 16];
+    setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+#ifdef LEE_NO_THREADS
+    /* Bare targets (newlib, `riscv64-unknown-elf`): no threads, the main
+       stack. */
+    run_thread(NULL);
+#else
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)1 << 30);
+    pthread_t t;
+    if (pthread_create(&t, &attr, run_thread, NULL) != 0) lee_panic("cannot start the main thread");
+    pthread_join(t, NULL);
+#endif
+    fflush(stdout);
+    return 0;
+}
+
+/* `@[extern_c]` strings. */
+
+char *lee_ffi_str_arg(rv a) {
+    str_t *t = as_str(a);
+    char *c = xmalloc(t->len + 1);
+    memcpy(c, t->s, t->len);
+    c[t->len] = 0;
+    lee_dec(a);
+    return c;
+}
+
+rv lee_ffi_str_ret(uint64_t p) {
+    const char *c = (const char *)(uintptr_t)p;
+    return c ? mk_str(c, strlen(c)) : mk_str("", 0);
+}

@@ -1,0 +1,54 @@
+-- C functions with strings, opaque pointers and effects (`IO` results):
+-- tests/ffi/effects.c.
+
+@[extern_c "lee_test_strlen"]
+def strlen (s : String) : UInt64 := UInt64.ofNat s.length
+
+@[extern_c "lee_test_greet"]
+def greet (name : String) : String := "hello, " ++ name
+
+-- Effects: the Lee bodies are only models; the C functions run when the
+-- actions do.
+@[extern_c "lee_test_next"]
+opaque next : IO UInt64
+
+@[extern_c "lee_test_say"]
+opaque say (s : String) : IO Unit
+
+@[extern_c "lee_test_alloc"]
+opaque alloc (n : UInt64) : IO Ptr
+
+@[extern_c "lee_test_store"]
+opaque store (p : Ptr) (i v : UInt64) : IO Unit
+
+@[extern_c "lee_test_load"]
+opaque load (p : Ptr) (i : UInt64) : IO UInt64
+
+@[extern_c "lee_test_free"]
+opaque free (p : Ptr) : IO Unit
+
+def main : IO Unit := do
+  IO.println (toString (strlen "hello").toNat)
+  IO.println (greet "Lee")
+  let a ← next
+  let b ← next
+  IO.println (toString a.toNat ++ " " ++ toString b.toNat)
+  IO.println "before"
+  say "hi"
+  IO.println "after"
+  let p ← alloc (UInt64.ofNat 4)
+  IO.println (toString p.isNull)
+  store p (UInt64.ofNat 2) (UInt64.ofNat 42)
+  let v ← load p (UInt64.ofNat 2)
+  let z ← load p (UInt64.ofNat 0)
+  IO.println (toString v.toNat ++ " " ++ toString z.toNat)
+  free p
+
+-- expect: 5
+-- expect: hello, Lee
+-- expect: 1 2
+-- expect: before
+-- expect: C says hi
+-- expect: after
+-- expect: false
+-- expect: 42 0

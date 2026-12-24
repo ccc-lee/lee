@@ -1,0 +1,462 @@
+//! IR optimizations for the native backend (`leec dump --ir`):
+//!
+//! - inlining of small non-recursive globals (class methods are projections
+//!   of instance records, instances are constructors), with beta reduction
+//!   and `case` of a known constructor, so `Add.add _ instAddNat x y`
+//!   becomes `Nat.add x y`;
+//! - specialization of recursive higher-order functions to a known
+//!   function argument that the recursion passes along unchanged
+//!   (`List.map f`, `List.foldl f`): a copy of the function with the
+//!   argument substituted, its free variables as extra parameters, so the
+//!   calls inside are direct.
+//!
+//! Evaluation is strict and arguments may be effects (`IO` passes a world
+//! token), so an argument that is not an atom is bound by a `let` (it runs
+//! once, where the call would have run it), never copied.
+
+use crate::erase::{Ir, Var};
+use lee_core::Name;
+use std::collections::{HashMap, HashSet};
+
+/// Size limit (IR nodes) of a function body that is inlined.
+const INLINE_SIZE: usize = 12;
+/// At most this many specialized copies per program.
+const MAX_SPECS: usize = 500;
+
+pub struct Opt {
+    pub defs: HashMap<Name, Ir>,
+    /// Primitives: never inlined or specialized.
+    prims: HashSet<Name>,
+    fresh: Var,
+    specs: HashMap<String, Name>,
+    /// Definitions added by specialization, in order.
+    pub added: Vec<Name>,
+    recursive: HashMap<Name, bool>,
+}
+
+fn size(ir: &Ir) -> usize {
+    match ir {
+        Ir::Lam(_, b) => 1 + size(b),
+        Ir::App(f, a) => 1 + size(f) + a.iter().map(size).sum::<usize>(),
+        Ir::Let(_, v, b) => 1 + size(v) + size(b),
+        Ir::Ctor(_, fs) => 1 + fs.iter().map(size).sum::<usize>(),
+        Ir::Case(s, arms) => 1 + size(s) + arms.iter().map(|(_, b)| size(b)).sum::<usize>(),
+        _ => 1,
+    }
+}
+
+fn max_var(ir: &Ir) -> Var {
+    match ir {
+        Ir::Var(v) => *v,
+        Ir::Lam(ps, b) => ps.iter().copied().max().unwrap_or(0).max(max_var(b)),
+        Ir::App(f, a) => a.iter().map(max_var).max().unwrap_or(0).max(max_var(f)),
+        Ir::Let(v, x, b) => (*v).max(max_var(x)).max(max_var(b)),
+        Ir::Ctor(_, fs) => fs.iter().map(max_var).max().unwrap_or(0),
+        Ir::Case(s, arms) => arms
+            .iter()
+            .map(|(fs, b)| fs.iter().copied().max().unwrap_or(0).max(max_var(b)))
+            .max()
+            .unwrap_or(0)
+            .max(max_var(s)),
+        _ => 0,
+    }
+}
+
+fn mentions_global(ir: &Ir, n: &Name) -> bool {
+    match ir {
+        Ir::Global(g) => g == n,
+        Ir::Lam(_, b) => mentions_global(b, n),
+        Ir::App(f, a) => mentions_global(f, n) || a.iter().any(|x| mentions_global(x, n)),
+        Ir::Let(_, x, b) => mentions_global(x, n) || mentions_global(b, n),
+        Ir::Ctor(_, fs) => fs.iter().any(|x| mentions_global(x, n)),
+        Ir::Case(s, arms) => {
+            mentions_global(s, n) || arms.iter().any(|(_, b)| mentions_global(b, n))
+        }
+        _ => false,
+    }
+}
+
+/// Free variables, in order of first occurrence.
+fn free_vars(ir: &Ir, bound: &mut Vec<Var>, out: &mut Vec<Var>) {
+    match ir {
+        Ir::Var(v) => {
+            if !bound.contains(v) && !out.contains(v) {
+                out.push(*v);
+            }
+        }
+        Ir::Lam(ps, b) => {
+            let k = bound.len();
+            bound.extend(ps);
+            free_vars(b, bound, out);
+            bound.truncate(k);
+        }
+        Ir::App(f, a) => {
+            free_vars(f, bound, out);
+            for x in a {
+                free_vars(x, bound, out);
+            }
+        }
+        Ir::Let(v, x, b) => {
+            free_vars(x, bound, out);
+            bound.push(*v);
+            free_vars(b, bound, out);
+            bound.pop();
+        }
+        Ir::Ctor(_, fs) => {
+            for x in fs {
+                free_vars(x, bound, out);
+            }
+        }
+        Ir::Case(s, arms) => {
+            free_vars(s, bound, out);
+            for (fs, b) in arms {
+                let k = bound.len();
+                bound.extend(fs);
+                free_vars(b, bound, out);
+                bound.truncate(k);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_atom(ir: &Ir) -> bool {
+    matches!(
+        ir,
+        Ir::Var(_) | Ir::Global(_) | Ir::Lit(_) | Ir::Erased | Ir::Str(_)
+    )
+}
+
+impl Opt {
+    pub fn new(defs: HashMap<Name, Ir>, prims: HashSet<Name>) -> Opt {
+        let fresh = defs.values().map(max_var).max().unwrap_or(0) + 1;
+        Opt {
+            defs,
+            prims,
+            fresh,
+            specs: HashMap::new(),
+            added: Vec::new(),
+            recursive: HashMap::new(),
+        }
+    }
+
+    fn fresh(&mut self) -> Var {
+        self.fresh += 1;
+        self.fresh
+    }
+
+    fn is_recursive(&mut self, n: &Name) -> bool {
+        if let Some(r) = self.recursive.get(n) {
+            return *r;
+        }
+        let r = self.defs.get(n).is_some_and(|d| mentions_global(d, n));
+        self.recursive.insert(n.clone(), r);
+        r
+    }
+
+    /// A copy of `ir` with every binder renamed to a fresh variable and the
+    /// free variables mapped by `sub`.
+    fn rename(&mut self, ir: &Ir, sub: &mut HashMap<Var, Ir>) -> Ir {
+        match ir {
+            Ir::Var(v) => sub.get(v).cloned().unwrap_or(Ir::Var(*v)),
+            Ir::Lam(ps, b) => {
+                let nps: Vec<Var> = ps.iter().map(|_| self.fresh()).collect();
+                for (p, q) in ps.iter().zip(&nps) {
+                    sub.insert(*p, Ir::Var(*q));
+                }
+                let b = self.rename(b, sub);
+                Ir::Lam(nps, Box::new(b))
+            }
+            Ir::App(f, a) => {
+                let f = self.rename(f, sub);
+                let a = a.iter().map(|x| self.rename(x, sub)).collect();
+                Ir::App(Box::new(f), a)
+            }
+            Ir::Let(v, x, b) => {
+                let x = self.rename(x, sub);
+                let nv = self.fresh();
+                sub.insert(*v, Ir::Var(nv));
+                let b = self.rename(b, sub);
+                Ir::Let(nv, Box::new(x), Box::new(b))
+            }
+            Ir::Ctor(t, fs) => Ir::Ctor(*t, fs.iter().map(|x| self.rename(x, sub)).collect()),
+            Ir::Case(s, arms) => {
+                let s = self.rename(s, sub);
+                let arms = arms
+                    .iter()
+                    .map(|(fs, b)| {
+                        let nfs: Vec<Var> = fs.iter().map(|_| self.fresh()).collect();
+                        for (p, q) in fs.iter().zip(&nfs) {
+                            sub.insert(*p, Ir::Var(*q));
+                        }
+                        (nfs, self.rename(b, sub))
+                    })
+                    .collect();
+                Ir::Case(Box::new(s), arms)
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// `(fun ps => body) args`, with as many arguments as parameters or
+    /// more: atoms are substituted, other arguments bound by `let` in order.
+    fn beta(&mut self, ps: &[Var], body: &Ir, args: Vec<Ir>, depth: u32) -> Ir {
+        let mut sub = HashMap::new();
+        let mut lets = Vec::new();
+        let (now, rest) = args.split_at(ps.len());
+        for (p, a) in ps.iter().zip(now) {
+            if is_atom(a) || matches!(a, Ir::Lam(..)) && size(a) <= INLINE_SIZE {
+                sub.insert(*p, a.clone());
+            } else {
+                let v = self.fresh();
+                lets.push((v, a.clone()));
+                sub.insert(*p, Ir::Var(v));
+            }
+        }
+        let mut r = self.rename(body, &mut sub);
+        if !rest.is_empty() {
+            r = Ir::App(Box::new(r), rest.to_vec());
+        }
+        for (v, a) in lets.into_iter().rev() {
+            r = Ir::Let(v, Box::new(a), Box::new(r));
+        }
+        self.simp(&r, depth + 1)
+    }
+
+    /// The constructor a scrutinee is known to be.
+    fn known_ctor(&self, s: &Ir) -> Option<(u32, Vec<Ir>)> {
+        match s {
+            Ir::Ctor(t, fs) => Some((*t, fs.clone())),
+            Ir::Global(g) => match self.defs.get(g) {
+                Some(Ir::Ctor(t, fs)) if fs.iter().all(is_atom) => Some((*t, fs.clone())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Simplifies bottom-up: beta reduction, inlining, known `case`,
+    /// specialization.
+    pub fn simp(&mut self, ir: &Ir, depth: u32) -> Ir {
+        if depth > 40 {
+            return ir.clone();
+        }
+        match ir {
+            Ir::Lam(ps, b) => Ir::Lam(ps.clone(), Box::new(self.simp(b, depth))),
+            Ir::Let(v, x, b) => {
+                let x = self.simp(x, depth);
+                let b = self.simp(b, depth);
+                Ir::Let(*v, Box::new(x), Box::new(b))
+            }
+            Ir::Ctor(t, fs) => Ir::Ctor(*t, fs.iter().map(|x| self.simp(x, depth)).collect()),
+            Ir::Case(s, arms) => {
+                let s = self.simp(s, depth);
+                if let Some((t, fs)) = self.known_ctor(&s) {
+                    if let Some((vs, b)) = arms.get(t as usize) {
+                        if vs.len() == fs.len() {
+                            let body = Ir::Lam(vs.clone(), Box::new(b.clone()));
+                            let Ir::Lam(vs, b) = body else { unreachable!() };
+                            return self.beta(&vs, &b, fs, depth);
+                        }
+                    }
+                }
+                let arms = arms
+                    .iter()
+                    .map(|(fs, b)| (fs.clone(), self.simp(b, depth)))
+                    .collect();
+                Ir::Case(Box::new(s), arms)
+            }
+            Ir::App(f, args) => {
+                let f = self.simp(f, depth);
+                let args: Vec<Ir> = args.iter().map(|x| self.simp(x, depth)).collect();
+                self.app(f, args, depth)
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn app(&mut self, f: Ir, args: Vec<Ir>, depth: u32) -> Ir {
+        match &f {
+            Ir::Lam(ps, b) if args.len() >= ps.len() => {
+                let (ps, b) = (ps.clone(), (**b).clone());
+                return self.beta(&ps, &b, args, depth);
+            }
+            Ir::App(g, a0) => {
+                // `(f a) b` = `f a b`
+                let mut all = a0.clone();
+                all.extend(args);
+                return self.app((**g).clone(), all, depth);
+            }
+            Ir::Global(g) if !self.prims.contains(g) => {
+                if let Some(Ir::Lam(ps, b)) = self.defs.get(g).cloned() {
+                    if args.len() >= ps.len() && !self.is_recursive(g) && size(&b) <= INLINE_SIZE {
+                        return self.beta(&ps, &b, args, depth);
+                    }
+                    if args.len() == ps.len() && self.is_recursive(g) {
+                        if let Some(r) = self.specialize(g, &ps, &b, &args) {
+                            return r;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ir::App(Box::new(f), args)
+    }
+
+    /// `g args` where some argument is a known function that `g` only
+    /// calls or passes to itself at the same position.
+    fn specialize(&mut self, g: &Name, ps: &[Var], body: &Ir, args: &[Ir]) -> Option<Ir> {
+        let i = (0..ps.len()).find(|&i| {
+            let known = match &args[i] {
+                Ir::Lam(..) => true,
+                Ir::Global(h) => {
+                    self.defs.get(h).is_some_and(|d| matches!(d, Ir::Lam(..)))
+                        || self.prims.contains(h)
+                }
+                _ => false,
+            };
+            known && invariant(body, g, ps[i], i, ps.len())
+        })?;
+        let f = &args[i];
+        let mut fvs = Vec::new();
+        free_vars(f, &mut Vec::new(), &mut fvs);
+        let key = format!("{g}#{i}#{f:?}");
+        let spec = match self.specs.get(&key) {
+            Some(s) => s.clone(),
+            None => {
+                if self.specs.len() >= MAX_SPECS {
+                    return None;
+                }
+                let name: Name = format!("{g}._spec{}", self.specs.len()).as_str().into();
+                self.specs.insert(key, name.clone());
+                // Parameters: the others, then the function's free variables.
+                let extra: Vec<Var> = fvs.iter().map(|_| self.fresh()).collect();
+                let mut sub: HashMap<Var, Ir> = fvs
+                    .iter()
+                    .zip(&extra)
+                    .map(|(v, e)| (*v, Ir::Var(*e)))
+                    .collect();
+                let f2 = self.rename(f, &mut sub);
+                let mut new_ps: Vec<Var> = ps
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, p)| *p)
+                    .collect();
+                new_ps.extend(&extra);
+                let extra_args: Vec<Ir> = extra.iter().map(|v| Ir::Var(*v)).collect();
+                let body2 = redirect(body, g, i, ps.len(), &name, &extra_args);
+                let mut sub2 = HashMap::new();
+                sub2.insert(ps[i], f2);
+                let body3 = self.rename_free(&body2, &sub2);
+                // Placeholder so recursive specialization finds the name.
+                self.defs.insert(name.clone(), Ir::Erased);
+                let body4 = self.simp(&body3, 0);
+                self.defs
+                    .insert(name.clone(), Ir::Lam(new_ps, Box::new(body4)));
+                self.recursive.insert(name.clone(), true);
+                self.added.push(name.clone());
+                name
+            }
+        };
+        let mut new_args: Vec<Ir> = args
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, a)| a.clone())
+            .collect();
+        new_args.extend(fvs.iter().map(|v| Ir::Var(*v)));
+        Some(Ir::App(Box::new(Ir::Global(spec)), new_args))
+    }
+
+    /// Substitutes free variables without renaming binders (the body's
+    /// binders are unique and distinct from the substituted terms' free
+    /// variables, which are fresh).
+    fn rename_free(&mut self, ir: &Ir, sub: &HashMap<Var, Ir>) -> Ir {
+        match ir {
+            Ir::Var(v) => sub.get(v).cloned().unwrap_or(Ir::Var(*v)),
+            Ir::Lam(ps, b) => Ir::Lam(ps.clone(), Box::new(self.rename_free(b, sub))),
+            Ir::App(f, a) => Ir::App(
+                Box::new(self.rename_free(f, sub)),
+                a.iter().map(|x| self.rename_free(x, sub)).collect(),
+            ),
+            Ir::Let(v, x, b) => Ir::Let(
+                *v,
+                Box::new(self.rename_free(x, sub)),
+                Box::new(self.rename_free(b, sub)),
+            ),
+            Ir::Ctor(t, fs) => Ir::Ctor(*t, fs.iter().map(|x| self.rename_free(x, sub)).collect()),
+            Ir::Case(s, arms) => Ir::Case(
+                Box::new(self.rename_free(s, sub)),
+                arms.iter()
+                    .map(|(fs, b)| (fs.clone(), self.rename_free(b, sub)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+}
+
+/// `p` (parameter `i` of `g`, which has `n` parameters) occurs in `body`
+/// only as the head of an application or as argument `i` of a saturated
+/// call of `g`; and `g` occurs only in such calls.
+fn invariant(body: &Ir, g: &Name, p: Var, i: usize, n: usize) -> bool {
+    match body {
+        Ir::Var(v) => *v != p,
+        Ir::Global(h) => h != g,
+        Ir::App(f, a) => {
+            if let Ir::Global(h) = &**f {
+                if h == g {
+                    return a.len() == n
+                        && matches!(&a[i], Ir::Var(v) if *v == p)
+                        && a.iter()
+                            .enumerate()
+                            .all(|(j, x)| j == i || invariant(x, g, p, i, n));
+                }
+            }
+            let head_ok = match &**f {
+                Ir::Var(v) if *v == p => true,
+                f => invariant(f, g, p, i, n),
+            };
+            head_ok && a.iter().all(|x| invariant(x, g, p, i, n))
+        }
+        Ir::Lam(_, b) => invariant(b, g, p, i, n),
+        Ir::Let(_, x, b) => invariant(x, g, p, i, n) && invariant(b, g, p, i, n),
+        Ir::Ctor(_, fs) => fs.iter().all(|x| invariant(x, g, p, i, n)),
+        Ir::Case(s, arms) => {
+            invariant(s, g, p, i, n) && arms.iter().all(|(_, b)| invariant(b, g, p, i, n))
+        }
+        _ => true,
+    }
+}
+
+/// Recursive calls `g a` become `spec (a without a_i) extra`.
+fn redirect(ir: &Ir, g: &Name, i: usize, n: usize, spec: &Name, extra: &[Ir]) -> Ir {
+    let r = |x: &Ir| redirect(x, g, i, n, spec, extra);
+    match ir {
+        Ir::App(f, a) => {
+            if let Ir::Global(h) = &**f {
+                if h == g && a.len() == n {
+                    let mut na: Vec<Ir> = a
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i)
+                        .map(|(_, x)| r(x))
+                        .collect();
+                    na.extend(extra.iter().cloned());
+                    return Ir::App(Box::new(Ir::Global(spec.clone())), na);
+                }
+            }
+            Ir::App(Box::new(r(f)), a.iter().map(r).collect())
+        }
+        Ir::Lam(ps, b) => Ir::Lam(ps.clone(), Box::new(r(b))),
+        Ir::Let(v, x, b) => Ir::Let(*v, Box::new(r(x)), Box::new(r(b))),
+        Ir::Ctor(t, fs) => Ir::Ctor(*t, fs.iter().map(r).collect()),
+        Ir::Case(s, arms) => Ir::Case(
+            Box::new(r(s)),
+            arms.iter().map(|(fs, b)| (fs.clone(), r(b))).collect(),
+        ),
+        other => other.clone(),
+    }
+}

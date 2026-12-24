@@ -1,12 +1,12 @@
 # Working with this repository
 
-Rue is a dependently typed functional language. Its syntax looks like Lean 4, but it is **not** Lean: read [skills/rue/SKILL.md](skills/rue/SKILL.md) before writing `.rue` or `.core` files.
+Lee is a dependently typed functional language. Its syntax looks like Lean 4, but it is **not** Lean: read [skills/lee/SKILL.md](skills/lee/SKILL.md) before writing `.lee` or `.core` files.
 
 | Task | Read |
 |---|---|
 | The plan and milestones | [doc/roadmap.md](doc/roadmap.md) |
 | What a verdict trusts | [doc/trust.md](doc/trust.md) |
-| Writing Rue | [skills/rue/SKILL.md](skills/rue/SKILL.md) |
+| Writing Lee | [skills/lee/SKILL.md](skills/lee/SKILL.md) |
 
 Build and test:
 
@@ -17,7 +17,7 @@ cargo test
 
 Rules:
 
-- `crates/rue-core` (the kernel) has no external dependencies; `crates/rue-check` depends on `rue-core` alone.
+- `crates/lee-core` (the kernel) has no external dependencies; `crates/lee-check` depends on `lee-core` alone.
 - Overflow checks stay on in every profile.
 - Every soundness bug goes into [doc/soundness.md](doc/soundness.md) with a regression test in `tests/core/reject/` or `tests/reject/`.
 - Commit messages: `<area>: <what changed>`.

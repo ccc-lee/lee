@@ -1,0 +1,63 @@
+-- A tiny kernel on the platform model (Models.Platform): two tasks share
+-- the processor by cooperative switching. `yield` saves the running task's
+-- return address and counter on its own stack, stores its stack pointer in
+-- the task table and resumes the other task. Output goes through the UART;
+-- the timer checks that time passed.
+-- sem: hundreds of RISC-V steps; Sem.lee interprets far too slowly
+-- expect: ABABAB1
+-- expect: stopped: true
+import Models.Platform
+import Compiler.Rv
+
+open RiscV
+open Rv
+
+def s2 : Nat := 18
+def s3 : Nat := 19
+def t2 : Nat := 7
+
+def table : Nat := 196608
+def stack0 : Nat := 229376
+def stack1 : Nat := 245760
+
+-- labels
+def task0 : Nat := 0
+def task1 : Nat := 1
+def yieldL : Nat := 2
+def putc : Nat := 3
+def loop0 : Nat := 4
+def loop1 : Nat := 5
+def idle : Nat := 6
+
+/-- `t2 := table + 4 * t1` -/
+def slotOf : List Asm :=
+  [.ins (.op .add t2 t1 t1), .ins (.op .add t2 t2 t2), .ins (.op .add t2 t2 t0)]
+
+def kernel : List Asm :=
+  -- boot: note the time, prepare task 1's stack, start task 0
+  li t0 Platform.mtimeAddr ++ [lw s3 t0 0] ++
+  li t0 table ++ [sw 0 t0 8] ++
+  li t1 (stack1 - 8) ++ [sw t1 t0 4, .la t2 task1, sw t2 t1 4, sw 0 t1 0] ++
+  li sp stack0 ++ [.jl 0 task0] ++
+  -- task 0: three A's, then whether the timer moved, then stop
+  [.lab task0, addi s2 0 3, .lab loop0] ++ li a0 65 ++
+  [.jl ra putc, .jl ra yieldL, subi s2 s2 1, .br .bne s2 0 loop0] ++
+  li t0 Platform.mtimeAddr ++ [lw t1 t0 0, .ins (.op .sltu t2 s3 t1), addi a0 t2 48, .jl ra putc] ++
+  li a0 10 ++ [.jl ra putc, .ins .ecall] ++
+  -- task 1: three B's, then yield forever
+  [.lab task1, addi s2 0 3, .lab loop1] ++ li a0 66 ++
+  [.jl ra putc, .jl ra yieldL, subi s2 s2 1, .br .bne s2 0 loop1,
+   .lab idle, .jl ra yieldL, .jl 0 idle] ++
+  -- putc: send a0
+  [.lab putc] ++ li t0 Platform.uartAddr ++ [sw a0 t0 0, .ins (.jalr 0 ra 0)] ++
+  -- yield: save, switch the current task, restore
+  [.lab yieldL, subi sp sp 8, sw ra sp 4, sw s2 sp 0] ++ li t0 table ++
+  [lw t1 t0 8] ++ slotOf ++ [sw sp t2 0, .ins (.opimm .xor t1 t1 1), sw t1 t0 8] ++ slotOf ++
+  [lw sp t2 0, lw s2 sp 0, lw ra sp 4, addi sp sp 8, .ins (.jalr 0 ra 0)]
+
+def final : Platform.Machine × Bool :=
+  Platform.run 2000 (Platform.boot (assemble kernel))
+
+def main : IO Unit := do
+  IO.print final.1.output
+  IO.println s!"stopped: {final.2}"

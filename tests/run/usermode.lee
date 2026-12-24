@@ -1,0 +1,55 @@
+-- User mode on the platform model. The kernel sets mtvec, puts the user
+-- program's address in mepc, sets mstatus.MPP to user mode and runs mret.
+-- The user program prints through a system call (`ecall` with a7 = 1),
+-- then tries a CSR instruction and a direct store to the UART: both trap,
+-- and the kernel prints `!` and the cause (2: illegal instruction, 7:
+-- store access fault) and skips them. The exit call (a7 = 0) prints a
+-- newline and stops the machine with an ecall in machine mode.
+-- sem: hundreds of RISC-V steps; Sem.lee interprets far too slowly
+-- expect: Hi!2!7
+-- expect: stopped: true, mode: machine, mcause: 8
+import Models.Platform
+import Compiler.Rv
+
+open RiscV
+open Rv
+open Platform
+
+def t2 : Nat := 7
+def a7 : Nat := 17
+
+-- CSRs
+def mstatus : Nat := 768
+def mtvec : Nat := 773
+def mepc : Nat := 833
+def mcause : Nat := 834
+
+-- labels
+def user : Nat := 0
+def handler : Nat := 1
+def fault : Nat := 2
+def resume : Nat := 3
+def exit : Nat := 4
+
+def program : List Asm :=
+  -- the kernel boots in machine mode
+  [.la t0 handler, .raw (csr 1 0 mtvec t0), .la t1 user, .raw (csr 1 0 mepc t1)] ++
+  li t1 6144 ++ [.raw (csr 3 0 mstatus t1), .raw mretWord] ++
+  -- the user program
+  [.lab user, addi a7 0 1, addi a0 0 72, .ins .ecall, addi a0 0 105, .ins .ecall,
+   .raw (csr 1 0 mtvec 0)] ++
+  li t0 uartAddr ++ [sw a0 t0 0, addi a7 0 0, .ins .ecall] ++
+  -- the trap handler
+  [.lab handler, .raw (csr 2 t1 mcause 0), addi t2 0 8, .br .bne t1 t2 fault,
+   .br .beq a7 0 exit] ++
+  li t0 uartAddr ++ [sw a0 t0 0, .jl 0 resume] ++
+  [.lab fault, addi t2 0 33] ++ li t0 uartAddr ++ [sw t2 t0 0, addi t2 t1 48, sw t2 t0 0] ++
+  [.lab resume, .raw (csr 2 t1 mepc 0), addi t1 t1 4, .raw (csr 1 0 mepc t1), .raw mretWord] ++
+  [.lab exit, addi a0 0 10] ++ li t0 uartAddr ++ [sw a0 t0 0, .ins .ecall]
+
+def final : Machine × Bool := run 1000 (boot (assemble program))
+
+def main : IO Unit := do
+  IO.print final.1.output
+  let mode := if final.1.csr.user then "user" else "machine"
+  IO.println s!"stopped: {final.2}, mode: {mode}, mcause: {final.1.csr.mcause}"

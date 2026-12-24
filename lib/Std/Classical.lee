@@ -1,0 +1,64 @@
+-- Classical logic, opt in: `import Std.Classical` adds the axioms `propext`
+-- and `Classical.choice`; excluded middle is proved from them (Diaconescu).
+-- `lee-check` refuses both axioms unless allowed with `--allow-axioms`.
+
+axiom propext {a b : Prop} : (a ↔ b) → a = b
+
+inductive Nonempty (α : Sort u) : Prop where
+  | intro (val : α) : Nonempty α
+
+axiom Classical.choice {α : Sort u} : Nonempty α → α
+
+namespace Classical
+
+def indefiniteDescription {α : Sort u} (p : α → Prop) (h : ∃ x, p x) : Subtype p :=
+  choice (match h with
+    | .intro x px => Nonempty.intro ⟨x, px⟩)
+
+def choose {α : Sort u} {p : α → Prop} (h : ∃ x, p x) : α :=
+  (indefiniteDescription p h).val
+
+theorem choose_spec {α : Sort u} {p : α → Prop} (h : ∃ x, p x) : p (choose h) unfolding choose :=
+  (indefiniteDescription p h).property
+
+theorem true_ne_false_prop (h : True = False) : False :=
+  Eq.mp h True.intro
+
+abbrev emU (p : Prop) (x : Prop) : Prop := Or (x = True) p
+abbrev emV (p : Prop) (x : Prop) : Prop := Or (x = False) p
+
+theorem em (p : Prop) : Or p (¬p) :=
+  let exU : ∃ x, emU p x := Exists.intro True (Or.inl rfl)
+  let exV : ∃ x, emV p x := Exists.intro False (Or.inl rfl)
+  let u := @choose Prop (emU p) exU
+  let v := @choose Prop (emV p) exV
+  -- If `p`, then `emU p = emV p`, so the choices agree.
+  let same : p → u = v := fun hp =>
+    let e : emU p = emV p :=
+      funext (fun x => propext ⟨fun _ => Or.inr hp, fun _ => Or.inr hp⟩)
+    let all := @Eq.subst (Prop → Prop)
+      (fun (W : Prop → Prop) =>
+        (a : ∃ x, emU p x) → (b : ∃ x, W x) → @choose Prop (emU p) a = @choose Prop W b)
+      (emU p) (emV p) e (fun _ _ => rfl)
+    all exU exV
+  match (choose_spec exU : emU p u), (choose_spec exV : emV p v) with
+  | .inr hp, _ => Or.inl hp
+  | _, .inr hp => Or.inl hp
+  | .inl hut, .inl hvf =>
+    Or.inr (fun hp => true_ne_false_prop (Eq.trans (Eq.symm hut) (Eq.trans (same hp) hvf)))
+
+theorem byContradiction {p : Prop} (h : ¬p → False) : p :=
+  match em p with
+  | .inl hp => hp
+  | .inr hn => False.elim (h hn)
+
+theorem not_not {p : Prop} : ¬¬p ↔ p :=
+  ⟨fun h => byContradiction h, fun hp hn => hn hp⟩
+
+-- Every proposition is decidable, classically. It has no run-time value.
+def propDecidable (p : Prop) : Decidable p :=
+  choice (match em p with
+    | .inl h => Nonempty.intro (Decidable.isTrue h)
+    | .inr h => Nonempty.intro (Decidable.isFalse h))
+
+end Classical

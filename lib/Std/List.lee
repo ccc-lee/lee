@@ -1,0 +1,92 @@
+-- Lemmas about lists, proved in Lee (Std.LeanList has the same facts
+-- imported from Lean's proofs).
+import Std.Arith
+
+namespace List
+
+theorem nil_append {α : Type u} (as : List α) : [] ++ as = as unfolding List.append := rfl
+
+theorem cons_append {α : Type u} (a : α) (as bs : List α) : (a :: as) ++ bs = a :: (as ++ bs)
+    unfolding List.append := rfl
+
+theorem append_nil {α : Type u} : (as : List α) → as ++ [] = as unfolding List.append
+  | [] => rfl
+  | a :: as => by
+    show a :: (as ++ []) = a :: as
+    rw [append_nil as]
+
+theorem append_assoc {α : Type u} : (as bs cs : List α) → (as ++ bs) ++ cs = as ++ (bs ++ cs)
+    unfolding List.append
+  | [], _, _ => rfl
+  | a :: as, bs, cs => by
+    show a :: ((as ++ bs) ++ cs) = a :: (as ++ (bs ++ cs))
+    rw [append_assoc as bs cs]
+
+theorem length_append {α : Type u} : (as bs : List α) → (as ++ bs).length = as.length + bs.length
+    unfolding List.append List.length
+  | [], bs => by
+    show bs.length = 0 + bs.length
+    omega
+  | a :: as, bs => by
+    show (as ++ bs).length + 1 = (as.length + 1) + bs.length
+    rw [length_append as bs]
+    omega
+
+theorem length_map {α : Type u} {β : Type v} (f : α → β) : (as : List α) → (as.map f).length = as.length
+    unfolding List.map List.length
+  | [] => rfl
+  | a :: as => by
+    show (as.map f).length + 1 = as.length + 1
+    rw [length_map f as]
+
+theorem map_append {α : Type u} {β : Type v} (f : α → β) :
+    (as bs : List α) → (as ++ bs).map f = as.map f ++ bs.map f unfolding List.map List.append
+  | [], _ => rfl
+  | a :: as, bs => by
+    show f a :: (as ++ bs).map f = f a :: (as.map f ++ bs.map f)
+    rw [map_append f as bs]
+
+theorem map_map {α : Type u} {β : Type v} {γ : Type w} (g : β → γ) (f : α → β) :
+    (as : List α) → (as.map f).map g = as.map (fun a => g (f a)) unfolding List.map
+  | [] => rfl
+  | a :: as => by
+    show g (f a) :: (as.map f).map g = g (f a) :: as.map (fun a => g (f a))
+    rw [map_map g f as]
+
+theorem map_id {α : Type u} : (as : List α) → as.map (fun a => a) = as unfolding List.map
+  | [] => rfl
+  | a :: as => by
+    show a :: as.map (fun a => a) = a :: as
+    rw [map_id as]
+
+theorem reverseAux_eq {α : Type u} : (as acc : List α) → reverseAux as acc = reverse as ++ acc
+    unfolding reverse reverseAux List.append
+  | [], acc => rfl
+  | a :: as, acc => by
+    show reverseAux as (a :: acc) = reverseAux as [a] ++ acc
+    rw [reverseAux_eq as (a :: acc), reverseAux_eq as [a], append_assoc]
+
+theorem reverse_nil {α : Type u} : reverse ([] : List α) = [] unfolding reverse reverseAux := rfl
+
+theorem reverse_cons {α : Type u} (a : α) (as : List α) : reverse (a :: as) = reverse as ++ [a]
+    unfolding reverse reverseAux := reverseAux_eq as [a]
+
+theorem reverse_append {α : Type u} : (as bs : List α) → reverse (as ++ bs) = reverse bs ++ reverse as
+  | [], bs => by
+    rw [nil_append, reverse_nil, append_nil]
+  | a :: as, bs => by
+    rw [cons_append, reverse_cons, reverse_cons, reverse_append as bs, append_assoc]
+
+theorem reverse_reverse {α : Type u} : (as : List α) → reverse (reverse as) = as
+    unfolding reverse reverseAux List.append
+  | [] => rfl
+  | a :: as => by
+    rw [reverse_cons, reverse_append, reverse_reverse as]
+
+theorem length_reverse {α : Type u} : (as : List α) → (reverse as).length = as.length
+    unfolding List.length reverse reverseAux
+  | [] => rfl
+  | a :: as => by
+    rw [reverse_cons, length_append, length_reverse as]
+
+end List

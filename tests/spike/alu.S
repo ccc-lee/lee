@@ -1,5 +1,5 @@
 # Integer, multiply, word and atomic instructions; position independent so
-# the same words run at 0 in the Rue model and at 0x80000000 on Spike.
+# the same words run at 0 in the Lee model and at 0x80000000 on Spike.
   .section .text.init
   .globl _start
 _start:

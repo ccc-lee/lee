@@ -1,0 +1,121 @@
+-- Two processes with their own address spaces on the platform model (Sv32
+-- paging). Both run the same user program at virtual address 0x400000;
+-- each has its own page table, in which the data page 0x401000 is a
+-- different physical page (0x4000 for A, 0x5000 for B). The program loads
+-- its letter and a counter from the data page, prints both through a
+-- system call (`ecall`, a7 = 1) and counts on, forever. The timer
+-- interrupt preempts it: the kernel saves the registers in the process's
+-- context, switches `satp` to the other process's page table, restores
+-- that process's registers and returns with mret. The counters stay apart
+-- although both live at the same virtual address: each process's digits
+-- run 1, 2, 3, … on their own, interleaved. After eight switches
+-- the kernel prints a newline and stops.
+-- sem: thousands of RISC-V steps; Sem.lee interprets far too slowly
+-- expect: A1AB1B2A32B3A4B4A5AB5B
+-- expect: stopped: true, A: 5, B: 5
+import Models.Platform
+import Compiler.Rv
+
+open RiscV
+open Rv
+open Platform
+
+def s1 : Nat := 9
+def s2 : Nat := 18
+def t2 : Nat := 7
+def a7 : Nat := 17
+
+-- kernel data below 2048, reachable from x0
+def satpTab : Nat := 1520
+def cur : Nat := 1528
+def count : Nat := 1532
+def ctx : Nat := 1536
+
+def quantum : Nat := 80
+def limit : Nat := 8
+
+-- CSRs
+def mstatus : Nat := 768
+def mie : Nat := 772
+def mtvec : Nat := 773
+def mscratch : Nat := 832
+def mepc : Nat := 833
+def mcause : Nat := 834
+def satp : Nat := 384
+
+-- labels
+def user : Nat := 0
+def handler : Nat := 1
+def loop : Nat := 2
+def delay : Nat := 3
+def nowrap : Nat := 4
+def timer : Nat := 5
+def cont : Nat := 6
+
+/-- The virtual address the user program runs at. -/
+def userBase : Nat := 4194304
+/-- The data page, at the same virtual address in both processes. -/
+def dataPage : Nat := 4198400
+
+/-- `t0 := ctx + 32 * t0` -/
+def ctxOf : List Asm :=
+  List.replicate 5 (.ins (.op .add t0 t0 t0)) ++ [addi t0 t0 ctx]
+
+/-- `mtimecmp := mtime + quantum` -/
+def rearm : List Asm :=
+  li t1 mtimeAddr ++ [lw t2 t1 0, addi t2 t2 quantum] ++ li t1 mtimecmpAddr ++ [sw t2 t1 0]
+
+/-- `mem[a] := v` -/
+def poke (a v : Nat) : List Asm := li t0 a ++ li t1 v ++ [sw t1 t0 0]
+
+/-- The page table of a process: root at `root`, second level at `tbl`,
+virtual page 0x400000 is the program (physical page 0, R X U) and
+0x401000 its data page `data` (R W U). -/
+def pageTable (root tbl data : Nat) : List Asm :=
+  poke (root + 4) (tbl / 4096 * 1024 + 1) ++ poke tbl 27 ++ poke (tbl + 4) (data / 4096 * 1024 + 23)
+
+def kernel : List Asm :=
+  [.la t0 handler, .raw (csr 1 0 mtvec t0)] ++
+  pageTable 8192 12288 16384 ++ pageTable 24576 28672 20480 ++
+  -- the letters, in each data page
+  poke 16384 65 ++ poke 20480 66 ++
+  poke satpTab 2147483650 ++ poke (satpTab + 4) 2147483654 ++
+  -- process 1 starts at the program too; process 0 runs first
+  li t1 userBase ++ [.la t0 user, .ins (.op .add t1 t1 t0), sw t1 0 (ctx + 32 + 28),
+   .raw (csr 1 0 mepc t1)] ++
+  li t1 2147483650 ++ [.raw (csr 1 0 satp t1)] ++ rearm ++
+  [addi t1 0 128, .raw (csr 2 0 mie t1)] ++
+  li t1 6144 ++ [.raw (csr 3 0 mstatus t1), .raw mretWord]
+
+/-- The user program: its letter and a count mod 10, forever. -/
+def userProg : List Asm :=
+  [.lab user] ++ li s1 dataPage ++
+  [.lab loop, lw a0 s1 0, addi a7 0 1, .ins .ecall,
+   lw t1 s1 4, addi t1 t1 1, addi t0 0 10, .br .bne t1 t0 nowrap, addi t1 0 0, .lab nowrap,
+   sw t1 s1 4, addi a0 t1 48, .ins .ecall,
+   addi s2 0 5, .lab delay, subi s2 s2 1, .br .bne s2 0 delay, .jl 0 loop]
+
+def handlerCode : List Asm :=
+  [.lab handler, .raw (csr 1 0 mscratch t0), .raw (csr 2 t0 mcause 0), addi t0 t0 (minus 8),
+   .br .bne t0 0 timer] ++
+  -- system call: print a0, skip the ecall
+  li t0 uartAddr ++ [sw a0 t0 0, .raw (csr 2 t0 mepc 0), addi t0 t0 4, .raw (csr 1 0 mepc t0),
+   .raw (csr 2 t0 mscratch 0), .raw mretWord] ++
+  -- timer: save the registers the program uses
+  [.lab timer, lw t0 0 cur] ++ ctxOf ++
+  [sw s1 t0 0, sw a0 t0 4, sw a7 t0 12, sw t1 t0 16, sw s2 t0 20, sw t2 t0 24,
+   .raw (csr 2 t1 mscratch 0), sw t1 t0 8, .raw (csr 2 t1 mepc 0), sw t1 t0 28,
+   lw t1 0 count, addi t1 t1 1, sw t1 0 count, addi t2 0 limit, .br .bne t1 t2 cont] ++
+  li a0 10 ++ li t0 uartAddr ++ [sw a0 t0 0, .ins .ecall] ++
+  -- switch: the other process's page table and registers
+  [.lab cont, lw t0 0 cur, .ins (.opimm .xor t0 t0 1), sw t0 0 cur,
+   .ins (.op .add t1 t0 t0), .ins (.op .add t1 t1 t1), lw t1 t1 satpTab, .raw (csr 1 0 satp t1)] ++
+  ctxOf ++ [lw t1 t0 28, .raw (csr 1 0 mepc t1)] ++ rearm ++
+  [lw s1 t0 0, lw a0 t0 4, lw a7 t0 12, lw t1 t0 16, lw s2 t0 20, lw t2 t0 24, lw t0 t0 8,
+   .raw mretWord]
+
+def final : Machine × Bool := run 6000 (boot (assemble (kernel ++ userProg ++ handlerCode)))
+
+def main : IO Unit := do
+  IO.print final.1.output
+  IO.println s!"stopped: {final.2}, A: {final.1.cpu.read 16388 4}, B: {final.1.cpu.read 20484 4}"

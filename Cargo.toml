@@ -11,7 +11,7 @@ license = "MIT"
 # Overflow checks stay on in every profile.
 [profile.dev]
 overflow-checks = true
-# Tests run ruec on large libraries; unoptimized it is about 6x slower.
+# Tests run leec on large libraries; unoptimized it is about 6x slower.
 opt-level = 1
 
 [profile.release]

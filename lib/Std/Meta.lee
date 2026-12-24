@@ -1,0 +1,198 @@
+-- Tactics written in Lee. `run_tac f` reflects the goal as a `Meta.Goal`,
+-- evaluates `f : Meta.Goal → String` on it (every definition unfolds) and
+-- runs the text it returns as tactics; the proof is still checked by the
+-- kernel, so a wrong program can only fail, never prove a false goal.
+
+namespace Meta
+
+/-- A term as data. Bound variables are de Bruijn indices; locals are named
+by their user names; numerals are `lit`. -/
+inductive Expr where
+  | bvar (i : Nat)
+  | fvar (n : String)
+  | const (n : String)
+  | app (f a : Expr)
+  | lit (n : Nat)
+  | sort
+  | pi (n : String) (t b : Expr)
+  | lam (n : String) (t b : Expr)
+  | other
+
+structure Hyp where
+  name : String
+  type : Expr
+
+/-- The local context (oldest first) and the target. -/
+structure Goal where
+  hyps : List Hyp
+  target : Expr
+
+/-- Decimal digits, prepended to `acc` (`fuel` bounds the number of digits). -/
+def digitsAux : Nat → Nat → List Char → List Char
+  | 0, _, acc => acc
+  | fuel + 1, n, acc =>
+    let acc := Char.mk (48 + n % 10) :: acc
+    if n < 10 then acc else digitsAux fuel (n / 10) acc
+
+/-- `n` in decimal (`toString` does not evaluate here). -/
+def natText (n : Nat) : String := String.mk (digitsAux 64 n [])
+
+namespace Expr
+
+/-- The head of an application. -/
+def head : Expr → Expr
+  | .app f _ => head f
+  | e => e
+
+def argsAux : Expr → List Expr → List Expr
+  | .app f a, acc => argsAux f (a :: acc)
+  | _, acc => acc
+
+/-- The arguments of an application, in order. -/
+def args (e : Expr) : List Expr := argsAux e []
+
+/-- Whether `e` is the constant `n` applied to `k` arguments. -/
+def isAppOf (e : Expr) (n : String) (k : Nat) : Bool :=
+  match head e with
+  | .const m => m == n && (args e).length == k
+  | _ => false
+
+/-- Structural equality. -/
+def beq : Expr → Expr → Bool
+  | .bvar i, .bvar j => i == j
+  | .fvar a, .fvar b => a == b
+  | .const a, .const b => a == b
+  | .app f a, .app g b => beq f g && beq a b
+  | .lit a, .lit b => a == b
+  | .sort, .sort => true
+  | .pi _ t b, .pi _ u c => beq t u && beq b c
+  | .lam _ t b, .lam _ u c => beq t u && beq b c
+  | _, _ => false
+
+/-- The term as source text that elaborates back to it: an application
+is one spine `(@f a b)`, so every argument is explicit; `names` are the
+binders in scope, innermost first; `args` is the text of the arguments
+already passed (empty when `e` is not applied). -/
+def wrapArgs (h args : String) : String :=
+  if args == "" then h else "(" ++ h ++ args ++ ")"
+
+def toTermAux : Expr → List String → String → String
+  | .app f a, names, args => toTermAux f names (" " ++ toTermAux a names "" ++ args)
+  | .bvar i, names, args => wrapArgs (names.getD i "_") args
+  | .fvar n, _, args => wrapArgs n args
+  | .const n, _, args => wrapArgs ("@" ++ n) args
+  | .lit n, _, args => wrapArgs ("(" ++ natText n ++ " : Nat)") args
+  | .pi n t b, names, args =>
+    wrapArgs ("((" ++ n ++ " : " ++ toTermAux t names "" ++ ") → " ++ toTermAux b (n :: names) "" ++ ")") args
+  | .lam n t b, names, args =>
+    wrapArgs ("(fun (" ++ n ++ " : " ++ toTermAux t names "" ++ ") => " ++ toTermAux b (n :: names) "" ++ ")") args
+  | .sort, _, args => wrapArgs "_" args
+  | .other, _, args => wrapArgs "_" args
+
+def toTerm (e : Expr) : String := toTermAux e [] ""
+
+end Expr
+
+/-- The hypothesis called `n`. -/
+def Goal.hyp? (g : Goal) (n : String) : Option Hyp :=
+  g.hyps.find? (fun h => h.name == n)
+
+/-- `x < k` with `x` a local and `k` a numeral: `(x, k)`. -/
+def ltBound? (e : Expr) : Option (String × Nat) :=
+  if e.isAppOf "LT.lt" 4 then
+    match (e.args.getD 2 .other, e.args.getD 3 .other) with
+    | (.fvar x, .lit k) => some (x, k)
+    | _ => none
+  else none
+
+/-- The cases `x = 0, 1, …, k - 1` of `x < k`, each closed by `close`. -/
+def finCasesAux (h x close : String) : Nat → String
+  | 0 => "(intro " ++ h ++ "; exfalso; omega)"
+  | k + 1 =>
+    "(cases " ++ x ++ " with | zero => (intro " ++ h ++ "; " ++ close ++ ") | succ " ++ x ++
+      " => " ++ finCasesAux h x close k ++ ")"
+
+/-- `run_tac (Meta.finCases "h" "decide")` with `h : x < k`: split into the
+cases `x = 0, …, k - 1` and close each with `decide`. -/
+def finCases (h close : String) (g : Goal) : String :=
+  match g.hyp? h with
+  | none => "fail \"fin_cases: no hypothesis " ++ h ++ "\""
+  | some hy =>
+    match ltBound? hy.type with
+    | some (x, k) => "revert " ++ h ++ "; " ++ finCasesAux h x close k
+    | none => "fail \"fin_cases: " ++ h ++ " is not `x < k` with a numeral k\""
+
+/-- `exact h` for the newest hypothesis `h` whose type is the target. -/
+def assumption' (g : Goal) : String :=
+  match g.hyps.reverse.find? (fun h => Expr.beq h.type g.target) with
+  | some h => "exact " ++ h.name
+  | none => "fail \"assumption': no hypothesis has the target's type\""
+
+/-- The first `if` (`ite`, or `dite` for `if h : c`) in `e` outside
+binders, by a left-to-right search: whether it is a `dite`, and its
+condition. -/
+def findIte : Expr → Option (Bool × Expr)
+  | .app f a =>
+    let e := Expr.app f a
+    if e.isAppOf "ite" 5 then (e.args.get? 1).map (fun c => (false, c))
+    else if e.isAppOf "dite" 5 then (e.args.get? 1).map (fun c => (true, c))
+    else
+      match findIte f with
+      | some c => some c
+      | none => findIte a
+  | _ => none
+
+/-- `split`, written in Lee: a case split on the first `if` in the target,
+each case with that `if` replaced by its branch; the hypothesis is `h`. -/
+def splitIf (h : String) (g : Goal) : String :=
+  match findIte g.target with
+  | some (dep, c) =>
+    let (pos, neg) := if dep then ("dif_pos", "dif_neg") else ("if_pos", "if_neg")
+    "by_cases " ++ h ++ " : " ++ Expr.toTerm c ++ " <;> first | rw [" ++ pos ++ " " ++ h ++
+      "] | rw [" ++ neg ++ " " ++ h ++ "]"
+  | none => "fail \"split: no `if` in the goal\""
+
+/-- A proof of `t` from the hypotheses: a hypothesis of that type, or
+`⟨p, q⟩` for `a ∧ b`. -/
+def conjProof (hyps : List Hyp) : Expr → Option String
+  | t =>
+    match hyps.reverse.find? (fun h => Expr.beq h.type t) with
+    | some h => some h.name
+    | none =>
+      match t with
+      | .app (.app (.const "And") a) b =>
+        match (conjProof hyps a, conjProof hyps b) with
+        | (some p, some q) => some ("(@And.intro " ++ Expr.toTerm a ++ " " ++ Expr.toTerm b ++
+            " " ++ p ++ " " ++ q ++ ")")
+        | _ => none
+      | _ => none
+
+/-- Proves a conjunction of hypotheses by building the proof term. -/
+def conj (g : Goal) : String :=
+  match conjProof g.hyps g.target with
+  | some p => "exact " ++ p
+  | none => "fail \"conj: some conjunct is not a hypothesis\""
+
+/-- Joins the texts with `sep`. -/
+def joinWith (sep : String) : List String → String
+  | [] => ""
+  | [a] => a
+  | a :: as => a ++ sep ++ joinWith sep as
+
+/-- `apply` each hypothesis in turn, newest first, until one fits and its
+premises close by `assumption`: unification is the built-in `apply`'s. -/
+def applyHyps (g : Goal) : String :=
+  match g.hyps with
+  | [] => "fail \"applyHyps: no hypotheses\""
+  | hs =>
+    "first | " ++ joinWith " | "
+      (hs.reverse.map (fun h => "(apply " ++ h.name ++ " <;> assumption)"))
+
+end Meta
+
+/-- `fin_cases h` with `h : x < k` (`k` a numeral): one goal per value of
+`x`, each closed by `decide`. Written in Lee: `Meta.finCases`. -/
+/-- `split_if h`: `Meta.splitIf`, the Lee version of `split`. -/
+macro "split_if" h:ident : tactic => `(tactic| run_tac (Meta.splitIf "$h"))
+
+macro "fin_cases" h:ident : tactic => `(tactic| run_tac (Meta.finCases "$h" "decide"))

@@ -1,0 +1,11 @@
+[package]
+name = "lee-elab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lee-syntax = { path = "../lee-syntax" }
+lee-core = { path = "../lee-core" }
+lee-lean = { path = "../lee-lean" }
+lee-vm = { path = "../lee-vm" }

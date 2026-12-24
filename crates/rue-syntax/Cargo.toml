@@ -1,7 +1,0 @@
-[package]
-name = "rue-syntax"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]

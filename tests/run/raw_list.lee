@@ -1,0 +1,57 @@
+-- sem: Std.Raw's memory operations are not in Sem.lee's IR semantics
+-- A linked list in raw memory (`Std.Raw`), reversed in place by
+-- `Sep.rev`, the program `Sep.rev_spec` proves; no C code of our own.
+import Std.SepRun
+
+open Sep
+
+/-- Cells `[value, next]`: two words, 16 bytes; word addresses. -/
+@[unsafe]
+def build : List Nat → IO Nat
+  | [] => pure 0
+  | v :: vs => do
+    let next ← build vs
+    let p ← Raw.alloc 16
+    let p := p / 8
+    rawStore p v
+    rawStore (p + 1) next
+    pure p
+
+@[unsafe]
+def walk : Nat → Nat → IO (List Nat)
+  | 0, _ => pure []
+  | _ + 1, 0 => pure []
+  | f + 1, p => do
+    let v ← rawLoad p
+    let q ← rawLoad (p + 1)
+    let vs ← walk f q
+    pure (v :: vs)
+
+@[unsafe]
+def releaseAll : Nat → Nat → IO Unit
+  | 0, _ => pure ()
+  | _ + 1, 0 => pure ()
+  | f + 1, p => do
+    let q ← rawLoad (p + 1)
+    rawFree p
+    releaseAll f q
+
+@[unsafe]
+def main : IO Unit := do
+  let p ← build [10, 20, 30, 40]
+  IO.println (toString (← walk 100 p))
+  match (← run rawMem 1000 rev (fun x => if x == 0 then p else 0)) with
+  | none => IO.println "out of fuel"
+  | some s => do
+    IO.println (toString (← walk 100 (s 1)))
+    releaseAll 100 (s 1)
+  -- bytes, and a value past 64 bits stored modulo 2^64
+  let b ← Raw.alloc 16
+  Raw.store8 b 300
+  Raw.store64 (b + 8) (2 ^ 64 + 7)
+  IO.println (toString (← Raw.load8 b) ++ " " ++ toString (← Raw.load64 (b + 8)))
+  Raw.free b
+
+-- expect: [10, 20, 30, 40]
+-- expect: [40, 30, 20, 10]
+-- expect: 44 7

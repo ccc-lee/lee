@@ -1,0 +1,68 @@
+-- Sv32 paging on the platform model. The kernel builds a page table: the
+-- virtual page 0x400000 maps to physical page 0 (the program, readable and
+-- executable from user mode) and 0x401000 to physical 0x4000 (data,
+-- readable and writable). It turns paging on in `satp` and enters the user
+-- program at its virtual address. The user program prints `P` through a
+-- system call, stores `Q` in its data page, loads it back and prints it,
+-- then makes one bad access: a load from the unmapped page 0x402000 (a
+-- load page fault, cause 13) or a store to its own code (not writable: a
+-- store page fault, cause 15). The kernel prints `!` and stops; `mtval` is
+-- the virtual address that faulted.
+-- sem: hundreds of RISC-V steps; Sem.lee interprets far too slowly
+-- expect: PQ!
+-- expect: mcause: 13, mtval: 4202496, data: 81
+-- expect: PQ!
+-- expect: mcause: 15, mtval: 4194304, data: 81
+import Models.Platform
+import Compiler.Rv
+
+open RiscV
+open Rv
+open Platform
+
+def t2 : Nat := 7
+def a7 : Nat := 17
+
+-- CSRs
+def mstatus : Nat := 768
+def mtvec : Nat := 773
+def mepc : Nat := 833
+def mcause : Nat := 834
+def satp : Nat := 384
+
+-- labels
+def user : Nat := 0
+def handler : Nat := 1
+def fault : Nat := 2
+
+def kernel : List Asm :=
+  [.la t0 handler, .raw (csr 1 0 mtvec t0)] ++
+  -- root table at 0x2000: entry 1 (0x400000 to 0x7fffff) points to the table at 0x3000
+  li t0 8196 ++ li t1 3073 ++ [sw t1 t0 0] ++
+  -- table at 0x3000: page 0 is physical page 0 (V R X U), page 1 is 0x4000 (V R W U)
+  li t0 12288 ++ li t1 27 ++ [sw t1 t0 0] ++ li t1 4119 ++ [sw t1 t0 4] ++
+  -- satp: Sv32, root page 2
+  li t1 2147483650 ++ [.raw (csr 1 0 satp t1)] ++
+  -- enter the user program at its virtual address
+  [.la t1 user] ++ li t0 4194304 ++ [.ins (.op .add t1 t1 t0), .raw (csr 1 0 mepc t1)] ++
+  li t1 6144 ++ [.raw (csr 3 0 mstatus t1), .raw mretWord]
+
+def userProg (bad : List Asm) : List Asm :=
+  [.lab user, addi a7 0 1, addi a0 0 80, .ins .ecall] ++
+  li t0 4198400 ++ [addi t1 0 81, sw t1 t0 0, lw a0 t0 0, .ins .ecall] ++ bad
+
+def handlerCode : List Asm :=
+  [.lab handler, .raw (csr 2 t1 mcause 0), addi t2 0 8, .br .bne t1 t2 fault] ++
+  li t0 uartAddr ++ [sw a0 t0 0, .raw (csr 2 t1 mepc 0), addi t1 t1 4, .raw (csr 1 0 mepc t1), .raw mretWord] ++
+  [.lab fault, addi t2 0 33] ++ li t0 uartAddr ++ [sw t2 t0 0, .ins .ecall]
+
+def program (bad : List Asm) : List Asm := kernel ++ userProg bad ++ handlerCode
+
+def report (bad : List Asm) : IO Unit := do
+  let final := run 1000 (boot (assemble (program bad)))
+  IO.println final.1.output
+  IO.println s!"mcause: {final.1.csr.mcause}, mtval: {final.1.csr.mtval}, data: {final.1.cpu.read 16384 4}"
+
+def main : IO Unit := do
+  report (li t0 4202496 ++ [lw a0 t0 0])
+  report (li t0 4194304 ++ [sw a0 t0 0])

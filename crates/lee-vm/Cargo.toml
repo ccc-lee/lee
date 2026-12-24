@@ -1,0 +1,8 @@
+[package]
+name = "lee-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lee-core = { path = "../lee-core" }

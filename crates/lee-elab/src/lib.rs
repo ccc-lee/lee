@@ -1,0 +1,585 @@
+//! The elaborator: surface syntax to kernel terms.
+//!
+//! It is untrusted. Every declaration it makes is checked by the kernel
+//! before it enters the environment. The design rules:
+//!
+//! - Deterministic: unification solves only patterns (forced solutions);
+//!   instance search tries instances in a fixed order; recursion is tried on
+//!   arguments from left to right.
+//! - Pattern matching compiles to `T.casesOn` (an abbrev over `T.rec`).
+//! - Structural recursion compiles to `T.brecOn` (course-of-values).
+//! - `partial def` is opaque to the kernel: its value is `default`.
+
+pub mod auxgen;
+pub mod decls;
+pub mod derive;
+pub mod elab;
+pub mod matcher;
+pub mod meta;
+pub mod pretty;
+pub mod sat;
+pub mod sugar;
+pub mod tactic;
+
+use lee_core::env::Environment;
+use lee_core::level::Name;
+use lee_core::syntax::Command;
+use lee_syntax::ast;
+use lee_syntax::lexer::Pos;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+pub const PRELUDE: &str = include_str!("prelude.lee");
+
+/// `lib/core`, loaded after the prelude in every file, in this order.
+pub const CORE: &[(&str, &str)] = &[
+    (
+        "lib/core/Basic.lee",
+        include_str!("../../../lib/core/Basic.lee"),
+    ),
+    (
+        "lib/core/Nat.lee",
+        include_str!("../../../lib/core/Nat.lee"),
+    ),
+    (
+        "lib/core/List.lee",
+        include_str!("../../../lib/core/List.lee"),
+    ),
+    (
+        "lib/core/Char.lee",
+        include_str!("../../../lib/core/Char.lee"),
+    ),
+    (
+        "lib/core/String.lee",
+        include_str!("../../../lib/core/String.lee"),
+    ),
+    (
+        "lib/core/Array.lee",
+        include_str!("../../../lib/core/Array.lee"),
+    ),
+    (
+        "lib/core/UInt.lee",
+        include_str!("../../../lib/core/UInt.lee"),
+    ),
+];
+
+#[derive(Debug, Clone)]
+pub struct Diagnostic {
+    pub file: String,
+    pub pos: Pos,
+    pub msg: String,
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}: error: {}",
+            self.file, self.pos.line, self.pos.col, self.msg
+        )
+    }
+}
+
+impl Diagnostic {
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"file\":{},\"line\":{},\"col\":{},\"severity\":\"error\",\"message\":{}}}",
+            json_str(&self.file),
+            self.pos.line,
+            self.pos.col,
+            json_str(&self.msg)
+        )
+    }
+}
+
+pub fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+#[derive(Clone, Debug)]
+pub struct StructInfo {
+    pub ctor: Name,
+    pub fields: Vec<Name>,
+    pub nparams: usize,
+    pub defaults: HashMap<String, ast::Expr>,
+    /// `extends`: the field holding each parent (`toP`) and the parent.
+    pub parents: Vec<(Name, Name)>,
+}
+
+impl State {
+    /// The fields of a structure as written in an instance: its own, then
+    /// those of its parents (recursively), without the `toP` fields.
+    pub fn flat_fields(&self, s: &Name) -> Vec<Name> {
+        let Some(info) = self.structs.get(s) else {
+            return vec![];
+        };
+        let mut out: Vec<Name> = Vec::new();
+        for (pf, p) in &info.parents {
+            for f in self.flat_fields(p) {
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+            let _ = pf;
+        }
+        for f in &info.fields {
+            if !info.parents.iter().any(|(pf, _)| pf == f) && !out.contains(f) {
+                out.push(f.clone());
+            }
+        }
+        out
+    }
+}
+
+/// An elaborated `#eval e`: closed, with universe levels set to zero.
+#[derive(Clone, Debug)]
+pub struct EvalCmd {
+    pub value: lee_core::expr::Expr,
+    pub ty: lee_core::expr::Expr,
+    pub pos: Pos,
+}
+
+/// What a declaration left for the back end: the definition with its
+/// recursive calls and matches as written (case trees over `casesOn`).
+#[derive(Clone, Debug)]
+pub struct RuntimeDef {
+    pub lparams: Vec<Name>,
+    pub value: lee_core::Expr,
+    /// `partial def` or recursive: the kernel value is not the runtime one.
+    pub recursive: bool,
+}
+
+/// The elaborator's state across declarations.
+pub struct State {
+    pub env: Environment,
+    /// The current namespace, `""` at the root.
+    pub ns: String,
+    /// Open `namespace` and `section` blocks: (is_namespace, name, opens len, universes len).
+    pub blocks: Vec<(bool, String, usize, usize)>,
+    /// `variable` binders in scope, and how many each open block started with.
+    pub variables: Vec<lee_syntax::ast::Binder>,
+    pub var_marks: Vec<usize>,
+    pub opens: Vec<String>,
+    pub universes: Vec<String>,
+    pub instances: HashMap<Name, Vec<Name>>,
+    /// `instance (priority := n)`; absent means 1000.
+    pub inst_prio: HashMap<Name, u32>,
+    /// Theorems marked `@[simp]`, used by the `simp` tactic.
+    pub simp_lemmas: Vec<String>,
+    /// Definitions a tactic unfolded in the current declaration.
+    pub tac_unfold: std::cell::RefCell<Vec<Name>>,
+    /// Axioms a tactic needs declared before the current declaration
+    /// (`smt`: what the external solver vouches for).
+    pub tac_axioms: std::cell::RefCell<Vec<lee_core::syntax::Command>>,
+    /// The full name of the declaration being elaborated.
+    pub cur_decl: std::cell::RefCell<String>,
+    /// The parameters of each class marked `outParam`.
+    pub out_params: HashMap<Name, Vec<usize>>,
+    pub classes: HashSet<Name>,
+    pub structs: HashMap<Name, StructInfo>,
+    /// Groups of the environment before user code (the kernel prelude).
+    pub kernel_groups: usize,
+    /// Groups after the Lee prelude.
+    pub prelude_groups: usize,
+    pub runtime: HashMap<Name, RuntimeDef>,
+    /// `#check` and similar output.
+    pub messages: Vec<String>,
+    /// `@[extern "prim"]`: the VM runs the primitive instead of the value.
+    pub externs: HashMap<Name, String>,
+    /// Definitions marked `@[unsafe]`: only `@[unsafe]` definitions, theorems
+    /// and `@[trusted]` definitions may use them.
+    pub unsafe_decls: HashSet<Name>,
+    /// `@[trusted]` definitions: they use unsafe ones and vouch for it.
+    pub trusted_decls: Vec<Name>,
+    /// The preconditions of a function with `requires`: the names of the
+    /// arguments the elaborator proves at each call.
+    pub auto_params: HashMap<Name, Vec<String>>,
+    /// `@[macro_inline]`: the back end inlines these, so arguments the body
+    /// does not use in a branch are not evaluated.
+    pub macro_inline: HashSet<Name>,
+    /// Files already imported (canonical paths), and the chain being
+    /// imported now, to report cycles.
+    pub imported: Vec<String>,
+    /// Set by a recursive call whose argument before the recursion
+    /// argument changes: structural recursion retries with it varying.
+    pub vary_hint: std::cell::Cell<Option<usize>>,
+    /// Set when a definition's body refers to the definition itself.
+    pub rec_used: std::cell::Cell<bool>,
+    /// `export` aliases: short name → full name. Also `Lean.n` → `n` for
+    /// a Lean declaration that is the same as Lee's.
+    pub aliases: HashMap<String, String>,
+    /// Lean declarations (`import Lean.…`), loaded on first use.
+    pub lean: Option<Box<lee_lean::to_core::Importer>>,
+    /// The source of the file being elaborated.
+    pub src: String,
+    /// `@[export_c "sym"]`: the C symbol, the Lee function taking and
+    /// returning `Nat`s that it runs, and its arity.
+    pub exports: Vec<(String, String, usize)>,
+    pub importing: Vec<String>,
+    /// Two-pass elaboration of `partial def` groups: 1 adds the kernel
+    /// declarations only, 2 elaborates the runtime bodies only.
+    pub phase: u8,
+    /// `#eval e`, in order, for `leec run`.
+    pub evals: Vec<EvalCmd>,
+    pub file: String,
+    /// Where each kernel declaration comes from: the file and the position
+    /// of the source declaration that made it.
+    pub decl_pos: HashMap<String, (String, Pos)>,
+    /// When set (by the language server): the goals before each tactic of
+    /// the file being checked (not of its imports), with the tactic's
+    /// position.
+    pub goal_log: std::cell::RefCell<Option<Vec<(Pos, String)>>>,
+    /// While goals are recorded: each local a term binds, as (line, name,
+    /// type), for hovering in `def` bodies.
+    pub local_log: std::cell::RefCell<Vec<(u32, String, String)>>,
+    /// While goals are recorded: the goals after each tactic that succeeded.
+    pub after_log: std::cell::RefCell<Vec<(Pos, String)>>,
+}
+
+impl State {
+    pub fn resolve_global(&self, n: &str) -> Option<Name> {
+        // `_root_.n` names `n` itself, whatever the namespace.
+        if let Some(r) = n.strip_prefix("_root_.") {
+            return self.env.get(r).map(|d| d.name.clone());
+        }
+        let mut cands = Vec::new();
+        let mut ns = self.ns.clone();
+        loop {
+            if ns.is_empty() {
+                break;
+            }
+            cands.push(format!("{ns}.{n}"));
+            match ns.rfind('.') {
+                Some(i) => ns.truncate(i),
+                None => ns.clear(),
+            }
+        }
+        cands.push(n.to_string());
+        for o in self.opens.iter().rev() {
+            cands.push(format!("{o}.{n}"));
+        }
+        for c in cands {
+            if let Some(d) = self.env.get(&c) {
+                return Some(d.name.clone());
+            }
+        }
+        self.aliases
+            .get(n)
+            .and_then(|f| self.env.get(f))
+            .map(|d| d.name.clone())
+    }
+
+    /// The namespace `n` names from here: `ns.n` or `n`, if any constant
+    /// lives in it.
+    pub fn resolve_namespace(&self, n: &str) -> Option<String> {
+        let mut cands = Vec::new();
+        if !self.ns.is_empty() {
+            cands.push(format!("{}.{n}", self.ns));
+        }
+        cands.push(n.to_string());
+        cands.into_iter().find(|c| {
+            let pre = format!("{c}.");
+            self.env.get(c).is_some() || self.env.order().iter().any(|k| k.starts_with(&pre))
+        })
+    }
+
+    pub fn full_name(&self, short: &str) -> String {
+        if self.ns.is_empty() {
+            short.to_string()
+        } else {
+            format!("{}.{}", self.ns, short)
+        }
+    }
+}
+
+pub struct Elaborator {
+    pub st: State,
+}
+
+impl Default for Elaborator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Elaborator {
+    /// The kernel prelude plus the Lee prelude.
+    pub fn new() -> Self {
+        let env = lee_core::prelude::environment();
+        let kernel_groups = env.groups().len();
+        let mut st = State {
+            env,
+            ns: String::new(),
+            blocks: vec![],
+            variables: vec![],
+            var_marks: vec![],
+            opens: vec![],
+            universes: vec![],
+            instances: HashMap::new(),
+            inst_prio: HashMap::new(),
+            simp_lemmas: Vec::new(),
+            tac_unfold: std::cell::RefCell::new(Vec::new()),
+            tac_axioms: std::cell::RefCell::new(Vec::new()),
+            cur_decl: std::cell::RefCell::new(String::new()),
+            out_params: HashMap::new(),
+            classes: HashSet::new(),
+            structs: HashMap::new(),
+            kernel_groups,
+            prelude_groups: kernel_groups,
+            runtime: HashMap::new(),
+            externs: HashMap::new(),
+            unsafe_decls: HashSet::new(),
+            trusted_decls: Vec::new(),
+            auto_params: HashMap::new(),
+            evals: Vec::new(),
+            macro_inline: HashSet::new(),
+            phase: 0,
+            imported: Vec::new(),
+            aliases: HashMap::new(),
+            lean: None,
+            src: String::new(),
+            exports: Vec::new(),
+            decl_pos: HashMap::new(),
+            goal_log: std::cell::RefCell::new(None),
+            local_log: std::cell::RefCell::new(Vec::new()),
+            after_log: std::cell::RefCell::new(Vec::new()),
+            vary_hint: std::cell::Cell::new(None),
+            rec_used: std::cell::Cell::new(false),
+            importing: Vec::new(),
+            messages: vec![],
+            file: "<prelude>".into(),
+        };
+        if let Err(e) = decls::elab_source(&mut st, PRELUDE) {
+            panic!("the Lee prelude failed to elaborate: {e}");
+        }
+        for (file, src) in CORE {
+            st.file = file.to_string();
+            if let Err(e) = decls::elab_source(&mut st, src) {
+                panic!("the core library failed to elaborate: {e}");
+            }
+            st.ns.clear();
+            st.opens.clear();
+        }
+        st.file.clear();
+        st.prelude_groups = st.env.groups().len();
+        st.ns.clear();
+        st.opens.clear();
+        st.universes.clear();
+        Elaborator { st }
+    }
+
+    /// What a name in the elaborated file stands for: its full name and
+    /// type, as `name : type`. Dotted words are tried with fewer leading
+    /// components too (`h.symm`, `xs.map`).
+    pub fn describe(&self, word: &str) -> Option<String> {
+        let mut w = word.trim_matches('.');
+        loop {
+            if let Some(n) = self.st.resolve_global(w) {
+                let d = self.st.env.get(n.as_ref())?;
+                let m = meta::Meta::new(&self.st.env, vec![]);
+                let ty = pretty::Pretty::new(&m, &self.st.env).show(&d.ty);
+                return Some(format!("{n} : {ty}"));
+            }
+            w = &w[w.find('.')? + 1..];
+        }
+    }
+
+    /// Record the goals before each tactic (see `goals_at`).
+    pub fn record_goals(&mut self) {
+        *self.st.goal_log.borrow_mut() = Some(Vec::new());
+    }
+
+    /// The goals before the first tactic on `line` (from 1), if any tactic
+    /// starts there.
+    pub fn goals_at(&self, line: u32) -> Option<String> {
+        self.st
+            .goal_log
+            .borrow()
+            .as_ref()?
+            .iter()
+            .filter(|(p, _)| p.line == line)
+            .min_by_key(|(p, _)| p.col)
+            .map(|(_, g)| g.clone())
+    }
+
+    /// The goals after the last tactic that starts on `line` (from 1).
+    pub fn goals_after(&self, line: u32) -> Option<String> {
+        self.st
+            .after_log
+            .borrow()
+            .iter()
+            .filter(|(p, _)| p.line == line)
+            .max_by_key(|(p, _)| p.col)
+            .map(|(_, g)| g.clone())
+    }
+
+    /// The type of the local `name` in the proof at `line` (from 1), as
+    /// `name : T`: read from the goals of the last tactic at or before
+    /// that line (so after an `intro`, the next tactic's goals have it).
+    pub fn local_at(&self, line: u32, name: &str) -> Option<String> {
+        let log = self.st.goal_log.borrow();
+        let log = log.as_ref()?;
+        let find = |g: &str| {
+            let first = g.split("\n\n").next().unwrap_or("");
+            first
+                .lines()
+                .find(|l| l.strip_prefix(name).is_some_and(|r| r.starts_with(" : ")))
+                .map(|l| l.to_string())
+        };
+        // The tactics on this line and up to the next one after it, then
+        // backwards (a hypothesis introduced on this line shows in the
+        // next tactic's goals).
+        let mut after: Vec<&(Pos, String)> = log.iter().filter(|(p, _)| p.line > line).collect();
+        after.sort_by_key(|(p, _)| (p.line, p.col));
+        let mut before: Vec<&(Pos, String)> = log.iter().filter(|(p, _)| p.line <= line).collect();
+        before.sort_by_key(|(p, _)| std::cmp::Reverse((p.line, p.col)));
+        before
+            .iter()
+            .take(1)
+            .chain(after.iter().take(1))
+            .chain(before.iter().skip(1).take(20))
+            .find_map(|(_, g)| find(g))
+            .or_else(|| {
+                // A local bound by a term (`fun`, `let`, a binder): the
+                // nearest one with that name at or before the line.
+                self.st
+                    .local_log
+                    .borrow()
+                    .iter()
+                    .filter(|(l, n, _)| *l <= line && n == name)
+                    .max_by_key(|(l, _, _)| *l)
+                    .map(|(_, n, t)| format!("{n} : {t}"))
+            })
+    }
+
+    /// Where a name in the elaborated file is declared: file and position.
+    pub fn locate(&self, word: &str) -> Option<(String, Pos)> {
+        let mut w = word.trim_matches('.');
+        loop {
+            if let Some(n) = self.st.resolve_global(w) {
+                return self.st.decl_pos.get(&n.to_string()).cloned();
+            }
+            w = &w[w.find('.')? + 1..];
+        }
+    }
+
+    /// Elaborates a whole file, going on after errors: all of them.
+    pub fn elab_file_all(&mut self, file: &str, src: &str) -> Vec<Diagnostic> {
+        self.st.file = file.to_string();
+        decls::elab_source_all(&mut self.st, src)
+    }
+
+    /// Elaborates a whole file. Stops at the first error.
+    pub fn elab_file(&mut self, file: &str, src: &str) -> Result<(), Diagnostic> {
+        self.st.file = file.to_string();
+        decls::elab_source(&mut self.st, src)
+    }
+
+    /// The user's declarations as `.core` text (the Lee prelude included,
+    /// so that `lee-check` can check the output by itself).
+    pub fn core_text(&self, with_prelude: bool) -> String {
+        let from = if with_prelude {
+            self.st.kernel_groups
+        } else {
+            self.st.prelude_groups
+        };
+        let mut out = String::new();
+        for g in &self.st.env.groups()[from..] {
+            out.push_str(&lee_core::print::group_to_string(&self.st.env, g));
+            out.push('\n');
+        }
+        out
+    }
+
+    /// What the checked file takes on trust, beyond the kernel: axioms
+    /// (including those an `smt` call added), `@[trusted]` and `@[unsafe]`
+    /// definitions, and primitives the VM or C runs instead of a definition's
+    /// body (`@[extern]`, `@[extern_c]`), each with its declaration's name;
+    /// only declarations after the Lee prelude.
+    pub fn trust_report(&self) -> Vec<(&'static str, Vec<String>)> {
+        let mut user: Vec<&Name> = Vec::new();
+        for g in &self.st.env.groups()[self.st.prelude_groups..] {
+            user.extend(g.iter());
+        }
+        let has = |n: &Name| user.contains(&n);
+        let mut axioms = Vec::new();
+        for n in &user {
+            if let Some(d) = self.st.env.get(n) {
+                if matches!(d.kind, lee_core::env::DeclKind::Axiom) {
+                    axioms.push(n.to_string());
+                }
+            }
+        }
+        let mut trusted: Vec<String> = self
+            .st
+            .trusted_decls
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
+        let mut unsafe_: Vec<String> = self
+            .st
+            .unsafe_decls
+            .iter()
+            .filter(|n| has(n))
+            .map(|n| n.to_string())
+            .collect();
+        let mut prims: Vec<String> = Vec::new();
+        let mut cfuns: Vec<String> = Vec::new();
+        for (n, p) in &self.st.externs {
+            if !has(n) {
+                continue;
+            }
+            match p.strip_prefix("ffi:") {
+                Some(rest) => {
+                    let sym = rest.split(':').nth(1).unwrap_or(rest);
+                    let f = n.to_string();
+                    let f = f.strip_suffix(".ffiRaw").unwrap_or(&f);
+                    cfuns.push(format!("{f} ({sym})"));
+                }
+                None => prims.push(format!("{n} ({p})")),
+            }
+        }
+        for v in [
+            &mut axioms,
+            &mut trusted,
+            &mut unsafe_,
+            &mut prims,
+            &mut cfuns,
+        ] {
+            v.sort();
+        }
+        vec![
+            ("axioms", axioms),
+            ("trusted", trusted),
+            ("unsafe", unsafe_),
+            ("primitives", prims),
+            ("C functions", cfuns),
+        ]
+    }
+
+    pub fn user_commands(&self) -> usize {
+        self.st.env.groups().len() - self.st.prelude_groups
+    }
+
+    pub fn env(&self) -> &Environment {
+        &self.st.env
+    }
+}
+
+#[allow(dead_code)]
+fn _cmd(_: Command) {}
+
+#[cfg(test)]
+mod tests;

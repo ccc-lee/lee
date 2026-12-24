@@ -1,7 +1,7 @@
 # Boots on QEMU `virt` (-bios none) in machine mode: prints over the
 # 16550 UART, takes three CLINT timer interrupts and an ecall trap, then
 # powers off through the test device. The same devices and addresses as
-# lib/Models/Platform.rue (uartAddr, mtime, mtimecmp).
+# lib/Models/Platform.lee (uartAddr, mtime, mtimecmp).
 # expect: boot
 # expect: tick 1
 # expect: tick 2

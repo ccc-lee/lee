@@ -1,0 +1,196 @@
+/* The Lee runtime: values, reference counting and primitives.
+ *
+ * A value `rv` is a machine word:
+ *   ...01  a natural number below 2^62, shifted left by 2;
+ *   ...11  a constructor without fields, its tag shifted left by 2;
+ *   ...00  a pointer to a heap object (`lee_obj`).
+ * Heap objects carry a reference count; a count of 0 marks an object that
+ * is never freed (literals, global constants).
+ *
+ * Every function takes ownership of its arguments and returns an owned
+ * result, except `lee_tag` and `lee_proj`, which borrow.
+ *
+ * The primitives must agree with the VM (crates/lee-vm/src/vm.rs) and with
+ * their Lee definitions; see doc/trust.md. */
+#ifndef LEE_H
+#define LEE_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+
+typedef uintptr_t rv;
+
+#define LEE_NAT(n) ((((rv)(n)) << 2) | 1)
+#define LEE_TAG(t) ((((rv)(t)) << 2) | 3)
+#define LEE_UNIT LEE_TAG(0)
+#define LEE_IS_PTR(v) (((v) & 3) == 0)
+#define LEE_IS_SMALL(v) (((v) & 3) == 1)
+#define LEE_SMALL_MAX ((((uint64_t)1) << 62) - 1)
+
+enum { LEE_CTOR, LEE_CLOS, LEE_BIG, LEE_STR, LEE_ARR };
+
+typedef struct lee_obj {
+    int64_t rc;
+    uint32_t kind, tag;
+} lee_obj;
+
+typedef rv (*lee_fn)(rv *args);
+
+void lee_free(rv v);
+
+/* Constructors and pattern matching. */
+rv lee_ctor(uint32_t tag, uint32_t n, ...);
+uint32_t lee_tag_slow(rv v);
+rv lee_proj_slow(rv v, uint32_t i);
+
+/* Closures: `fn` takes `arity` owned arguments, the captured ones first. */
+rv lee_pap(lee_fn fn, uint32_t arity, uint32_t n, ...);
+rv lee_apply(rv f, uint32_t n, ...);
+rv lee_apply_arr(rv f, uint32_t n, rv *args);
+
+/* Literals and constants. */
+rv lee_nat_dec(const char *digits);
+rv lee_str_lit(const char *utf8, size_t len);
+rv lee_persist(rv v);
+_Noreturn void lee_panic(const char *msg);
+
+/* Program entry: runs `run` on a large stack. */
+int lee_main(int argc, char **argv, rv (*run)(void));
+
+/* `@[extern_c]` and `@[export_c]`: a `Nat` below 2^64 as a `uint64_t`
+   (consumed; panics if it is larger) and back. */
+uint64_t lee_ffi_arg(rv a);
+rv lee_ffi_ret(uint64_t x);
+/* A string for C: a NUL-terminated copy to free (consumes `a`); and a
+   string from C (copied; NULL is ""). */
+char *lee_ffi_str_arg(rv a);
+rv lee_ffi_str_ret(uint64_t p);
+
+/* Primitives, by their VM names (`.` and `?`, `!` spelled out). */
+rv lee_Nat_add_big(rv a, rv b);
+rv lee_Nat_sub_big(rv a, rv b);
+rv lee_Nat_mul_big(rv a, rv b);
+rv lee_Nat_div_big(rv a, rv b);
+rv lee_Nat_mod_big(rv a, rv b);
+rv lee_Nat_pow(rv a, rv b);
+rv lee_Nat_beq_big(rv a, rv b);
+rv lee_Nat_ble_big(rv a, rv b);
+rv lee_Nat_succ(rv a);
+rv lee_Nat_decEq(rv a, rv b);
+rv lee_Nat_repr(rv a);
+rv lee_Nat_land(rv a, rv b);
+rv lee_Nat_lor(rv a, rv b);
+rv lee_Nat_xor(rv a, rv b);
+rv lee_Nat_shiftLeft(rv a, rv b);
+rv lee_Nat_shiftRight(rv a, rv b);
+rv lee_String_hash(rv s);
+rv lee_String_append(rv a, rv b);
+rv lee_String_length(rv s);
+rv lee_String_toList(rv s);
+rv lee_String_ofList(rv l);
+rv lee_String_singleton(rv c);
+rv lee_String_beq(rv a, rv b);
+rv lee_String_push(rv s, rv c);
+rv lee_String_get_q(rv s, rv i);
+rv lee_String_take(rv s, rv n);
+rv lee_String_drop(rv s, rv n);
+rv lee_String_extract(rv s, rv b, rv e);
+rv lee_String_isPrefixOf(rv p, rv s);
+rv lee_Array_ofList(rv ty, rv l);
+rv lee_Array_empty(rv ty);
+rv lee_Array_size(rv ty, rv a);
+rv lee_Array_get_x(rv ty, rv inst, rv a, rv i);
+rv lee_Array_getD(rv ty, rv a, rv i, rv d);
+rv lee_Array_get_q(rv ty, rv a, rv i);
+rv lee_Array_set_x(rv ty, rv a, rv i, rv v);
+rv lee_Array_push(rv ty, rv a, rv v);
+rv lee_Array_pop(rv ty, rv a);
+rv lee_IO_print(rv s, rv w);
+rv lee_IO_println(rv s, rv w);
+rv lee_IO_getLine(rv w);
+rv lee_IO_getArgs(rv w);
+rv lee_IO_readFile(rv path, rv w);
+rv lee_Raw_alloc(rv n, rv w);
+rv lee_Raw_free(rv a, rv w);
+rv lee_Raw_load64(rv a, rv w);
+rv lee_Raw_store64(rv a, rv v, rv w);
+rv lee_Raw_load8(rv a, rv w);
+rv lee_Raw_store8(rv a, rv v, rv w);
+rv lee_IO_writeFile(rv path, rv s, rv w);
+rv lee_panic_prim(rv ty, rv inst, rv msg);
+
+/* ---- Fast paths, inline. ---- */
+
+typedef struct { lee_obj h; uint32_t n; rv f[]; } lee_ctor_t;
+
+static inline void lee_inc(rv v) {
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->rc > 0) ((lee_obj *)v)->rc++;
+}
+
+static inline void lee_dec(rv v) {
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->rc > 0 && --((lee_obj *)v)->rc == 0) lee_free(v);
+}
+
+/* Borrows. */
+static inline uint32_t lee_tag(rv v) {
+    if ((v & 3) == 3) return (uint32_t)(v >> 2);
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->kind == LEE_CTOR) return ((lee_obj *)v)->tag;
+    return lee_tag_slow(v);
+}
+
+/* Borrows v, returns an owned field. */
+static inline rv lee_proj(rv v, uint32_t i) {
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->kind == LEE_CTOR) {
+        rv f = ((lee_ctor_t *)v)->f[i];
+        lee_inc(f);
+        return f;
+    }
+    return lee_proj_slow(v, i);
+}
+
+#define LEE_BOTH_SMALL(a, b) (LEE_IS_SMALL(a) && LEE_IS_SMALL(b))
+#define LEE_V(a) ((uint64_t)((a) >> 2))
+
+static inline rv lee_Nat_add(rv a, rv b) {
+    if (LEE_BOTH_SMALL(a, b)) {
+        uint64_t s = LEE_V(a) + LEE_V(b);
+        if (s <= LEE_SMALL_MAX) return LEE_NAT(s);
+    }
+    return lee_Nat_add_big(a, b);
+}
+
+static inline rv lee_Nat_sub(rv a, rv b) {
+    if (LEE_BOTH_SMALL(a, b)) return LEE_NAT(a > b ? LEE_V(a) - LEE_V(b) : 0);
+    return lee_Nat_sub_big(a, b);
+}
+
+static inline rv lee_Nat_mul(rv a, rv b) {
+    if (LEE_BOTH_SMALL(a, b)) {
+        uint64_t p;
+        if (!__builtin_mul_overflow(LEE_V(a), LEE_V(b), &p) && p <= LEE_SMALL_MAX) return LEE_NAT(p);
+    }
+    return lee_Nat_mul_big(a, b);
+}
+
+static inline rv lee_Nat_div(rv a, rv b) {
+    if (LEE_BOTH_SMALL(a, b)) return LEE_NAT(LEE_V(b) == 0 ? 0 : LEE_V(a) / LEE_V(b));
+    return lee_Nat_div_big(a, b);
+}
+
+static inline rv lee_Nat_mod(rv a, rv b) {
+    if (LEE_BOTH_SMALL(a, b)) return LEE_NAT(LEE_V(b) == 0 ? LEE_V(a) : LEE_V(a) % LEE_V(b));
+    return lee_Nat_mod_big(a, b);
+}
+
+static inline rv lee_Nat_beq(rv a, rv b) {
+    if (LEE_BOTH_SMALL(a, b)) return LEE_TAG(a == b);
+    return lee_Nat_beq_big(a, b);
+}
+
+static inline rv lee_Nat_ble(rv a, rv b) {
+    if (LEE_BOTH_SMALL(a, b)) return LEE_TAG(a <= b);
+    return lee_Nat_ble_big(a, b);
+}
+
+#endif

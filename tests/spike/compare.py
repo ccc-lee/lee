@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a RISC-V program on Spike and on the Rue model (Models.Rv64) and
+"""Run a RISC-V program on Spike and on the Lee model (Models.Rv64) and
 compare the registers it writes.
 
   python3 tests/spike/compare.py tests/spike/alu.S [more.S ...]
@@ -52,18 +52,18 @@ def entry(elf, name):
 
 
 def model(words, out, pc=0):
-    src = os.path.join(out, "model.rue")
+    src = os.path.join(out, "model.lee")
     with open(src, "w") as f:
         f.write("import Models.Rv64\nopen Rv64\n\ndef prog : List Nat := [%s]\n\n" % ", ".join(map(str, words)))
         f.write("def main : IO Unit := do\n")
         f.write(("  let m := Machine.run 2000 (Machine.boot (loadAt prog 0 ⟨%d, fun _ => 0, fun _ => 0⟩))\n") % pc)
         f.write("  IO.println (String.intercalate \" \" ((List.range 32).map (fun r => toString (m.cpu.reg r))))\n")
-    env = dict(os.environ, RUE_PATH=os.path.join(ROOT, "lib"))
-    ruec = os.environ.get("RUEC") or os.path.join(ROOT, "target", "debug", "ruec")
-    r = subprocess.run([ruec, "run", src],
+    env = dict(os.environ, LEE_PATH=os.path.join(ROOT, "lib"))
+    leec = os.environ.get("LEEC") or os.path.join(ROOT, "target", "debug", "leec")
+    r = subprocess.run([leec, "run", src],
                        capture_output=True, text=True, env=env, timeout=600)
     if r.returncode != 0:
-        sys.exit("ruec failed:\n" + r.stdout + r.stderr)
+        sys.exit("leec failed:\n" + r.stdout + r.stderr)
     return [int(x) for x in r.stdout.split()]
 
 

@@ -1,0 +1,75 @@
+-- Bare metal on QEMU `virt`: user-mode tasks under a kernel whose
+-- scheduling policy is Lee code. The tasks' machine code comes from
+-- `Compiler.Rv`; each prints its letter eight times through `ecall` with
+-- a long delay between, so the timer preempts them; one more task runs
+-- an illegal instruction and is killed (cause 2). At every preemption and
+-- exit the C mechanism calls `schedule`, exported to C, whose choice is
+-- proved alive (`Sched.next_alive`). Output is kept per task, since the
+-- interleaving depends on real time.
+-- expect: task 0: AAAAAAAA
+-- expect: task 1: BBBBBBBB
+-- expect: task 2: CCCCCCCC
+-- expect: task 3: faulted with cause 2
+-- expect: preempted: true
+import Os.Virt
+import Os.Sched
+import Compiler.Rv
+
+open Rv
+
+@[export_c "lee_schedule"]
+def schedule (cur alive n : UInt64) : UInt64 :=
+  UInt64.ofNat (Sched.next cur.toNat alive.toNat n.toNat)
+
+-- registers
+def t1 : Nat := 6
+def s1 : Nat := 9
+def a0 : Nat := 10
+def a7 : Nat := 17
+def s2 : Nat := 18
+
+def loopL : Nat := 0
+def delayL : Nat := 1
+
+/-- Prints the letter in a0 eight times, then exits. -/
+def task : List Asm :=
+  [addi s1 a0 0, addi s2 0 8, .lab loopL, addi a0 s1 0, addi a7 0 1, .ins .ecall] ++
+  li t1 300000 ++
+  [.lab delayL, subi t1 t1 1, .br .bne t1 0 delayL, subi s2 s2 1, .br .bne s2 0 loopL,
+   addi a7 0 2, .ins .ecall]
+
+/-- Stores the words of `code` from `a`, a byte at a time. -/
+@[trusted]
+def load (a : Nat) : List Nat → IO Unit
+  | [] => pure ()
+  | w :: ws => do
+    Raw.store8 a w
+    Raw.store8 (a + 1) (w / 256)
+    Raw.store8 (a + 2) (w / 65536)
+    Raw.store8 (a + 3) (w / 16777216)
+    load (a + 4) ws
+
+def outOf (t : Nat) : Nat → Nat → IO String
+  | 0, _ => pure ""
+  | f + 1, i => do
+    let c ← Virt.taskOut (UInt64.ofNat t) (UInt64.ofNat i)
+    if c.toNat == 256 then pure "" else do
+      let rest ← outOf t f (i + 1)
+      pure (String.singleton (Char.ofNat c.toNat) ++ rest)
+
+@[trusted]
+def main : IO Unit := do
+  let code := assemble task
+  let buf ← Raw.alloc (4 * code.length + 8)
+  load buf code
+  let bad ← Raw.alloc 8
+  for l in [65, 66, 67] do
+    let _ ← Virt.spawn (UInt64.ofNat buf) (UInt64.ofNat l)
+  let _ ← Virt.spawn (UInt64.ofNat bad) (UInt64.ofNat 0)
+  let switches ← Virt.runUser (UInt64.ofNat 2000)
+  for t in [0, 1, 2] do
+    let s ← outOf t 64 0
+    IO.println s!"task {t}: {s}"
+  let c ← Virt.taskCause (UInt64.ofNat 3)
+  IO.println s!"task 3: faulted with cause {c.toNat}"
+  IO.println s!"preempted: {decide (3 < switches.toNat)}"

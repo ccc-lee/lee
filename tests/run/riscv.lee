@@ -1,0 +1,62 @@
+-- The RV32I specification (lib/Models/RiscV.lee) runs programs.
+import Models.RiscV
+
+open RiscV
+
+/-- 1 + 2 + … + 10 in x2. -/
+def sumProg : List Instr := [
+  .opimm .add 1 0 10,          -- 0:  x1 := 10
+  .opimm .add 2 0 0,           -- 4:  x2 := 0
+  .op .add 2 2 1,              -- 8:  x2 := x2 + x1
+  .opimm .add 1 1 (minus 1),   -- 12: x1 := x1 - 1
+  .branch .bne 1 0 (minus 8),  -- 16: loop while x1 ≠ 0
+  .ecall]
+
+/-- Memory, sign extension, shifts and comparisons. -/
+def memProg : List Instr := [
+  .opimm .add 1 0 (minus 2),   -- x1 := -2
+  .store .w 0 1 256,           -- mem[256..260) := x1
+  .load .b false 2 0 256,      -- x2 := sign-extended byte
+  .load .b true 3 0 256,       -- x3 := byte
+  .load .w false 4 0 256,      -- x4 := word
+  .opimm .sra 5 1 1,           -- x5 := x1 >> 1 (arithmetic)
+  .opimm .srl 6 1 28,          -- x6 := x1 >> 28 (logical)
+  .op .slt 7 1 0,              -- x7 := x1 < 0 (signed)
+  .op .sltu 8 1 0,             -- x8 := x1 < 0 (unsigned)
+  .lui 9 305418240,            -- x9 := 0x12345000
+  .ecall]
+
+/-- fib 10 by a function call: `jal` there, `jalr` back. -/
+def fibProg : List Instr := [
+  .opimm .add 10 0 10,         -- 0:  a0 := 10
+  .jal 1 8,                    -- 4:  call fib (at 12)
+  .ecall,                      -- 8
+  .opimm .add 5 0 0,           -- 12: fib: t0 := 0
+  .opimm .add 6 0 1,           -- 16: t1 := 1
+  .branch .beq 10 0 24,        -- 20: loop: if a0 = 0 goto done (44)
+  .op .add 7 5 6,              -- 24: t2 := t0 + t1
+  .opimm .add 5 6 0,           -- 28: t0 := t1
+  .opimm .add 6 7 0,           -- 32: t1 := t2
+  .opimm .add 10 10 (minus 1), -- 36: a0 := a0 - 1
+  .jal 0 (minus 20),           -- 40: goto loop (20)
+  .opimm .add 10 5 0,          -- 44: done: a0 := t0
+  .jalr 0 1 0]                 -- 48: return
+
+def regs (p : State × Bool) (rs : List Nat) : String :=
+  toString (rs.map p.1.reg) ++ (if p.2 then " halted" else " running")
+
+def roundTrip (prog : List Instr) : Bool := prog.all (fun i => decode (encode i) == some i)
+
+def main : IO Unit := do
+  IO.println (regs (run 100 (load sumProg)) [1, 2])
+  IO.println (regs (run 100 (load memProg)) [2, 3, 4, 5, 6, 7, 8, 9])
+  IO.println (regs (run 200 (load fibProg)) [10])
+  IO.println (toString (roundTrip (sumProg ++ memProg ++ fibProg)))
+  -- Out of fuel: still running.
+  IO.println (regs (run 5 (load sumProg)) [1, 2])
+
+-- expect: [0, 55] halted
+-- expect: [4294967294, 254, 4294967294, 4294967295, 15, 1, 0, 305418240] halted
+-- expect: [55] halted
+-- expect: true
+-- expect: [9, 10] running

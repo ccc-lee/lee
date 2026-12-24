@@ -1,0 +1,39 @@
+-- Bare metal on QEMU `virt` (crates/leec/tests/cross.rs boots it): Lee
+-- code drives the UART and reads the CLINT timer through memory-mapped
+-- registers (`Os.Virt`, on `Std.Raw`), next to the C library's output,
+-- and uses a buffer from `Raw.alloc` as a ring of words.
+-- expect: from the C library
+-- expect: from a Lee driver
+-- expect: spinning...
+-- expect: time advances: true
+-- expect: ring sum: 55
+import Os.Virt
+
+@[trusted]
+def fill (buf : Nat) : Nat → IO Unit
+  | 0 => pure ()
+  | k + 1 => do
+    Raw.store64 (buf + 8 * (k % 4)) (k + 1 + (← Raw.load64 (buf + 8 * (k % 4))))
+    fill buf k
+
+@[trusted]
+def sumWords (buf : Nat) : Nat → IO Nat
+  | 0 => pure 0
+  | k + 1 => do
+    let w ← Raw.load64 (buf + 8 * k)
+    let s ← sumWords buf k
+    pure (w + s)
+
+@[trusted]
+def main : IO Unit := do
+  IO.println "from the C library"
+  Virt.puts "from a Lee driver\n"
+  let t0 ← Virt.mtime
+  Virt.puts "spinning...\n"
+  let t1 ← Virt.mtime
+  IO.println s!"time advances: {decide (t0 < t1)}"
+  let buf ← Raw.alloc 32
+  fill buf 10
+  let total ← sumWords buf 4
+  IO.println s!"ring sum: {total}"
+  Raw.free buf

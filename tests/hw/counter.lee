@@ -1,0 +1,17 @@
+-- A 4-bit counter with enable, as Verilog and as Lee's simulation.
+import Std.Rtl
+
+open Rtl
+
+def inputs : List (List Bool) :=
+  [[true], [true], [false], [true], [true], [true], [false], [true],
+   [true], [true], [true], [true], [true], [true], [true], [true],
+   [true], [true], [false], [true]]
+
+def main : IO Unit := do
+  let c := counter 4
+  IO.println (c.verilog "counter")
+  IO.println (c.testbench "counter" inputs)
+  IO.println "// ---"
+  for l in c.simulate inputs do
+    IO.println l

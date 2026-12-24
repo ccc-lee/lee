@@ -1,0 +1,27 @@
+-- C functions behind Lee definitions: proofs use the Lee body, running
+-- calls the C code (tests/ffi/basic.c).
+
+@[extern_c "lee_test_mix"]
+def mix (a b : UInt64) : UInt64 := UInt64.ofNat (a.toNat * 3 + b.toNat)
+
+@[extern_c "lee_test_rotl32"]
+def rotl32 (x k : UInt32) : UInt32 :=
+  let s := k.toNat % 32
+  UInt32.ofNat (x.toNat * 2 ^ s + x.toNat / 2 ^ (32 - s))
+
+@[extern_c "lee_test_is_even"]
+def isEven (x : UInt8) : Bool := x.toNat % 2 == 0
+
+def main : IO Unit := do
+  IO.println (toString (mix (UInt64.ofNat 1000) (UInt64.ofNat 7)).toNat)
+  -- Wraps around like the C code: 2^64 - 1 times 3 plus 5.
+  IO.println (toString (mix (UInt64.ofNat 18446744073709551615) (UInt64.ofNat 5)).toNat)
+  IO.println (toString (rotl32 (UInt32.ofNat 2147483649) (UInt32.ofNat 1)).toNat)
+  IO.println (toString (isEven (UInt8.ofNat 6)))
+  IO.println (toString (isEven (UInt8.ofNat 7)))
+
+-- expect: 3007
+-- expect: 2
+-- expect: 3
+-- expect: true
+-- expect: false

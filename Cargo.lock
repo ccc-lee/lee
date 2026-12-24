@@ -3,50 +3,50 @@
 version = 4
 
 [[package]]
-name = "rue-check"
+name = "lee-check"
 version = "0.126.0"
 dependencies = [
- "rue-core",
+ "lee-core",
 ]
 
 [[package]]
-name = "rue-core"
+name = "lee-core"
 version = "0.126.0"
 
 [[package]]
-name = "rue-elab"
+name = "lee-elab"
 version = "0.126.0"
 dependencies = [
- "rue-core",
- "rue-lean",
- "rue-syntax",
- "rue-vm",
+ "lee-core",
+ "lee-lean",
+ "lee-syntax",
+ "lee-vm",
 ]
 
 [[package]]
-name = "rue-lean"
+name = "lee-lean"
 version = "0.126.0"
 dependencies = [
- "rue-core",
+ "lee-core",
 ]
 
 [[package]]
-name = "rue-syntax"
+name = "lee-syntax"
 version = "0.126.0"
 
 [[package]]
-name = "rue-vm"
+name = "lee-vm"
 version = "0.126.0"
 dependencies = [
- "rue-core",
+ "lee-core",
 ]
 
 [[package]]
-name = "ruec"
+name = "leec"
 version = "0.126.0"
 dependencies = [
- "rue-core",
- "rue-elab",
- "rue-syntax",
- "rue-vm",
+ "lee-core",
+ "lee-elab",
+ "lee-syntax",
+ "lee-vm",
 ]

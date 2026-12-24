@@ -1,9 +1,9 @@
 # `.core` 格式
 
-`.core` 是 Rue kernel 的輸入格式：elaborator 的輸出、`rue-check` 的輸入，也是自舉時比對用的格式。
+`.core` 是 Lee kernel 的輸入格式：elaborator 的輸出、`lee-check` 的輸入，也是自舉時比對用的格式。
 
-- **解析器不被信任**：kernel 檢查解析出來的結果；`rue-check --show` 印出 kernel 實際看到的陳述。
-- **正規化印出**：`rue_core::print` 的輸出是固定的；印出後再解析、再印出，結果逐位元相同。宣告群組的內容雜湊是這段文字的 SHA-256。
+- **解析器不被信任**：kernel 檢查解析出來的結果；`lee-check --show` 印出 kernel 實際看到的陳述。
+- **正規化印出**：`lee_core::print` 的輸出是固定的；印出後再解析、再印出，結果逐位元相同。宣告群組的內容雜湊是這段文字的 SHA-256。
 
 ## 詞法
 
@@ -89,15 +89,15 @@ kernel 會檢查：
 
 ## Prelude
 
-每個環境都從 `crates/rue-core/src/prelude.core` 開始：`Bool`、`Nat`，以及 `Nat.add`、`sub`、`mul`、`div`、`mod`、`pow`、`beq`、`ble`。kernel 在字面量上用原生運算計算這些函數；原生運算與 prelude 定義的一致性由 `rue-core` 的測試在大量輸入上比對。任何輸入都不能重新宣告這些名稱。
+每個環境都從 `crates/lee-core/src/prelude.core` 開始：`Bool`、`Nat`，以及 `Nat.add`、`sub`、`mul`、`div`、`mod`、`pow`、`beq`、`ble`。kernel 在字面量上用原生運算計算這些函數；原生運算與 prelude 定義的一致性由 `lee-core` 的測試在大量輸入上比對。任何輸入都不能重新宣告這些名稱。
 
-## `rue-check`
+## `lee-check`
 
 ```sh
-rue-check FILE.core…                       # 依序檢查
-rue-check --show NAME FILE.core…           # 印出 NAME 的陳述、它依賴的定義，以及公理
-rue-check --allow-axioms A,B FILE.core…    # 允許這些公理
-rue-check --hashes FILE.core…              # 印出每個宣告群組的內容雜湊
+lee-check FILE.core…                       # 依序檢查
+lee-check --show NAME FILE.core…           # 印出 NAME 的陳述、它依賴的定義，以及公理
+lee-check --allow-axioms A,B FILE.core…    # 允許這些公理
+lee-check --hashes FILE.core…              # 印出每個宣告群組的內容雜湊
 ```
 
 結束碼：0 通過、1 拒絕、2 呼叫錯誤或檔案無法讀取、3 達到步數上限。

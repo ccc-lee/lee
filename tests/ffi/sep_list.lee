@@ -1,0 +1,76 @@
+-- A linked list in raw memory (tests/ffi/sep_list.c), reversed in place by
+-- `Sep.rev`: the program `Sep.rev_spec` proves with separation logic, run
+-- on real pointers by `Sep.run`.
+import Std.SepRun
+
+open Sep
+
+@[extern_c "lee_sep_alloc"]
+opaque calloc (n : UInt64) : IO UInt64
+
+@[extern_c "lee_sep_load"]
+opaque peek (a : UInt64) : IO UInt64
+
+@[extern_c "lee_sep_store"]
+opaque poke (a v : UInt64) : IO Unit
+
+@[extern_c "lee_sep_free"]
+opaque release (a : UInt64) : IO Unit
+
+def load (a : Nat) : IO Nat := do
+  let v ← peek (UInt64.ofNat a)
+  pure v.toNat
+
+def alloc1 : IO Nat := do
+  let a ← calloc (UInt64.ofNat 1)
+  pure a.toNat
+
+def mem : Mem := ⟨load, fun a v => poke (UInt64.ofNat a) (UInt64.ofNat v), alloc1,
+  fun a => release (UInt64.ofNat a)⟩
+
+/-- What is run is what is proved: reversing any list in place. -/
+theorem reverses (L : List Nat) :
+    Triple (fun s h => Exists (fun A => lstIn L (s 0) h A)) rev
+      (fun s h => Exists (fun B => lstIn L.reverse (s 1) h B)) := rev_spec L
+
+/-- Cells `[value, next]`, two words each, the list ending in 0. -/
+def build : List Nat → IO Nat
+  | [] => pure 0
+  | v :: vs => do
+    let next ← build vs
+    let p ← calloc (UInt64.ofNat 2)
+    mem.store p.toNat v
+    mem.store (p.toNat + 1) next
+    pure p.toNat
+
+def walk : Nat → Nat → IO (List Nat)
+  | 0, _ => pure []
+  | _ + 1, 0 => pure []
+  | f + 1, p => do
+    let v ← mem.load p
+    let q ← mem.load (p + 1)
+    let vs ← walk f q
+    pure (v :: vs)
+
+def releaseAll : Nat → Nat → IO Unit
+  | 0, _ => pure ()
+  | _ + 1, 0 => pure ()
+  | f + 1, p => do
+    let q ← mem.load (p + 1)
+    release (UInt64.ofNat p)
+    releaseAll f q
+
+def main : IO Unit := do
+  let p ← build [1, 2, 3, 4, 5]
+  let before ← walk 100 p
+  IO.println (toString before)
+  let r ← run mem 1000 rev (fun x => if x == 0 then p else 0)
+  match r with
+  | none => IO.println "out of fuel"
+  | some s => do
+    let after ← walk 100 (s 1)
+    IO.println (toString after)
+    releaseAll 100 (s 1)
+
+-- expect: [1, 2, 3, 4, 5]
+-- expect: [5, 4, 3, 2, 1]

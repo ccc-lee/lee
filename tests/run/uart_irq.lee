@@ -1,0 +1,47 @@
+-- UART input through the PLIC. The UART has received `hello`; the kernel
+-- enables external interrupts (mie.MEIE) and spins. Each interrupt claims
+-- the source at the PLIC (10, the UART), reads the byte, prints it in
+-- upper case and completes the claim; after five bytes it prints a newline
+-- and stops. The loop counts in s2 meanwhile, so the interrupts come
+-- between its instructions.
+-- sem: hundreds of RISC-V steps; Sem.lee interprets far too slowly
+-- expect: HELLO
+-- expect: stopped: true, mcause: 2147483659, left: 0
+import Models.Platform
+import Compiler.Rv
+
+open RiscV
+open Rv
+open Platform
+
+def t2 : Nat := 7
+def s2 : Nat := 18
+
+-- CSRs
+def mstatus : Nat := 768
+def mie : Nat := 772
+def mtvec : Nat := 773
+
+def count : Nat := 1528
+
+-- labels
+def spin : Nat := 0
+def handler : Nat := 1
+def finish : Nat := 2
+
+def program : List Asm :=
+  [.la t0 handler, .raw (csr 1 0 mtvec t0), addi t1 0 2047, addi t1 t1 1,
+   .raw (csr 2 0 mie t1), .raw (csr 6 0 mstatus 8)] ++
+  [.lab spin, addi s2 s2 1, .jl 0 spin] ++
+  -- the handler: claim, read, echo, complete
+  [.lab handler] ++ li t0 plicClaimAddr ++ [lw t1 t0 0] ++
+  li t0 uartAddr ++ [lw a0 t0 0, subi a0 a0 32, sw a0 t0 0] ++
+  li t0 plicClaimAddr ++ [sw t1 t0 0] ++
+  [lw t2 0 count, addi t2 t2 1, sw t2 0 count, addi t1 0 5, .br .beq t2 t1 finish, .raw mretWord] ++
+  [.lab finish, addi a0 0 10] ++ li t0 uartAddr ++ [sw a0 t0 0, .ins .ecall]
+
+def final : Machine × Bool := run 1000 (bootWith (assemble program) "hello")
+
+def main : IO Unit := do
+  IO.print final.1.output
+  IO.println s!"stopped: {final.2}, mcause: {final.1.csr.mcause}, left: {final.1.inp.length}"

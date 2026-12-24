@@ -53,27 +53,27 @@ int _getpid(void) { return 1; }
 int _open(const char *p, int f, int m) { (void)p; (void)f; (void)m; return -1; }
 int _gettimeofday(void *tv, void *tz) { (void)tv; (void)tz; return -1; }
 
-/* Timer interrupts handled by Rue code. `rue_virt_timer(first)` arms the
+/* Timer interrupts handled by Lee code. `lee_virt_timer(first)` arms the
    CLINT for `first` ticks from now and waits with interrupts enabled only
-   around `wfi`; each timer interrupt calls the Rue function exported as
-   `rue_on_timer(k)` (k = 0, 1, …), whose result is the delay to the next
-   interrupt, 0 to stop. The results are kept for `rue_virt_tick_log`. */
+   around `wfi`; each timer interrupt calls the Lee function exported as
+   `lee_on_timer(k)` (k = 0, 1, …), whose result is the delay to the next
+   interrupt, 0 to stop. The results are kept for `lee_virt_tick_log`. */
 #define MTIME ((volatile uint64_t *)0x0200BFF8)
 #define MTIMECMP ((volatile uint64_t *)0x02004000)
 #define LOG_LEN 64
 
-extern void rue_trap_entry(void);
+extern void lee_trap_entry(void);
 
-__attribute__((weak)) uint64_t rue_on_timer(uint64_t tick) {
+__attribute__((weak)) uint64_t lee_on_timer(uint64_t tick) {
     (void)tick;
     return 0;
 }
 
 static volatile uint64_t ticks, running, tick_log[LOG_LEN];
 
-void rue_virt_trap(uint64_t cause, uint64_t epc) {
+void lee_virt_trap(uint64_t cause, uint64_t epc) {
     if (cause == 0x8000000000000007ULL) {
-        uint64_t next = rue_on_timer(ticks);
+        uint64_t next = lee_on_timer(ticks);
         if (ticks < LOG_LEN) tick_log[ticks] = next;
         ticks++;
         if (next) {
@@ -90,10 +90,10 @@ void rue_virt_trap(uint64_t cause, uint64_t epc) {
     _exit(3);
 }
 
-uint64_t rue_virt_timer(uint64_t first) {
+uint64_t lee_virt_timer(uint64_t first) {
     ticks = 0;
     running = 1;
-    __asm__ volatile("csrw mtvec, %0" ::"r"(rue_trap_entry));
+    __asm__ volatile("csrw mtvec, %0" ::"r"(lee_trap_entry));
     *MTIMECMP = *MTIME + first;
     __asm__ volatile("csrs mie, %0" ::"r"(1 << 7));
     while (running) {
@@ -103,12 +103,12 @@ uint64_t rue_virt_timer(uint64_t first) {
     return ticks;
 }
 
-uint64_t rue_virt_tick_log(uint64_t i) { return i < LOG_LEN ? tick_log[i] : 0; }
+uint64_t lee_virt_tick_log(uint64_t i) { return i < LOG_LEN ? tick_log[i] : 0; }
 
 /* User-mode tasks. The mechanism is here: contexts, the trap entry
-   (`rue_user_trap_entry` in trap.S), `ecall` (a7 = 1: output the byte
+   (`lee_user_trap_entry` in trap.S), `ecall` (a7 = 1: output the byte
    a0, kept per task; a7 = 2: exit), timer preemption. The policy is the
-   program's: the Rue function exported as `rue_schedule(cur, alive, n)`
+   program's: the Lee function exported as `lee_schedule(cur, alive, n)`
    (alive: a bit per task) picks the next task, `n` for none. */
 #include <setjmp.h>
 #include <string.h>
@@ -116,24 +116,24 @@ uint64_t rue_virt_tick_log(uint64_t i) { return i < LOG_LEN ? tick_log[i] : 0; }
 #define MAX_TASKS 4
 #define OUT_LEN 256
 
-extern void rue_user_trap_entry(void);
-extern void rue_user_enter(uint64_t *regs);
+extern void lee_user_trap_entry(void);
+extern void lee_user_enter(uint64_t *regs);
 
-__attribute__((weak)) uint64_t rue_schedule(uint64_t cur, uint64_t alive, uint64_t n) {
+__attribute__((weak)) uint64_t lee_schedule(uint64_t cur, uint64_t alive, uint64_t n) {
     for (uint64_t k = 1; k <= n; k++)
         if (alive >> ((cur + k) % n) & 1) return (cur + k) % n;
     return n;
 }
 
-static uint64_t rue_virt_task_put(uint64_t t, uint64_t c);
+static uint64_t lee_virt_task_put(uint64_t t, uint64_t c);
 
-/* System calls, decided by the Rue function exported as
-   `rue_syscall(task, a7, a0)`: the result r says what happens, by r % 4:
+/* System calls, decided by the Lee function exported as
+   `lee_syscall(task, a7, a0)`: the result r says what happens, by r % 4:
    0 resume with a0 := r / 4, 1 exit, 2 yield, 3 kill. The default: a7 = 1
    outputs a0 (kept per task), anything else exits. */
-__attribute__((weak)) uint64_t rue_syscall(uint64_t t, uint64_t num, uint64_t arg) {
+__attribute__((weak)) uint64_t lee_syscall(uint64_t t, uint64_t num, uint64_t arg) {
     if (num == 1) {
-        rue_virt_task_put(t, arg);
+        lee_virt_task_put(t, arg);
         return 4 * arg;
     }
     return 1;
@@ -148,9 +148,9 @@ static uint64_t ntasks, cur_task, alive_mask, quantum, switches;
 static uint8_t task_stack[MAX_TASKS][4096] __attribute__((aligned(16)));
 static uint8_t trap_stack[4096] __attribute__((aligned(16)));
 static jmp_buf kernel_ctx;
-uint64_t rue_kernel_tp; /* restored by the trap entry */
+uint64_t lee_kernel_tp; /* restored by the trap entry */
 
-uint64_t rue_virt_spawn(uint64_t entry, uint64_t arg) {
+uint64_t lee_virt_spawn(uint64_t entry, uint64_t arg) {
     if (ntasks == MAX_TASKS) return MAX_TASKS;
     uint64_t t = ntasks++;
     memset(&task[t], 0, sizeof task[t]);
@@ -167,17 +167,17 @@ static void enter(uint64_t t) {
     __asm__ volatile("csrw mepc, %0" ::"r"(task[t].pc));
     __asm__ volatile("csrc mstatus, %0" ::"r"(3 << 11)); /* MPP = user */
     __asm__ volatile(".word 0x0000100f"); /* fence.i */
-    rue_user_enter(task[t].regs);
+    lee_user_enter(task[t].regs);
 }
 
-void rue_user_trap(uint64_t *frame, uint64_t cause, uint64_t epc) {
+void lee_user_trap(uint64_t *frame, uint64_t cause, uint64_t epc) {
     uint64_t t = cur_task;
     memcpy(task[t].regs, frame, sizeof task[t].regs);
     task[t].pc = epc;
     int resume = 0;
     if (cause == 8) { /* ecall from user mode: the program decides */
         task[t].pc += 4;
-        uint64_t r = rue_syscall(t, task[t].regs[17], task[t].regs[10]);
+        uint64_t r = lee_syscall(t, task[t].regs[17], task[t].regs[10]);
         switch (r % 4) {
         case 0: /* resume, a0 := r / 4 */
             task[t].regs[10] = r / 4;
@@ -196,7 +196,7 @@ void rue_user_trap(uint64_t *frame, uint64_t cause, uint64_t epc) {
         task[t].cause = cause;
         alive_mask &= ~(1ULL << t);
     }
-    uint64_t next = resume ? t : rue_schedule(t, alive_mask, ntasks);
+    uint64_t next = resume ? t : lee_schedule(t, alive_mask, ntasks);
     if (next >= ntasks || !(alive_mask >> next & 1)) {
         *MTIMECMP = UINT64_MAX;
         longjmp(kernel_ctx, 1);
@@ -211,18 +211,18 @@ void rue_user_trap(uint64_t *frame, uint64_t cause, uint64_t epc) {
 
 /* Runs the spawned tasks until none is alive; returns the number of
    switches between tasks. */
-uint64_t rue_virt_run_user(uint64_t q) {
+uint64_t lee_virt_run_user(uint64_t q) {
     quantum = q;
     switches = 0;
-    __asm__ volatile("mv %0, tp" : "=r"(rue_kernel_tp));
+    __asm__ volatile("mv %0, tp" : "=r"(lee_kernel_tp));
     /* PMP: user mode may access all memory. */
     __asm__ volatile("csrw pmpaddr0, %0" ::"r"(~0ULL));
     __asm__ volatile("csrw pmpcfg0, %0" ::"r"(0x1FULL));
     if (setjmp(kernel_ctx) == 0) {
-        __asm__ volatile("csrw mtvec, %0" ::"r"(rue_user_trap_entry));
+        __asm__ volatile("csrw mtvec, %0" ::"r"(lee_user_trap_entry));
         __asm__ volatile("csrw mscratch, %0" ::"r"(trap_stack + sizeof trap_stack));
         __asm__ volatile("csrs mie, %0" ::"r"(1 << 7));
-        uint64_t first = rue_schedule(ntasks - 1, alive_mask, ntasks);
+        uint64_t first = lee_schedule(ntasks - 1, alive_mask, ntasks);
         if (first < ntasks) enter(first);
     }
     __asm__ volatile("csrc mie, %0" ::"r"(1 << 7));
@@ -231,14 +231,14 @@ uint64_t rue_virt_run_user(uint64_t q) {
 }
 
 /* Appends the byte `c` to task `t`'s output. */
-static uint64_t rue_virt_task_put(uint64_t t, uint64_t c) {
+static uint64_t lee_virt_task_put(uint64_t t, uint64_t c) {
     if (t < MAX_TASKS && task[t].len < OUT_LEN) task[t].out[task[t].len++] = (char)c;
     return 0;
 }
-uint64_t rue_virt_task_put_c(uint64_t t, uint64_t c) { return rue_virt_task_put(t, c); }
+uint64_t lee_virt_task_put_c(uint64_t t, uint64_t c) { return lee_virt_task_put(t, c); }
 
 /* Byte `i` of task `t`'s output (256 past its end), and its fault cause. */
-uint64_t rue_virt_task_out(uint64_t t, uint64_t i) {
+uint64_t lee_virt_task_out(uint64_t t, uint64_t i) {
     return t < MAX_TASKS && i < task[t].len ? (uint8_t)task[t].out[i] : 256;
 }
-uint64_t rue_virt_task_cause(uint64_t t) { return t < MAX_TASKS ? task[t].cause : 0; }
+uint64_t lee_virt_task_cause(uint64_t t) { return t < MAX_TASKS ? task[t].cause : 0; }

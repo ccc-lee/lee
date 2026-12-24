@@ -1,4 +1,4 @@
-# Machine-mode start for Rue programs on QEMU `virt` (-bios none).
+# Machine-mode start for Lee programs on QEMU `virt` (-bios none).
   .section .text.init
   .globl _start
 _start:

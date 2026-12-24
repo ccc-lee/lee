@@ -1,0 +1,31 @@
+-- sem: thousands of fixed-point steps; Sem.lee interprets far too slowly
+-- Training a 2-4-1 ReLU network on XOR (`Std.Nn`): fixed point with
+-- 256 = 1, backpropagation through shape-typed layers, plain gradient
+-- descent with learning rate 1/8, one step per example.
+import Std.Nn
+open Nn
+
+def v2 (a b : Int) : Vec Int 2 := .cons a (.cons b .nil)
+def v1 (a : Int) : Vec Int 1 := .cons a .nil
+def one : Int := 256
+
+def data : List (Vec Int 2 × Vec Int 1) :=
+  [(v2 0 0, v1 0), (v2 0 one, v1 one), (v2 one 0, v1 one), (v2 one one, v1 0)]
+
+def init : Mlp 2 4 1 :=
+  ⟨⟨Vec.fromList 4 [v2 200 (-150), v2 (-170) 220, v2 120 130, v2 (-90) (-60)],
+    Vec.fromList 4 [10, 5, -20, 30]⟩,
+   ⟨Vec.fromList 1 [Vec.fromList 4 [150, 140, -130, 60]], v1 0⟩⟩
+
+def outputs (net : Mlp 2 4 1) : List Int := data.map (fun p => Vec.head (net.forward p.1))
+
+/-- Outputs rounded to 0 or 1. -/
+def bits (net : Mlp 2 4 1) : List Nat := (outputs net).map (fun y => if y < 128 then 0 else 1)
+
+def main : IO Unit := do
+  IO.println s!"before: loss {init.loss data}, outputs {outputs init}, bits {bits init}"
+  let net := Mlp.train 8 data 40 init
+  IO.println s!"after:  loss {net.loss data}, outputs {outputs net}, bits {bits net}"
+
+-- expect: before: loss 281, outputs [15, 67, 72, -51], bits [0, 0, 0, 0]
+-- expect: after:  loss 0, outputs [10, 254, 253, 0], bits [0, 1, 1, 0]

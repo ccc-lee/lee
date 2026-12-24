@@ -1,0 +1,25 @@
+-- Std.List: list lemmas proved in Lee; and the logic and `Nat` lemmas the
+-- core library and Std.Arith now have.
+import Std.List
+
+open List
+
+example (xs ys : List Nat) : (xs ++ ys).reverse.length = ys.length + xs.length := by
+  rw [length_reverse, length_append]
+  omega
+
+example (xs : List Nat) : xs.reverse.reverse ++ [] = xs := by
+  rw [append_nil, reverse_reverse]
+
+example (f : Nat → Nat) (xs ys : List Nat) :
+    ((xs ++ ys).map f).length = xs.length + ys.length := by
+  rw [length_map, length_append]
+
+example (xs : List Nat) : (xs.map (fun x => x + 1)).map (fun x => x * 2) = xs.map (fun x => (x + 1) * 2) :=
+  map_map _ _ xs
+
+example (p q : Prop) (h : p ∨ q) : q ∨ p := h.symm
+example (p q : Prop) (h : p ∧ q) : q ∧ p := h.symm
+example (a b : Nat) (h : a ≠ b) : b ≠ a := h.symm
+example (a b : Nat) (h : (a == b) = true) : a = b := Nat.eq_of_beq_eq_true a b h
+example : 7 * (23 / 7) + 23 % 7 = 23 := Nat.div_add_mod 23 7

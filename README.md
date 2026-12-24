@@ -1,8 +1,8 @@
-# Rue
+# Lee
 
 A Programming Language like Lean but Run Very Fast.
 
-Rue 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫作業系統、應用程式、AI 程式，也可以當作高階綜合（HLS）語言設計電路，並且**證明作業系統與電路的正確性**。
+Lee 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫作業系統、應用程式、AI 程式，也可以當作高階綜合（HLS）語言設計電路，並且**證明作業系統與電路的正確性**。
 
 > **狀態：規劃階段。** 目前還沒有可以執行的編譯器，請先看 [路線圖](doc/roadmap.md)。
 
@@ -13,17 +13,17 @@ Rue 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明�
 - **資料表示由使用者掌控**：scalar 不裝箱、struct 攤平、單態化。
 - **作業系統**：freestanding 模式、`unsafe`、MMIO、inline assembly、中斷；目標是在 RISC-V 上開機。
 - **硬體設計**：同一個函數可以在 CPU 上執行，也可以合成成 SystemVerilog；`Bits n` 的寬度和時鐘域都寫在型別裡。
-- **端到端驗證**：作業系統的證明和 CPU 電路的證明，在同一份用 Rue 寫的 RISC-V ISA 規格上接合。
-- **小而可信的 kernel**：`rue-check` 是不連結 elaborator 的獨立檢查器，會印出定理的陳述與它依賴的所有公理。
+- **端到端驗證**：作業系統的證明和 CPU 電路的證明，在同一份用 Lee 寫的 RISC-V ISA 規格上接合。
+- **小而可信的 kernel**：`lee-check` 是不連結 elaborator 的獨立檢查器，會印出定理的陳述與它依賴的所有公理。
 - **為 AI 作者設計**：elaborator 只接受唯一解、不猜測；錯誤訊息是結構化資料；附有給 AI 讀的寫作指南。
 - **AI**：在型別中檢查 tensor 形狀、編譯期自動微分、GPU 後端。
-- **用 Lean 的定理**：直接讀 Lean 工具鏈的 `.olean`，`import Lean.Init.Data.Nat.Basic` 後用 `Lean.Nat.add_comm`；每個匯入的宣告都由 Rue 的 kernel 重新檢查，不信任 Lean。
-- **C FFI**：`@[extern_c "sym"]` 讓 Rue 定義在執行時呼叫 C 函數（證明仍用 Rue 本體），`@[export_c "sym"]` 讓 C 呼叫 Rue。
-- **實作**：kernel、檢查器與前端用 Rust 撰寫；後端用 Rue 寫，由 VM 直譯執行。不做完整自舉，改為讓使用者用 Rue 寫 tactic 與巨集。
+- **用 Lean 的定理**：直接讀 Lean 工具鏈的 `.olean`，`import Lean.Init.Data.Nat.Basic` 後用 `Lean.Nat.add_comm`；每個匯入的宣告都由 Lee 的 kernel 重新檢查，不信任 Lean。
+- **C FFI**：`@[extern_c "sym"]` 讓 Lee 定義在執行時呼叫 C 函數（證明仍用 Lee 本體），`@[export_c "sym"]` 讓 C 呼叫 Lee。
+- **實作**：kernel、檢查器與前端用 Rust 撰寫；後端用 Lee 寫，由 VM 直譯執行。不做完整自舉，改為讓使用者用 Lee 寫 tactic 與巨集。
 
 ## 範例（暫定語法）
 
-```rue
+```lee
 inductive Vec (α : Type) : Nat → Type where
   | nil  : Vec α 0
   | cons : α → Vec α n → Vec α (n + 1)
@@ -36,7 +36,7 @@ def head {0 n : Nat} (v : Vec α (n + 1)) : α :=
 
 作業系統：
 
-```rue
+```lee
 -- 頁表映射：合約說明它只改動 va 這一頁的映射
 def map (1 pt : PageTable) (va : VAddr) (pa : PAddr) (f : Flags) : PageTable
   requires aligned va ∧ aligned pa
@@ -45,7 +45,7 @@ def map (1 pt : PageTable) (va : VAddr) (pa : PAddr) (f : Flags) : PageTable
 
 電路：
 
-```rue
+```lee
 -- 8 位元計數器：軟體裡是串流函數，硬體裡是一個暫存器加一個加法器
 def counter {0 d : Domain} (en : Signal d Bool) : Signal d (Bits 8) :=
   mealy (fun s e => (if e then s + 1 else s, s)) 0 en
@@ -58,23 +58,23 @@ theorem counter_spec : ∀ t, (counter (pure true)).at t = Bits.ofNat t := by
 
 ```sh
 cargo build
-target/debug/ruec check FILE.rue          # 型別檢查
-target/debug/ruec run FILE.rue            # 在 VM 上執行
-target/debug/ruec run --ffi x.c FILE.rue  # 連同 C 程式（@[extern_c]）執行
-target/debug/ruec build -o OUT FILE.rue   # 編譯成原生執行檔（需要 cc）
-target/debug/rue-check FILE.core          # 只用 kernel 重新檢查
-target/debug/rue-lean import Init.Prelude Nat.le_trans -o x.core   # Lean 宣告 → .core
+target/debug/leec check FILE.lee          # 型別檢查
+target/debug/leec run FILE.lee            # 在 VM 上執行
+target/debug/leec run --ffi x.c FILE.lee  # 連同 C 程式（@[extern_c]）執行
+target/debug/leec build -o OUT FILE.lee   # 編譯成原生執行檔（需要 cc）
+target/debug/lee-check FILE.core          # 只用 kernel 重新檢查
+target/debug/lee-lean import Init.Prelude Nat.le_trans -o x.core   # Lean 宣告 → .core
 ```
 
-`ruec build` 把抹除後的程式（`ruec dump --ir`）交給用 Rue 寫的後端 [`compiler/back`](compiler/back/Back.rue)，後端在 VM 上執行並產生 C，再與 [`runtime/rue.c`](runtime/rue.c) 一起編譯。
+`leec build` 把抹除後的程式（`leec dump --ir`）交給用 Lee 寫的後端 [`compiler/back`](compiler/back/Back.lee)，後端在 VM 上執行並產生 C，再與 [`runtime/lee.c`](runtime/lee.c) 一起編譯。
 
 ## 架構
 
 ```mermaid
 flowchart LR
-  SRC[".rue"] --> FE[Parser / Elaborator]
+  SRC[".lee"] --> FE[Parser / Elaborator]
   FE --> CORE[(".core")]
-  CORE --> CHECK["Kernel / rue-check"]
+  CORE --> CHECK["Kernel / lee-check"]
   CORE --> ERASE[Erasure]
   ERASE --> VM[VM]
   ERASE --> IR[(".ir")] --> C["C / RISC-V"] --> BIN["執行檔 / 作業系統映像"]
@@ -85,14 +85,14 @@ flowchart LR
 
 ## 最終目標
 
-用 Rue 寫 RISC-V 的 ISA 規格、設計一顆 CPU、寫一個作業系統，分別證明 CPU 符合 ISA、作業系統符合它的規格，組合成一條端到端定理，再讓這個作業系統在這顆 CPU（FPGA）上開機。
+用 Lee 寫 RISC-V 的 ISA 規格、設計一顆 CPU、寫一個作業系統，分別證明 CPU 符合 ISA、作業系統符合它的規格，組合成一條端到端定理，再讓這個作業系統在這顆 CPU（FPGA）上開機。
 
 ## 預計的專案結構
 
 | 路徑 | 內容 |
 |---|---|
-| `crates/` | 用 Rust 寫的 stage 0：前端、kernel、`rue-check`、VM |
-| `compiler/` | 用 Rue 寫的編譯器：`back/`（軟體與硬體後端）、`front/` |
+| `crates/` | 用 Rust 寫的 stage 0：前端、kernel、`lee-check`、VM |
+| `compiler/` | 用 Lee 寫的編譯器：`back/`（軟體與硬體後端）、`front/` |
 | `runtime/` | C runtime |
 | `lib/` | 標準函式庫：`core`、`std`、`bits`、`logic`、`hw`、`os` |
 | `models/` | RISC-V ISA 與平台周邊的形式規格（可執行） |
