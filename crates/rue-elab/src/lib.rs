@@ -198,6 +198,11 @@ pub struct State {
     pub messages: Vec<String>,
     /// `@[extern "prim"]`: the VM runs the primitive instead of the value.
     pub externs: HashMap<Name, String>,
+    /// Definitions marked `@[unsafe]`: only `@[unsafe]` definitions, theorems
+    /// and `@[trusted]` definitions may use them.
+    pub unsafe_decls: HashSet<Name>,
+    /// `@[trusted]` definitions: they use unsafe ones and vouch for it.
+    pub trusted_decls: Vec<Name>,
     /// The preconditions of a function with `requires`: the names of the
     /// arguments the elaborator proves at each call.
     pub auto_params: HashMap<Name, Vec<String>>,
@@ -333,6 +338,8 @@ impl Elaborator {
             prelude_groups: kernel_groups,
             runtime: HashMap::new(),
             externs: HashMap::new(),
+            unsafe_decls: HashSet::new(),
+            trusted_decls: Vec::new(),
             auto_params: HashMap::new(),
             evals: Vec::new(),
             macro_inline: HashSet::new(),
@@ -491,6 +498,72 @@ impl Elaborator {
             out.push('\n');
         }
         out
+    }
+
+    /// What the checked file takes on trust, beyond the kernel: axioms
+    /// (including those an `smt` call added), `@[trusted]` and `@[unsafe]`
+    /// definitions, and primitives the VM or C runs instead of a definition's
+    /// body (`@[extern]`, `@[extern_c]`), each with its declaration's name;
+    /// only declarations after the Rue prelude.
+    pub fn trust_report(&self) -> Vec<(&'static str, Vec<String>)> {
+        let mut user: Vec<&Name> = Vec::new();
+        for g in &self.st.env.groups()[self.st.prelude_groups..] {
+            user.extend(g.iter());
+        }
+        let has = |n: &Name| user.contains(&n);
+        let mut axioms = Vec::new();
+        for n in &user {
+            if let Some(d) = self.st.env.get(n) {
+                if matches!(d.kind, rue_core::env::DeclKind::Axiom) {
+                    axioms.push(n.to_string());
+                }
+            }
+        }
+        let mut trusted: Vec<String> = self
+            .st
+            .trusted_decls
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
+        let mut unsafe_: Vec<String> = self
+            .st
+            .unsafe_decls
+            .iter()
+            .filter(|n| has(n))
+            .map(|n| n.to_string())
+            .collect();
+        let mut prims: Vec<String> = Vec::new();
+        let mut cfuns: Vec<String> = Vec::new();
+        for (n, p) in &self.st.externs {
+            if !has(n) {
+                continue;
+            }
+            match p.strip_prefix("ffi:") {
+                Some(rest) => {
+                    let sym = rest.split(':').nth(1).unwrap_or(rest);
+                    let f = n.to_string();
+                    let f = f.strip_suffix(".ffiRaw").unwrap_or(&f);
+                    cfuns.push(format!("{f} ({sym})"));
+                }
+                None => prims.push(format!("{n} ({p})")),
+            }
+        }
+        for v in [
+            &mut axioms,
+            &mut trusted,
+            &mut unsafe_,
+            &mut prims,
+            &mut cfuns,
+        ] {
+            v.sort();
+        }
+        vec![
+            ("axioms", axioms),
+            ("trusted", trusted),
+            ("unsafe", unsafe_),
+            ("primitives", prims),
+            ("C functions", cfuns),
+        ]
     }
 
     pub fn user_commands(&self) -> usize {

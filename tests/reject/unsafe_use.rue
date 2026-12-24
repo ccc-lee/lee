@@ -1,0 +1,4 @@
+-- error: `peek` uses `Raw.load64`, which is unsafe: mark `peek` `@[unsafe]`, or `@[trusted]` if its uses are safe for every caller
+import Std.Raw
+
+def peek (a : Nat) : IO Nat := Raw.load64 a

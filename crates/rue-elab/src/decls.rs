@@ -1407,6 +1407,7 @@ fn elab_def_main(
                 auto: None,
             });
     }
+    unsafe_check(st, &fname, kind, mods, &kval, runtime.as_ref(), pos)?;
     add(st, &cmd, pos)?;
     if let Some(rt) = runtime {
         // Recursive calls name the definition with its final universe list.
@@ -1463,6 +1464,61 @@ fn elab_def_main(
         st.classes.insert(fname);
     }
     Ok(())
+}
+
+/// `@[unsafe]` propagates: a definition (not a theorem) that uses an unsafe
+/// one must be `@[unsafe]` itself, or `@[trusted]` (it vouches that its
+/// uses are correct, and `ruec trust` lists it).
+fn unsafe_check(
+    st: &mut State,
+    fname: &Name,
+    kind: DefKind,
+    mods: &ast::Modifiers,
+    kval: &Expr,
+    runtime: Option<&Expr>,
+    pos: Pos,
+) -> EResult<()> {
+    let marked = mods.attrs.iter().any(|a| a == "unsafe");
+    let trusted = mods.attrs.iter().any(|a| a == "trusted");
+    if marked && trusted {
+        return err(
+            pos,
+            "a definition cannot be both `@[unsafe]` and `@[trusted]`",
+        );
+    }
+    if marked {
+        st.unsafe_decls.insert(fname.clone());
+        return Ok(());
+    }
+    if kind == DefKind::Theorem || st.unsafe_decls.is_empty() {
+        return Ok(());
+    }
+    let mut used: Option<Name> = None;
+    let mut look = |e: &Expr| {
+        e.for_each_const(&mut |n| {
+            if used.is_none() && st.unsafe_decls.contains(n) && n != fname {
+                used = Some(n.clone());
+            }
+        })
+    };
+    look(kval);
+    if let Some(rt) = runtime {
+        look(rt);
+    }
+    match used {
+        Some(_) if trusted => {
+            st.trusted_decls.push(fname.clone());
+            Ok(())
+        }
+        Some(u) => err(
+            pos,
+            format!(
+                "`{fname}` uses `{u}`, which is unsafe: mark `{fname}` `@[unsafe]`, \
+                 or `@[trusted]` if its uses are safe for every caller"
+            ),
+        ),
+        None => Ok(()),
+    }
 }
 
 fn register_instance(st: &mut State, n: &Name, pos: Pos) -> EResult<()> {

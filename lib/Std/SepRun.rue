@@ -47,18 +47,23 @@ def run (m : Mem) : Nat → Cmd → Stack → IO (Option Stack)
     m.free (s x)
     pure (some s)
 
+@[unsafe]
 def rawLoad (a : Nat) : IO Nat := Raw.load64 (8 * a)
 
+@[unsafe]
 def rawStore (a v : Nat) : IO Unit := Raw.store64 (8 * a) v
 
+@[unsafe]
 def rawAlloc : IO Nat := do
   let p ← Raw.alloc 8
   pure (p / 8)
 
+@[unsafe]
 def rawFree (a : Nat) : IO Unit := Raw.free (8 * a)
 
 /-- The machine's memory through `Std.Raw`: word address `a` is byte
 address `8 * a`; `alloc` takes one zeroed word. -/
+@[unsafe]
 def rawMem : Mem := ⟨rawLoad, rawStore, rawAlloc, rawFree⟩
 
 end Sep

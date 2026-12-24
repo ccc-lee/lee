@@ -606,3 +606,17 @@ fn ffi() {
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `ruec report` lists what a file takes on trust.
+#[test]
+fn trust_report() {
+    let r = ruec(
+        &["report", "--json"],
+        &root().join("run/unsafe_trusted.rue"),
+    );
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let out = String::from_utf8_lossy(&r.stdout);
+    assert!(out.contains("\"trusted\":[\"roundTrip\"]"), "{out}");
+    assert!(out.contains("\"Raw.load64\""), "{out}");
+    assert!(out.contains("\"axioms\":[]"), "{out}");
+}

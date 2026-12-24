@@ -1,0 +1,5 @@
+-- error: a definition cannot be both `@[unsafe]` and `@[trusted]`
+import Std.Raw
+
+@[unsafe, trusted]
+def peek (a : Nat) : IO Nat := Raw.load64 a

@@ -1,0 +1,22 @@
+-- sem: Std.Raw's memory operations are not in Sem.rue's IR semantics
+-- `@[unsafe]` propagates to the definitions that use it; a `@[trusted]`
+-- definition stops it (it vouches for its own uses, and `ruec report`
+-- lists it), so `main` needs no mark. Theorems may mention anything.
+import Std.Raw
+
+/-- A cell holding one number: it allocates, writes and reads its own
+memory, so every caller is safe. -/
+@[trusted]
+def roundTrip (v : Nat) : IO Nat := do
+  let p ← Raw.alloc 8
+  Raw.store64 p v
+  let r ← Raw.load64 p
+  Raw.free p
+  pure r
+
+theorem mentions : (fun (a : Nat) => Raw.load64 a) = Raw.load64 := rfl
+
+def main : IO Unit := do
+  IO.println (toString (← roundTrip 42))
+
+-- expect: 42

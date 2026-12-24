@@ -6,6 +6,7 @@ import Std.SepRun
 open Sep
 
 /-- Cells `[value, next]`: two words, 16 bytes; word addresses. -/
+@[unsafe]
 def build : List Nat → IO Nat
   | [] => pure 0
   | v :: vs => do
@@ -16,6 +17,7 @@ def build : List Nat → IO Nat
     rawStore (p + 1) next
     pure p
 
+@[unsafe]
 def walk : Nat → Nat → IO (List Nat)
   | 0, _ => pure []
   | _ + 1, 0 => pure []
@@ -25,6 +27,7 @@ def walk : Nat → Nat → IO (List Nat)
     let vs ← walk f q
     pure (v :: vs)
 
+@[unsafe]
 def releaseAll : Nat → Nat → IO Unit
   | 0, _ => pure ()
   | _ + 1, 0 => pure ()
@@ -33,6 +36,7 @@ def releaseAll : Nat → Nat → IO Unit
     rawFree p
     releaseAll f q
 
+@[unsafe]
 def main : IO Unit := do
   let p ← build [10, 20, 30, 40]
   IO.println (toString (← walk 100 p))

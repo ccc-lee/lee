@@ -26,7 +26,9 @@ commands:
   --ffi PATH                 (run, build) C code for `@[extern_c]` functions:
                              a .c file (compiled for `run`), or for `run` a
                              shared library, for `build` anything cc links
-  report --json              list what a run took on trust
+  report [--json] FILE       list what the file takes on trust beyond the
+                             kernel: axioms (smt's too), @[trusted] and
+                             @[unsafe] definitions, primitives, C functions
   lsp                        a language server on stdin/stdout: diagnostics
                              when a file is opened or saved
   version                    print the version
@@ -552,8 +554,41 @@ fn real_main() -> ExitCode {
             h.join().unwrap_or(ExitCode::from(3))
         }
         "report" => {
-            eprintln!("ruec {cmd}: not implemented yet");
-            ExitCode::from(2)
+            let o = match parse_opts(&args[1..]) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("ruec {cmd}: {e}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            };
+            let el = match elaborate(&o) {
+                Ok(el) => el,
+                Err(c) => return c,
+            };
+            let r = el.trust_report();
+            if o.json {
+                let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+                let parts: Vec<String> = r
+                    .iter()
+                    .map(|(k, v)| {
+                        let items: Vec<String> = v.iter().map(|x| q(x)).collect();
+                        format!("{}:[{}]", q(k), items.join(","))
+                    })
+                    .collect();
+                println!("{{{}}}", parts.join(","));
+            } else {
+                for (k, v) in &r {
+                    if v.is_empty() {
+                        println!("{k}: none");
+                    } else {
+                        println!("{k}:");
+                        for x in v {
+                            println!("  {x}");
+                        }
+                    }
+                }
+            }
+            ExitCode::SUCCESS
         }
         other => {
             eprintln!("ruec: unknown command `{other}`\n{USAGE}");
