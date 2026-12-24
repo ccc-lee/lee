@@ -538,6 +538,7 @@ flowchart LR
 | v0.103 ✅ | kernel 的 whnf 快取（不含自由變數的項，上限 50000 項）：`sat_decide` 快約 2.5 倍，PHP(6,5) 也能證明 | M8 自動化 |
 | v0.104 ✅ | `bool_decide`：`Std.BitBlast` 的 Tseitin 編碼證明正確，布林恆等式交給 SAT 證書 | M8 自動化 |
 | v0.105 ✅ | `bv_decide`：位元向量等式以 SAT sweeping 證明，32 位元加法器等於 `Bits.add`（M8 驗收前半） | M8 自動化 |
+| v0.106 ✅ | `Std.SepRun`：分離邏輯證明的原地串列反轉在真實記憶體（C 的 `calloc`）上執行（M8 驗收後半） | M8 自動化 |
 
 ### M0：專案骨架
 
@@ -722,6 +723,8 @@ flowchart LR
 - [ ] SMT（Z3 / cvc5）作為選用的 oracle，並列在信任報告中
 
 **驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。
+
+**驗收完成（v0.106）**：`tests/accept/bv_decide.rue` 的 `add2_32`（另一種進位寫法的 32 位元加法器等於 `Bits.add`，v0.105）；`tests/ffi/sep_list.rue`：`Std.SepRun` 的 `Sep.run` 把 `Std.Sep` 的指令在真實記憶體上執行（位址 `a` 是位元組位址 `8 * a` 的字組，讀寫經 `@[extern_c]` 的 C 函數），以 C 的 `calloc` 建出 `[值, 下一個]` 格子的串列，執行 `Sep.rev_spec` 以分離邏輯證明的同一個 `Sep.rev`，VM 與原生執行檔都印出反轉後的串列。直譯器與 `Exec` 一致是信任的（`doc/trust.md`）
 
 ### M9：系統程式
 

@@ -1,0 +1,49 @@
+-- Running `Std.Sep`'s commands on real memory. A heap address `a` is the
+-- machine word at byte address `8 * a`; the operations below come from the
+-- program (usually C functions through `@[extern_c]`). The proofs in
+-- `Std.Sep` are about `Exec`; that this interpreter follows `Exec` on the
+-- cells the program owns is trusted, like the C functions themselves.
+import Std.Sep
+
+namespace Sep
+
+/-- Word-addressed memory. `alloc` gives a fresh nonzero cell holding 0. -/
+structure Mem where
+  load : Nat → IO Nat
+  store : Nat → Nat → IO Unit
+  alloc : IO Nat
+  free : Nat → IO Unit
+
+/-- Runs `c` from stack `s` with at most `fuel` nested steps; `none` when
+the fuel runs out. -/
+def run (m : Mem) : Nat → Cmd → Stack → IO (Option Stack)
+  | 0, _, _ => pure none
+  | _ + 1, .skip, s => pure (some s)
+  | f + 1, .seq c1 c2, s => do
+    let r ← run m f c1 s
+    match r with
+    | none => pure none
+    | some s' => run m f c2 s'
+  | _ + 1, .assign x e, s => pure (some (supd s x (e.eval s)))
+  | _ + 1, .load x y, s => do
+    let v ← m.load (s y)
+    pure (some (supd s x v))
+  | _ + 1, .store x e, s => do
+    m.store (s x) (e.eval s)
+    pure (some s)
+  | f + 1, .ite e c1 c2, s => if e.eval s == 0 then run m f c2 s else run m f c1 s
+  | f + 1, .while e c, s =>
+    if e.eval s == 0 then pure (some s)
+    else do
+      let r ← run m f c s
+      match r with
+      | none => pure none
+      | some s' => run m f (.while e c) s'
+  | _ + 1, .alloc x, s => do
+    let a ← m.alloc
+    pure (some (supd s x a))
+  | _ + 1, .free x, s => do
+    m.free (s x)
+    pure (some s)
+
+end Sep
