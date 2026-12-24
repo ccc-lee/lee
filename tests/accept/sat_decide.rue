@@ -30,6 +30,7 @@ open Sat
 
 theorem php3 : ∀ a, evalF a (php 3) = false := by sat_decide
 theorem php4 : ∀ a, evalF a (php 4) = false := by sat_decide
+theorem php5 : ∀ a, evalF a (php 5) = false := by sat_decide
 
 theorem small : ∀ a, evalF a [[⟨0, true⟩, ⟨1, true⟩], [⟨0, false⟩], [⟨1, false⟩]] = false := by
   sat_decide

@@ -535,6 +535,7 @@ flowchart LR
 | v0.100 ✅ | 深層求值不再讓 `ruec` 崩潰：`whnf` 巢狀超過 20000 層時回報錯誤；所有命令都在 1 GiB 堆疊的執行緒中執行 | 穩健性 |
 | v0.101 ✅ | `lib/Std/Sat.rue`：RUP 證書檢查器以 Rue 寫成並證明正確（`Sat.unsat`），`decide` 求值；`bv_decide` 不再需要外部的 LRAT 求解器 | M8 自動化 |
 | v0.102 ✅ | `sat_decide`：Rust 端的 CDCL 求解器（`rue-elab/src/sat.rs`）產生附提示的 RUP 證書，kernel 以 `Sat.checkH` 檢查；`check` 的堆疊預留降為 256 MiB | M8 自動化 |
+| v0.103 ✅ | kernel 的 whnf 快取（不含自由變數的項，上限 50000 項）：`sat_decide` 快約 2.5 倍，PHP(6,5) 也能證明 | M8 自動化 |
 
 ### M0：專案骨架
 
@@ -681,7 +682,7 @@ flowchart LR
 - [ ] 完整的 Presburger：區間大於一點的變數消去後的收緊、係數都不是 ±1 時的消去（Omega test 的 σ 技巧）與 dark shadow
 - [x] `Std.Bits`（`import Std.Bits`）：`Bits n` 是長度 `n` 的位元向量（最低位在前），`toNat`、`ofNat`、`and`/`or`/`xor`/`not`、全加器與漣波進位加法器；`Bits.adc_spec` 對任意寬度證明加法器正確（`toNat (adcSum a b c) + carry·2ⁿ = toNat a + toNat b + c`），`toNat_lt`（`tests/run/bits.rue`：32 位元加法器的正確性直接由它得到）。運算子（`&&`、`!`、`+`…）一律指根命名空間的函式，不會被 `Bits.and` 之類的名字捕獲；`omega` 的原子以定義相等比較
 - [x] SAT 證書檢查器（v0.101）：`lib/Std/Sat.rue` 的 `Sat.check` 檢查 RUP 子句序列（每個子句由公式與先前子句經單元傳播推出，以空子句結尾），`Sat.check_sound`／`Sat.unsat` 證明檢查通過時公式沒有模型；檢查由 kernel 以 `decide` 求值，求解器不受信任。改變計劃：不等 cadical 的 LRAT，接下來由 Rust 端自己的求解器產生 RUP 證書。`tests/accept/sat_check.rue`（含鴿籠 PHP(3,2)）、`tests/reject/sat_bad_certificate.rue`
-- [x] `sat_decide`（v0.102）：`crates/rue-elab/src/sat.rs` 是不受信任的 CDCL 求解器（first-UIP 學習），學到的子句各附上單元傳播用到的子句編號（類似 LRAT 的提示），並自空子句往回刪去用不到的子句；`Sat.checkH` 只在提示的子句上做單元傳播，`Sat.checkH_sound`／`Sat.unsatH` 證明它正確。tactic 讀出公式（記下展開過的定義並加進宣告的 `unfolding`，讓 kernel 能確認 `F` 化簡為常值公式）、直接交出 `of_decide_eq_true` 由 kernel 求值（elaborator 的化簡慢約十倍，故不先求值）。可滿足時回報模型。`tests/accept/sat_decide.rue`（PHP(4,3)、PHP(5,4)）、`tests/reject/sat_decide_sat.rue`。限制：PHP(6,5)（50 個證書子句、985 個提示）超過 kernel 的步數上限，下一步要讓檢查更快（例如以陣列或二元樹代替串列的 σ）才能做 32 位元加法器
+- [x] `sat_decide`（v0.102）：`crates/rue-elab/src/sat.rs` 是不受信任的 CDCL 求解器（first-UIP 學習），學到的子句各附上單元傳播用到的子句編號（類似 LRAT 的提示），並自空子句往回刪去用不到的子句；`Sat.checkH` 只在提示的子句上做單元傳播，`Sat.checkH_sound`／`Sat.unsatH` 證明它正確。tactic 讀出公式（記下展開過的定義並加進宣告的 `unfolding`，讓 kernel 能確認 `F` 化簡為常值公式）、直接交出 `of_decide_eq_true` 由 kernel 求值（elaborator 的化簡慢約十倍，故不先求值）。可滿足時回報模型。`tests/accept/sat_decide.rue`（PHP(4,3)、PHP(5,4)）、`tests/reject/sat_decide_sat.rue`。v0.103 在 kernel 加上 whnf 快取（只快取不含自由變數的項，與上下文無關；滿 50000 項就清空，峰值約 175 MB）後，PHP(6,5)（50 個證書子句、985 個提示）約 10 秒，`sat_decide.rue` 由 6 秒降到 2.3 秒
 - [ ] `bv_decide`：bit-blasting 到 SAT，外部求解器回傳 LRAT 證書，由 Rue 寫的檢查器驗證。延後：需要能輸出 LRAT 的求解器（`brew install cadical`；本機只有不輸出 LRAT 的 z3），且 kernel 執行 LRAT 檢查器的速度要先評估
 - [x] `lib/logic/refine`（v0.5，`lib/Std/Refine.rue`）：帶標籤的轉移系統 `Refine.System`、`Run`、`Trace`、`Reachable`、`Refines`；`sim_refines`（前向模擬蘊含 trace 包含）、`sim_trans`、`mapping_refines`（精化映射）、`Inductive` 不變量與 `inductive_reachable`、`sim_with_invariant`、同步積 `prod` 與 `sim_prod`（精化可組合）。範例 `tests/accept/refine.rue`：十進位兩位數計數器精化一般計數器。順帶修正：`induction … with` 的名稱只給明確欄位（與 `cases` 一致）；`show 5 < 10` 中型別未定的數字能與目標的 `Nat` 字面值統一
 - [x] `lib/logic/sep`（v0.16，`lib/Std/Sep.rue`）：堆積是 `Nat → Option Nat`，小指令語言（賦值、`x := [y]`、`[x] := e`、`if`、`while`）的大步語意 `Exec`，存取未配置位址會 abort。`frame`（小堆積上安全的執行延伸到加上不相交部分的堆積）與 `safe_mono`（大堆積上 abort 則小堆積上也 abort）對推導做歸納；由它們證明 frame rule `triple_frame`（旁側條件：框住的斷言不讀 `mods c`），以及 `triple_seq`、`triple_conseq`、`triple_while`（不變量）、`assign_rule`、`load_rule`、`store_rule`、`star_comm`。`swap_spec`：交換兩格的程式對任何內容都正確。`tests/accept/sep.rue`

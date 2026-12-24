@@ -80,6 +80,9 @@ pub struct TypeChecker<'a> {
     /// Compute `Nat` operations on literals natively.
     pub native_nat: bool,
     infer_cache: HashMap<Expr, Expr>,
+    /// Weak head normal forms of closed terms (no free variables): they do
+    /// not depend on the local context. Cleared when it grows large.
+    whnf_cache: HashMap<Expr, Expr>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -93,6 +96,7 @@ impl<'a> TypeChecker<'a> {
             fuel: 50_000_000,
             native_nat: true,
             infer_cache: HashMap::new(),
+            whnf_cache: HashMap::new(),
         }
     }
 
@@ -408,6 +412,23 @@ impl<'a> TypeChecker<'a> {
 
     /// Weak head normal form.
     pub fn whnf(&mut self, e: &Expr) -> Result<Expr> {
+        let closed = !e.has_fvar() && e.bvar_range() == 0;
+        if closed {
+            if let Some(r) = self.whnf_cache.get(e) {
+                return Ok(r.clone());
+            }
+        }
+        let r = self.whnf_go(e)?;
+        if closed {
+            if self.whnf_cache.len() >= 50_000 {
+                self.whnf_cache.clear();
+            }
+            self.whnf_cache.insert(e.clone(), r.clone());
+        }
+        Ok(r)
+    }
+
+    fn whnf_go(&mut self, e: &Expr) -> Result<Expr> {
         let mut cur = e.clone();
         loop {
             cur = self.whnf_core(&cur)?;
