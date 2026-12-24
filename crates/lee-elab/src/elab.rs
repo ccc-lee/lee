@@ -2,6 +2,12 @@
 //! search, numerals and notation.
 
 use crate::meta::{beta, is_flex, MOrigin, Meta};
+
+/// The types numerals take when nothing else decides, tried in order (as
+/// in Lean): a decimal literal is a `Float`, so `1.5 + 1` is too; then a
+/// whole number is a `Nat`.
+const NUMERAL_DEFAULTS: [(&str, usize, &str); 2] =
+    [("OfScientific", 1, "Float"), ("OfNat", 2, "Nat")];
 use crate::State;
 use lee_core::bignum::BigNat;
 use lee_core::env::DeclKind;
@@ -2130,22 +2136,24 @@ impl<'a> Elab<'a> {
                 .map(|p| (p.ty.clone(), p.pos))
                 .collect();
             let mut defaulted = false;
-            for (pty, pos) in goals {
-                let goal = self.m.instantiate(&pty);
-                let (h, args) = goal.unfold_apps();
-                if h.const_name().map(|n| &**n) != Some("OfNat") || args.len() != 2 {
-                    continue;
-                }
-                let Kind::MVar(id) = args[0].head().kind() else {
-                    continue;
-                };
-                if !crate::meta::mentions_mvar(&t, *id) {
-                    continue;
-                }
-                let nat = Expr::cnst("Nat".into(), vec![]);
-                if self.defeq(&args[0], &nat, pos)? {
-                    defaulted = true;
-                    break;
+            'passes: for (class, arity, ty) in NUMERAL_DEFAULTS {
+                for (pty, pos) in &goals {
+                    let goal = self.m.instantiate(pty);
+                    let (h, args) = goal.unfold_apps();
+                    if h.const_name().map(|n| &**n) != Some(class) || args.len() != arity {
+                        continue;
+                    }
+                    let Kind::MVar(id) = args[0].head().kind() else {
+                        continue;
+                    };
+                    if !crate::meta::mentions_mvar(&t, *id) {
+                        continue;
+                    }
+                    let d = Expr::cnst(ty.into(), vec![]);
+                    if self.defeq(&args[0], &d, *pos)? {
+                        defaulted = true;
+                        break 'passes;
+                    }
                 }
             }
             if !defaulted {
@@ -2245,18 +2253,19 @@ impl<'a> Elab<'a> {
                     .iter()
                     .map(|p| (p.ty.clone(), p.pos))
                     .collect();
-                for (pty, ppos) in goals {
-                    let goal = self.m.instantiate(&pty);
-                    let (h, args) = goal.unfold_apps();
-                    if h.const_name().map(|n| &**n) == Some("OfNat")
-                        && args.len() == 2
-                        && is_flex(&args[0])
-                    {
-                        let nat = Expr::cnst("Nat".into(), vec![]);
-                        let (a0, pos) = (args[0].clone(), ppos);
-                        if self.defeq(&a0, &nat, pos)? {
-                            defaulted = true;
-                            break;
+                'passes: for (class, arity, ty) in NUMERAL_DEFAULTS {
+                    for (pty, ppos) in &goals {
+                        let goal = self.m.instantiate(pty);
+                        let (h, args) = goal.unfold_apps();
+                        if h.const_name().map(|n| &**n) == Some(class)
+                            && args.len() == arity
+                            && is_flex(&args[0])
+                        {
+                            let t = Expr::cnst(ty.into(), vec![]);
+                            if self.defeq(&args[0], &t, *ppos)? {
+                                defaulted = true;
+                                break 'passes;
+                            }
                         }
                     }
                 }

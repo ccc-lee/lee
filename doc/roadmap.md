@@ -592,6 +592,7 @@ flowchart LR
 | v0.140 ✅ | MS 集合型別：`Std.HashMap` 改用 Lean 4 的名稱（`get?`、`getD`、`get!`，取代 `find?`／`findD`），加上 `insertIfNew`、`alter`、`modify`、`keys`、`values`、`map`、`filter`、`for (k, v) in m`、`Repr`；`HashSet`（`union`、`inter`、`diff`）。`Std.TreeMap`：以 `Ord` 排序的 AVL 樹，`get?`、`insert`、`erase`、`alter`、`min?`／`max?`、`lowerBound?`（≤ k 的最大鍵）／`upperBound?`、依鍵遞增的 `toList`／`fold`／`for`；`TreeSet`。`Std.Deque`：兩端推入與取出，攤銷常數時間，定理 `toList_pushBack`、`toList_pushFront`。`tests/run/collections.lee` 在 VM 與原生比對，含一千個亂序插入的鍵（樹高在 AVL 界限內、刪除後仍有序）。核心補上 `Repr (α × β)`。Elaborator：沒有型別標註的 `let` 在值 elaborate 完後就把數字的型別定下來（預設 `Nat`，與 Lean 相同）；原本要等到宣告結束，一串這樣的 `let` 留下的 metavariable 對前面的區域變數層層抽象，檢查時間指數成長（`tests/accept/let_numeral_chain.lee`） | 標準函式庫 |
 | v0.141 ✅ | MS 字串（核心，名稱與 Lean 相同）：`splitOn` 改成以字串分隔（原本是字元，與 Lean 不同；呼叫處一併更新），`replace`、`lines`（`\r\n` 亦可，結尾的換行不產生空行）、`words`、`isInfixOf`、`indexOf?`、`lastIndexOf?`、`takeWhile`、`dropWhile`、`takeRight`、`dropRight`、`front`、`back`、`capitalize`、`decapitalize`、`replicate`、`pushn`、`leftpad`、`rightpad`；`Nat.toDigits base n`、`Nat.digitChar`；`Std.Int` 的 `String.toInt?`／`toInt!`。`tests/run/text.lee` 在 VM 與原生比對 | 標準函式庫 |
 | v0.142 ✅ | MS JSON：`Std.Json`（名稱仿 Lean 的 `Lean.Json`）。`Json`（null、bool、num、str、arr、obj）；數字精確（`JsonNumber`：`mantissa × 10^-exponent`，含小數與指數）；字串跳脫完整（`\uXXXX`、代理對、控制字元）；`Json.parse` 依 RFC 8259（拒絕前導零、尾隨輸入、未跳脫的控制字元），錯誤訊息是 `行:欄: 原因`；`compress`、`pretty`；`get?`、`getIdx?`、`getStr?`、`getNat?`、`getInt?`、`getBool?`、`getArr?`、`getObj?`、`setObjVal`；`ToJson`／`FromJson`（Bool、Nat、Int、String、List、Option）與 `getField`。`tests/run/stdjson.lee` 在 VM 與原生比對 | 標準函式庫 |
+| v0.143 ✅ | MS 行程與時間（核心 `IO`，名稱仿 Lean）：`IO.getEnv`、`IO.currentDir`、`IO.monoNanosNow`／`monoMsNow`、`IO.unixNanos`、`IO.sleep`；`IO.Process.output`（`SpawnArgs`：`cmd`、`args`、`stdin`、`cwd`；`Output`：`exitCode`、`stdout`、`stderr`，訊號結束為 128 + n）與 `IO.Process.run`（結束碼非 0 為錯誤）。VM 以另一條執行緒寫入標準輸入，C runtime 以 `fork`／`execvp` 加 `poll` 同時讀寫，大量輸入輸出不會卡住；裸機 RISC-V 為失敗的空實作。`tests/run/process.lee` 在 VM 與原生比對。語法規格書的寫法不限 EBNF。另加 **`Float`**（核心 `lib/core/Float.lee`）：IEEE-754 double，以 `toBits : Nat` 表示，運算是原語（`Float.un`、`Float.bin` 依編號分派，`Float.ofSciPos`／`ofSciNeg` 以 `strtod` 正確捨入，`Float.toSci` 給最短往返的位數；NaN 統一為同一組位元，VM 與原生輸出相同）；`+ - * / ^`、`sqrt`、`exp`、`log`、三角與雙曲函數、`floor`、`ceil`、`round`、`trunc`、`min`、`max`、`mod`、`isNaN`、`isInf`、比較（`<` 可 `decide`）、`toNat`、`Nat.toFloat`、`Float.pi`；`toString` 是最短往返的十進位（`0.1`、`2.0`、`1e21`），在 Lee 中組字串。**小數字面值**：`2.5`、`1e-3`、`6.02e23` 是 `OfScientific.ofScientific m neg e`（與 Lean 相同），`p.1.2` 仍是投影；沒有其他型別時小數預設為 `Float`，且先於整數預設為 `Nat`（`1.5 + 1` 是 `Float`）。`tests/run/floats.lee`。原生程式連結 `-lm`。Float 目前裝箱（位元是 Nat，大於 2⁶² 時是大數），unboxing 在 v1.1 | 標準函式庫 |
 
 ### M0：專案骨架
 
@@ -810,8 +811,9 @@ flowchart LR
 - [x] 集合（v0.140）：`HashMap`、`HashSet`、`TreeMap`／`TreeSet`（有序，AVL）、`Deque`
 - [x] 字串（v0.141）：切割、搜尋、取代、補齊、數字的進位制與解析（浮點數的格式化隨 `Float` 一起做）
 - [x] IO 的錯誤與檔案系統（v0.139）：`IO.Error`、`IO.FS`、`Path`、`IO.eprintln`、`IO.exit`、`IO.ofExcept`
-- [ ] IO 的其餘部分：行程（環境變數、執行子行程）、時間
+- [x] IO 的其餘部分（v0.143）：環境變數、目前目錄、子行程、時間
 - [x] 資料格式：JSON（v0.142，`Std.Json`）
+- [x] 浮點數 `Float`（v0.143）：IEEE-754 double、小數字面值、數學函數、最短往返的 `toString`
 - [ ] 文件：每個模組有 doc comment 與範例（`lee doc`），`skills/lee/SKILL.md` 列出 API
 
 ### MF：語法凍結（v1.0）
@@ -819,9 +821,10 @@ flowchart LR
 **版本規則（2026-12-24 決定）**：v1.0 之前語法可以隨時修改，該改的要盡早改；v1.0 之後，任何讓既有程式無法通過的語法改動都必須升主版本（v2.0、v3.0…），v1.x 只能增加、不能破壞。所以 v1.0 前要把語法檢視清楚。
 
 - [ ] 檢視語法：與 Lean 4 不同而容易出錯的地方、不一致的關鍵字、錯誤訊息差的寫法；先修改再凍結
+  - 已知要修的：`return if c then a else b`、`return (← e)` 無法解析；`show` 是關鍵字而不能當函數名稱；`match` 的多個 scrutinee 有時要加型別標註；在 `let` 的值裡定義的閉包中 `==` 找不到 `BEq Nat`（v0.142 的 `Json.parse` 改寫才繞過）
 - [ ] 語法規格書 `doc/syntax.md`（語法固定之後寫）：
   - 詞法：字元集、識別字、關鍵字、數字與字串字面值、註解、運算子，以及縮排（layout）規則的精確定義
-  - 文法：以 **EBNF** 寫出完整文法（宣告、項、模式、tactic、`do`、巨集與 notation），每條規則附範例
+  - 文法：完整寫出（宣告、項、模式、tactic、`do`、巨集與 notation），每條規則附範例；寫法自行選擇（EBNF 或其他更清楚的形式皆可），重點是精確且能對照 parser 驗證
   - 運算子優先序與結合性表
   - 與 parser 一致：規格中的每個範例都放進測試，由 parser 解析；文法與 `crates/lee-syntax/src/parser.rs` 不符即視為錯誤
 - [ ] 相容性測試：v1.0 的語法測試集，v1.x 必須全部通過

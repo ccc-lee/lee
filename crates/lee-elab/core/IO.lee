@@ -122,6 +122,61 @@ def isDir (path : String) : IO Bool := do
   return k == 2
 
 end FS
+
+/-- The environment variable's value, if it is set. -/
+def getEnv (name : String) : IO (Option String) := do
+  let v ← envGet name
+  let c ← errno
+  if c == 0 then return some v
+  return none
+
+/-- Nanoseconds since some fixed moment (for measuring time). -/
+def monoNanosNow : IO Nat := monoNanos
+
+/-- Milliseconds since some fixed moment (for measuring time). -/
+def monoMsNow : IO Nat := do
+  let n ← monoNanos
+  return n / 1000000
+
+namespace Process
+
+/-- A command to run: the program (found on `PATH`), its arguments, its
+standard input, and the directory to run it in. -/
+structure SpawnArgs where
+  cmd : String
+  args : List String := []
+  stdin : String := ""
+  cwd : Option String := none
+
+/-- What a finished command left: its exit code (128 + n when signal n
+ended it), standard output and standard error. -/
+structure Output where
+  exitCode : Nat
+  stdout : String
+  stderr : String
+
+/-- Runs the command to the end; an error when it cannot start. -/
+def output (a : SpawnArgs) : IO (Except Error Output) := do
+  let out ← procRun a.cmd a.args a.stdin (a.cwd.getD "")
+  let c ← errno
+  if c != 0 then
+    let d ← errmsg
+    return .error ⟨ErrorKind.ofCode c, "run", a.cmd, d⟩
+  let code ← procStatus
+  let err ← procStderr
+  return .ok ⟨code, out, err⟩
+
+/-- Runs the command and returns its standard output; an error when it
+cannot start or exits with a code other than 0. -/
+def run (a : SpawnArgs) : IO (Except Error String) := do
+  match ← output a with
+  | .error e => return .error e
+  | .ok o =>
+    if o.exitCode == 0 then return .ok o.stdout
+    let why := if o.stderr.isEmpty then "" else ": " ++ o.stderr.trim
+    return .error ⟨.other, "run", a.cmd, "exit code " ++ toString o.exitCode ++ why⟩
+
+end Process
 end IO
 
 namespace Path

@@ -999,7 +999,7 @@ impl Parser {
     fn starts_pattern_atom(&self) -> bool {
         match self.peek() {
             Tok::Ident(s) => !KEYWORDS.contains(&s.as_str()),
-            Tok::Num(_) | Tok::Str(_) | Tok::Char(_) => true,
+            Tok::Num(_) | Tok::Sci(..) | Tok::Str(_) | Tok::Char(_) => true,
             Tok::Sym("(") | Tok::Sym("⟨") | Tok::Sym("[") => true,
             Tok::Sym(".") => {
                 matches!(self.peek_at(1), Tok::Sym("(")) || matches!(self.peek_at(1), Tok::Ident(_))
@@ -1101,7 +1101,7 @@ impl Parser {
                     || matches!(s.as_str(), "Type" | "Prop" | "Sort" | "fun")
                     || (s == "do" && !self.no_trailing_do)
             }
-            Tok::Num(_) | Tok::Str(_) | Tok::Char(_) => true,
+            Tok::Num(_) | Tok::Sci(..) | Tok::Str(_) | Tok::Char(_) => true,
             Tok::Sym("(")
             | Tok::Sym("⟨")
             | Tok::Sym("[")
@@ -1221,6 +1221,23 @@ impl Parser {
             Tok::Num(n) => {
                 self.next();
                 ExprKind::Num(n)
+            }
+            Tok::Sci(m, neg, e) => {
+                // `OfScientific.ofScientific m neg e`, as in Lean.
+                self.next();
+                let mk = |kind| Expr { pos, kind };
+                let b = if neg { "Bool.true" } else { "Bool.false" };
+                ExprKind::App(
+                    Box::new(mk(ExprKind::Ident(
+                        "OfScientific.ofScientific".into(),
+                        None,
+                    ))),
+                    vec![
+                        Arg::Pos(mk(ExprKind::Num(m))),
+                        Arg::Pos(mk(ExprKind::Ident(b.into(), None))),
+                        Arg::Pos(mk(ExprKind::Num(e))),
+                    ],
+                )
             }
             Tok::Str(s) => {
                 self.next();
@@ -3149,6 +3166,7 @@ fn describe(t: &Tok) -> String {
     match t {
         Tok::Ident(s) => format!("`{s}`"),
         Tok::Num(n) => format!("`{n}`"),
+        Tok::Sci(..) => "a decimal number".into(),
         Tok::Str(_) => "a string".into(),
         Tok::Char(_) => "a character".into(),
         Tok::Sym(s) => format!("`{s}`"),

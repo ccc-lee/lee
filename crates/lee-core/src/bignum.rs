@@ -27,6 +27,12 @@ impl BigNat {
         b
     }
 
+    /// The number modulo 2⁶⁴.
+    pub fn low_u64(&self) -> u64 {
+        let l = |i: usize| self.limbs.get(i).copied().unwrap_or(0) as u64;
+        l(0) | (l(1) << 32)
+    }
+
     pub fn to_u64(&self) -> Option<u64> {
         match self.limbs.len() {
             0 => Some(0),

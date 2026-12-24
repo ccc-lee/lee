@@ -33,6 +33,154 @@ pub struct Machine {
     pub args: Vec<String>,
     /// The last file system primitive's error: code (0: none) and text.
     io_err: (u64, String),
+    /// The last child process's exit code and standard error.
+    proc: (u64, String),
+}
+
+/// A float's bits, with every NaN the same (runtime/lee.c does the same),
+/// so that the VM and native programs agree.
+fn float_bits(x: f64) -> u64 {
+    if x.is_nan() {
+        0x7ff8_0000_0000_0000
+    } else {
+        x.to_bits()
+    }
+}
+
+/// `Float.un`'s operations (lib/core/Float.lee, runtime/lee.c).
+fn float_un(op: u64, a: f64) -> f64 {
+    match op {
+        0 => -a,
+        1 => a.abs(),
+        2 => a.sqrt(),
+        3 => a.exp(),
+        4 => a.ln(),
+        5 => a.sin(),
+        6 => a.cos(),
+        7 => a.tan(),
+        8 => a.asin(),
+        9 => a.acos(),
+        10 => a.atan(),
+        11 => a.floor(),
+        12 => a.ceil(),
+        13 => a.round(),
+        14 => a.trunc(),
+        15 => a.sinh(),
+        16 => a.cosh(),
+        17 => a.tanh(),
+        18 => a.log2(),
+        19 => a.log10(),
+        20 => a.exp2(),
+        21 => a.cbrt(),
+        _ => f64::NAN,
+    }
+}
+
+/// `Float.bin`'s operations: arithmetic gives bits, comparisons 0 or 1.
+fn float_bin(op: u64, a: f64, b: f64) -> u64 {
+    let f = match op {
+        0 => a + b,
+        1 => a - b,
+        2 => a * b,
+        3 => a / b,
+        4 => a.powf(b),
+        5 => a.atan2(b),
+        6 => return (a < b) as u64,
+        7 => return (a <= b) as u64,
+        8 => return (a == b) as u64,
+        9 => {
+            // C's fmin and fmax: a NaN argument loses.
+            if a.is_nan() {
+                b
+            } else if b.is_nan() || a <= b {
+                a
+            } else {
+                b
+            }
+        }
+        10 => {
+            if a.is_nan() {
+                b
+            } else if b.is_nan() || a >= b {
+                a
+            } else {
+                b
+            }
+        }
+        11 => a % b,
+        _ => f64::NAN,
+    };
+    float_bits(f)
+}
+
+/// The shortest `d.ddde±x` that reads back as `a` (`inf`, `-inf`, `NaN`).
+fn float_sci(a: f64) -> String {
+    if a.is_nan() {
+        return "NaN".into();
+    }
+    if a.is_infinite() {
+        return if a > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    for p in 0..17 {
+        let s = format!("{a:.p$e}");
+        if s.parse::<f64>() == Ok(a) {
+            return s;
+        }
+    }
+    format!("{a:.16e}")
+}
+
+/// When the program started, for `IO.monoNanos`.
+static MONO_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// An `std::io::Error`'s text without its `(os error N)`.
+fn strip_os(text: &str) -> String {
+    match text.find(" (os error") {
+        Some(i) => text[..i].to_string(),
+        None => text.to_string(),
+    }
+}
+
+/// Runs a command to the end: its exit code (128 + n for signal n), standard
+/// output and standard error. Standard input is written from another
+/// thread, so that a child filling its output pipe cannot block it.
+fn run_process(
+    cmd: &str,
+    args: &[String],
+    input: String,
+    cwd: &str,
+) -> std::io::Result<(u64, String, String)> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(cmd);
+    c.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !cwd.is_empty() {
+        c.current_dir(cwd);
+    }
+    let mut child = c.spawn()?;
+    let mut stdin = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        if let Some(s) = stdin.as_mut() {
+            let _ = s.write_all(input.as_bytes());
+        }
+    });
+    let out = child.wait_with_output()?;
+    let _ = writer.join();
+    let code = match out.status.code() {
+        Some(c) => c as u64,
+        None => {
+            use std::os::unix::process::ExitStatusExt as _;
+            128 + out.status.signal().unwrap_or(0) as u64
+        }
+    };
+    Ok((
+        code,
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
 }
 
 /// The error with which `IO.exit` stops the machine: this prefix, then the
@@ -74,6 +222,7 @@ impl Machine {
             out,
             args: Vec::new(),
             io_err: (0, String::new()),
+            proc: (0, String::new()),
         }
     }
 
@@ -346,6 +495,21 @@ impl Machine {
             .ok_or_else(|| "runtime error: expected a string".to_string())
     }
 
+    /// A `Float`'s bits: the low 64 bits of the number.
+    fn bits_arg(&self, base: usize, i: usize) -> RResult<u64> {
+        match &self.stack[base + i] {
+            Value::Nat(n) => Ok(*n),
+            _ => Ok(self.nat_arg(base, i)?.low_u64()),
+        }
+    }
+
+    fn str_list_arg(&self, base: usize, i: usize) -> RResult<Vec<String>> {
+        self.stack[base + i]
+            .list_items()
+            .and_then(|xs| xs.iter().map(|x| x.to_string_value()).collect())
+            .ok_or_else(|| "runtime error: expected a list of strings".to_string())
+    }
+
     fn prim(&mut self, p: Prim, base: usize) -> RResult<Value> {
         // Fast paths on machine words.
         if let (Value::Nat(a), Some(Value::Nat(b))) = (&self.stack[base], self.stack.get(base + 1))
@@ -599,6 +763,85 @@ impl Machine {
             }
             Prim::Errno => Value::Nat(self.io_err.0),
             Prim::Errmsg => Value::string(&self.io_err.1.clone()),
+            Prim::EnvGet => {
+                let name = self.str_arg(base, 0)?;
+                match std::env::var(&name) {
+                    Ok(v) => {
+                        self.io_err = (0, String::new());
+                        Value::string(&v)
+                    }
+                    Err(_) => {
+                        self.io_err = (1, "not set".into());
+                        Value::string("")
+                    }
+                }
+            }
+            Prim::CurrentDir => Value::string(
+                &std::env::current_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+            Prim::MonoNanos => {
+                let t = MONO_START.get_or_init(std::time::Instant::now).elapsed();
+                Value::Nat(t.as_nanos() as u64)
+            }
+            Prim::UnixNanos => {
+                let t = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                Value::Nat(t)
+            }
+            Prim::Sleep => {
+                let ms = self.u64_arg(base, 0).unwrap_or(u64::MAX);
+                let _ = self.out.flush();
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                Value::Tag(0)
+            }
+            Prim::ProcRun => {
+                let cmd = self.str_arg(base, 0)?;
+                let args = self.str_list_arg(base, 1)?;
+                let input = self.str_arg(base, 2)?;
+                let cwd = self.str_arg(base, 3)?;
+                let _ = self.out.flush();
+                match run_process(&cmd, &args, input, &cwd) {
+                    Ok((code, out, err)) => {
+                        self.io_err = (0, String::new());
+                        self.proc = (code, err);
+                        Value::string(&out)
+                    }
+                    Err(e) => {
+                        self.io_err = (io_code(&e), strip_os(&e.to_string()));
+                        self.proc = (127, String::new());
+                        Value::string("")
+                    }
+                }
+            }
+            Prim::ProcStatus => Value::Nat(self.proc.0),
+            Prim::ProcStderr => Value::string(&self.proc.1.clone()),
+            Prim::FloatOfSciPos | Prim::FloatOfSciNeg => {
+                let m = self.nat_arg(base, 0)?.to_string();
+                let e = self.nat_arg(base, 1)?;
+                let e = e.to_u64().unwrap_or(u64::MAX).min(1_000_000);
+                let sign = if p == Prim::FloatOfSciNeg { "-" } else { "" };
+                let x: f64 = format!("{m}e{sign}{e}").parse().unwrap_or(f64::NAN);
+                Value::Nat(float_bits(x))
+            }
+            Prim::FloatUn => {
+                let op = self.u64_arg(base, 0)?;
+                let a = f64::from_bits(self.bits_arg(base, 1)?);
+                Value::Nat(float_bits(float_un(op, a)))
+            }
+            Prim::FloatBin => {
+                let op = self.u64_arg(base, 0)?;
+                let a = f64::from_bits(self.bits_arg(base, 1)?);
+                let b = f64::from_bits(self.bits_arg(base, 2)?);
+                Value::Nat(float_bin(op, a, b))
+            }
+            Prim::FloatToSci => {
+                let a = f64::from_bits(self.bits_arg(base, 0)?);
+                Value::string(&float_sci(a))
+            }
             Prim::FsKind => {
                 let path = self.str_arg(base, 0)?;
                 Value::Nat(match std::fs::metadata(&path) {

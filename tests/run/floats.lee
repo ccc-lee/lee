@@ -1,0 +1,42 @@
+-- Float: literals, arithmetic, functions, comparison, printing, conversion.
+-- sem: Sem.lee has no floating-point primitives
+def mean (xs : List Float) : Float := xs.foldl (· + ·) 0 / xs.length.toFloat
+
+def main : IO Unit := do
+  let x := 1.5
+  IO.println (toString (x + 1))
+  IO.println (toString [0.1, 0.1 + 0.2, 2.0, 1e21, 1e20, 1.5e-8, 0.000001, 1e-7, -0.0, 123.456])
+  IO.println (toString (1.0 / 3.0, 2.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0))
+  IO.println (toString (Float.sqrt 2.0, Float.pi, Float.exp 1.0))
+  IO.println (toString (Float.sin 0.0, Float.cos 0.0, Float.atan2 1.0 1.0 * 4.0))
+  IO.println (toString ((2.0 : Float) ^ 10.0, Float.log 1.0, Float.log10 1000.0))
+  IO.println (toString (Float.floor 2.7, Float.ceil 2.1, Float.round 2.5, Float.round (-2.5), Float.trunc (-2.7)))
+  IO.println (toString (decide ((1.0 : Float) < 2.0), (0.1 + 0.2 : Float) == 0.3, Float.nan == Float.nan))
+  IO.println (toString (Float.nan.isNaN, Float.inf.isInf, (1.0 : Float).isFinite))
+  IO.println (toString ((3.99 : Float).toNat, (1e20 : Float).toNat, (-5.0 : Float).toNat, Float.nan.toNat))
+  IO.println (toString (mean [1.0, 2.0, 3.0, 4.0]))
+  IO.println (toString ((7 : Float), (12345678901234567890 : Nat).toFloat))
+  IO.println (toString (Float.min 1.0 Float.nan, Float.max 1.0 2.0, Float.mod 7.5 2.0))
+  IO.println (toString (compare (1.0 : Float) 2.0 == .lt, (2.5 : Float).toBits))
+  IO.println (toString (5e-324 : Float))
+  IO.println (toString (1.7976931348623157e308 : Float))
+  let p := (1, 2)
+  IO.println (toString p.1)
+
+-- expect: 2.5
+-- expect: [0.1, 0.30000000000000004, 2.0, 1e21, 100000000000000000000.0, 1.5e-8, 0.000001, 1e-7, -0.0, 123.456]
+-- expect: (0.3333333333333333, (inf, (-inf, NaN)))
+-- expect: (1.4142135623730951, (3.141592653589793, 2.718281828459045))
+-- expect: (0.0, (1.0, 3.141592653589793))
+-- expect: (1024.0, (0.0, 3.0))
+-- expect: (2.0, (3.0, (3.0, (-3.0, -2.0))))
+-- expect: (true, (false, false))
+-- expect: (true, (true, true))
+-- expect: (3, (100000000000000000000, (0, 0)))
+-- expect: 2.5
+-- expect: (7.0, 12345678901234567000.0)
+-- expect: (1.0, (2.0, 1.5))
+-- expect: (true, 4612811918334230528)
+-- expect: 5e-324
+-- expect: 1.7976931348623157e308
+-- expect: 1

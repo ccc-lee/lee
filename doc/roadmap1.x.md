@@ -64,7 +64,7 @@ flowchart LR
 v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接近 Rust。
 
 - [ ] 單態化：泛型函數依型別引數複製，讓 `Nat`、`UInt64` 等不經過 box
-- [ ] Unboxing：`UInt8`…`UInt64`、`Float`、`Char` 與只有一個欄位的結構在 IR 中不配置
+- [ ] Unboxing：`UInt8`…`UInt64`、`Float`、`Char` 與只有一個欄位的結構在 IR 中不配置（`Float` 在 v0.143 是 `⟨toBits : Nat⟩`，多數 double 的位元超過 2⁶²，原生程式中每個值都配置大數，是浮點運算最需要改的地方）
 - [ ] Perceus 的借用推論（參數只讀時不增減參考計數）與記憶體重用。roadmap.md M9 記錄過一次失敗的 reuse（filter 讓 token 跨過遞迴呼叫）：這次要在重用前判斷 token 會不會活過呼叫
 - [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式，`lee run` 不必經 C 編譯器；放在獨立 crate，`lee-core`、`lee-check` 仍無外部依賴
 - [ ] `bench/`：與 Rust 版本比較的基準測試，加進 CI（只記錄、不讓 CI 失敗）

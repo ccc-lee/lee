@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <math.h>
 /* Bare metal (newlib without an OS) has no file system: the file system
    primitives then fail with "no file system". */
 #ifdef LEE_NO_THREADS
@@ -18,6 +19,11 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <time.h>
 #endif
 
 typedef lee_ctor_t ctor_t;
@@ -1409,6 +1415,294 @@ rv lee_IO_fsCreateDir(rv path, rv w) { lee_dec(path); return fs_none(w); }
 rv lee_IO_fsReadDir(rv path, rv w) { lee_dec(path); fs_none(w); return NIL; }
 rv lee_IO_fsRename(rv src, rv dst, rv w) { lee_dec(src); lee_dec(dst); return fs_none(w); }
 rv lee_IO_fsKind(rv path, rv w) { lee_dec(path); lee_dec(w); return LEE_NAT(0); }
+#endif
+
+/* `Float`: IEEE-754 doubles kept as their bits in a Nat (lib/core/Float.lee),
+   with every NaN the same so that native programs agree with the VM. */
+static uint64_t f_bits(rv v) {
+    uint64_t x;
+    if (to_u64(v, &x)) { lee_dec(v); return x; }
+    big_t *b = (big_t *)v;
+    x = b->d[0] | (b->len > 1 ? (uint64_t)b->d[1] << 32 : 0);
+    lee_dec(v);
+    return x;
+}
+
+static double f_of(rv v) { uint64_t x = f_bits(v); double d; memcpy(&d, &x, 8); return d; }
+
+static rv f_ret(double d) {
+    uint64_t x;
+    if (isnan(d)) x = 0x7ff8000000000000ull; else memcpy(&x, &d, 8);
+    return lee_ffi_ret(x);
+}
+
+static rv f_of_sci(rv m, rv e, int neg) {
+    rv ms = lee_Nat_repr(m);
+    uint64_t x;
+    if (!to_u64(e, &x) || x > 1000000) x = 1000000;
+    lee_dec(e);
+    str_t *s = as_str(ms);
+    char *buf = xmalloc(s->len + 32);
+    memcpy(buf, s->s, s->len);
+    snprintf(buf + s->len, 32, "e%s%llu", neg ? "-" : "", (unsigned long long)x);
+    lee_dec(ms);
+    double d = strtod(buf, NULL);
+    free(buf);
+    return f_ret(d);
+}
+
+rv lee_Float_ofSciPos(rv m, rv e) { return f_of_sci(m, e, 0); }
+rv lee_Float_ofSciNeg(rv m, rv e) { return f_of_sci(m, e, 1); }
+
+rv lee_Float_un(rv op, rv a) {
+    uint64_t o = lee_ffi_arg(op);
+    double x = f_of(a), r;
+    switch (o) {
+    case 0: r = -x; break;
+    case 1: r = fabs(x); break;
+    case 2: r = sqrt(x); break;
+    case 3: r = exp(x); break;
+    case 4: r = log(x); break;
+    case 5: r = sin(x); break;
+    case 6: r = cos(x); break;
+    case 7: r = tan(x); break;
+    case 8: r = asin(x); break;
+    case 9: r = acos(x); break;
+    case 10: r = atan(x); break;
+    case 11: r = floor(x); break;
+    case 12: r = ceil(x); break;
+    case 13: r = round(x); break;
+    case 14: r = trunc(x); break;
+    case 15: r = sinh(x); break;
+    case 16: r = cosh(x); break;
+    case 17: r = tanh(x); break;
+    case 18: r = log2(x); break;
+    case 19: r = log10(x); break;
+    case 20: r = exp2(x); break;
+    case 21: r = cbrt(x); break;
+    default: r = NAN;
+    }
+    return f_ret(r);
+}
+
+rv lee_Float_bin(rv op, rv a, rv b) {
+    uint64_t o = lee_ffi_arg(op);
+    double x = f_of(a), y = f_of(b), r;
+    switch (o) {
+    case 0: r = x + y; break;
+    case 1: r = x - y; break;
+    case 2: r = x * y; break;
+    case 3: r = x / y; break;
+    case 4: r = pow(x, y); break;
+    case 5: r = atan2(x, y); break;
+    case 6: return LEE_NAT(x < y);
+    case 7: return LEE_NAT(x <= y);
+    case 8: return LEE_NAT(x == y);
+    case 9: r = fmin(x, y); break;
+    case 10: r = fmax(x, y); break;
+    case 11: r = fmod(x, y); break;
+    default: r = NAN;
+    }
+    return f_ret(r);
+}
+
+/* The shortest d.ddde±x that reads back as the number, written as Rust
+   writes it (`1.5e-7`, `1e21`), so that the VM and native programs agree. */
+rv lee_Float_toSci(rv a) {
+    double x = f_of(a);
+    if (isnan(x)) return mk_str("NaN", 3);
+    if (isinf(x)) return x > 0 ? mk_str("inf", 3) : mk_str("-inf", 4);
+    char buf[64];
+    int p = 0;
+    for (; p < 17; p++) {
+        snprintf(buf, sizeof buf, "%.*e", p, x);
+        if (strtod(buf, NULL) == x) break;
+    }
+    if (p == 17) snprintf(buf, sizeof buf, "%.16e", x);
+    char *e = strchr(buf, 'e');
+    int ex = atoi(e + 1);
+    int n = snprintf(e, sizeof buf - (size_t)(e - buf), "e%d", ex);
+    return mk_str(buf, (size_t)(e - buf) + (size_t)n);
+}
+
+/* The environment, the clock and child processes. */
+static uint64_t g_proc_status;
+static char *g_proc_err;
+static size_t g_proc_err_len;
+
+rv lee_IO_procStatus(rv w) { lee_dec(w); return lee_ffi_ret(g_proc_status); }
+rv lee_IO_procStderr(rv w) {
+    lee_dec(w);
+    return mk_str(g_proc_err ? g_proc_err : "", g_proc_err_len);
+}
+
+#ifndef LEE_NO_FS
+rv lee_IO_envGet(rv name, rv w) {
+    lee_dec(w);
+    char *n = c_path(name);
+    lee_dec(name);
+    const char *v = getenv(n);
+    free(n);
+    if (!v) {
+        g_io_code = 1;
+        snprintf(g_io_msg, sizeof g_io_msg, "not set");
+        return mk_str("", 0);
+    }
+    io_ok();
+    return mk_str(v, strlen(v));
+}
+
+rv lee_IO_currentDir(rv w) {
+    lee_dec(w);
+    char buf[4096];
+    if (!getcwd(buf, sizeof buf)) return mk_str("", 0);
+    return mk_str(buf, strlen(buf));
+}
+
+static uint64_t g_mono_start;
+
+static uint64_t clock_ns(clockid_t id) {
+    struct timespec t;
+    if (clock_gettime(id, &t) != 0) return 0;
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+rv lee_IO_monoNanos(rv w) {
+    lee_dec(w);
+    uint64_t t = clock_ns(CLOCK_MONOTONIC);
+    if (!g_mono_start) g_mono_start = t ? t : 1;
+    return lee_ffi_ret(t - g_mono_start);
+}
+
+rv lee_IO_unixNanos(rv w) { lee_dec(w); return lee_ffi_ret(clock_ns(CLOCK_REALTIME)); }
+
+rv lee_IO_sleep(rv ms, rv w) {
+    lee_dec(w);
+    uint64_t m = lee_ffi_arg(ms);
+    fflush(stdout);
+    struct timespec t = {(time_t)(m / 1000), (long)(m % 1000) * 1000000L};
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+    return LEE_UNIT;
+}
+
+/* Appends what is readable on `fd` to the buffer; 0 at the end. */
+static int drain(int fd, char **buf, size_t *len, size_t *cap) {
+    if (*len + 4096 > *cap) *buf = xrealloc(*buf, *cap = 2 * *cap + 4096);
+    ssize_t n = read(fd, *buf + *len, *cap - *len);
+    if (n > 0) { *len += (size_t)n; return 1; }
+    if (n < 0 && errno == EINTR) return 1;
+    return 0;
+}
+
+rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
+    lee_dec(w);
+    size_t argc = 1;
+    for (rv p = args; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) argc++;
+    char **argv = xmalloc((argc + 1) * sizeof *argv);
+    argv[0] = c_path(cmd);
+    size_t i = 1;
+    for (rv p = args; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) argv[i++] = c_path(((ctor_t *)p)->f[0]);
+    argv[argc] = NULL;
+    char *dir = c_path(cwd);
+    lee_dec(cmd);
+    lee_dec(args);
+    lee_dec(cwd);
+    int pin[2], pout[2], perr[2], pexec[2];
+    fflush(stdout);
+    fflush(stderr);
+    int ok = pipe(pin) == 0 && pipe(pout) == 0 && pipe(perr) == 0 && pipe(pexec) == 0;
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) {
+        dup2(pin[0], 0);
+        dup2(pout[1], 1);
+        dup2(perr[1], 2);
+        close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]);
+        close(perr[0]); close(perr[1]); close(pexec[0]);
+        fcntl(pexec[1], F_SETFD, FD_CLOEXEC);
+        int e = 0;
+        if (dir[0] && chdir(dir) != 0) e = errno;
+        else { execvp(argv[0], argv); e = errno; }
+        /* Tell the parent why it did not start. */
+        ssize_t r = write(pexec[1], &e, sizeof e);
+        (void)r;
+        _exit(127);
+    }
+    for (size_t k = 0; k < argc; k++) free(argv[k]);
+    free(argv);
+    free(dir);
+    if (pid < 0) {
+        io_fail(errno, NULL);
+        lee_dec(input);
+        g_proc_status = 127;
+        g_proc_err_len = 0;
+        return mk_str("", 0);
+    }
+    close(pin[0]); close(pout[1]); close(perr[1]); close(pexec[1]);
+    /* Non-blocking: a write of the whole input to a full pipe would wait
+       while the child waits for its output to be read. */
+    fcntl(pin[1], F_SETFL, fcntl(pin[1], F_GETFL) | O_NONBLOCK);
+    int e = 0;
+    ssize_t got = read(pexec[0], &e, sizeof e);
+    close(pexec[0]);
+    if (got == (ssize_t)sizeof e) {
+        close(pin[1]); close(pout[0]); close(perr[0]);
+        waitpid(pid, NULL, 0);
+        io_fail(e, NULL);
+        lee_dec(input);
+        g_proc_status = 127;
+        g_proc_err_len = 0;
+        return mk_str("", 0);
+    }
+    /* Feed standard input and read both outputs, without blocking on any. */
+    void (*old)(int) = signal(SIGPIPE, SIG_IGN);
+    str_t *in = as_str(input);
+    size_t off = 0, olen = 0, ocap = 0, elen = 0, ecap = 0;
+    char *obuf = NULL, *ebuf = NULL;
+    int fin = in->len ? pin[1] : (close(pin[1]), -1), fo = pout[0], fe = perr[0];
+    while (fin >= 0 || fo >= 0 || fe >= 0) {
+        struct pollfd fds[3] = {{fin, POLLOUT, 0}, {fo, POLLIN, 0}, {fe, POLLIN, 0}};
+        if (poll(fds, 3, -1) < 0) { if (errno == EINTR) continue; break; }
+        if (fin >= 0 && fds[0].revents) {
+            ssize_t n = write(fin, in->s + off, in->len - off);
+            if (n > 0) off += (size_t)n;
+            if (n < 0 && errno != EINTR && errno != EAGAIN) off = in->len;
+            if (off >= in->len) { close(fin); fin = -1; }
+        }
+        if (fo >= 0 && fds[1].revents && !drain(fo, &obuf, &olen, &ocap)) { close(fo); fo = -1; }
+        if (fe >= 0 && fds[2].revents && !drain(fe, &ebuf, &elen, &ecap)) { close(fe); fe = -1; }
+    }
+    signal(SIGPIPE, old);
+    lee_dec(input);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    g_proc_status = WIFEXITED(st) ? (uint64_t)WEXITSTATUS(st)
+                  : WIFSIGNALED(st) ? 128 + (uint64_t)WTERMSIG(st) : 127;
+    free(g_proc_err);
+    g_proc_err = ebuf;
+    g_proc_err_len = elen;
+    io_ok();
+    rv r = mk_str(obuf ? obuf : "", olen);
+    free(obuf);
+    return r;
+}
+#else
+rv lee_IO_envGet(rv name, rv w) {
+    lee_dec(name);
+    lee_dec(w);
+    g_io_code = 1;
+    snprintf(g_io_msg, sizeof g_io_msg, "not set");
+    return mk_str("", 0);
+}
+rv lee_IO_currentDir(rv w) { lee_dec(w); return mk_str("", 0); }
+rv lee_IO_monoNanos(rv w) { lee_dec(w); return LEE_NAT(0); }
+rv lee_IO_unixNanos(rv w) { lee_dec(w); return LEE_NAT(0); }
+rv lee_IO_sleep(rv ms, rv w) { lee_dec(ms); lee_dec(w); return LEE_UNIT; }
+rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv w) {
+    lee_dec(cmd); lee_dec(args); lee_dec(input); lee_dec(cwd); lee_dec(w);
+    io_fail(ENOSYS, "no processes");
+    g_proc_status = 127;
+    return mk_str("", 0);
+}
 #endif
 
 /* `Std.Raw`: memory at byte addresses, unchecked like C (address 0 is

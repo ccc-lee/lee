@@ -1,0 +1,161 @@
+/-!
+Floating-point numbers: IEEE-754 doubles, as the hardware computes them.
+
+`2.5`, `1e-3` and `6.02e23` are `OfScientific.ofScientific` applications,
+as in Lean; a decimal literal with no other type is a `Float`. `toString`
+gives the shortest decimal that reads back as the same number (`0.1`,
+`2.0`, `1e21`).
+
+A `Float` is its 64 bits (`toBits`); the operations are primitives, opaque
+to proofs: nothing is proved about rounding.
+-/
+
+/-- A double, as its 64 bits. -/
+structure Float where
+  toBits : Nat
+
+/-- What decimal literals mean: `m × 10^(-e)` when the flag is set, else
+`m × 10^e`. -/
+class OfScientific (α : Type u) where
+  ofScientific : Nat → Bool → Nat → α
+
+namespace Float
+
+@[extern "Float.ofSciPos"]
+opaque ofSciPos (m e : Nat) : Nat
+@[extern "Float.ofSciNeg"]
+opaque ofSciNeg (m e : Nat) : Nat
+-- One-argument operations by number (crates/lee-vm, runtime/lee.c).
+@[extern "Float.un"]
+opaque un (op a : Nat) : Nat
+-- Two-argument operations; comparisons give 0 or 1.
+@[extern "Float.bin"]
+opaque bin (op a b : Nat) : Nat
+-- The shortest `d.ddde±x` that reads back as the number, or `NaN`,
+-- `inf`, `-inf`.
+@[extern "Float.toSci"]
+opaque toSci (a : Nat) : String
+
+/-- The double with these bits (modulo 2⁶⁴). -/
+def ofBits (b : Nat) : Float := ⟨b % 18446744073709551616⟩
+
+/-- The nearest double to `m × 10^(-e)` (`neg`) or `m × 10^e`. -/
+def ofScientific (m : Nat) (neg : Bool) (e : Nat) : Float :=
+  ⟨if neg then ofSciNeg m e else ofSciPos m e⟩
+
+/-- The nearest double to `n`. -/
+def ofNat (n : Nat) : Float := ⟨ofSciPos n 0⟩
+
+def neg (a : Float) : Float := ⟨un 0 a.toBits⟩
+def abs (a : Float) : Float := ⟨un 1 a.toBits⟩
+def sqrt (a : Float) : Float := ⟨un 2 a.toBits⟩
+def exp (a : Float) : Float := ⟨un 3 a.toBits⟩
+/-- The natural logarithm. -/
+def log (a : Float) : Float := ⟨un 4 a.toBits⟩
+def sin (a : Float) : Float := ⟨un 5 a.toBits⟩
+def cos (a : Float) : Float := ⟨un 6 a.toBits⟩
+def tan (a : Float) : Float := ⟨un 7 a.toBits⟩
+def asin (a : Float) : Float := ⟨un 8 a.toBits⟩
+def acos (a : Float) : Float := ⟨un 9 a.toBits⟩
+def atan (a : Float) : Float := ⟨un 10 a.toBits⟩
+def floor (a : Float) : Float := ⟨un 11 a.toBits⟩
+def ceil (a : Float) : Float := ⟨un 12 a.toBits⟩
+/-- To the nearest integer, halves away from zero. -/
+def round (a : Float) : Float := ⟨un 13 a.toBits⟩
+/-- Toward zero. -/
+def trunc (a : Float) : Float := ⟨un 14 a.toBits⟩
+def sinh (a : Float) : Float := ⟨un 15 a.toBits⟩
+def cosh (a : Float) : Float := ⟨un 16 a.toBits⟩
+def tanh (a : Float) : Float := ⟨un 17 a.toBits⟩
+def log2 (a : Float) : Float := ⟨un 18 a.toBits⟩
+def log10 (a : Float) : Float := ⟨un 19 a.toBits⟩
+def exp2 (a : Float) : Float := ⟨un 20 a.toBits⟩
+def cbrt (a : Float) : Float := ⟨un 21 a.toBits⟩
+
+def add (a b : Float) : Float := ⟨bin 0 a.toBits b.toBits⟩
+def sub (a b : Float) : Float := ⟨bin 1 a.toBits b.toBits⟩
+def mul (a b : Float) : Float := ⟨bin 2 a.toBits b.toBits⟩
+def div (a b : Float) : Float := ⟨bin 3 a.toBits b.toBits⟩
+def pow (a b : Float) : Float := ⟨bin 4 a.toBits b.toBits⟩
+/-- The angle of the point `(x, y)`: `atan2 y x`. -/
+def atan2 (y x : Float) : Float := ⟨bin 5 y.toBits x.toBits⟩
+def lt (a b : Float) : Bool := bin 6 a.toBits b.toBits == 1
+def le (a b : Float) : Bool := bin 7 a.toBits b.toBits == 1
+/-- IEEE equality: `nan` is not equal to itself, `-0.0` equals `0.0`. -/
+def beq (a b : Float) : Bool := bin 8 a.toBits b.toBits == 1
+/-- The smaller; a NaN argument loses. -/
+def min (a b : Float) : Float := ⟨bin 9 a.toBits b.toBits⟩
+/-- The larger; a NaN argument loses. -/
+def max (a b : Float) : Float := ⟨bin 10 a.toBits b.toBits⟩
+/-- The remainder of `a / b` truncated toward zero (C's `fmod`). -/
+def mod (a b : Float) : Float := ⟨bin 11 a.toBits b.toBits⟩
+
+def isNaN (a : Float) : Bool := !a.beq a
+def isFinite (a : Float) : Bool := !(a.sub a).isNaN
+def isInf (a : Float) : Bool := !a.isNaN && !a.isFinite
+
+def inf : Float := ⟨0x7FF0000000000000⟩
+def nan : Float := ⟨0x7FF8000000000000⟩
+def pi : Float := ofScientific 31415926535897932384626 true 22
+
+/-- The integer part (toward zero) of a finite number at least 0; 0 for
+negative numbers, infinities and NaN. -/
+def toNat (a : Float) : Nat :=
+  let b := a.toBits
+  let e := (b / 4503599627370496) % 2048
+  if b ≥ 9223372036854775808 || e == 2047 || e < 1023 then 0
+  else
+    let m := 4503599627370496 + b % 4503599627370496
+    if e ≥ 1075 then Nat.shiftLeft m (e - 1075) else Nat.shiftRight m (1075 - e)
+
+/-- `n` zeros. -/
+def zeros (n : Nat) : String := String.replicate n '0'
+
+/-- The shortest decimal that reads back as the number: fixed notation
+from `1e-7` up to `1e21` (`0.000001`, `2.0`, `123.5`), else `1.5e-8`,
+`1e21`. -/
+def toString (a : Float) : String :=
+  let s := toSci a.toBits
+  if s == "NaN" || s == "inf" || s == "-inf" then s
+  else
+    let neg := s.startsWith "-"
+    let s := if neg then s.drop 1 else s
+    let parts := s.splitOn "e"
+    let mant := parts.headD "0"
+    let ex := parts.getLastD "0"
+    let digits := mant.replace "." ""
+    let n := digits.length
+    let body :=
+      if ex.startsWith "-" then
+        let k := (ex.drop 1).toNat!
+        if k < 7 then "0." ++ zeros (k - 1) ++ digits else mant ++ "e-" ++ ex.drop 1
+      else
+        let e := ex.toNat!
+        if e < 21 then
+          if n ≤ e + 1 then digits ++ zeros (e + 1 - n) ++ ".0"
+          else digits.take (e + 1) ++ "." ++ digits.drop (e + 1)
+        else mant ++ "e" ++ ex
+    if neg then "-" ++ body else body
+
+end Float
+
+instance : OfScientific Float := ⟨Float.ofScientific⟩
+instance {n : Nat} : OfNat Float n := ⟨Float.ofNat n⟩
+instance : Inhabited Float := ⟨⟨0⟩⟩
+instance : Add Float := ⟨Float.add⟩
+instance : Sub Float := ⟨Float.sub⟩
+instance : Mul Float := ⟨Float.mul⟩
+instance : Div Float := ⟨Float.div⟩
+instance : Pow Float := ⟨Float.pow⟩
+instance : Neg Float := ⟨Float.neg⟩
+instance : BEq Float := ⟨Float.beq⟩
+instance : LT Float := ⟨fun a b => Float.lt a b = true⟩
+instance : LE Float := ⟨fun a b => Float.le a b = true⟩
+instance (a b : Float) : Decidable (a < b) := Bool.decEq (Float.lt a b) true
+instance (a b : Float) : Decidable (a ≤ b) := Bool.decEq (Float.le a b) true
+instance : Ord Float := ⟨fun a b => if Float.lt a b then .lt else if Float.beq a b then .eq else .gt⟩
+instance : ToString Float := ⟨Float.toString⟩
+instance : Repr Float := ⟨Float.toString⟩
+instance : Hashable Float := ⟨fun a => a.toBits⟩
+
+def Nat.toFloat (n : Nat) : Float := Float.ofNat n

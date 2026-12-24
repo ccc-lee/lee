@@ -41,6 +41,7 @@ pub const CORE: &[(&str, &str)] = &[
     ("lib/core/String.lee", include_str!("../core/String.lee")),
     ("lib/core/Array.lee", include_str!("../core/Array.lee")),
     ("lib/core/UInt.lee", include_str!("../core/UInt.lee")),
+    ("lib/core/Float.lee", include_str!("../core/Float.lee")),
     ("lib/core/IO.lee", include_str!("../core/IO.lee")),
 ];
 

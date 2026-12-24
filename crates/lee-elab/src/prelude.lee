@@ -533,6 +533,29 @@ opaque IO.fsRename (src dst : String) : IO Unit
 -- error.
 @[extern "IO.fsKind"]
 opaque IO.fsKind (path : String) : IO Nat
+-- The environment, the clock and child processes (`IO.getEnv`,
+-- `IO.monoNanosNow`, `IO.Process` in lib/core/IO.lee wrap them).
+-- `IO.envGet` sets error 1 when the variable is unset.
+@[extern "IO.envGet"]
+opaque IO.envGet (name : String) : IO String
+@[extern "IO.currentDir"]
+opaque IO.currentDir : IO String
+@[extern "IO.monoNanos"]
+opaque IO.monoNanos : IO Nat
+@[extern "IO.unixNanos"]
+opaque IO.unixNanos : IO Nat
+@[extern "IO.sleep"]
+opaque IO.sleep (ms : Nat) : IO Unit
+-- Runs `cmd` with `args` (found on `PATH`), `input` on its standard input,
+-- in `cwd` (`""`: this directory), and returns its standard output; sets
+-- an error when it cannot start. `IO.procStatus` and `IO.procStderr` read
+-- the exit code (128 + n for signal n) and standard error of the last run.
+@[extern "IO.procRun"]
+opaque IO.procRun (cmd : String) (args : List String) (input cwd : String) : IO String
+@[extern "IO.procStatus"]
+opaque IO.procStatus : IO Nat
+@[extern "IO.procStderr"]
+opaque IO.procStderr : IO String
 @[extern "panic"]
 opaque panic {α : Type u} [Inhabited α] (msg : String) : α
 

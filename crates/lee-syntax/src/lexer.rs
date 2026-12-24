@@ -20,6 +20,9 @@ impl fmt::Display for Pos {
 pub enum Tok {
     Ident(String),
     Num(String),
+    /// A decimal literal `m.fe±x`: the digits as a natural number and the
+    /// power of ten, `mantissa × 10^(-exp)` when `neg`, else `× 10^exp`.
+    Sci(String, bool, String),
     Str(String),
     Char(char),
     Sym(&'static str),
@@ -206,7 +209,59 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                     bump!();
                 }
             }
-            Tok::Num(s)
+            // A fraction or an exponent makes a decimal literal, except right
+            // after a `.` (`p.1.2` is two projections).
+            let after_dot = matches!(
+                out.last(),
+                Some(Token {
+                    tok: Tok::Sym("."),
+                    ..
+                })
+            );
+            let digit_at = |k: usize| cs.get(k).is_some_and(|c| c.is_ascii_digit());
+            let mut frac = String::new();
+            let mut exp: i64 = 0;
+            let mut sci = false;
+            if !after_dot && cs.get(i) == Some(&'.') && digit_at(i + 1) {
+                sci = true;
+                bump!();
+                while i < cs.len() && (cs[i].is_ascii_digit() || cs[i] == '_') {
+                    if cs[i] != '_' {
+                        frac.push(cs[i]);
+                    }
+                    bump!();
+                }
+            }
+            if !after_dot && matches!(cs.get(i), Some('e') | Some('E')) {
+                let signed = matches!(cs.get(i + 1), Some('+') | Some('-'));
+                let start = if signed { i + 2 } else { i + 1 };
+                if digit_at(start) {
+                    sci = true;
+                    let minus = cs.get(i + 1) == Some(&'-');
+                    while i < start {
+                        bump!();
+                    }
+                    let mut x = String::new();
+                    while i < cs.len() && cs[i].is_ascii_digit() {
+                        x.push(cs[i]);
+                        bump!();
+                    }
+                    let x: i64 = x.parse().map_err(|_| LexError {
+                        pos,
+                        msg: "exponent too large".into(),
+                    })?;
+                    exp = if minus { -x } else { x };
+                }
+            }
+            if sci {
+                let e = exp - frac.len() as i64;
+                s.push_str(&frac);
+                let m = s.trim_start_matches('0');
+                let m = if m.is_empty() { "0" } else { m };
+                Tok::Sci(m.to_string(), e < 0, e.unsigned_abs().to_string())
+            } else {
+                Tok::Num(s)
+            }
         } else if c == '"' {
             bump!();
             let mut s = String::new();

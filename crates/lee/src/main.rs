@@ -491,7 +491,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         .args(&o.ffi)
         .args(&virt)
         .args(["-o", &out])
-        .args(if bare { &[][..] } else { &["-lpthread"] })
+        .args(if bare { &["-lm"][..] } else { &["-lpthread", "-lm"] })
         .status();
     match status {
         Ok(s) if s.success() => ExitCode::SUCCESS,
