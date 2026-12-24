@@ -1,0 +1,7 @@
+-- `Nat.decEq` compares by `Nat.beq`, which the kernel computes natively,
+-- so `decide` on equalities of large numbers takes one step (it used to
+-- recurse once per unit).
+example : Nat.div 100000000 7 = 14285714 := by decide
+example : 2 ^ 200 % 1000007 = 2 ^ 200 % 1000007 := by decide
+example : ¬ (10 ^ 30 = 10 ^ 30 + 1) := by decide
+example : (if 123456789 = 123456789 then 1 else 0) = 1 := by decide

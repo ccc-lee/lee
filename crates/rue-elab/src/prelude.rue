@@ -395,16 +395,25 @@ theorem Nat.lt_acc : (n : Nat) → (x : Nat) → x < n → Acc (fun (a b : Nat) 
 theorem Nat.lt_wf : WellFounded (fun (a b : Nat) => a < b) :=
   fun x => Nat.lt_acc (x + 1) x (Nat.lt_succ_self x)
 
+theorem Nat.eq_of_beq_aux : (a b : Nat) → Nat.beq a b = true → a = b
+  | 0, 0, _ => rfl
+  | 0, _ + 1, h => False.elim (Bool.false_ne_true h)
+  | _ + 1, 0, h => False.elim (Bool.false_ne_true h)
+  | a + 1, b + 1, h => congrArg Nat.succ (Nat.eq_of_beq_aux a b h)
+
+theorem Nat.beq_self_aux : (a : Nat) → Nat.beq a a = true
+  | 0 => rfl
+  | a + 1 => Nat.beq_self_aux a
+
+abbrev Nat.decEqAux (n m : Nat) : (c : Bool) → Nat.beq n m = c → Decidable (n = m)
+  | true, h => .isTrue (Nat.eq_of_beq_aux n m h)
+  | false, h => .isFalse (fun e =>
+      Bool.false_ne_true (Eq.trans (Eq.symm h) (@Eq.subst Nat (fun x => Nat.beq n x = true) n m e (Nat.beq_self_aux n))))
+
+-- By `Nat.beq`, which the kernel computes natively on literals, so
+-- `decide` on `a = b` with large numbers takes one step.
 @[extern "Nat.decEq"]
-instance Nat.decEq (n m : Nat) : Decidable (n = m) :=
-  match n, m with
-  | 0, 0 => .isTrue rfl
-  | 0, _ + 1 => .isFalse Nat.zero_ne_succ
-  | _ + 1, 0 => .isFalse Nat.succ_ne_zero
-  | n + 1, m + 1 =>
-    match Nat.decEq n m with
-    | .isTrue h => .isTrue (congrArg Nat.succ h)
-    | .isFalse h => .isFalse (fun h' => h (Nat.succ.inj h'))
+instance Nat.decEq (n m : Nat) : Decidable (n = m) := Nat.decEqAux n m (Nat.beq n m) rfl
 
 -- Lists
 

@@ -550,6 +550,7 @@ flowchart LR
 | v0.115 ✅ | 巨集的替代形式（可選部分、多種關鍵字組合）與參數優先順序 `x:term:N` | M6 |
 | v0.116 ✅ | 巨集的重複參數 `xs:term,*` | M6 |
 | v0.117 ✅ | kernel 原生計算位元運算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight` | M8 |
+| v0.118 ✅ | `Nat.decEq` 經由 `Nat.beq`（kernel 原生計算），大數相等的 `decide` 一步完成（`tests/accept/decide_big.rue`） | M8 |
 
 ### M0：專案骨架
 
