@@ -591,6 +591,7 @@ flowchart LR
 | v0.139 ✅ | MS 第一步，IO 的錯誤與檔案系統（`lib/core/IO.lee`，自動載入）：`IO.FS` 的 `readFile`、`writeFile`、`appendFile`、`removeFile`、`removeDir`、`removeAll`、`createDir`、`createDirAll`、`readDir`（排序）、`rename` 回傳 `Except IO.Error α`，`exists`／`isFile`／`isDir`；`IO.Error` 有 `kind`（`notFound`、`permissionDenied`、`alreadyExists`、`isDirectory`、`notDirectory`、`directoryNotEmpty`、`other`）、操作、路徑與系統的說明；`IO.ofExcept` 遇到錯誤時印到標準錯誤並以 1 結束；`IO.eprint`／`eprintln`、`IO.exit code`。`Path`：`join`、`parent`、`fileName`、`extension`、`stem`、`withExtension`、`components`、`isAbsolute`。原語在 VM（Rust）與 runtime（C）各一份，`tests/run/fs.lee` 比對兩者；裸機（RISC-V newlib）沒有檔案系統，原語回報錯誤。新語法：`do` 中的 `match ← e with`。另外補上 `String.endsWith`、`List.getLastD`、`Inhabited (Except ε α)` | 標準函式庫 |
 | v0.140 ✅ | MS 集合型別：`Std.HashMap` 改用 Lean 4 的名稱（`get?`、`getD`、`get!`，取代 `find?`／`findD`），加上 `insertIfNew`、`alter`、`modify`、`keys`、`values`、`map`、`filter`、`for (k, v) in m`、`Repr`；`HashSet`（`union`、`inter`、`diff`）。`Std.TreeMap`：以 `Ord` 排序的 AVL 樹，`get?`、`insert`、`erase`、`alter`、`min?`／`max?`、`lowerBound?`（≤ k 的最大鍵）／`upperBound?`、依鍵遞增的 `toList`／`fold`／`for`；`TreeSet`。`Std.Deque`：兩端推入與取出，攤銷常數時間，定理 `toList_pushBack`、`toList_pushFront`。`tests/run/collections.lee` 在 VM 與原生比對，含一千個亂序插入的鍵（樹高在 AVL 界限內、刪除後仍有序）。核心補上 `Repr (α × β)`。Elaborator：沒有型別標註的 `let` 在值 elaborate 完後就把數字的型別定下來（預設 `Nat`，與 Lean 相同）；原本要等到宣告結束，一串這樣的 `let` 留下的 metavariable 對前面的區域變數層層抽象，檢查時間指數成長（`tests/accept/let_numeral_chain.lee`） | 標準函式庫 |
 | v0.141 ✅ | MS 字串（核心，名稱與 Lean 相同）：`splitOn` 改成以字串分隔（原本是字元，與 Lean 不同；呼叫處一併更新），`replace`、`lines`（`\r\n` 亦可，結尾的換行不產生空行）、`words`、`isInfixOf`、`indexOf?`、`lastIndexOf?`、`takeWhile`、`dropWhile`、`takeRight`、`dropRight`、`front`、`back`、`capitalize`、`decapitalize`、`replicate`、`pushn`、`leftpad`、`rightpad`；`Nat.toDigits base n`、`Nat.digitChar`；`Std.Int` 的 `String.toInt?`／`toInt!`。`tests/run/text.lee` 在 VM 與原生比對 | 標準函式庫 |
+| v0.142 ✅ | MS JSON：`Std.Json`（名稱仿 Lean 的 `Lean.Json`）。`Json`（null、bool、num、str、arr、obj）；數字精確（`JsonNumber`：`mantissa × 10^-exponent`，含小數與指數）；字串跳脫完整（`\uXXXX`、代理對、控制字元）；`Json.parse` 依 RFC 8259（拒絕前導零、尾隨輸入、未跳脫的控制字元），錯誤訊息是 `行:欄: 原因`；`compress`、`pretty`；`get?`、`getIdx?`、`getStr?`、`getNat?`、`getInt?`、`getBool?`、`getArr?`、`getObj?`、`setObjVal`；`ToJson`／`FromJson`（Bool、Nat、Int、String、List、Option）與 `getField`。`tests/run/stdjson.lee` 在 VM 與原生比對 | 標準函式庫 |
 
 ### M0：專案骨架
 
@@ -810,7 +811,7 @@ flowchart LR
 - [x] 字串（v0.141）：切割、搜尋、取代、補齊、數字的進位制與解析（浮點數的格式化隨 `Float` 一起做）
 - [x] IO 的錯誤與檔案系統（v0.139）：`IO.Error`、`IO.FS`、`Path`、`IO.eprintln`、`IO.exit`、`IO.ofExcept`
 - [ ] IO 的其餘部分：行程（環境變數、執行子行程）、時間
-- [ ] 資料格式：JSON（解析與輸出）
+- [x] 資料格式：JSON（v0.142，`Std.Json`）
 - [ ] 文件：每個模組有 doc comment 與範例（`lee doc`），`skills/lee/SKILL.md` 列出 API
 
 ### MF：語法凍結（v1.0）

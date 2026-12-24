@@ -1,0 +1,412 @@
+/-!
+JSON: parsing, printing, and conversion. `import Std.Json`.
+
+```
+match Json.parse "{\"name\": \"lee\", \"tags\": [1, 2.5]}" with
+| .ok j =>
+  IO.println ((j.get? "name").bind Json.getStr? |>.getD "?")
+  IO.println j.pretty
+| .error e => IO.eprintln e
+```
+
+Numbers are exact: `mantissa × 10^(-exponent)`, so `2.5` is `25` and `1`.
+Objects keep their keys in order (a key given twice keeps the first).
+-/
+
+import Std.Int
+
+/-- `mantissa × 10^(-exponent)`: `-0.25` is `⟨-25, 2⟩`. -/
+structure JsonNumber where
+  mantissa : Int
+  exponent : Nat
+
+namespace JsonNumber
+
+def ofNat (n : Nat) : JsonNumber := ⟨Int.ofNat n, 0⟩
+
+def ofInt (i : Int) : JsonNumber := ⟨i, 0⟩
+
+/-- The digits of `n` with a decimal point `e` places from the right. -/
+def pointed (n e : Nat) : String :=
+  if e == 0 then toString n
+  else
+    let s := String.leftpad (e + 1) '0' (toString n)
+    let int := s.take (s.length - e)
+    let frac := s.drop (s.length - e)
+    -- Drop trailing zeros of the fraction.
+    let frac := String.mk (String.dropWhileAux (fun c => c == (Char.mk 48)) frac.data.reverse).reverse
+    if frac.isEmpty then int else int ++ "." ++ frac
+
+def toString (x : JsonNumber) : String :=
+  match x.mantissa with
+  | .ofNat n => pointed n x.exponent
+  | .negSucc n => "-" ++ pointed (n + 1) x.exponent
+
+/-- The value as a natural number, when it is one. -/
+def toNat? (x : JsonNumber) : Option Nat :=
+  match x.mantissa with
+  | .ofNat n => if n % 10 ^ x.exponent == 0 then some (n / 10 ^ x.exponent) else none
+  | .negSucc _ => none
+
+/-- The value as an integer, when it is one. -/
+def toInt? (x : JsonNumber) : Option Int :=
+  match x.mantissa with
+  | .ofNat n => (toNat? x).map Int.ofNat
+  | .negSucc n =>
+    let m := n + 1
+    if m % 10 ^ x.exponent == 0 then some (Int.neg (Int.ofNat (m / 10 ^ x.exponent))) else none
+
+end JsonNumber
+
+instance : ToString JsonNumber := ⟨JsonNumber.toString⟩
+
+inductive Json where
+  | null
+  | bool (b : Bool)
+  | num (n : JsonNumber)
+  | str (s : String)
+  | arr (xs : List Json)
+  | obj (kvs : List (String × Json))
+
+instance : Inhabited Json := ⟨.null⟩
+
+namespace Json
+
+/-! ### Printing -/
+
+def hexDigit (d : Nat) : Char := Nat.digitChar d
+
+/-- `c` inside a JSON string. -/
+def escapeChar (c : Char) : String :=
+  let v := c.val
+  if v == 34 then "\\\"" else if v == 92 then "\\\\"
+  else if v == 10 then "\\n" else if v == 13 then "\\r" else if v == 9 then "\\t"
+  else if v == 8 then "\\b" else if v == 12 then "\\f"
+  else if v < 32 then "\\u00" ++ String.singleton (hexDigit (v / 16)) ++ String.singleton (hexDigit (v % 16))
+  else String.singleton c
+
+/-- A JSON string literal. -/
+def quote (s : String) : String := "\"" ++ String.join (s.data.map escapeChar) ++ "\""
+
+/-- On one line, without spaces. -/
+partial def compress : Json → String
+  | null => "null"
+  | bool b => if b then "true" else "false"
+  | num n => n.toString
+  | str s => quote s
+  | arr xs => "[" ++ ",".intercalate (xs.map compress) ++ "]"
+  | obj kvs => "{" ++ ",".intercalate (kvs.map (fun p => quote p.1 ++ ":" ++ compress p.2)) ++ "}"
+
+/-- Indented by `step` spaces per level, from `indent`. -/
+partial def prettyAt (step indent : Nat) : Json → String
+  | arr [] => "[]"
+  | obj [] => "{}"
+  | arr xs =>
+    let pad := String.replicate (indent + step) ' '
+    "[\n" ++ ",\n".intercalate (xs.map (fun x => pad ++ prettyAt step (indent + step) x)) ++
+      "\n" ++ String.replicate indent ' ' ++ "]"
+  | obj kvs =>
+    let pad := String.replicate (indent + step) ' '
+    "{\n" ++ ",\n".intercalate (kvs.map (fun p =>
+        pad ++ quote p.1 ++ ": " ++ prettyAt step (indent + step) p.2)) ++
+      "\n" ++ String.replicate indent ' ' ++ "}"
+  | j => compress j
+
+/-- Indented by two spaces per level. -/
+def pretty (j : Json) : String := prettyAt 2 0 j
+
+/-! ### Access -/
+
+/-- The value of key `k` of an object. -/
+def get? (j : Json) (k : String) : Option Json :=
+  match j with
+  | obj kvs => kvs.lookup k
+  | _ => none
+
+/-- Element `i` of an array. -/
+def getIdx? (j : Json) (i : Nat) : Option Json :=
+  match j with
+  | arr xs => xs.get? i
+  | _ => none
+
+def getStr? (j : Json) : Option String :=
+  match j with
+  | str s => some s
+  | _ => none
+
+def getBool? (j : Json) : Option Bool :=
+  match j with
+  | bool b => some b
+  | _ => none
+
+def getNum? (j : Json) : Option JsonNumber :=
+  match j with
+  | num n => some n
+  | _ => none
+
+def getNat? (j : Json) : Option Nat := (getNum? j).bind JsonNumber.toNat?
+
+def getInt? (j : Json) : Option Int := (getNum? j).bind JsonNumber.toInt?
+
+def getArr? (j : Json) : Option (List Json) :=
+  match j with
+  | arr xs => some xs
+  | _ => none
+
+def getObj? (j : Json) : Option (List (String × Json)) :=
+  match j with
+  | obj kvs => some kvs
+  | _ => none
+
+def isNull (j : Json) : Bool :=
+  match j with
+  | null => true
+  | _ => false
+
+/-- `j` with key `k` set to `v` (added at the end if missing). -/
+def setObjVal (j : Json) (k : String) (v : Json) : Json :=
+  match j with
+  | obj kvs =>
+    if kvs.any (fun p => p.1 == k) then obj (kvs.map (fun p => if p.1 == k then (k, v) else p))
+    else obj (kvs ++ [(k, v)])
+  | _ => obj [(k, v)]
+
+end Json
+
+instance : ToString Json := ⟨Json.compress⟩
+
+/-! ### Parsing -/
+
+namespace Json.Parse
+
+/-- The text, a position in it, and the result or the error. -/
+abbrev Result (α : Type) := Except (Nat × String) (α × Nat)
+
+def peek? (cs : Array Char) (i : Nat) : Option Char := cs.get? i
+
+partial def skipWs (cs : Array Char) (i : Nat) : Nat :=
+  match peek? cs i with
+  | some c => if c == ' ' || c == '\n' || c == '\r' || c == '\t' then skipWs cs (i + 1) else i
+  | none => i
+
+def fail {α : Type} (i : Nat) (msg : String) : Result α := .error (i, msg)
+
+def hexVal (c : Char) : Option Nat :=
+  if c.isDigit then some (c.val - 48)
+  else if 'a'.val ≤ c.val && c.val ≤ 'f'.val then some (c.val - 87)
+  else if 'A'.val ≤ c.val && c.val ≤ 'F'.val then some (c.val - 55)
+  else none
+
+/-- Four hex digits at `i`. -/
+def hex4 (cs : Array Char) (i : Nat) : Option Nat :=
+  match (peek? cs i).bind hexVal, (peek? cs (i + 1)).bind hexVal,
+      (peek? cs (i + 2)).bind hexVal, (peek? cs (i + 3)).bind hexVal with
+  | some a, some b, some c, some d => some (((a * 16 + b) * 16 + c) * 16 + d)
+  | _, _, _, _ => none
+
+/-- A string's characters after its opening quote, up to the closing one. -/
+partial def strBody (cs : Array Char) (i : Nat) (acc : List Char) : Result String :=
+  match peek? cs i with
+  | none => fail i "unterminated string"
+  | some c =>
+    if c == '"' then .ok (String.mk acc.reverse, i + 1)
+    else if c.val < 32 then fail i "control character in string"
+    else if c != '\\' then strBody cs (i + 1) (c :: acc)
+    else match peek? cs (i + 1) with
+      | some 'n' => strBody cs (i + 2) ('\n' :: acc)
+      | some 't' => strBody cs (i + 2) ('\t' :: acc)
+      | some 'r' => strBody cs (i + 2) ('\r' :: acc)
+      | some 'b' => strBody cs (i + 2) (Char.mk 8 :: acc)
+      | some 'f' => strBody cs (i + 2) (Char.mk 12 :: acc)
+      | some '"' => strBody cs (i + 2) ('"' :: acc)
+      | some '\\' => strBody cs (i + 2) ('\\' :: acc)
+      | some '/' => strBody cs (i + 2) ('/' :: acc)
+      | some 'u' =>
+        match hex4 cs (i + 2) with
+        | none => fail (i + 2) "expected four hex digits"
+        | some u =>
+          -- A high surrogate followed by `\u` and a low one is one character.
+          if 0xD800 ≤ u && u < 0xDC00 && peek? cs (i + 6) == some '\\' && peek? cs (i + 7) == some 'u' then
+            match hex4 cs (i + 8) with
+            | some l =>
+              if 0xDC00 ≤ l && l < 0xE000 then
+                strBody cs (i + 12) (Char.mk (0x10000 + (u - 0xD800) * 0x400 + (l - 0xDC00)) :: acc)
+              else fail (i + 8) "bad surrogate pair"
+            | none => fail (i + 8) "expected four hex digits"
+          else if 0xD800 ≤ u && u < 0xE000 then fail i "lone surrogate"
+          else strBody cs (i + 6) (Char.mk u :: acc)
+      | _ => fail (i + 1) "bad escape"
+
+/-- Digits at `i`: their value, how many, and the position after. -/
+partial def digits (cs : Array Char) (i : Nat) (n k : Nat) : Nat × Nat × Nat :=
+  match peek? cs i with
+  | some c => if c.isDigit then digits cs (i + 1) (10 * n + (c.val - 48)) (k + 1) else (n, k, i)
+  | none => (n, k, i)
+
+/-- `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?` -/
+def number (cs : Array Char) (i : Nat) : Result JsonNumber :=
+  let neg := peek? cs i == some '-'
+  let i := if neg then i + 1 else i
+  let (ip, ik, j) := digits cs i 0 0
+  if ik == 0 then fail i "expected a digit"
+  else if ik > 1 && peek? cs i == some '0' then fail i "leading zero"
+  else
+    let (m, e, j) :=
+      if peek? cs j == some '.' then
+        let (f, fk, j2) := digits cs (j + 1) 0 0
+        (ip * 10 ^ fk + f, fk, if fk == 0 then j else j2)
+      else (ip, 0, j)
+    if e == 0 && peek? cs j == some '.' then fail (j + 1) "expected a digit"
+    else
+      let isExp := peek? cs j == some 'e' || peek? cs j == some 'E'
+      if !isExp then
+        .ok (⟨if neg then Int.neg (Int.ofNat m) else Int.ofNat m, e⟩, j)
+      else
+        let sgn := peek? cs (j + 1)
+        let k := if sgn == some '+' || sgn == some '-' then j + 2 else j + 1
+        let (x, xk, j3) := digits cs k 0 0
+        if xk == 0 then fail k "expected a digit"
+        else
+          let (m, e) :=
+            if sgn == some '-' then (m, e + x)
+            else if x ≥ e then (m * 10 ^ (x - e), 0) else (m, e - x)
+          .ok (⟨if neg then Int.neg (Int.ofNat m) else Int.ofNat m, e⟩, j3)
+
+def word (cs : Array Char) (w : String) (v : Json) (i : Nat) : Result Json :=
+  if w.data.enum.all (fun p => peek? cs (i + p.1) == some p.2) then .ok (v, i + w.length)
+  else fail i "unexpected input"
+
+mutual
+
+partial def value (cs : Array Char) (i : Nat) : Result Json :=
+  let i := skipWs cs i
+  match peek? cs i with
+  | none => fail i "unexpected end of input"
+  | some c =>
+    if c == '{' then object cs (skipWs cs (i + 1)) []
+    else if c == '[' then array cs (skipWs cs (i + 1)) []
+    else if c == '"' then
+      match strBody cs (i + 1) [] with
+      | .ok (s, j) => .ok (.str s, j)
+      | .error e => .error e
+    else if c == 't' then word cs "true" (.bool true) i
+    else if c == 'f' then word cs "false" (.bool false) i
+    else if c == 'n' then word cs "null" .null i
+    else if c == '-' || c.isDigit then
+      match number cs i with
+      | .ok (n, j) => .ok (.num n, j)
+      | .error e => .error e
+    else fail i ("unexpected `" ++ toString c ++ "`")
+
+partial def array (cs : Array Char) (i : Nat) (acc : List Json) : Result Json :=
+  if peek? cs i == some ']' && acc.isEmpty then .ok (.arr [], i + 1) else
+    match value cs i with
+    | .error e => .error e
+    | .ok (v, j) =>
+      let j := skipWs cs j
+      match peek? cs j with
+      | some ',' => array cs (j + 1) (v :: acc)
+      | some ']' => .ok (.arr (v :: acc).reverse, j + 1)
+      | _ => fail j "expected `,` or `]`"
+
+partial def object (cs : Array Char) (i : Nat) (acc : List (String × Json)) : Result Json :=
+  if peek? cs i == some '}' && acc.isEmpty then .ok (.obj [], i + 1) else
+    let i := skipWs cs i
+    if peek? cs i != some '"' then fail i "expected a key" else
+      match strBody cs (i + 1) [] with
+      | .error e => .error e
+      | .ok (k, j) =>
+        let j := skipWs cs j
+        if peek? cs j != some ':' then fail j "expected `:`" else
+          match value cs (j + 1) with
+          | .error e => .error e
+          | .ok (v, j) =>
+            let j := skipWs cs j
+            let acc := if acc.any (fun p => p.1 == k) then acc else (k, v) :: acc
+            match peek? cs j with
+            | some ',' => object cs (j + 1) acc
+            | some '}' => .ok (.obj acc.reverse, j + 1)
+            | _ => fail j "expected `,` or `}`"
+
+end
+
+/-- Line and column (from 1) of position `i`. -/
+def lineCol (cs : Array Char) (i : Nat) : Nat × Nat :=
+  (cs.toList.take i).foldl (fun lc c => if c == '\n' then (lc.1 + 1, 1) else (lc.1, lc.2 + 1)) (1, 1)
+
+end Json.Parse
+
+namespace Json
+
+/-- Parses one JSON value (with surrounding whitespace). Errors say
+`line:column: what`. -/
+def parseError (cs : Array Char) (i : Nat) (msg : String) : Except String Json :=
+  let lc := Parse.lineCol cs i
+  .error (toString lc.1 ++ ":" ++ toString lc.2 ++ ": " ++ msg)
+
+def parse (s : String) : Except String Json :=
+  let cs := s.data.toArray
+  match Parse.value cs 0 with
+  | .ok (j, rest) =>
+    let k : Nat := Parse.skipWs cs rest
+    if k == cs.size then .ok j else parseError cs k "trailing input"
+  | .error (i, msg) => parseError cs i msg
+
+end Json
+
+/-! ### Conversion -/
+
+class ToJson (α : Type) where
+  toJson : α → Json
+
+class FromJson (α : Type) where
+  fromJson? : Json → Except String α
+
+export ToJson (toJson)
+export FromJson (fromJson?)
+
+instance : ToJson Json := ⟨fun j => j⟩
+instance : FromJson Json := ⟨fun j => .ok j⟩
+instance : ToJson Bool := ⟨Json.bool⟩
+instance : FromJson Bool := ⟨fun j => match j.getBool? with
+  | some b => .ok b
+  | none => .error ("expected a boolean, got " ++ j.compress)⟩
+instance : ToJson Nat := ⟨fun n => .num (JsonNumber.ofNat n)⟩
+instance : FromJson Nat := ⟨fun j => match j.getNat? with
+  | some n => .ok n
+  | none => .error ("expected a natural number, got " ++ j.compress)⟩
+instance : ToJson Int := ⟨fun i => .num (JsonNumber.ofInt i)⟩
+instance : FromJson Int := ⟨fun j => match j.getInt? with
+  | some i => .ok i
+  | none => .error ("expected an integer, got " ++ j.compress)⟩
+instance : ToJson String := ⟨Json.str⟩
+instance : FromJson String := ⟨fun j => match j.getStr? with
+  | some s => .ok s
+  | none => .error ("expected a string, got " ++ j.compress)⟩
+
+instance {α : Type} [ToJson α] : ToJson (List α) := ⟨fun xs => .arr (xs.map toJson)⟩
+
+def Json.listFrom {α : Type} [FromJson α] : List Json → Except String (List α)
+  | [] => .ok []
+  | x :: xs =>
+    match (fromJson? x : Except String α), (Json.listFrom xs : Except String (List α)) with
+    | .ok a, .ok as => .ok (a :: as)
+    | .error e, _ => .error e
+    | _, .error e => .error e
+
+instance {α : Type} [FromJson α] : FromJson (List α) := ⟨fun j => match j.getArr? with
+  | some xs => Json.listFrom xs
+  | none => .error ("expected an array, got " ++ j.compress)⟩
+
+instance {α : Type} [ToJson α] : ToJson (Option α) := ⟨fun o => match o with
+  | some a => toJson a
+  | none => .null⟩
+
+instance {α : Type} [FromJson α] : FromJson (Option α) := ⟨fun j =>
+  if j.isNull then .ok none else (fromJson? j).map some⟩
+
+/-- An object's field `k`, converted; a missing field is an error. -/
+def Json.getField {α : Type} [FromJson α] (j : Json) (k : String) : Except String α :=
+  match j.get? k with
+  | some v => (fromJson? v).mapError (fun e => k ++ ": " ++ e)
+  | none => .error ("missing field `" ++ k ++ "`")
