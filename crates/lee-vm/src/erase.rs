@@ -30,6 +30,29 @@ pub enum Ir {
 
 pub type EResult<T> = Result<T, String>;
 
+/// A type whose values are their one field at run time: a non-recursive
+/// inductive type with one constructor of one field and no indices
+/// (`Char`, `UInt8`…`UInt64`, `Float`, newtypes). Its constructor is the
+/// identity and a `case` on it a `let`. `String` and `Array` have their own
+/// run-time form.
+pub fn unboxed(env: &Environment, ind: &str) -> bool {
+    if matches!(ind, "String" | "Array") {
+        return false;
+    }
+    match env.get(ind).map(|d| &d.kind) {
+        Some(DeclKind::Inductive {
+            nindices: 0,
+            ctors,
+            is_rec: false,
+            ..
+        }) if ctors.len() == 1 => matches!(
+            env.get(&ctors[0]).map(|d| &d.kind),
+            Some(DeclKind::Ctor { nfields: 1, .. })
+        ),
+        _ => false,
+    }
+}
+
 pub struct Eraser<'a> {
     env: &'a Environment,
     tc: TypeChecker<'a>,
@@ -235,10 +258,10 @@ impl<'a> Eraser<'a> {
         }
         match &decl.kind {
             DeclKind::Ctor {
+                induct,
                 idx,
                 nparams,
                 nfields,
-                ..
             } => {
                 let need = nparams + nfields;
                 if args.len() < need {
@@ -251,6 +274,10 @@ impl<'a> Eraser<'a> {
                 if &**c == "Nat.succ" {
                     return Ok(Ir::App(Box::new(Ir::Global(c.clone())), fields));
                 }
+                if unboxed(self.env, induct) {
+                    let mut fields = fields;
+                    return Ok(fields.pop().unwrap());
+                }
                 Ok(Ir::Ctor(*idx as u32, fields))
             }
             DeclKind::Inductive { .. } | DeclKind::Theorem { .. } => Ok(Ir::Erased),
@@ -262,7 +289,10 @@ impl<'a> Eraser<'a> {
                         nindices,
                         ctors,
                         ..
-                    }) => self.erase_cases(e, &args, nparams, nindices, &ctors),
+                    }) => {
+                        let unbox = unboxed(self.env, ind);
+                        self.erase_cases(e, &args, nparams, nindices, &ctors, unbox)
+                    }
                     _ => self.plain_app(c, &args),
                 }
             }
@@ -287,6 +317,7 @@ impl<'a> Eraser<'a> {
         nparams: usize,
         nindices: usize,
         ctors: &[Name],
+        unbox: bool,
     ) -> EResult<Ir> {
         let n = nparams + 1 + nindices + 1 + ctors.len();
         if args.len() < n {
@@ -304,7 +335,12 @@ impl<'a> Eraser<'a> {
             let b = self.erase(&body)?;
             arms.push((ids, b));
         }
-        let case = Ir::Case(Box::new(major), arms);
+        let case = if unbox {
+            let (mut ids, body) = arms.pop().unwrap();
+            Ir::Let(ids.pop().unwrap(), Box::new(major), Box::new(body))
+        } else {
+            Ir::Case(Box::new(major), arms)
+        };
         let extra = self.args(&args[n..])?;
         Ok(if extra.is_empty() {
             case
@@ -318,6 +354,7 @@ impl<'a> Eraser<'a> {
     pub fn erase_rec(&mut self, rec: &Name) -> EResult<Ir> {
         let decl = self.env.get(rec).ok_or("erasure: unknown recursor")?;
         let DeclKind::Rec {
+            all,
             nparams,
             nmotives,
             nminors,
@@ -341,10 +378,18 @@ impl<'a> Eraser<'a> {
             a.extend(fields.iter().map(|v| Ir::Var(*v)));
             arms.push((fields, Ir::App(Box::new(rhs), a)));
         }
-        Ok(Ir::Lam(
-            params,
-            Box::new(Ir::Case(Box::new(Ir::Var(major)), arms)),
-        ))
+        let body = match all.first() {
+            Some(ind) if unboxed(self.env, ind) && arms.len() == 1 => {
+                let (mut fields, rhs) = arms.pop().unwrap();
+                Ir::Let(
+                    fields.pop().unwrap(),
+                    Box::new(Ir::Var(major)),
+                    Box::new(rhs),
+                )
+            }
+            _ => Ir::Case(Box::new(Ir::Var(major)), arms),
+        };
+        Ok(Ir::Lam(params, Box::new(body)))
     }
 }
 

@@ -104,11 +104,7 @@ impl Value {
             match cur.view()? {
                 (0, _) => return Some(out),
                 (1, cf) if cf.len() == 2 => {
-                    let (_, ch) = cf[0].view()?;
-                    let Value::Nat(code) = ch.first()? else {
-                        return None;
-                    };
-                    out.push(char::from_u32(*code as u32).unwrap_or('\u{fffd}'));
+                    out.push(cf[0].to_char().unwrap_or('\u{fffd}'));
                     cur = cf[1].clone();
                 }
                 _ => return None,
@@ -152,16 +148,15 @@ impl Value {
     pub fn char_list(s: &str) -> Value {
         let mut l = Value::Tag(0);
         for c in s.chars().rev() {
-            let ch = Value::ctor(0, vec![Value::Nat(c as u64)]);
-            l = Value::ctor(1, vec![ch, l]);
+            // `Char` is unboxed: a character is its code.
+            l = Value::ctor(1, vec![Value::Nat(c as u64), l]);
         }
         l
     }
 
     /// A `Char` value as a Rust char.
     pub fn to_char(&self) -> Option<char> {
-        let (_, f) = self.view()?;
-        match f.first()? {
+        match self {
             Value::Nat(n) => char::from_u32(*n as u32),
             _ => None,
         }

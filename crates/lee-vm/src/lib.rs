@@ -188,22 +188,16 @@ fn show(tc: &mut TypeChecker, env: &Environment, v: &Value, ty: &Expr) -> String
             .unwrap_or_else(|| "?".into()),
         ("Bool", Value::Tag(t)) => (if *t == 1 { "true" } else { "false" }).into(),
         ("String", _) => format!("{:?}", v.to_string_value().unwrap_or_default()),
-        ("Char", _) => match v.view() {
-            Some((_, f)) => match f.first() {
-                Some(Value::Nat(c)) => format!("{:?}", char::from_u32(*c as u32).unwrap_or('?')),
-                _ => "?".into(),
-            },
+        ("Char", _) => match v.to_char() {
+            Some(c) => format!("{c:?}"),
             None => "?".into(),
         },
         ("PUnit", _) => "()".into(),
-        ("UInt8" | "UInt16" | "UInt32" | "UInt64", _) => match v.view() {
-            Some((_, f)) => f
-                .first()
-                .and_then(|n| n.to_big())
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "?".into()),
-            None => "?".into(),
-        },
+        // Unboxed: the value is the number.
+        ("UInt8" | "UInt16" | "UInt32" | "UInt64", _) => v
+            .to_big()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into()),
         // `Std.Int`: `ofNat n` is n, `negSucc n` is -(n + 1).
         ("Int", _) => match v.view() {
             Some((t, f)) => match f.first().and_then(|n| n.to_big()) {
@@ -257,8 +251,16 @@ fn show_ctor(
             _ => "<value>".into(),
         };
     };
-    let Some((tag, fields)) = v.view() else {
-        return "_".into();
+    // An unboxed value is its one field.
+    let unboxed_field;
+    let (tag, fields) = if crate::erase::unboxed(env, ind) {
+        unboxed_field = v.clone();
+        (0, vec![unboxed_field])
+    } else {
+        let Some(tf) = v.view() else {
+            return "_".into();
+        };
+        tf
     };
     let Some(cname) = ctors.get(tag as usize) else {
         return "?".into();

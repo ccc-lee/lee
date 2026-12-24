@@ -26,7 +26,8 @@ def listV : List Val → Val
   | [] => .ctor 0 []
   | x :: xs => .ctor 1 [x, listV xs]
 
-def charV (c : Char) : Val := .ctor 0 [.nat c.val]
+-- `Char` is unboxed: a character is its code.
+def charV (c : Char) : Val := .nat c.val
 
 def boolV (b : Bool) : Val := .ctor (if b then 1 else 0) []
 
@@ -49,7 +50,7 @@ partial def listOf : Val → Option (List Val)
   | _ => none
 
 def charOf : Val → Option Char
-  | .ctor 0 [.nat n] => some (Char.ofNat n)
+  | .nat n => some (Char.ofNat n)
   | _ => none
 
 def charsOf (xs : List Val) : Option (List Char) :=

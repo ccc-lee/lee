@@ -403,7 +403,35 @@ abbrev Out := List String × Nat
 
 def line (o : Out) (s : String) : Out := (s :: o.1, o.2)
 
+/-- The projections of `y` at the start of `c` (variable, field), and the
+code after them. -/
+partial def projRun (y : Nat) : Code → List (Nat × Nat) × Code
+  | .elet x (.proj z i) k =>
+    if z == y then
+      let (ps, r) := projRun y k
+      ((x, i) :: ps, r)
+    else ([], .elet x (.proj z i) k)
+  | c => ([], c)
+
+def bitMask (ps : List (Nat × Nat)) : Nat := ps.foldl (fun m p => m + 2 ^ p.2) 0
+
+/-- Fields taken out of `y`, then `y` dropped: when the reference is the
+only one, the fields move and only the cell is freed. -/
+def takeApart (o : Out) (y : Nat) (ps : List (Nat × Nat)) : Out :=
+  let moved := String.join (ps.map (fun p => " " ++ cVar p.1 ++ " = LEE_FIELD(" ++ cVar y ++ ", " ++ toString p.2 ++ ");"))
+  let shared := String.join (ps.map (fun p => " " ++ cVar p.1 ++ " = lee_proj(" ++ cVar y ++ ", " ++ toString p.2 ++ ");"))
+  line o ("  if (lee_unique_ctor(" ++ cVar y ++ ")) {" ++ moved ++ " lee_free_shell(" ++ cVar y ++ ", "
+    ++ toString (bitMask ps) ++ "ULL); } else {" ++ shared ++ " lee_dec(" ++ cVar y ++ "); }")
+
 partial def emit (g : Globs) (dest : Option (Nat × Nat)) (o : Out) : Code → Out
+  | .elet x (.proj y i) k =>
+    let (ps, rest) := projRun y (.elet x (.proj y i) k)
+    let plain := fun (_ : Unit) => emit g dest (line o ("  " ++ cVar x ++ " = lee_proj(" ++ cVar y ++ ", " ++ toString i ++ ");")) k
+    match rest with
+    | .dec z k2 =>
+      if z == y && ps.all (fun p => p.2 < 64) then emit g dest (takeApart o y ps) k2
+      else plain ()
+    | _ => plain ()
   | .ret a =>
     match dest with
     | none => line o ("  return " ++ cAtom g a ++ ";")

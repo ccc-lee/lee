@@ -1,5 +1,7 @@
 //! IR optimizations for the native backend (`lee dump --ir`):
 //!
+//! - substitution of atoms bound by `let`, and of globals that are another
+//!   global's alias (the instance of a one-method class is the method);
 //! - inlining of small non-recursive globals (class methods are projections
 //!   of instance records, instances are constructors), with beta reduction
 //!   and `case` of a known constructor, so `Add.add _ instAddNat x y`
@@ -245,8 +247,27 @@ impl Opt {
             Ir::Lam(ps, b) => Ir::Lam(ps.clone(), Box::new(self.simp(b, depth))),
             Ir::Let(v, x, b) => {
                 let x = self.simp(x, depth);
+                // An atom is substituted: `let x := inst; x a` (a method of a
+                // one-method class, whose instance is the method itself).
+                if is_atom(&x) || matches!(&x, Ir::Ctor(_, fs) if fs.is_empty()) {
+                    let mut sub = HashMap::new();
+                    sub.insert(*v, x);
+                    let b = self.rename(b, &mut sub);
+                    return self.simp(&b, depth + 1);
+                }
                 let b = self.simp(b, depth);
                 Ir::Let(*v, Box::new(x), Box::new(b))
+            }
+            // A global that is another global's alias (`instAddNat := Nat.add`).
+            Ir::Global(g) => {
+                let mut cur = g.clone();
+                for _ in 0..16 {
+                    match self.defs.get(&cur) {
+                        Some(Ir::Global(h)) if h != &cur => cur = h.clone(),
+                        _ => break,
+                    }
+                }
+                Ir::Global(cur)
             }
             Ir::Ctor(t, fs) => Ir::Ctor(*t, fs.iter().map(|x| self.simp(x, depth)).collect()),
             Ir::Case(s, arms) => {

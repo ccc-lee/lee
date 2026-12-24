@@ -65,9 +65,12 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 - [ ] 單態化：泛型函數依型別引數複製，讓 `Nat`、`UInt64` 等不經過 box
 - [ ] Unboxing：`UInt8`…`UInt64`、`Float`、`Char` 與只有一個欄位的結構在 IR 中不配置（`Float` 在 v0.143 是 `⟨toBits : Nat⟩`，多數 double 的位元超過 2⁶²，原生程式中每個值都配置大數，是浮點運算最需要改的地方）
+  - [x] v1.1.0：只有一個欄位、非遞迴、沒有 index 的歸納型別在執行時就是那個欄位（`Char`、`UInt*`、`Float` 的外殼與 newtype），`Char` 不再配置
+  - [ ] `Float` 的位元本身仍是 `Nat`：需要有型別的程式碼產生（double 放在暫存器）
 - [ ] Perceus 的借用推論（參數只讀時不增減參考計數）與記憶體重用。roadmap.md M9 記錄過一次失敗的 reuse（filter 讓 token 跨過遞迴呼叫）：這次要在重用前判斷 token 會不會活過呼叫
 - [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式，`lee run` 不必經 C 編譯器；放在獨立 crate，`lee-core`、`lee-check` 仍無外部依賴
 - [ ] `bench/`：與 Rust 版本比較的基準測試，加進 CI（只記錄、不讓 CI 失敗）
+- [x] v1.1.0 其他：8 位元組的物件標頭、`lee build` 使用 `-flto`、最後一個參考的建構子就地拆開（`lee_free_shell`）、只有一個方法的類別的 instance 換成方法本身、十進位字面值的 Clinger 快速路徑；新增 `bench/floats.lee`
 
 **驗收**：`bench/` 中的程式與 Rust 相比在 $1.5\times$ 以內；完整測試的時間不增加。
 
@@ -236,3 +239,4 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-24 | 新增 v1.3 小型數學系統（使用者要求，參考 minimath：邏輯、代數、幾何、微積分、測度各兩套體系）；原 v1.3 起的版本號各加一 |
 | 2026-12-24 | 硬體流程交給 leeda（使用者：leeda 已做的功能 Lee 不重做；若 Lee 這邊做更順手，兩邊都做也可以，沒有必要就只做一邊）：v1.7 改為只處理 leeda 對 Lee 的需求，v1.8 的 FPGA 步驟用 leeda |
 | 2026-12-24 | RISC-V CPU 硬體交給 leeda（使用者同意）：v1.8 的 CPU、周邊、FPGA 與定理 ③ 在 leeda 做；RISC-V 當編譯目標、ISA 模型、作業系統與 v1.10 端到端定理留在 Lee |
+| 2026-12-25 | v1.1.0 的量測：list 為主的程式（mapfold、quicksort）瓶頸是鏈結串列的記憶體存取，不經融合（fusion）或改用陣列，$1.5\times$ 的驗收在這兩項上達不到；$1.5\times$ 仍是目標，`bench/README.md` 逐版記錄每項與 Rust 的比值；v1.1 的其他項目完成時不以這兩項為阻擋 |

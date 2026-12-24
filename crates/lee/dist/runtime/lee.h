@@ -30,9 +30,13 @@ typedef uintptr_t rv;
 
 enum { LEE_CTOR, LEE_CLOS, LEE_BIG, LEE_STR, LEE_ARR };
 
+/* The header is one word, so that a cons cell is three: the count, the
+ * kind and constructor tag (at most 4096 constructors), and a
+ * constructor's number of fields. */
 typedef struct lee_obj {
-    int64_t rc;
-    uint32_t kind, tag;
+    int32_t rc;
+    uint16_t kind : 4, tag : 12;
+    uint16_t n;
 } lee_obj;
 
 typedef rv (*lee_fn)(rv *args);
@@ -148,7 +152,7 @@ rv lee_panic_prim(rv ty, rv inst, rv msg);
 
 /* ---- Fast paths, inline. ---- */
 
-typedef struct { lee_obj h; uint32_t n; rv f[]; } lee_ctor_t;
+typedef struct { lee_obj h; rv f[]; } lee_ctor_t;
 
 static inline void lee_inc(rv v) {
     if (LEE_IS_PTR(v) && ((lee_obj *)v)->rc > 0) ((lee_obj *)v)->rc++;
@@ -174,6 +178,16 @@ static inline rv lee_proj(rv v, uint32_t i) {
     }
     return lee_proj_slow(v, i);
 }
+
+/* Taking a constructor apart: when the arm that projects the fields of `v`
+ * holds its only reference, the fields move out (no increments) and only
+ * the cell is freed; `mask` has a bit for each field that moved, and the
+ * others are released. */
+static inline int lee_unique_ctor(rv v) {
+    return LEE_IS_PTR(v) && ((lee_obj *)v)->rc == 1 && ((lee_obj *)v)->kind == LEE_CTOR;
+}
+#define LEE_FIELD(v, i) (((lee_ctor_t *)(v))->f[i])
+void lee_free_shell(rv v, uint64_t mask);
 
 #define LEE_BOTH_SMALL(a, b) (LEE_IS_SMALL(a) && LEE_IS_SMALL(b))
 #define LEE_V(a) ((uint64_t)((a) >> 2))

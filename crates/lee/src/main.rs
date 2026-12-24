@@ -485,7 +485,13 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
     let status = std::process::Command::new(&cc)
         .args(["-std=gnu11", "-O2", "-w", "-I"])
         .arg(&rt)
-        .args(if bare { &["-DLEE_NO_THREADS"][..] } else { &[] })
+        // Link-time optimization lets the runtime's allocation and
+        // reference counting inline into the program (about 10%).
+        .args(if bare {
+            &["-DLEE_NO_THREADS"][..]
+        } else {
+            &["-flto"]
+        })
         .arg(&c_path)
         .arg(rt.join("lee.c"))
         .args(&o.ffi)

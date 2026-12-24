@@ -9,15 +9,26 @@ bench/run.sh
 
 ## Results
 
-Apple M-series, `lee build` (cc -O2) against `rustc -O`, user time in seconds,
-2026-12-24 (v0.114, with the IR optimizer; before it in parentheses):
+Apple M-series, `lee build` (cc -O2 -flto) against `rustc -O`, user time in
+seconds, 2026-12-25 (v1.1.0; v1.0 in parentheses):
 
 | Program | Lee | Rust | Ratio |
 |---|---|---|---|
-| bintree: build and sum ten trees of depth 20 | 0.24 (0.25) | 0.56 | 0.4× |
-| json: parse 2.5 MB of JSON and sum it | 0.28 (0.32) | 0.05 | 6× |
-| quicksort: functional quicksort of 300 000 numbers | 0.38 (0.52) | 0.08 | 5× |
-| mapfold: map, filter, fold over a million numbers, ten times | 0.38 (0.54) | 0.02 | 19× |
+| bintree: build and sum ten trees of depth 20 | 0.15 (0.24) | 0.56 | 0.3× |
+| json: parse 2.5 MB of JSON and sum it | 0.14 (0.28) | 0.05 | 3× |
+| quicksort: functional quicksort of 300 000 numbers | 0.34 (0.39) | 0.08 | 4× |
+| mapfold: map, filter, fold over a million numbers, ten times | 0.31 (0.39) | 0.02 | 15× |
+| floats: a million square roots and Newton iterations | 0.96 (3.1) | 0.01 | 100× |
+
+v1.1.0: an 8-byte object header (was 16), `-flto` so that allocation and
+reference counting inline into the program, unboxed single-field types
+(`Char`, `UInt8`…`UInt64`, `Float` and newtypes are their field at run time:
+a character is no longer an allocation), a constructor taken apart in place
+when its last reference is the one being matched, the instance of a
+one-method class replaced by its method, and Clinger's fast path for decimal
+literals. A `Float` is still its bits in a `Nat`, and most doubles' bits do
+not fit in a small number: each Float operation allocates. Typed code
+generation (unboxed doubles in registers) is the next step.
 
 Rust vectorizes mapfold's loops; Lee's lists are linked cells of boxed
 values. What is missing (M9): unboxed machine integers and arrays,

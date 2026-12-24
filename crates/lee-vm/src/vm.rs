@@ -726,7 +726,7 @@ impl Machine {
             Prim::StrGetOpt => {
                 let s = self.str_arg(base, 0)?;
                 match self.index_arg(base, 1).and_then(|i| s.chars().nth(i)) {
-                    Some(c) => Value::ctor(1, vec![Value::ctor(0, vec![Value::Nat(c as u64)])]),
+                    Some(c) => Value::ctor(1, vec![Value::Nat(c as u64)]),
                     None => Value::Tag(0),
                 }
             }
@@ -869,11 +869,25 @@ impl Machine {
             Prim::ProcStatus => Value::Nat(self.proc.0),
             Prim::ProcStderr => Value::string(&self.proc.1.clone()),
             Prim::FloatOfSciPos | Prim::FloatOfSciNeg => {
-                let m = self.nat_arg(base, 0)?.to_string();
+                let m = self.nat_arg(base, 0)?;
                 let e = self.nat_arg(base, 1)?;
                 let e = e.to_u64().unwrap_or(u64::MAX).min(1_000_000);
-                let sign = if p == Prim::FloatOfSciNeg { "-" } else { "" };
-                let x: f64 = format!("{m}e{sign}{e}").parse().unwrap_or(f64::NAN);
+                let neg = p == Prim::FloatOfSciNeg;
+                let x: f64 = match m.to_u64() {
+                    // Clinger's fast path, as in the native runtime.
+                    Some(mu) if mu < 1 << 53 && e <= 22 => {
+                        let p10 = 10f64.powi(e as i32);
+                        if neg {
+                            mu as f64 / p10
+                        } else {
+                            mu as f64 * p10
+                        }
+                    }
+                    _ => {
+                        let sign = if neg { "-" } else { "" };
+                        format!("{m}e{sign}{e}").parse().unwrap_or(f64::NAN)
+                    }
+                };
                 Value::Nat(float_bits(x))
             }
             Prim::FloatUn => {

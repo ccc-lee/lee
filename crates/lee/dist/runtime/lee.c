@@ -99,7 +99,7 @@ static void *alloc_obj(size_t size, uint32_t kind, uint32_t tag) {
 
 static size_t obj_size(rv v) {
     switch (KIND(v)) {
-    case LEE_CTOR: return sizeof(ctor_t) + ((ctor_t *)v)->n * sizeof(rv);
+    case LEE_CTOR: return sizeof(ctor_t) + ((ctor_t *)v)->h.n * sizeof(rv);
     case LEE_CLOS: return sizeof(clos_t) + ((clos_t *)v)->n * sizeof(rv);
     case LEE_BIG: return sizeof(big_t) + ((big_t *)v)->len * sizeof(uint32_t);
     case LEE_STR: return sizeof(str_t);
@@ -125,7 +125,7 @@ static void free_one(rv v) {
     switch (KIND(v)) {
     case LEE_CTOR: {
         ctor_t *c = (ctor_t *)v;
-        for (uint32_t i = 0; i < c->n; i++) release(c->f[i]);
+        for (uint32_t i = 0; i < c->h.n; i++) release(c->f[i]);
         break;
     }
     case LEE_CLOS: {
@@ -155,6 +155,13 @@ void lee_free(rv v) {
     while (free_len > base) free_one(free_stack[--free_len]);
 }
 
+void lee_free_shell(rv v, uint64_t mask) {
+    ctor_t *c = (ctor_t *)v;
+    for (uint32_t i = 0; i < c->h.n; i++)
+        if (i >= 64 || !((mask >> i) & 1)) lee_dec(c->f[i]);
+    obj_release((void *)v, obj_size(v));
+}
+
 rv lee_persist(rv v) {
     if (LEE_IS_PTR(v)) OBJ(v)->rc = 0;
     return v;
@@ -164,8 +171,9 @@ rv lee_persist(rv v) {
  * Constructors. */
 
 static rv mk_ctor(uint32_t tag, uint32_t n) {
+    if (tag >= 4096 || n > 65535) lee_panic("a constructor with too many fields or siblings");
     ctor_t *c = alloc_obj(sizeof(ctor_t) + n * sizeof(rv), LEE_CTOR, tag);
-    c->n = n;
+    c->h.n = n;
     return (rv)c;
 }
 
@@ -197,7 +205,8 @@ static rv ctor1(uint32_t tag, rv a) {
 #define CONS(h, t) ctor2(1, (h), (t))
 #define SOME(v) ctor1(1, (v))
 #define NONE LEE_TAG(0)
-#define MK_CHAR(c) ctor1(0, LEE_NAT(c))
+/* `Char` is unboxed (crates/lee-vm/src/erase.rs): a character is its code. */
+#define MK_CHAR(c) LEE_NAT(c)
 
 static rv str_to_list(str_t *s);
 static rv arr_to_list(arr_t *a);
@@ -785,9 +794,7 @@ static str_t *as_str(rv v) {
 }
 
 static uint32_t char_of(rv c) {
-    if (!LEE_IS_PTR(c) || KIND(c) != LEE_CTOR) lee_panic("runtime error: expected a char");
-    rv n = ((ctor_t *)c)->f[0];
-    return LEE_IS_SMALL(n) ? (uint32_t)(n >> 2) : 0xFFFD;
+    return LEE_IS_SMALL(c) ? (uint32_t)(c >> 2) : 0xFFFD;
 }
 
 /* Decodes one character at s[*i], advancing *i. */
@@ -1438,6 +1445,17 @@ static rv f_ret(double d) {
 }
 
 static rv f_of_sci(rv m, rv e, int neg) {
+    /* Clinger's fast path: m and 10^e exact in a double, one rounding. */
+    uint64_t mu, eu;
+    if (LEE_IS_SMALL(m) && LEE_IS_SMALL(e)) {
+        mu = m >> 2;
+        eu = e >> 2;
+        if (mu < (1ull << 53) && eu <= 22) {
+            static const double p10[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+                                         1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+            return f_ret(neg ? (double)mu / p10[eu] : (double)mu * p10[eu]);
+        }
+    }
     rv ms = lee_Nat_repr(m);
     uint64_t x;
     if (!to_u64(e, &x) || x > 1000000) x = 1000000;
