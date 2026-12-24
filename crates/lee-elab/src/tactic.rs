@@ -204,8 +204,20 @@ impl<'a> Elab<'a> {
             self.default_let_numerals(&exp)?;
             exp = self.m.instantiate(&exp);
         }
-        let saved = (self.m.live.clone(), self.scope.clone());
         let hole = self.m.new_mvar(exp.clone(), MOrigin::Natural);
+        // Inside a term, with holes in the goal: after the rest of the term.
+        if self.term_depth > 1 && self.m.first_unassigned(&exp).is_some() {
+            self.pending_by.push(crate::elab::PendingBy {
+                hole: hole.clone(),
+                ty: exp.clone(),
+                tacs: tacs.to_vec(),
+                live: self.m.live.clone(),
+                scope: self.scope.clone(),
+                pos,
+            });
+            return Ok((hole, exp));
+        }
+        let saved = (self.m.live.clone(), self.scope.clone());
         let mut goals = vec![Goal {
             hole: hole.clone(),
             ty: exp.clone(),
@@ -389,6 +401,45 @@ impl<'a> Elab<'a> {
                 }
                 Err(last.unwrap())
             }
+            TacticKind::AtAll(at_h, at_goal) => {
+                let g = self.main_goal(goals, pos)?;
+                self.enter(&g);
+                let mut names = Vec::new();
+                for (n, x) in g.scope.clone() {
+                    if n.contains('✝') {
+                        continue;
+                    }
+                    // Hypotheses only: their types are propositions.
+                    let ty = self.infer(&x, pos)?;
+                    let s = self.infer(&ty, pos)?;
+                    let s = self.whnf(&s, pos)?;
+                    if matches!(s.kind(), Kind::Sort(l) if *l == Level::Zero) {
+                        names.push(n);
+                    }
+                }
+                let mut ts = Vec::new();
+                for n in names {
+                    ts.push(Tactic {
+                        kind: TacticKind::Try(vec![Tactic {
+                            kind: at_h.kind.at_loc(&n),
+                            pos,
+                        }]),
+                        pos,
+                    });
+                }
+                ts.push(Tactic {
+                    kind: TacticKind::Try(vec![(**at_goal).clone()]),
+                    pos,
+                });
+                goals.insert(0, g);
+                let before = self.show_goals(goals);
+                self.run_tacs(&ts, goals)?;
+                if goals.is_empty() || self.show_goals(goals) != before {
+                    Ok(())
+                } else {
+                    err(pos, "no progress at any location")
+                }
+            }
             TacticKind::Try(ts) => {
                 let mk = self.m.mark();
                 let saved = goals.clone();
@@ -541,7 +592,23 @@ impl<'a> Elab<'a> {
             TacticKind::Apply(e) => {
                 let (f, fty) = self.elab(e, None)?;
                 self.synthesize(false)?;
-                self.apply_term(g, f, fty, pos)
+                let mut goals = self.apply_term(g, f.clone(), fty, pos)?;
+                // A `_` that `apply` did not solve is a new goal, as in Lean.
+                let f = self.m.instantiate(&f);
+                let mut seen = Vec::new();
+                let mut holes = Vec::new();
+                self.user_holes(&f, &mut seen, &mut holes);
+                for h in holes {
+                    let ty = self.infer(&h, pos)?;
+                    let ty = self.clean(&ty);
+                    goals.push(Goal {
+                        hole: h,
+                        ty,
+                        live: self.m.live.clone(),
+                        scope: self.scope.clone(),
+                    });
+                }
+                Ok(goals)
             }
             TacticKind::Rfl => self.tac_rfl(g, pos).map(|_| vec![]),
             TacticKind::Assumption => self.tac_assumption(g, pos).map(|_| vec![]),
@@ -555,7 +622,7 @@ impl<'a> Elab<'a> {
             }
             TacticKind::Split => {
                 let ty = self.goal_ty(g);
-                let Some((dep, c)) = find_ite(&ty) else {
+                let Some((dep, c, inst)) = find_ite(&ty) else {
                     return err(
                         pos,
                         format!("`split`: no `if` in the goal\n{}", self.show_goal(g)),
@@ -565,13 +632,54 @@ impl<'a> Elab<'a> {
                 let cname = "c✝split".to_string();
                 self.enter(g);
                 self.scope.push((cname.clone(), c));
+                // The `if`'s own instance (it may be classical).
+                let iname = "i✝split".to_string();
+                if inst.is_closed() {
+                    self.scope.push((iname.clone(), inst));
+                    self.split_inst = Some(iname);
+                }
                 let cond = ast::Expr {
                     pos,
                     kind: ExprKind::Ident(cname, None),
                 };
                 let r = self.tac_dite(g, cond, "h", Some(dep), pos);
-                self.scope.retain(|(n, _)| n != "c✝split");
-                r
+                self.split_inst = None;
+                self.scope.retain(|(n, _)| n != "c✝split" && n != "i✝split");
+                // Other `if`s on the same condition, as Lean's `split`.
+                let mut out = Vec::new();
+                for mut ng in r? {
+                    if self.st.resolve_global("ite_of_pos").is_some() {
+                        for _ in 0..8 {
+                            let mut done = true;
+                            for f in ["ite_of_pos", "ite_of_neg"] {
+                                self.enter(&ng);
+                                let mk = self.m.mark();
+                                let rule = ast::RwRule {
+                                    rev: false,
+                                    e: ast::Expr {
+                                        pos,
+                                        kind: ExprKind::App(
+                                            Box::new(ident(f, pos)),
+                                            vec![ast::Arg::Pos(ident("h", pos))],
+                                        ),
+                                    },
+                                };
+                                match self.rewrite(&ng, &rule, None, pos) {
+                                    Ok(Some(n)) => {
+                                        ng = n;
+                                        done = false;
+                                    }
+                                    _ => self.m.rollback(mk),
+                                }
+                            }
+                            if done {
+                                break;
+                            }
+                        }
+                    }
+                    out.push(ng);
+                }
+                Ok(out)
             }
             TacticKind::Exfalso => {
                 let (f, fty) = self.const_term(&"False.elim".into(), None, pos)?;
@@ -719,10 +827,142 @@ impl<'a> Elab<'a> {
                 Ok(vec![new])
             }
             TacticKind::Subst(h) => {
+                // `subst x` for a variable `x`: the hypothesis `x = e` or
+                // `e = x`, as in Lean.
+                self.enter(g);
+                let mut h = h.clone();
+                let mut named_var: Option<u64> = None;
+                if let Some(x) = self.lookup_local(&h) {
+                    let id = Meta::fvar_id(&x);
+                    let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+                    let ty = self.m.whnf(&ty).unwrap_or(ty);
+                    let (hd, _) = ty.unfold_apps();
+                    if hd.const_name().map(|n| &**n) != Some("Eq") {
+                        named_var = Some(id);
+                        let mut found = None;
+                        for (n, e) in self.scope.clone().iter().rev() {
+                            let Kind::FVar(eid) = e.kind() else { continue };
+                            let Some(l) = self.m.locals.get(eid) else {
+                                continue;
+                            };
+                            let t = self.m.instantiate(&l.ty.clone());
+                            let (th, targs) = t.unfold_apps();
+                            if th.const_name().map(|n| &**n) == Some("Eq")
+                                && targs.len() == 3
+                                && (targs[1] == x || targs[2] == x)
+                            {
+                                found = Some(n.clone());
+                                break;
+                            }
+                        }
+                        match found {
+                            Some(n) => h = n,
+                            None => {
+                                return err(
+                                    pos,
+                                    format!("`subst`: no hypothesis `{h} = e` or `e = {h}`"),
+                                )
+                            }
+                        }
+                    }
+                }
+                // As Lean: revert what mentions `x`, rewrite, reintroduce;
+                // the term `e` stays as written.
+                self.enter(g);
+                if let Some(hx) = self.lookup_local(&h) {
+                    let hid = Meta::fvar_id(&hx);
+                    let ty = self.m.instantiate(&self.m.locals[&hid].ty.clone());
+                    let ty = self.m.whnf(&ty).unwrap_or(ty);
+                    let (th, targs) = ty.unfold_apps();
+                    let var_side = if th.const_name().map(|n| &**n) == Some("Eq")
+                        && targs.len() == 3
+                    {
+                        // `a = b`: `b` if it is a variable, else `a` (as Lean).
+                        // `subst x`: `x` itself.
+                        match (targs[1].kind(), targs[2].kind()) {
+                            (Kind::FVar(a), _) if named_var == Some(*a) => Some((*a, false)),
+                            (_, Kind::FVar(b)) if named_var == Some(*b) => Some((*b, true)),
+                            _ if named_var.is_some() => None,
+                            (_, Kind::FVar(b)) if !targs[1].mentions_fvar(*b) => Some((*b, true)),
+                            (Kind::FVar(a), _) if !targs[2].mentions_fvar(*a) => Some((*a, false)),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((xid, rev)) = var_side {
+                        let name_of = |s: &Self, id: u64| {
+                            s.scope
+                                .iter()
+                                .rev()
+                                .find(|(_, e)| matches!(e.kind(), Kind::FVar(i) if *i == id))
+                                .map(|(n, _)| n.clone())
+                        };
+                        let xname = name_of(self, xid);
+                        let mut deps = Vec::new();
+                        let mut ok = xname.is_some() && self.m.locals[&xid].val.is_none();
+                        for id in g.live.clone() {
+                            if id == xid || id == hid {
+                                continue;
+                            }
+                            let t = self.m.instantiate(&self.m.locals[&id].ty.clone());
+                            if t.mentions_fvar(xid) {
+                                match name_of(self, id) {
+                                    Some(n) if !n.contains('✝') => deps.push(n),
+                                    _ => ok = false,
+                                }
+                            }
+                        }
+                        if ok {
+                            let mk = self.m.mark();
+                            let t = |kind| Tactic { kind, pos };
+                            let mut goals = vec![g.clone()];
+                            let mut r = Ok(());
+                            if !deps.is_empty() {
+                                r = self
+                                    .run_tacs(&[t(TacticKind::Revert(deps.clone()))], &mut goals);
+                            }
+                            // `rewrite` itself, not `rw`: no closing `rfl`.
+                            if r.is_ok() && goals.len() == 1 {
+                                let cur = goals[0].clone();
+                                self.enter(&cur);
+                                let rule = ast::RwRule {
+                                    rev,
+                                    e: ident(&h, pos),
+                                };
+                                self.rw_side.clear();
+                                r = match self.rewrite(&cur, &rule, None, pos) {
+                                    Ok(Some(n)) if self.rw_side.is_empty() => {
+                                        goals = vec![n];
+                                        Ok(())
+                                    }
+                                    Ok(_) => err(pos, "subst".to_string()),
+                                    Err(e) => Err(e),
+                                };
+                            }
+                            if r.is_ok() && goals.len() == 1 {
+                                let mut more = Vec::new();
+                                if !deps.is_empty() {
+                                    more.push(t(TacticKind::Intro(deps.clone())));
+                                }
+                                more.push(t(TacticKind::Clear(vec![
+                                    h.clone(),
+                                    xname.clone().unwrap(),
+                                ])));
+                                r = self.run_tacs(&more, &mut goals);
+                            }
+                            if r.is_ok() && goals.len() == 1 {
+                                return Ok(goals);
+                            }
+                            self.m.rollback(mk);
+                            self.enter(g);
+                        }
+                    }
+                }
                 let m = ast::Expr {
                     pos,
                     kind: ast::ExprKind::Match(
-                        vec![ident(h, pos)],
+                        vec![ident(&h, pos)],
                         None,
                         vec![ast::Arm {
                             pats: vec![Pattern::Var("rfl".into(), pos)],
@@ -736,6 +976,9 @@ impl<'a> Elab<'a> {
                 };
                 self.match_goals(g, &m, pos)
                     .map(|v| v.into_iter().map(|(_, g)| g).collect())
+            }
+            TacticKind::Generalize(h, e, x, at) => {
+                self.tac_generalize(g, h.as_deref(), e, x, at, pos)
             }
             TacticKind::Revert(names) => {
                 let mut cur = g.clone();
@@ -771,12 +1014,14 @@ impl<'a> Elab<'a> {
             }
             TacticKind::Calc(steps) => self.tac_calc(g, steps, pos),
             TacticKind::Omega => self.tac_omega(g, pos).map(|_| vec![]),
+            TacticKind::Linarith(extra) => self.tac_linarith(g, extra, pos).map(|_| vec![]),
             TacticKind::Ring => self.tac_ring(g, pos).map(|_| vec![]),
             TacticKind::Focus(_)
             | TacticKind::Paren(_)
             | TacticKind::Then(..)
             | TacticKind::First(_)
             | TacticKind::Try(_)
+            | TacticKind::AtAll(..)
             | TacticKind::Repeat(_)
             | TacticKind::AllGoals(_)
             | TacticKind::Next(..)
@@ -818,15 +1063,62 @@ impl<'a> Elab<'a> {
             ))
         };
         let hole = || mk(ExprKind::NamedHole("_".into()));
-        let app = mk(ExprKind::App(
-            Box::new(ident("dite")),
-            vec![Arg::Pos(c), Arg::Pos(lam(hole())), Arg::Pos(lam(hole()))],
-        ));
+        let mut dargs = vec![
+            Arg::Pos(c.clone()),
+            Arg::Pos(lam(hole())),
+            Arg::Pos(lam(hole())),
+        ];
+        if let Some(i) = self.split_inst.clone() {
+            dargs.push(Arg::Named("h".into(), ident(&i)));
+        }
+        let app = mk(ExprKind::App(Box::new(ident("dite")), dargs));
         let refine = Tactic {
             kind: TacticKind::Refine(app),
             pos,
         };
-        let goals = self.run_one(&refine, g)?;
+        // `by_cases p` with `p` not decidable: classically, as Lean does
+        // (`Or.elim (Classical.em p)`).
+        let mut classical = false;
+        if split.is_none() && self.st.env.get("Classical.em").is_some() {
+            self.enter(g);
+            let mk = self.m.mark();
+            let prop = Expr::sort(Level::Zero);
+            if let Ok(cv) = self.check(&c, &prop) {
+                let cv = self.m.instantiate(&cv);
+                if self.m.first_unassigned(&cv).is_none() {
+                    let d = self.mk_app_const("Decidable", vec![], vec![cv]);
+                    let live = self.m.live.clone();
+                    classical = !matches!(self.synth(&d, &live, 0, pos), Ok(Some(_)));
+                }
+            }
+            self.m.rollback(mk);
+        }
+        let mk_m = self.m.mark();
+        let r = if classical {
+            err(pos, String::new())
+        } else {
+            self.run_one(&refine, g)
+        };
+        let goals = match r {
+            Ok(gs) => gs,
+            Err(e) if split.is_none() && self.st.env.get("Classical.em").is_some() => {
+                self.m.rollback(mk_m);
+                let em = mk(ExprKind::App(
+                    Box::new(ident("Classical.em")),
+                    vec![Arg::Pos(c)],
+                ));
+                let app = mk(ExprKind::App(
+                    Box::new(ident("Or.elim")),
+                    vec![Arg::Pos(em), Arg::Pos(lam(hole())), Arg::Pos(lam(hole()))],
+                ));
+                let refine = Tactic {
+                    kind: TacticKind::Refine(app),
+                    pos,
+                };
+                self.run_one(&refine, g).map_err(|_| e)?
+            }
+            Err(e) => return Err(e),
+        };
         let Some(dep) = split else {
             return Ok(goals);
         };
@@ -861,7 +1153,10 @@ impl<'a> Elab<'a> {
         let ty = self.goal_ty(g);
         let mut w = ty.clone();
         if !matches!(w.kind(), Kind::Pi(..) | Kind::Let(..)) {
-            w = self.whnf(&ty, pos)?;
+            // Unfolding substitutes the arguments, reducing `(fun x => c) a`
+            // as Lean's instantiation does.
+            let u = self.whnf(&ty, pos)?;
+            w = crate::elab::beta_lams(&self.m.instantiate(&u));
         }
         match w.kind() {
             Kind::Pi(b, d, body) => {
@@ -870,9 +1165,11 @@ impl<'a> Elab<'a> {
                     Some(n) if !n.is_empty() => (n.clone(), true),
                     _ => (b.name.to_string(), name.is_some()),
                 };
+                // `(fun c => p c) x` (from `obtain ⟨x, h⟩`) as `p x`.
+                let d = head_beta(&self.m.instantiate(d));
                 let x = self
                     .m
-                    .push_local_m(&n, d.clone(), None, BinderInfo::Default, b.mult);
+                    .push_local_m(&n, d, None, BinderInfo::Default, b.mult);
                 if visible {
                     self.scope.push((n, x.clone()));
                 }
@@ -898,6 +1195,32 @@ impl<'a> Elab<'a> {
 
     /// `apply f`: unify the conclusion of `f` with the goal; the remaining
     /// arguments are new goals.
+    /// The unassigned `_` holes in `e`, each as its applied metavariable.
+    fn user_holes(&self, e: &Expr, seen: &mut Vec<u64>, out: &mut Vec<Expr>) {
+        if !e.has_mvar() {
+            return;
+        }
+        if let Kind::MVar(id) = e.head().kind() {
+            let mv = &self.m.mvars[*id as usize];
+            if mv.val.is_none() && mv.origin == MOrigin::Hole && !seen.contains(id) {
+                seen.push(*id);
+                out.push(e.clone());
+            }
+            return;
+        }
+        match e.kind() {
+            Kind::App(f, a) => {
+                self.user_holes(f, seen, out);
+                self.user_holes(a, seen, out)
+            }
+            Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => {
+                self.user_holes(t, seen, out);
+                self.user_holes(b, seen, out)
+            }
+            _ => {}
+        }
+    }
+
     fn apply_term(&mut self, g: &Goal, f: Expr, fty: Expr, pos: Pos) -> EResult<Vec<Goal>> {
         let gty = self.goal_ty(g);
         let fty = self.m.instantiate(&fty);
@@ -2499,7 +2822,20 @@ impl<'a> Elab<'a> {
             );
         };
         let d = self.mk_app_const("Decidable.decide", vec![], vec![p.clone(), inst.clone()]);
-        let w = self.whnf(&d, pos)?;
+        let mut w = self.whnf(&d, pos)?;
+        let is_bool = |w: &Expr| {
+            matches!(
+                w.const_name().map(|n| &**n),
+                Some("Bool.true") | Some("Bool.false")
+            )
+        };
+        if !is_bool(&w) {
+            // As in Lean, every definition unfolds (and the declaration
+            // records which, for the kernel).
+            if let Ok(w2) = self.read_logged(|s| s.whnf(&d, pos)) {
+                w = w2;
+            }
+        }
         match w.const_name().map(|n| n.to_string()).as_deref() {
             Some("Bool.true") => {}
             Some("Bool.false") => return err(pos, "`decide`: the proposition is false"),
@@ -2712,6 +3048,18 @@ impl<'a> Elab<'a> {
                 let (_, ctors) = self.ind_of_term(e, pos)?;
                 self.m.rollback(mk);
                 self.enter(g);
+                // More alternatives than constructors: the rest nest in the
+                // last constructor (`a | b | c` on `p ∨ q ∨ r`).
+                let nested;
+                let ps: &[RPat] = if ps.len() > ctors.len() && !ctors.is_empty() {
+                    let k = ctors.len() - 1;
+                    let mut v = ps[..k].to_vec();
+                    v.push(RPat::Alts(ps[k..].to_vec()));
+                    nested = v;
+                    &nested
+                } else {
+                    ps
+                };
                 if ps.len() != ctors.len() {
                     return err(
                         pos,
@@ -2755,6 +3103,15 @@ impl<'a> Elab<'a> {
         let gs = self.match_goals(g, &m, pos)?;
         let mut out = Vec::new();
         for (_, ng) in gs {
+            // `h : (fun c => p c) w` (a field of `Exists.intro`) as `p w`.
+            for id in &ng.live {
+                let ty = self.m.instantiate(&self.m.locals[id].ty);
+                if matches!(ty.head().kind(), Kind::Lam(..)) {
+                    if let Some(l) = self.m.locals.get_mut(id) {
+                        l.ty = head_beta(&ty);
+                    }
+                }
+            }
             let mut cur = vec![ng];
             for (n, q) in &later {
                 let mut next = Vec::new();
@@ -2951,6 +3308,8 @@ impl<'a> Elab<'a> {
                     Some(n) => n.clone(),
                     None => b.name.to_string(),
                 };
+                // `Exists.intro w h`: `h : (fun c => p c) w` as `p w`.
+                let d = head_beta(&self.m.instantiate(&d));
                 let v = self.m.push_local(&name, d, None, BinderInfo::Default);
                 if user.is_some() {
                     self.scope.push((name, v.clone()));
@@ -2968,7 +3327,14 @@ impl<'a> Elab<'a> {
                 let Kind::Pi(_, d, body) = w.kind() else {
                     break;
                 };
-                let n = self.m.locals[id].name.to_string();
+                // The name the user sees (a pattern may have bound it).
+                let n = g
+                    .scope
+                    .iter()
+                    .rev()
+                    .find(|(_, e)| matches!(e.kind(), Kind::FVar(i) if i == id))
+                    .map(|(n, _)| n.clone())
+                    .unwrap_or_else(|| self.m.locals[id].name.to_string());
                 let v = self.push_scope_local(&n, d.clone(), None, BinderInfo::Default);
                 t = nat_pretty(&head_beta(&body.instantiate1(&v)));
                 xs.push(v);
@@ -3040,13 +3406,17 @@ impl<'a> Elab<'a> {
         let mut insts = Vec::new();
         let mut premises = Vec::new();
         loop {
+            ty = head_beta(&ty);
             let (h, args) = ty.unfold_apps();
             if h.const_name().map(|n| &**n) == Some("Eq") && args.len() == 3 {
                 break;
             }
             if h.const_name().map(|n| &**n) == Some("Iff") && args.len() == 2 {
                 if self.st.env.get("propext").is_none() {
-                    return err(pos, "`rw` with `↔` needs the axiom `propext`");
+                    // Usable on a whole goal or hypothesis: keep the `↔`.
+                    self.rw_iff = true;
+                    let prop = Expr::sort(Level::Zero);
+                    return Ok((args[0].clone(), args[1].clone(), v, prop, premises));
                 }
                 v = self.mk_app_const("propext", vec![], vec![args[0].clone(), args[1].clone(), v]);
                 ty = self.mk_app_const(
@@ -3056,13 +3426,64 @@ impl<'a> Elab<'a> {
                 );
                 break;
             }
+            // In `simp`, a proof of `p` rewrites `p` to `True`, and one of
+            // `¬p` rewrites `p` to `False` (as in Lean).
+            if self.rw_discharge && premises.is_empty() {
+                let (nh, nargs) = ty.unfold_apps();
+                let neg = nh.const_name().map(|n| &**n) == Some("Not") && nargs.len() == 1;
+                let p_t = if neg { nargs[0].clone() } else { ty.clone() };
+                let w0 = self.whnf(&ty, pos)?;
+                if neg || (!matches!(w0.kind(), Kind::Pi(..)) && self.is_prop(&ty)) {
+                    let b = lee_core::expr::Binder::new("_");
+                    let (rhs, mp, mpr) = if neg {
+                        let fls = Expr::cnst("False".into(), vec![]);
+                        let elim = self.mk_app_const(
+                            "False.elim",
+                            vec![Level::Zero],
+                            vec![p_t.clone(), Expr::bvar(0)],
+                        );
+                        (fls.clone(), v.clone(), Expr::lam(b.clone(), fls, elim))
+                    } else {
+                        let tru = Expr::cnst("True".into(), vec![]);
+                        (
+                            tru.clone(),
+                            Expr::lam(
+                                b.clone(),
+                                p_t.clone(),
+                                Expr::cnst("True.intro".into(), vec![]),
+                            ),
+                            Expr::lam(b.clone(), tru, v.clone()),
+                        )
+                    };
+                    v = self.mk_app_const(
+                        "Iff.intro",
+                        vec![],
+                        vec![p_t.clone(), rhs.clone(), mp, mpr],
+                    );
+                    ty = self.mk_app_const("Iff", vec![], vec![p_t, rhs]);
+                    continue;
+                }
+            }
             let w = self.whnf(&ty, pos)?;
             match w.kind() {
                 Kind::Pi(b, d, body) => {
-                    let m = self.m.new_mvar(d.clone(), MOrigin::Natural);
                     if b.info == BinderInfo::Instance {
+                        // Solved by the instance search once the match
+                        // has fixed the arguments it depends on.
+                        let m = self.m.new_mvar(d.clone(), MOrigin::Instance);
+                        self.pending_inst.push(crate::elab::PendingInst {
+                            hole: m.clone(),
+                            ty: d.clone(),
+                            ctx: self.m.live.clone(),
+                            pos,
+                        });
                         insts.push((m.clone(), d.clone()));
-                    } else {
+                        v = Expr::app(v, m.clone());
+                        ty = body.instantiate1(&m);
+                        continue;
+                    }
+                    let m = self.m.new_mvar(d.clone(), MOrigin::Natural);
+                    {
                         premises.push(m.clone());
                     }
                     v = Expr::app(v, m.clone());
@@ -3093,7 +3514,22 @@ impl<'a> Elab<'a> {
     }
 
     /// Finds the first instance of `pat` in `e` (assigning its holes).
+    /// As in Lean, the match first unfolds only reducible definitions
+    /// (`abbrev`s), not those of the theorem's `unfolding` list; when that
+    /// finds nothing, they unfold too.
     fn find_instance(&mut self, e: &Expr, pat: &Expr, pos: Pos) -> EResult<Option<Expr>> {
+        if !self.m.unfold.is_empty() && !self.m.unfold_all {
+            let saved = std::mem::take(&mut self.m.unfold);
+            let r = self.find_instance_in(e, pat, pos);
+            self.m.unfold = saved;
+            if let Some(t) = r? {
+                return Ok(Some(t));
+            }
+        }
+        self.find_instance_in(e, pat, pos)
+    }
+
+    fn find_instance_in(&mut self, e: &Expr, pat: &Expr, pos: Pos) -> EResult<Option<Expr>> {
         let pat_i = self.m.instantiate(pat);
         let (ph, pargs) = pat_i.unfold_apps();
         if crate::meta::is_flex(&ph) {
@@ -3106,6 +3542,8 @@ impl<'a> Elab<'a> {
                 let same_head = match (th.kind(), ph.kind()) {
                     (Kind::Const(a, _), Kind::Const(b, _)) => a == b,
                     (Kind::FVar(a), Kind::FVar(b)) => a == b,
+                    // A pattern `fun x => …` (with holes) against a lambda.
+                    (Kind::Lam(..), Kind::Lam(..)) => true,
                     _ => th == ph,
                 };
                 if same_head && targs.len() == pargs.len() {
@@ -3155,16 +3593,54 @@ impl<'a> Elab<'a> {
         if let ast::ExprKind::Ident(n, _) = &r.e.kind {
             if self.lookup_local(n).is_none() {
                 if let Some(full) = self.st.resolve_global(n) {
-                    if matches!(
-                        self.st.env.get(&full).map(|d| &d.kind),
-                        Some(DeclKind::Def { .. })
-                    ) {
+                    // Not a definition whose value is a proof of an
+                    // equation (a class field such as `CommRing.add_comm`).
+                    let is_eq = self.st.env.get(&full).is_some_and(|d| {
+                        let mut t = d.ty.clone();
+                        while let Kind::Pi(_, _, b) = t.kind() {
+                            t = b.clone();
+                        }
+                        matches!(t.head().const_name().map(|c| &**c), Some("Eq" | "Iff"))
+                    });
+                    if !is_eq
+                        && matches!(
+                            self.st.env.get(&full).map(|d| &d.kind),
+                            Some(DeclKind::Def { .. })
+                        )
+                    {
+                        // A `def` by arms: one step with the first of its
+                        // equations that applies, as Lean's `rw [f]`.
+                        if !r.rev {
+                            if let Some(eqs) = self.def_equations(&full, pos) {
+                                if !self.m.unfold.contains(&full) {
+                                    self.m.unfold.push(full.clone());
+                                }
+                                self.st.tac_unfold.borrow_mut().push(full.clone());
+                                self.eq_defs.push(full.clone());
+                                for e in eqs {
+                                    let mk = self.m.mark();
+                                    self.enter(g);
+                                    let rule = ast::RwRule { rev: false, e };
+                                    match self.rewrite(g, &rule, at, pos) {
+                                        Ok(x) => {
+                                            self.eq_defs.pop();
+                                            return Ok(x);
+                                        }
+                                        Err(_) => self.m.rollback(mk),
+                                    }
+                                }
+                                self.eq_defs.pop();
+                                self.enter(g);
+                            }
+                        }
                         return self.unfold_in(g, n, at, pos).map(Some);
                     }
                 }
             }
         }
+        self.rw_iff = false;
         let (lhs, rhs, heq, alpha, premises) = self.rule_eq(r, pos)?;
+        let iff = std::mem::replace(&mut self.rw_iff, false);
         let (target, hyp) = match at {
             Some(h) => {
                 let Some(x) = self.lookup_local(h) else {
@@ -3177,7 +3653,18 @@ impl<'a> Elab<'a> {
             }
             None => (self.goal_ty(g), None),
         };
-        let Some(found) = self.find_instance(&target, &lhs, pos)? else {
+        let mut found = self.find_instance(&target, &lhs, pos)?;
+        let mut lhs = lhs;
+        if found.is_none() {
+            // The pattern up to beta (`(fun _ => 0) x` as `0`), as the
+            // target's metavariables were instantiated.
+            let lb = beta_deep(&self.m.instantiate(&lhs));
+            if lb != lhs {
+                found = self.find_instance(&target, &lb, pos)?;
+                lhs = lb;
+            }
+        }
+        let Some(found) = found else {
             return err(
                 pos,
                 format!(
@@ -3217,6 +3704,44 @@ impl<'a> Elab<'a> {
                 side.push(goal);
             }
         }
+        if iff {
+            // `p ↔ q` on the whole of `p`, without `propext`.
+            if r.rev || !self.defeq(&found, &target, pos)? {
+                return err(
+                    pos,
+                    "`rw` with `↔` inside a term needs the axiom `propext` (`import Std.Classical`); without it, it rewrites a whole goal or hypothesis",
+                );
+            }
+            let (p, q) = (self.m.instantiate(&lhs), self.m.instantiate(&rhs));
+            let heq = self.m.instantiate(&heq);
+            if self.m.first_unassigned(&heq).is_some() {
+                return err(pos, "`rw`: could not infer every argument of the rule");
+            }
+            self.rw_side.extend(side);
+            return match hyp {
+                None => {
+                    let ng = self.new_goal(q.clone());
+                    let v = self.mk_app_const("Iff.mpr", vec![], vec![p, q, heq, ng.hole.clone()]);
+                    self.close(g, &v, pos)?;
+                    Ok(Some(ng))
+                }
+                Some(x) => {
+                    let hname = at.unwrap().to_string();
+                    let hv =
+                        self.mk_app_const("Iff.mp", vec![], vec![p, q.clone(), heq, x.clone()]);
+                    let id = Meta::fvar_id(&x);
+                    let gty = self.goal_ty(g);
+                    if !gty.mentions_fvar(id) {
+                        self.m.live.retain(|i| *i != id);
+                    }
+                    let h2 = self.push_scope_local(&hname, q, None, BinderInfo::Default);
+                    let ng = self.new_goal(gty);
+                    let lam = self.m.mk_lam(std::slice::from_ref(&h2), ng.hole.clone());
+                    self.close(g, &Expr::app(lam, hv), pos)?;
+                    Ok(Some(ng))
+                }
+            };
+        }
         // The subterm found, which may differ from the pattern up to defeq.
         let lhs = found;
         let rhs = self.m.instantiate(&rhs);
@@ -3225,7 +3750,14 @@ impl<'a> Elab<'a> {
         let side_ids: Vec<Expr> = side.iter().map(|g| g.hole.head().clone()).collect();
         if let Some(u) = self.m.first_unassigned(&heq) {
             if !side_ids.contains(&Expr::mvar(u)) {
-                return err(pos, "`rw`: could not infer every argument of the rule");
+                let uty = self.m.instantiate(&self.m.mvars[u as usize].ty.clone());
+                return err(
+                    pos,
+                    format!(
+                        "`rw`: could not infer every argument of the rule (one of type `{}`)",
+                        self.show(&uty)
+                    ),
+                );
             }
         }
         self.rw_side.extend(side);
@@ -3400,6 +3932,70 @@ pub fn mentions_mvar(e: &Expr, id: u64) -> bool {
 }
 
 /// `(fun x => b) a ...` at the head, reduced.
+/// Raises the loose bound variables `≥ k` of `e` by `n`.
+fn lift_bvars(e: &Expr, n: u32, k: u32) -> Expr {
+    if n == 0 || e.bvar_range() <= k {
+        return e.clone();
+    }
+    match e.kind() {
+        Kind::BVar(i) if *i >= k => Expr::bvar(i + n),
+        Kind::App(f, a) => Expr::app(lift_bvars(f, n, k), lift_bvars(a, n, k)),
+        Kind::Lam(b, d, body) => {
+            Expr::lam(b.clone(), lift_bvars(d, n, k), lift_bvars(body, n, k + 1))
+        }
+        Kind::Pi(b, d, body) => {
+            Expr::pi(b.clone(), lift_bvars(d, n, k), lift_bvars(body, n, k + 1))
+        }
+        Kind::Let(x, t, v, body) => Expr::let_(
+            x.clone(),
+            lift_bvars(t, n, k),
+            lift_bvars(v, n, k),
+            lift_bvars(body, n, k + 1),
+        ),
+        Kind::Proj(sn, i, x) => Expr::proj(sn.clone(), *i, lift_bvars(x, n, k)),
+        _ => e.clone(),
+    }
+}
+
+/// `body[0 := v]` where `v` may have loose bound variables.
+fn subst_open(body: &Expr, v: &Expr, k: u32) -> Expr {
+    if body.bvar_range() <= k {
+        return body.clone();
+    }
+    match body.kind() {
+        Kind::BVar(i) if *i == k => lift_bvars(v, k, 0),
+        Kind::BVar(i) if *i > k => Expr::bvar(i - 1),
+        Kind::App(f, a) => Expr::app(subst_open(f, v, k), subst_open(a, v, k)),
+        Kind::Lam(b, d, bd) => Expr::lam(b.clone(), subst_open(d, v, k), subst_open(bd, v, k + 1)),
+        Kind::Pi(b, d, bd) => Expr::pi(b.clone(), subst_open(d, v, k), subst_open(bd, v, k + 1)),
+        Kind::Let(x, t, val, bd) => Expr::let_(
+            x.clone(),
+            subst_open(t, v, k),
+            subst_open(val, v, k),
+            subst_open(bd, v, k + 1),
+        ),
+        Kind::Proj(sn, i, x) => Expr::proj(sn.clone(), *i, subst_open(x, v, k)),
+        _ => body.clone(),
+    }
+}
+
+/// Every beta redex reduced, under binders too.
+pub fn beta_deep(e: &Expr) -> Expr {
+    match e.kind() {
+        Kind::App(f, a) => {
+            let f = beta_deep(f);
+            let a = beta_deep(a);
+            if let Kind::Lam(_, _, body) = f.kind() {
+                return beta_deep(&subst_open(body, &a, 0));
+            }
+            Expr::app(f, a)
+        }
+        Kind::Lam(b, d, body) => Expr::lam(b.clone(), beta_deep(d), beta_deep(body)),
+        Kind::Pi(b, d, body) => Expr::pi(b.clone(), beta_deep(d), beta_deep(body)),
+        _ => e.clone(),
+    }
+}
+
 pub fn head_beta(e: &Expr) -> Expr {
     let (h, args) = e.unfold_apps();
     if args.is_empty() || !matches!(h.kind(), Kind::Lam(..)) {
@@ -3450,6 +4046,10 @@ fn delta(e: &Expr, n: &Name, lparams: &[Name], value: &Expr) -> Expr {
         if c == n {
             let v = value.instantiate_levels(lparams, ls);
             let args: Vec<Expr> = args.iter().map(|a| delta(a, n, lparams, value)).collect();
+            // Beta only with closed arguments (see `instantiate`).
+            if !args.iter().all(Expr::is_closed) {
+                return Expr::apps(v, args);
+            }
             return head_beta(&Expr::apps(v, args));
         }
     }
@@ -3502,7 +4102,72 @@ impl<'a> Elab<'a> {
         at: Option<&str>,
         pos: Pos,
     ) -> EResult<Vec<Goal>> {
-        let mut all: Vec<ast::RwRule> = rules.to_vec();
+        // `simp [f]` for a `def` given by arms: its equations, not its
+        // unfolded value (whose recursive calls are no longer `f x`).
+        let mut all: Vec<ast::RwRule> = Vec::new();
+        let mut eq_defs: Vec<Name> = Vec::new();
+        for r in rules {
+            if let (false, ast::ExprKind::Ident(n, None)) = (r.rev, &r.e.kind) {
+                if self.lookup_local(n).is_none() {
+                    if let Some(full) = self.st.resolve_global(n) {
+                        if let Some(eqs) = self.def_equations(&full, pos) {
+                            if !self.m.unfold.contains(&full) {
+                                self.m.unfold.push(full.clone());
+                            }
+                            self.st.tac_unfold.borrow_mut().push(full.clone());
+                            eq_defs.push(full.clone());
+                            all.extend(eqs.into_iter().map(|e| ast::RwRule { rev: false, e }));
+                            continue;
+                        }
+                    }
+                }
+            }
+            all.push(r.clone());
+        }
+        // An `if` whose condition a given hypothesis (or `rfl`) decides:
+        // `if_pos h`/`if_neg h` first, before the condition is rewritten
+        // to `True` under an instance that still decides the old one.
+        self.enter(g);
+        let has_ite = {
+            let t = self.target_of(g, at);
+            self.m.instantiate(&t).mentions_const(&"ite".into())
+        };
+        if has_ite && self.st.resolve_global("ite_of_pos").is_some() {
+            let mut pre: Vec<ast::RwRule> = Vec::new();
+            let app = |f: &str, a: ast::Expr| ast::Expr {
+                pos,
+                kind: ast::ExprKind::App(Box::new(ident(f, pos)), vec![ast::Arg::Pos(a)]),
+            };
+            for r in rules {
+                // Not a definition to unfold: a proof, perhaps of a condition.
+                let is_def = match &r.e.kind {
+                    ast::ExprKind::Ident(n, None) => {
+                        self.lookup_local(n).is_none()
+                            && self.st.resolve_global(n).is_some_and(|f| {
+                                matches!(
+                                    self.st.env.get(&f).map(|d| &d.kind),
+                                    Some(DeclKind::Def { .. })
+                                )
+                            })
+                    }
+                    _ => false,
+                };
+                if !r.rev && !is_def {
+                    for f in ["ite_of_pos", "ite_of_neg"] {
+                        pre.push(ast::RwRule {
+                            rev: false,
+                            e: app(f, r.e.clone()),
+                        });
+                    }
+                }
+            }
+            pre.push(ast::RwRule {
+                rev: false,
+                e: app("ite_of_pos", ident("rfl", pos)),
+            });
+            pre.append(&mut all);
+            all = pre;
+        }
         if !only {
             let lemmas = self.st.simp_lemmas.clone();
             for n in lemmas {
@@ -3513,9 +4178,215 @@ impl<'a> Elab<'a> {
             }
         }
         let saved = std::mem::replace(&mut self.rw_discharge, true);
+        let n0 = self.eq_defs.len();
+        self.eq_defs.extend(eq_defs);
         let r = self.simp_loop(g, &all, at, pos);
+        self.eq_defs.truncate(n0);
         self.rw_discharge = saved;
         r
+    }
+
+    /// Replaces `S.f (S.mk xs)` by the field's value in the goal (or
+    /// hypothesis `at`); `None` if there is none.
+    fn dsimp_proj(&mut self, g: &Goal, at: Option<&str>, pos: Pos) -> EResult<Option<Goal>> {
+        let t = self.target_of(g, at);
+        let t = self.m.instantiate(&t);
+        let t2 = self.proj_ctor(&t);
+        if t2 == t {
+            return Ok(None);
+        }
+        match at {
+            None => {
+                let ng = self.new_goal(t2);
+                self.close(g, &ng.hole.clone(), pos)?;
+                Ok(Some(ng))
+            }
+            Some(h) => {
+                let Some(x) = self.lookup_local(h) else {
+                    return Ok(None);
+                };
+                let h2 = self.push_scope_local(h, t2, None, BinderInfo::Default);
+                let gty = self.goal_ty(g);
+                let ng = self.new_goal(gty);
+                let lam = self.m.mk_lam(std::slice::from_ref(&h2), ng.hole.clone());
+                self.close(g, &Expr::app(lam, x), pos)?;
+                Ok(Some(ng))
+            }
+        }
+    }
+
+    fn proj_ctor(&self, e: &Expr) -> Expr {
+        match e.kind() {
+            Kind::App(..) => {
+                let (h, args) = e.unfold_apps();
+                let args: Vec<Expr> = args.iter().map(|a| self.proj_ctor(a)).collect();
+                if let Some(f) = h.const_name() {
+                    let fs = f.to_string();
+                    if let Some((sname, field)) = fs.rsplit_once('.') {
+                        if let Some(si) = self.st.structs.get(&Name::from(sname)) {
+                            let i = si.fields.iter().position(|x| x.to_string() == field);
+                            if let Some(i) = i {
+                                if args.len() > si.nparams {
+                                    let (ch, cargs) = args[si.nparams].unfold_apps();
+                                    if ch.const_name() == Some(&si.ctor)
+                                        && cargs.len() == si.nparams + si.fields.len()
+                                    {
+                                        let v = cargs[si.nparams + i].clone();
+                                        let rest = args[si.nparams + 1..].to_vec();
+                                        let closed = rest.iter().all(Expr::is_closed);
+                                        let r = Expr::apps(v, rest);
+                                        return if closed {
+                                            self.proj_ctor(&head_beta(&r))
+                                        } else {
+                                            r
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let h = self.proj_ctor(&h);
+                // Beta only with closed arguments: `instantiate` does not
+                // lift loose bound variables.
+                if matches!(h.kind(), Kind::Lam(..)) && args.iter().all(Expr::is_closed) {
+                    // Beta, and whatever that exposes.
+                    return self.proj_ctor(&head_beta(&Expr::apps(h, args)));
+                }
+                Expr::apps(h, args)
+            }
+            Kind::Lam(b, d, body) => Expr::lam(b.clone(), self.proj_ctor(d), self.proj_ctor(body)),
+            Kind::Pi(b, d, body) => Expr::pi(b.clone(), self.proj_ctor(d), self.proj_ctor(body)),
+            _ => e.clone(),
+        }
+    }
+
+    /// The equations of a `def` given by arms, as terms
+    /// `(fun xs => rfl : ∀ xs, f xs pats = rhs)`: an arm that only applies
+    /// after the earlier ones fail is not `rfl`, and its rule fails.
+    fn def_equations(&self, full: &Name, pos: Pos) -> Option<Vec<ast::Expr>> {
+        let (binders, arms) = self.st.def_arms.get(full)?.clone();
+        let mk = |kind| ast::Expr { pos, kind };
+        let mut out = Vec::new();
+        'arms: for arm in &arms {
+            let mut vars: Vec<String> = Vec::new();
+            let mut args = Vec::new();
+            for p in &arm.pats {
+                match self.pat_expr(p, &mut vars, pos) {
+                    Some(e) => args.push(e),
+                    None => continue 'arms,
+                }
+            }
+            let mut fargs: Vec<ast::Arg> = binders
+                .iter()
+                .filter(|b| b.kind == ast::BinderKind::Explicit)
+                .map(|b| ast::Arg::Pos(mk(ast::ExprKind::Ident(b.name.clone(), None))))
+                .collect();
+            fargs.extend(args.into_iter().map(ast::Arg::Pos));
+            let head = mk(ast::ExprKind::Ident(format!("_root_.{full}"), None));
+            let lhs = if fargs.is_empty() {
+                head
+            } else {
+                mk(ast::ExprKind::App(Box::new(head), fargs))
+            };
+            let eq = mk(ast::ExprKind::BinOp(
+                "=",
+                Box::new(lhs),
+                Box::new(arm.rhs.clone()),
+            ));
+            let mut bs = binders.clone();
+            for v in &vars {
+                bs.push(ast::Binder {
+                    name: v.clone(),
+                    ty: None,
+                    kind: ast::BinderKind::Explicit,
+                    mult: ast::Mult::Many,
+                    pos,
+                });
+            }
+            let rfl = mk(ast::ExprKind::Ident("rfl".into(), None));
+            let (ty, proof) = if bs.is_empty() {
+                (eq, rfl)
+            } else {
+                let lam_bs = bs
+                    .iter()
+                    .map(|b| ast::Binder {
+                        ty: None,
+                        ..b.clone()
+                    })
+                    .collect();
+                (
+                    mk(ast::ExprKind::Pi(bs, Box::new(eq))),
+                    mk(ast::ExprKind::Lam(lam_bs, Box::new(rfl))),
+                )
+            };
+            out.push(mk(ast::ExprKind::Ascribe(Box::new(proof), Box::new(ty))));
+        }
+        Some(out)
+    }
+
+    /// A pattern as a term; its variables are added to `vars`.
+    fn pat_expr(&self, p: &Pattern, vars: &mut Vec<String>, pos: Pos) -> Option<ast::Expr> {
+        let mk = |kind| ast::Expr { pos, kind };
+        let ctor = |n: &str| -> ast::Expr {
+            match n.strip_prefix('.') {
+                Some(d) => mk(ast::ExprKind::DotIdent(d.to_string())),
+                None => mk(ast::ExprKind::Ident(n.to_string(), None)),
+            }
+        };
+        Some(match p {
+            Pattern::Var(n, _) => {
+                let is_ctor = n.starts_with('.')
+                    || self.st.resolve_global(n).is_some_and(|f| {
+                        matches!(
+                            self.st.env.get(&f).map(|d| &d.kind),
+                            Some(DeclKind::Ctor { .. })
+                        )
+                    });
+                if is_ctor {
+                    ctor(n)
+                } else {
+                    vars.push(n.clone());
+                    mk(ast::ExprKind::Ident(n.clone(), None))
+                }
+            }
+            Pattern::Wild(_) => {
+                let n = format!("_w{}", vars.len());
+                vars.push(n.clone());
+                mk(ast::ExprKind::Ident(n, None))
+            }
+            Pattern::Ctor(c, ps, _) => {
+                let mut args = Vec::new();
+                for q in ps {
+                    args.push(ast::Arg::Pos(self.pat_expr(q, vars, pos)?));
+                }
+                if args.is_empty() {
+                    ctor(c)
+                } else {
+                    mk(ast::ExprKind::App(Box::new(ctor(c)), args))
+                }
+            }
+            Pattern::Num(n, _) => mk(ast::ExprKind::Num(n.clone())),
+            Pattern::Add(q, k, _) => {
+                let q = self.pat_expr(q, vars, pos)?;
+                mk(ast::ExprKind::BinOp(
+                    "+",
+                    Box::new(q),
+                    Box::new(mk(ast::ExprKind::Num(k.clone()))),
+                ))
+            }
+            Pattern::Str(t, _) => mk(ast::ExprKind::Str(t.clone())),
+            Pattern::Char(c, _) => mk(ast::ExprKind::Char(*c)),
+            Pattern::Anon(ps, _) => {
+                let mut es = Vec::new();
+                for q in ps {
+                    es.push(self.pat_expr(q, vars, pos)?);
+                }
+                mk(ast::ExprKind::Anon(es))
+            }
+            Pattern::Inaccessible(e) => (**e).clone(),
+            Pattern::As(..) => return None,
+        })
     }
 
     /// Proves a side condition with `assumption`, `rfl`, `decide` or `omega`.
@@ -3551,11 +4422,26 @@ impl<'a> Elab<'a> {
         at: Option<&str>,
         pos: Pos,
     ) -> EResult<Vec<Goal>> {
+        if at.is_none() {
+            self.enter(g);
+            let mk = self.m.mark();
+            if self.mem_closer(g, pos).is_ok() {
+                return Ok(vec![]);
+            }
+            self.m.rollback(mk);
+        }
         let mut cur = g.clone();
         let mut progress = false;
         let mut rounds = 0;
         loop {
             let mut changed = false;
+            // `(S.mk a b).f` is the field's value (Lean's `dsimp`).
+            self.enter(&cur);
+            if let Some(n) = self.dsimp_proj(&cur, at, pos)? {
+                cur = n;
+                changed = true;
+                progress = true;
+            }
             for r in all {
                 if rounds > 200 {
                     break;
@@ -3574,6 +4460,12 @@ impl<'a> Elab<'a> {
                         changed = true;
                         progress = true;
                         rounds += 1;
+                        // Project out structure literals an unfolding made,
+                        // before a rule rewrites inside their proof fields.
+                        self.enter(&cur);
+                        if let Some(n) = self.dsimp_proj(&cur, at, pos)? {
+                            cur = n;
+                        }
                     }
                     Ok(None) => return Ok(vec![]),
                     Err(_) => self.m.rollback(mk),
@@ -3586,9 +4478,10 @@ impl<'a> Elab<'a> {
         self.enter(&cur);
         match at {
             None => {
-                for k in 0..3 {
+                for k in 0..4 {
                     let mk = self.m.mark();
                     let r = match k {
+                        3 => self.mem_closer(&cur, pos),
                         0 => self.tac_rfl(&cur, pos),
                         1 => {
                             let ty = self.goal_ty(&cur);
@@ -3628,6 +4521,137 @@ impl<'a> Elab<'a> {
         Ok(vec![cur])
     }
 
+    /// `generalize h : e = x at hs`.
+    fn tac_generalize(
+        &mut self,
+        g: &Goal,
+        h: Option<&str>,
+        e: &ast::Expr,
+        x: &str,
+        at: &[String],
+        pos: Pos,
+    ) -> EResult<Vec<Goal>> {
+        let mut cur = g.clone();
+        for n in at.iter().rev() {
+            self.enter(&cur);
+            cur = self.revert1(&cur, n, pos)?;
+        }
+        self.enter(&cur);
+        let (ev, ety) = self.elab(e, None)?;
+        self.synthesize(false)?;
+        let ev = self.m.instantiate(&ev);
+        let ety = self.m.instantiate(&ety);
+        let lvl = merr(pos, self.m.sort_level(&ety))?;
+        let gty = self.goal_ty(&cur);
+        let z = self.m.push_local(x, ety.clone(), None, BinderInfo::Default);
+        let body = crate::elab::replace_term(&gty, &ev, &z);
+        let t = if h.is_some() {
+            let eq = self.mk_app_const(
+                "Eq",
+                vec![lvl.clone()],
+                vec![ety.clone(), ev.clone(), z.clone()],
+            );
+            let hh = self.m.push_local("h", eq, None, BinderInfo::Default);
+            let t = self.m.mk_pi(&[z.clone(), hh], body);
+            self.m.pop_locals(2);
+            t
+        } else {
+            let t = self.m.mk_pi(std::slice::from_ref(&z), body);
+            self.m.pop_locals(1);
+            t
+        };
+        if self.infer(&t, pos).is_err() {
+            return err(pos, "`generalize`: the result is not type correct");
+        }
+        let ng = self.new_goal(t);
+        let mut v = Expr::app(ng.hole.clone(), ev.clone());
+        if h.is_some() {
+            let refl = self.mk_app_const("Eq.refl", vec![lvl], vec![ety, ev]);
+            v = Expr::app(v, refl);
+        }
+        self.close(&cur, &v, pos)?;
+        let mut names = vec![x.to_string()];
+        if let Some(h) = h {
+            names.push(h.to_string());
+        }
+        names.extend(at.iter().cloned());
+        let mut cur = ng;
+        for n in &names {
+            cur = self.intro1(&cur, Some(n), pos)?;
+        }
+        Ok(vec![cur])
+    }
+
+    /// `a ∈ l` from the shape of `l`: `a` is an element of a `::` list, or
+    /// a hypothesis says so, through `++` (a search that backtracks).
+    fn mem_closer(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        if self.st.env.get("List.mem_append_right").is_none() {
+            return err(pos, "");
+        }
+        if self.mem_search(g, 0, pos) {
+            Ok(())
+        } else {
+            err(pos, "")
+        }
+    }
+
+    fn mem_search(&mut self, g: &Goal, depth: usize, pos: Pos) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        self.enter(g);
+        let ty = self.goal_ty(g);
+        let (h, _) = ty.unfold_apps();
+        if !matches!(
+            h.const_name().map(|n| &**n),
+            Some("Membership.mem" | "List.Mem")
+        ) {
+            return false;
+        }
+        let t = |kind| Tactic { kind, pos };
+        let hole = ast::Expr {
+            pos,
+            kind: ast::ExprKind::Hole,
+        };
+        let app = |f: &str, n: usize| ast::Expr {
+            pos,
+            kind: ast::ExprKind::App(
+                Box::new(ident(f, pos)),
+                (0..n).map(|_| ast::Arg::Pos(hole.clone())).collect(),
+            ),
+        };
+        let steps: Vec<(Tactic, bool)> = vec![
+            (t(TacticKind::Assumption), false),
+            (t(TacticKind::Exact(app("List.Mem.head", 1))), false),
+            (t(TacticKind::Apply(ident("List.Mem.tail", pos))), true),
+            (t(TacticKind::Apply(app("List.mem_append_left", 1))), true),
+            (t(TacticKind::Apply(app("List.mem_append_right", 1))), true),
+        ];
+        let saved = (self.m.live.clone(), self.scope.clone());
+        for (tac, sub) in steps {
+            let mk = self.m.mark();
+            let mut goals = vec![g.clone()];
+            let ok = self
+                .run_tacs(std::slice::from_ref(&tac), &mut goals)
+                .is_ok()
+                && if sub {
+                    goals.len() == 1 && {
+                        let ng = goals[0].clone();
+                        self.mem_search(&ng, depth + 1, pos)
+                    }
+                } else {
+                    goals.is_empty()
+                };
+            self.m.live = saved.0.clone();
+            self.scope = saved.1.clone();
+            if ok {
+                return true;
+            }
+            self.m.rollback(mk);
+        }
+        false
+    }
+
     fn target_of(&mut self, g: &Goal, at: Option<&str>) -> Expr {
         match at {
             None => self.goal_ty(g),
@@ -3658,8 +4682,29 @@ impl<'a> Elab<'a> {
         self.enter(g);
         let ty = self.goal_ty(g);
         let (h, args) = ty.unfold_apps();
+        let is_int = |e: &Expr| e.const_name().map(|n| &**n) == Some("Int");
+        if h.const_name().map(|n| &**n) == Some("Eq")
+            && args.len() == 3
+            && is_int(&args[0])
+            && self.st.env.get("Ring.iprove").is_some()
+        {
+            return self.tac_ring_int(g, &args[1], &args[2], pos);
+        }
+        if h.const_name().map(|n| &**n) == Some("Eq")
+            && args.len() == 3
+            && !self.is_nat(&args[0])
+            && self.st.env.get("Ring.rprove").is_some()
+        {
+            let rty = self.m.instantiate(&args[0]);
+            if let Some(r) = self.tac_ring_comm(g, &rty, &args[1], &args[2], pos)? {
+                return r;
+            }
+        }
         if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 || !self.is_nat(&args[0]) {
-            return err(pos, "`ring`: the goal is not an equation over `Nat`");
+            return err(
+                pos,
+                "`ring`: the goal is not an equation over `Nat`, `Int` or a commutative ring (`CommRing`, `import Std.CommRing`)",
+            );
         }
         let (l, r) = (self.m.instantiate(&args[1]), self.m.instantiate(&args[2]));
         let mut atoms: Vec<Expr> = Vec::new();
@@ -3714,7 +4759,611 @@ impl<'a> Elab<'a> {
         })
     }
 
+    /// `ring` over a type `R` with a `CommRing R` instance: both sides as
+    /// `Ring.ITerm`s over atoms in `R`, compared as polynomials with integer
+    /// coefficients (`Ring.rprove`). `None` when `R` has no such instance.
+    fn tac_ring_comm(
+        &mut self,
+        g: &Goal,
+        rty: &Expr,
+        l: &Expr,
+        r: &Expr,
+        pos: Pos,
+    ) -> EResult<Option<EResult<()>>> {
+        let sort = self.infer(rty, pos)?;
+        let sort = self.whnf(&sort, pos)?;
+        let Kind::Sort(Level::Succ(u)) = sort.kind() else {
+            return Ok(None);
+        };
+        let u = (**u).clone();
+        let live = self.m.live.clone();
+        let mut insts = Vec::new();
+        for class in ["Add", "Mul", "Neg", "Sub", "IntCast"] {
+            let goal = Expr::app(Expr::cnst(class.into(), vec![u.clone()]), rty.clone());
+            match self.synth(&goal, &live, 0, pos)? {
+                Some(i) => insts.push(i),
+                None => return Ok(None),
+            }
+        }
+        let cr = Expr::apps(
+            Expr::cnst("CommRing".into(), vec![u.clone()]),
+            std::iter::once(rty.clone()).chain(insts.iter().cloned()),
+        );
+        let Some(cri) = self.synth(&cr, &live, 0, pos)? else {
+            return Ok(None);
+        };
+        let (l, r) = (self.m.instantiate(l), self.m.instantiate(r));
+        // `let` values in, as Lean's `ring` sees them.
+        let (l, r) = (self.zeta_locals(&l), self.zeta_locals(&r));
+        let mut atoms: Vec<Expr> = Vec::new();
+        let (tl, tr) = {
+            let mut same = |a: &Expr, b: &Expr| a == b || self.omega_same(a, b, pos);
+            let tl = comm_ring_reify(&l, rty, &mut atoms, &mut same);
+            let tr = comm_ring_reify(&r, rty, &mut atoms, &mut same);
+            (tl, tr)
+        };
+        let mut ctx = Expr::app(Expr::cnst("List.nil".into(), vec![u.clone()]), rty.clone());
+        for a in atoms.iter().rev() {
+            ctx = Expr::apps(
+                Expr::cnst("List.cons".into(), vec![u.clone()]),
+                [rty.clone(), a.clone(), ctx],
+            );
+        }
+        let side = |t: &Expr| {
+            Expr::app(
+                Expr::cnst("Ring.iclean".into(), vec![]),
+                Expr::app(Expr::cnst("Ring.inorm".into(), vec![]), t.clone()),
+            )
+        };
+        let cmp = self.mk_app_const("Ring.ipbeq", vec![], vec![side(&tl), side(&tr)]);
+        let tt = Expr::cnst("Bool.true".into(), vec![]);
+        let equal = self.read_logged(|s| matches!(s.defeq(&cmp, &tt, pos), Ok(true)));
+        if !equal {
+            return Ok(Some(err(
+                pos,
+                format!(
+                    "`ring`: the two sides have different normal forms as polynomials over `{}` (division and `⁻¹` are atoms)",
+                    self.show(rty)
+                ),
+            )));
+        }
+        let bool_ = Expr::cnst("Bool".into(), vec![]);
+        let refl = self.mk_app_const("Eq.refl", vec![Level::succ(Level::Zero)], vec![bool_, tt]);
+        let mut pargs = vec![rty.clone()];
+        pargs.extend(insts);
+        pargs.extend([cri, ctx, tl, tr, refl]);
+        let proof = Expr::apps(Expr::cnst("Ring.rprove".into(), vec![u]), pargs);
+        // Numerals (`(2 : R)` against `((2 : Int) : R)`) meet through the
+        // instances: every definition unfolds, recorded for the kernel.
+        let mk = self.m.mark();
+        if self.close(g, &proof, pos).is_ok() {
+            return Ok(Some(Ok(())));
+        }
+        self.m.rollback(mk);
+        Ok(Some(self.read_logged(|s| s.close(g, &proof, pos))))
+    }
+
+    /// `ring` over `Int`: both sides as `Ring.ITerm`s, whose positive and
+    /// negative parts are compared as `Nat` polynomials (`Ring.iprove`).
+    fn tac_ring_int(&mut self, g: &Goal, l: &Expr, r: &Expr, pos: Pos) -> EResult<()> {
+        let (l, r) = (self.m.instantiate(l), self.m.instantiate(r));
+        let mut atoms: Vec<Expr> = Vec::new();
+        let (tl, tr) = {
+            let mut same = |a: &Expr, b: &Expr| self.omega_same(a, b, pos);
+            let tl = int_ring_reify(&l, &mut atoms, &mut same);
+            let tr = int_ring_reify(&r, &mut atoms, &mut same);
+            (tl, tr)
+        };
+        let int = Expr::cnst("Int".into(), vec![]);
+        let mut ctx = Expr::app(
+            Expr::cnst("List.nil".into(), vec![Level::Zero]),
+            int.clone(),
+        );
+        for a in atoms.iter().rev() {
+            ctx = Expr::apps(
+                Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                [int.clone(), a.clone(), ctx],
+            );
+        }
+        // With integer coefficients (`Ring.iprove2`); inside `Std.Int`,
+        // before that is proved, through positive and negative parts.
+        let coeffs = self.st.env.get("Ring.iprove2").is_some();
+        let cmp = if coeffs {
+            let side = |t: &Expr| {
+                Expr::app(
+                    Expr::cnst("Ring.iclean".into(), vec![]),
+                    Expr::app(Expr::cnst("Ring.inorm".into(), vec![]), t.clone()),
+                )
+            };
+            self.mk_app_const("Ring.ipbeq", vec![], vec![side(&tl), side(&tr)])
+        } else {
+            let part = |t: &Expr, sign: bool| {
+                Expr::apps(
+                    Expr::cnst("Ring.ITerm.part".into(), vec![]),
+                    [
+                        t.clone(),
+                        Expr::cnst(if sign { "Bool.true" } else { "Bool.false" }.into(), vec![]),
+                    ],
+                )
+            };
+            let add =
+                |a: Expr, b: Expr| Expr::apps(Expr::cnst("Ring.Term.add".into(), vec![]), [a, b]);
+            let lhs = add(part(&tl, true), part(&tr, false));
+            let rhs = add(part(&tr, true), part(&tl, false));
+            self.mk_app_const(
+                "Ring.pbeq",
+                vec![],
+                vec![
+                    self.mk_app_const("Ring.norm", vec![], vec![lhs]),
+                    self.mk_app_const("Ring.norm", vec![], vec![rhs]),
+                ],
+            )
+        };
+        // `Int` arithmetic on the coefficients: every definition unfolds,
+        // and the declaration records which (for the kernel).
+        let tt = Expr::cnst("Bool.true".into(), vec![]);
+        let equal = self.read_logged(|s| matches!(s.defeq(&cmp, &tt, pos), Ok(true)));
+        if !equal {
+            return err(
+                pos,
+                "`ring`: the two sides have different normal forms as polynomials over `Int` (division and `%` are atoms)",
+            );
+        }
+        let bool_ = Expr::cnst("Bool".into(), vec![]);
+        let refl = self.mk_app_const(
+            "Eq.refl",
+            vec![Level::succ(Level::Zero)],
+            vec![bool_, Expr::cnst("Bool.true".into(), vec![])],
+        );
+        let lemma = if coeffs {
+            "Ring.iprove2"
+        } else {
+            "Ring.iprove"
+        };
+        let proof = self.mk_app_const(lemma, vec![], vec![ctx, tl, tr, refl]);
+        self.close(g, &proof, pos)
+    }
+
+    /// `linarith`: proves `a < b`, `a ≤ b`, `a = b`, `¬p` or `False` over
+    /// `Rat` from the linear facts among the hypotheses and `extra`: a
+    /// nonnegative combination of them that is a contradiction `0 ≤ -k`
+    /// (`k > 0`) or `0 < -k` (found by Fourier–Motzkin elimination; products
+    /// of atoms are atoms), checked with `ring` (`Rat.lin_false_le`, …).
+    fn tac_linarith(&mut self, g: &Goal, extra: &[ast::Expr], pos: Pos) -> EResult<()> {
+        if self.st.env.get("Rat.lin_false_lt").is_none() {
+            return err(pos, "`linarith` needs `import Std.Rat`");
+        }
+        self.enter(g);
+        let mut ext = Vec::new();
+        for e in extra {
+            let (v, _) = self.elab(e, None)?;
+            self.synthesize(false)?;
+            let v = self.m.instantiate(&v);
+            let ty = self.infer(&v, pos)?;
+            let ty = self.m.instantiate(&ty);
+            ext.push((v, ty));
+        }
+        let gty = self.m.instantiate(&self.goal_ty(g));
+        let pf = self.lin_prove(&gty, &ext, pos)?;
+        self.close(g, &pf, pos)
+    }
+
+    /// The domain of the first argument the partial application `f` still
+    /// takes.
+    fn lin_dom(&mut self, f: &Expr, pos: Pos) -> EResult<Expr> {
+        let ty = self.infer(f, pos)?;
+        let ty = self.whnf(&ty, pos)?;
+        match ty.kind() {
+            Kind::Pi(_, d, _) => Ok(self.m.instantiate(d)),
+            _ => err(pos, "`linarith`: internal error (lemma shape)"),
+        }
+    }
+
+    fn lin_prove(&mut self, gty: &Expr, ext: &[(Expr, Expr)], pos: Pos) -> EResult<Expr> {
+        let gty = &beta_deep(&self.m.instantiate(gty));
+        let (h, args) = gty.unfold_apps();
+        let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+        let rat = |x: &Expr| x.const_name().map(|n| &**n) == Some("Rat");
+        let under = |s: &mut Self, hty: Expr, ext: &[(Expr, Expr)]| -> EResult<Expr> {
+            let x =
+                s.m.push_local("h✝linarith", hty.clone(), None, BinderInfo::Default);
+            let mut ext2 = ext.to_vec();
+            ext2.push((x.clone(), hty));
+            let r = s.lin_refute(&ext2, pos);
+            let r = r.map(|pf| s.m.mk_lam(std::slice::from_ref(&x), pf));
+            s.m.pop_locals(1);
+            r
+        };
+        match (name.as_str(), args.len()) {
+            ("False", 0) => self.lin_refute(ext, pos),
+            ("LT.lt" | "LE.le", 4) if rat(&args[0]) => {
+                let lemma = if name == "LT.lt" {
+                    "Rat.lin_goal_lt"
+                } else {
+                    "Rat.lin_goal_le"
+                };
+                let f = self.mk_app_const(lemma, vec![], vec![args[2].clone(), args[3].clone()]);
+                // `b ≤ a → False` (or `b < a → False`): its domain.
+                let arrow = self.lin_dom(&f, pos)?;
+                let Kind::Pi(_, hty, _) = arrow.kind() else {
+                    return err(pos, "`linarith`: internal error (goal shape)");
+                };
+                let lam = under(self, hty.clone(), ext)?;
+                Ok(Expr::app(f, lam))
+            }
+            ("Eq", 3) if rat(&args[0]) => {
+                let f = self.mk_app_const(
+                    "Rat.le_antisymm",
+                    vec![],
+                    vec![args[1].clone(), args[2].clone()],
+                );
+                let le1 = self.lin_dom(&f, pos)?;
+                let h1 = self.lin_prove(&le1, ext, pos)?;
+                let f = Expr::app(f, h1);
+                let le2 = self.lin_dom(&f, pos)?;
+                let h2 = self.lin_prove(&le2, ext, pos)?;
+                Ok(Expr::app(f, h2))
+            }
+            ("Not", 1) => under(self, args[0].clone(), ext),
+            _ => err(
+                pos,
+                format!(
+                    "`linarith`: the goal is not `<`, `≤`, `=`, `¬` or `False` over `Rat`: {}",
+                    self.show(gty)
+                ),
+            ),
+        }
+    }
+
+    /// A proof of `False` from the linear facts in context and `ext`.
+    fn lin_refute(&mut self, ext: &[(Expr, Expr)], pos: Pos) -> EResult<Expr> {
+        let rat = Expr::cnst("Rat".into(), vec![]);
+        let is_rat = |x: &Expr| x.const_name().map(|n| &**n) == Some("Rat");
+        let mut cands: Vec<(Expr, Expr)> = Vec::new();
+        for id in self.m.live.clone() {
+            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+            cands.push((Expr::fvar(id), ty));
+        }
+        cands.extend(ext.iter().cloned());
+        // Facts `0 ≤ e` / `0 < e`: (proof, e, strict).
+        let mut facts: Vec<(Expr, Expr, bool)> = Vec::new();
+        cands.reverse();
+        while let Some((p, ty)) = cands.pop() {
+            let ty = beta_deep(&self.m.instantiate(&ty));
+            let (h, args) = ty.unfold_apps();
+            let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+            let mut proofs: Vec<(Expr, bool)> = Vec::new();
+            match (name.as_str(), args.len()) {
+                ("And", 2) => {
+                    let l = self.mk_app_const(
+                        "And.left",
+                        vec![],
+                        vec![args[0].clone(), args[1].clone(), p.clone()],
+                    );
+                    let r = self.mk_app_const(
+                        "And.right",
+                        vec![],
+                        vec![args[0].clone(), args[1].clone(), p],
+                    );
+                    cands.push((l, args[0].clone()));
+                    cands.push((r, args[1].clone()));
+                }
+                ("LE.le", 4) if is_rat(&args[0]) => proofs.push((
+                    self.mk_app_const(
+                        "Rat.lin_le",
+                        vec![],
+                        vec![args[2].clone(), args[3].clone(), p],
+                    ),
+                    false,
+                )),
+                ("LT.lt", 4) if is_rat(&args[0]) => proofs.push((
+                    self.mk_app_const(
+                        "Rat.lin_lt",
+                        vec![],
+                        vec![args[2].clone(), args[3].clone(), p],
+                    ),
+                    true,
+                )),
+                ("Eq", 3) if is_rat(&args[0]) => {
+                    for l in ["Rat.lin_eq", "Rat.lin_eq'"] {
+                        proofs.push((
+                            self.mk_app_const(
+                                l,
+                                vec![],
+                                vec![args[1].clone(), args[2].clone(), p.clone()],
+                            ),
+                            false,
+                        ));
+                    }
+                }
+                ("Not", 1) => {
+                    let (h2, a2) = args[0].unfold_apps();
+                    let n2 = h2.const_name().map(|n| n.to_string()).unwrap_or_default();
+                    match (n2.as_str(), a2.len()) {
+                        ("LT.lt", 4) if is_rat(&a2[0]) => proofs.push((
+                            self.mk_app_const(
+                                "Rat.lin_not_lt",
+                                vec![],
+                                vec![a2[2].clone(), a2[3].clone(), p],
+                            ),
+                            false,
+                        )),
+                        ("LE.le", 4) if is_rat(&a2[0]) => proofs.push((
+                            self.mk_app_const(
+                                "Rat.lin_not_le",
+                                vec![],
+                                vec![a2[2].clone(), a2[3].clone(), p],
+                            ),
+                            true,
+                        )),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            for (pf, strict) in proofs {
+                let t = self.infer(&pf, pos)?;
+                let t = self.m.instantiate(&t);
+                let (_, ta) = t.unfold_apps();
+                if ta.len() == 4 {
+                    facts.push((pf, ta[3].clone(), strict));
+                }
+            }
+        }
+        // Linear forms over monomials (products of atoms).
+        let mut atoms: Vec<Expr> = Vec::new();
+        let mut polys = Vec::new();
+        let mut i = 0;
+        let mut divs_seen = 0;
+        while i < facts.len() {
+            let e = self.zeta_locals(&self.m.instantiate(&facts[i].1));
+            let t = {
+                // Atoms up to syntax (Lean: reducible defeq), which is cheap.
+                let mut same = |a: &Expr, b: &Expr| a == b || lit_norm(a) == lit_norm(b);
+                comm_ring_reify(&e, &rat, &mut atoms, &mut same)
+            };
+            polys.push(iterm_poly(&t));
+            i += 1;
+            // An atom `t / k` (numeral `k > 0`): the fact `t / k * k = t`.
+            while divs_seen < atoms.len() {
+                let a = atoms[divs_seen].clone();
+                divs_seen += 1;
+                let (h, args) = a.unfold_apps();
+                if h.const_name().map(|n| &**n) != Some("Div.div") || args.len() != 4 {
+                    continue;
+                }
+                let (kh, kargs) = args[3].unfold_apps();
+                let k = match (kh.const_name().map(|n| &**n), kargs.len()) {
+                    (Some("OfNat.ofNat"), 3) => nat_lit(&kargs[1]),
+                    _ => None,
+                };
+                let Some(k) = k.filter(|k| *k > 0) else {
+                    continue;
+                };
+                let hk = self.mk_app_const(
+                    "Nat.succ_pos",
+                    vec![],
+                    vec![Expr::nat(lee_core::bignum::BigNat::from_u64(k - 1))],
+                );
+                let klit = Expr::nat(lee_core::bignum::BigNat::from_u64(k));
+                let pf =
+                    self.mk_app_const("Rat.div_lit_mul", vec![], vec![args[2].clone(), klit, hk]);
+                let ty = self.infer(&pf, pos)?;
+                let ty = self.m.instantiate(&ty);
+                let (_, ea) = ty.unfold_apps();
+                for l in ["Rat.lin_eq", "Rat.lin_eq'"] {
+                    let p2 = self.mk_app_const(
+                        l,
+                        vec![],
+                        vec![ea[1].clone(), ea[2].clone(), pf.clone()],
+                    );
+                    let side = self.lin_side(&p2, pos)?;
+                    facts.push((p2, side, false));
+                }
+            }
+        }
+        let mut rows: Vec<LinRow> = Vec::new();
+        let n = facts.len();
+        for (i, (_, _, strict)) in facts.iter().enumerate() {
+            let Some(poly) = polys[i].clone() else {
+                continue;
+            };
+            let mut row = LinRow {
+                c: std::collections::BTreeMap::new(),
+                k: 0,
+                strict: *strict,
+                combo: vec![0; n],
+            };
+            for (m, v) in poly {
+                if m.is_empty() {
+                    row.k = v;
+                } else if v != 0 {
+                    row.c.insert(m, v);
+                }
+            }
+            row.combo[i] = 1;
+            rows.push(row);
+        }
+        let Some(found) = lin_fm(rows) else {
+            return err(
+                pos,
+                "`linarith`: no contradiction from the linear facts (over `Rat`; products of variables are atoms, `/` and `⁻¹` too)",
+            );
+        };
+        // Σ mᵢ·eᵢ, with its proof of `0 ≤ _` or `0 < _`.
+        let mut acc: Option<(Expr, bool)> = None;
+        for (i, m) in found.combo.iter().enumerate() {
+            if *m == 0 {
+                continue;
+            }
+            let (pf, e, strict) = facts[i].clone();
+            let lit = Expr::nat(lee_core::bignum::BigNat::from_u64(*m as u64));
+            let s = if strict {
+                let hk = self.mk_app_const(
+                    "Nat.succ_pos",
+                    vec![],
+                    vec![Expr::nat(lee_core::bignum::BigNat::from_u64(*m as u64 - 1))],
+                );
+                self.mk_app_const("Rat.lin_scale_lt", vec![], vec![lit, hk, e, pf])
+            } else {
+                self.mk_app_const("Rat.lin_scale_le", vec![], vec![lit, e, pf])
+            };
+            acc = Some(match acc {
+                None => (s, strict),
+                Some((a, sa)) => {
+                    let xa = self.lin_side(&a, pos)?;
+                    let xs = self.lin_side(&s, pos)?;
+                    let l = match (sa, strict) {
+                        (false, false) => "Rat.lin_add_le_le",
+                        (true, false) => "Rat.lin_add_lt_le",
+                        (false, true) => "Rat.lin_add_le_lt",
+                        (true, true) => "Rat.lin_add_lt_lt",
+                    };
+                    (
+                        self.mk_app_const(l, vec![], vec![xa, xs, a, s]),
+                        sa || strict,
+                    )
+                }
+            });
+        }
+        let Some((acc, strict)) = acc else {
+            return err(pos, "`linarith`: internal error (empty certificate)");
+        };
+        let x = self.lin_side(&acc, pos)?;
+        let k = (-found.k) as u64;
+        let klit = Expr::nat(lee_core::bignum::BigNat::from_u64(k));
+        let partial = if strict {
+            self.mk_app_const("Rat.lin_false_lt", vec![], vec![x, klit, acc])
+        } else {
+            let hk = self.mk_app_const(
+                "Nat.succ_pos",
+                vec![],
+                vec![Expr::nat(lee_core::bignum::BigNat::from_u64(k - 1))],
+            );
+            self.mk_app_const("Rat.lin_false_le", vec![], vec![x, klit, hk, acc])
+        };
+        let eqty = self.lin_dom(&partial, pos)?;
+        let eg = self.new_goal(eqty.clone());
+        let (_, ea) = eqty.unfold_apps();
+        match self.tac_ring_comm(&eg, &rat, &ea[1], &ea[2], pos)? {
+            Some(Ok(())) => {}
+            _ => {
+                return err(
+                    pos,
+                    "`linarith`: internal error (`ring` did not check the certificate)",
+                )
+            }
+        }
+        let e = self.m.instantiate(&eg.hole);
+        Ok(Expr::app(partial, e))
+    }
+
+    /// `e` with the `let`-bound locals replaced by their values.
+    fn zeta_locals(&self, e: &Expr) -> Expr {
+        if !e.has_fvar() {
+            return e.clone();
+        }
+        match e.kind() {
+            Kind::FVar(id) => match self.m.locals.get(id).and_then(|d| d.val.clone()) {
+                Some(v) => self.zeta_locals(&self.m.instantiate(&v)),
+                None => e.clone(),
+            },
+            Kind::App(f, a) => Expr::app(self.zeta_locals(f), self.zeta_locals(a)),
+            Kind::Lam(b, d, body) => {
+                Expr::lam(b.clone(), self.zeta_locals(d), self.zeta_locals(body))
+            }
+            Kind::Pi(b, d, body) => {
+                Expr::pi(b.clone(), self.zeta_locals(d), self.zeta_locals(body))
+            }
+            Kind::Let(n, t, v, body) => Expr::let_(
+                n.clone(),
+                self.zeta_locals(t),
+                self.zeta_locals(v),
+                self.zeta_locals(body),
+            ),
+            _ => e.clone(),
+        }
+    }
+
+    /// `e` from a proof of `0 ≤ e` or `0 < e`.
+    fn lin_side(&mut self, pf: &Expr, pos: Pos) -> EResult<Expr> {
+        let t = self.infer(pf, pos)?;
+        let t = self.m.instantiate(&t);
+        let (_, a) = t.unfold_apps();
+        match a.get(3) {
+            Some(e) => Ok(e.clone()),
+            None => err(pos, "`linarith`: internal error (fact shape)"),
+        }
+    }
+
+    /// `omega`, and if that fails, again in each case of a hypothesis
+    /// `a ∨ b` (as Lean's `omega` does).
     fn tac_omega(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        let mk = self.m.mark();
+        let e = match self.tac_omega_plain(g, pos) {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        self.m.rollback(mk);
+        if self.omega_split.len() >= 6 {
+            return Err(e);
+        }
+        self.enter(g);
+        let gty = self.goal_ty(g);
+        for id in g.live.clone() {
+            if self.omega_split.contains(&id) {
+                continue;
+            }
+            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+            let (h, args) = ty.unfold_apps();
+            if h.const_name().map(|n| &**n) != Some("Or") || args.len() != 2 {
+                continue;
+            }
+            self.omega_split.push(id);
+            let mut ps = Vec::new();
+            let mut ok = true;
+            for x in [&args[0], &args[1]] {
+                let ty = Expr::pi(lee_core::expr::Binder::new("h"), x.clone(), gty.clone());
+                let pg = self.new_goal(ty);
+                let sub = match self.intro1(&pg, None, pos) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                };
+                let r = self.tac_omega(&sub, pos);
+                self.enter(g);
+                if r.is_err() {
+                    ok = false;
+                    break;
+                }
+                ps.push(self.m.instantiate(&pg.hole));
+            }
+            self.omega_split.pop();
+            if !ok {
+                self.m.rollback(mk);
+                self.enter(g);
+                continue;
+            }
+            let proof = self.mk_app_const(
+                "Or.elim",
+                vec![],
+                vec![
+                    args[0].clone(),
+                    args[1].clone(),
+                    gty.clone(),
+                    Expr::fvar(id),
+                    ps[0].clone(),
+                    ps[1].clone(),
+                ],
+            );
+            return self.close(g, &proof, pos);
+        }
+        Err(e)
+    }
+
+    fn tac_omega_plain(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
         if self.st.env.get("Omega.contra").is_none() {
             return err(pos, "`omega` needs `import Std.Arith`");
         }
@@ -3723,6 +5372,14 @@ impl<'a> Elab<'a> {
         loop {
             self.enter(&cur);
             let ty = self.goal_ty(&cur);
+            // `(fun k => k ≤ n) a` as `a ≤ n`.
+            if matches!(ty.head().kind(), Kind::Lam(..)) {
+                let t2 = head_beta(&ty);
+                let ng = self.new_goal(t2);
+                self.close(&cur, &ng.hole.clone(), pos)?;
+                cur = ng;
+                continue;
+            }
             let head = ty.head().const_name().map(|n| n.to_string());
             let intro = match ty.kind() {
                 Kind::Pi(..) => true,
@@ -3737,7 +5394,7 @@ impl<'a> Elab<'a> {
         let mut facts = Vec::new();
         let mut nes = Vec::new();
         for id in cur.live.clone() {
-            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+            let ty = head_beta(&self.m.instantiate(&self.m.locals[&id].ty.clone()));
             let (f, n) = self.omega_facts(&ty, Expr::fvar(id));
             facts.extend(f);
             nes.extend(n);
@@ -3798,6 +5455,23 @@ impl<'a> Elab<'a> {
                 };
                 self.mk_app_const(lemma, vec![], vec![args[0].clone(), args[1].clone(), d, p])
             }
+            // `a ↔ b`: `a → b` and `b → a`.
+            ("Iff", 2) => {
+                let mut ps = Vec::new();
+                for (x, y) in [(&args[0], &args[1]), (&args[1], &args[0])] {
+                    let ty = Expr::pi(lee_core::expr::Binder::new("h"), x.clone(), y.clone());
+                    let sub = self.new_goal(ty);
+                    self.tac_omega(&sub, pos)?;
+                    self.enter(&cur);
+                    ps.push(self.m.instantiate(&sub.hole));
+                }
+                let (pa, pb) = (ps[0].clone(), ps[1].clone());
+                self.mk_app_const(
+                    "Iff.intro",
+                    vec![],
+                    vec![args[0].clone(), args[1].clone(), pa, pb],
+                )
+            }
             ("And", 2) => {
                 let mut ps = Vec::new();
                 for a in &args {
@@ -3813,10 +5487,19 @@ impl<'a> Elab<'a> {
                     vec![args[0].clone(), args[1].clone(), pa, pb],
                 )
             }
-            _ => return err(
-                pos,
-                "`omega`: the goal is not `False`, `≤`, `<`, `=` over `Nat`, `∧` or `∨` of them",
-            ),
+            // Any other goal: from contradictory hypotheses, as Lean's
+            // `omega` does.
+            _ => {
+                let Ok(f) = self.omega_refute(&facts, pos) else {
+                    return err(
+                        pos,
+                        "`omega`: the goal is not `False`, `≤`, `<`, `=` over `Nat`, `∧` or `∨` of them, and the hypotheses are not contradictory",
+                    );
+                };
+                let ty = self.m.instantiate(&ty);
+                let lvl = merr(pos, self.m.sort_level(&ty))?;
+                self.mk_app_const("False.elim", vec![lvl], vec![ty, f])
+            }
         };
         self.close(&cur, &proof, pos)
     }
@@ -4906,6 +6589,36 @@ impl<'a> Elab<'a> {
     }
 }
 
+/// `e` with `Nat` numerals in one form: `Nat.zero`, `Nat.succ k` and
+/// `OfNat.ofNat Nat k _` become literals.
+fn lit_norm(e: &Expr) -> Expr {
+    match e.kind() {
+        Kind::App(..) => {
+            let (h, args) = e.unfold_apps();
+            let args: Vec<Expr> = args.iter().map(lit_norm).collect();
+            match (h.const_name().map(|n| &**n), args.len()) {
+                (Some("Nat.succ"), 1) => {
+                    if let Kind::Nat(n) = args[0].kind() {
+                        if let Some(k) = n.to_u64().and_then(|k| k.checked_add(1)) {
+                            return Expr::nat(lee_core::bignum::BigNat::from_u64(k));
+                        }
+                    }
+                }
+                (Some("OfNat.ofNat"), 3)
+                    if args[0].const_name().map(|n| &**n) == Some("Nat")
+                        && matches!(args[1].kind(), Kind::Nat(_)) =>
+                {
+                    return args[1].clone();
+                }
+                _ => {}
+            }
+            Expr::apps(lit_norm(&h), args)
+        }
+        Kind::Const(n, _) if &**n == "Nat.zero" => Expr::nat(lee_core::bignum::BigNat::from_u64(0)),
+        _ => e.clone(),
+    }
+}
+
 fn nat_lit(e: &Expr) -> Option<u64> {
     match e.kind() {
         Kind::Nat(n) => n.to_u64(),
@@ -4979,6 +6692,279 @@ fn ring_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> Expr {
         }
     };
     Expr::app(c("Ring.Term.var"), lit(i as u64))
+}
+
+/// An `Int` term as a `Ring.ITerm`.
+fn int_ring_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> Expr {
+    let c = |n: &str| Expr::cnst(n.into(), vec![]);
+    let lit = |k: u64| Expr::nat(lee_core::bignum::BigNat::from_u64(k));
+    let (h, args) = e.unfold_apps();
+    let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+    let is_int = |x: &Expr| x.const_name().map(|n| &**n) == Some("Int");
+    let bin = |k: &str, a: &Expr, b: &Expr, atoms: &mut Vec<Expr>, same: Same| {
+        let ta = int_ring_reify(a, atoms, same);
+        let tb = int_ring_reify(b, atoms, same);
+        Expr::apps(c(k), [ta, tb])
+    };
+    match (name.as_str(), args.len()) {
+        ("Add.add", 4) if is_int(&args[0]) => {
+            return bin("Ring.ITerm.add", &args[2], &args[3], atoms, same)
+        }
+        ("Int.add", 2) => return bin("Ring.ITerm.add", &args[0], &args[1], atoms, same),
+        ("Mul.mul", 4) if is_int(&args[0]) => {
+            return bin("Ring.ITerm.mul", &args[2], &args[3], atoms, same)
+        }
+        ("Int.mul", 2) => return bin("Ring.ITerm.mul", &args[0], &args[1], atoms, same),
+        ("Sub.sub", 4) if is_int(&args[0]) => {
+            return bin("Ring.ITerm.sub", &args[2], &args[3], atoms, same)
+        }
+        ("Int.sub", 2) => return bin("Ring.ITerm.sub", &args[0], &args[1], atoms, same),
+        ("Neg.neg", 3) if is_int(&args[0]) => {
+            let t = int_ring_reify(&args[2], atoms, same);
+            return Expr::app(c("Ring.ITerm.neg"), t);
+        }
+        ("Int.neg", 1) => {
+            let t = int_ring_reify(&args[0], atoms, same);
+            return Expr::app(c("Ring.ITerm.neg"), t);
+        }
+        ("OfNat.ofNat", 3) if is_int(&args[0]) => {
+            if let Some(k) = nat_lit(&args[1]) {
+                return Expr::app(c("Ring.ITerm.num"), lit(k));
+            }
+        }
+        ("Int.ofNat", 1) => {
+            if let Some(k) = nat_lit(&args[0]) {
+                return Expr::app(c("Ring.ITerm.num"), lit(k));
+            }
+        }
+        ("NatCast.natCast", 3) if is_int(&args[0]) => {
+            if let Some(k) = nat_lit(&args[2]) {
+                return Expr::app(c("Ring.ITerm.num"), lit(k));
+            }
+        }
+        _ => {}
+    }
+    let i = match atoms.iter().position(|a| same(a, e)) {
+        Some(i) => i,
+        None => {
+            atoms.push(e.clone());
+            atoms.len() - 1
+        }
+    };
+    Expr::app(c("Ring.ITerm.var"), lit(i as u64))
+}
+
+/// `0 ≤ Σ c·m + k` (or `0 <`), as a nonnegative combination of the facts.
+#[derive(Clone)]
+struct LinRow {
+    c: std::collections::BTreeMap<Vec<u64>, i128>,
+    k: i128,
+    strict: bool,
+    combo: Vec<i128>,
+}
+
+fn lin_gcd(a: i128, b: i128) -> i128 {
+    let (mut a, mut b) = (a.abs(), b.abs());
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// Fourier–Motzkin elimination: a row `0 ≤ -k` with `k > 0`, or `0 < -k`
+/// with `k ≥ 0`, if the rows imply one.
+fn lin_fm(mut rows: Vec<LinRow>) -> Option<LinRow> {
+    let contra = |r: &LinRow| r.c.is_empty() && (r.k < 0 || (r.k == 0 && r.strict));
+    loop {
+        if let Some(r) = rows.iter().find(|r| contra(r)) {
+            return Some(r.clone());
+        }
+        // The variable with the fewest new rows.
+        let mut vars: std::collections::BTreeMap<Vec<u64>, (usize, usize)> = Default::default();
+        for r in &rows {
+            for (m, v) in &r.c {
+                let e = vars.entry(m.clone()).or_default();
+                if *v > 0 {
+                    e.0 += 1;
+                } else {
+                    e.1 += 1;
+                }
+            }
+        }
+        let (var, _) = vars.iter().min_by_key(|(_, (p, n))| p * n)?;
+        let var = var.clone();
+        let (with, mut rest): (Vec<LinRow>, Vec<LinRow>) =
+            rows.into_iter().partition(|r| r.c.contains_key(&var));
+        let (pos, neg): (Vec<&LinRow>, Vec<&LinRow>) = with.iter().partition(|r| r.c[&var] > 0);
+        for p in &pos {
+            for q in &neg {
+                let (a, b) = (-q.c[&var], p.c[&var]);
+                // a·p + b·q has no `var`.
+                let comb = || -> Option<LinRow> {
+                    let mut r = LinRow {
+                        c: Default::default(),
+                        k: a.checked_mul(p.k)?.checked_add(b.checked_mul(q.k)?)?,
+                        strict: p.strict || q.strict,
+                        combo: vec![0; p.combo.len()],
+                    };
+                    let mut keys: Vec<&Vec<u64>> = p.c.keys().chain(q.c.keys()).collect();
+                    keys.sort();
+                    keys.dedup();
+                    for m in keys {
+                        let v = a
+                            .checked_mul(*p.c.get(m).unwrap_or(&0))?
+                            .checked_add(b.checked_mul(*q.c.get(m).unwrap_or(&0))?)?;
+                        if v != 0 {
+                            r.c.insert(m.clone(), v);
+                        }
+                    }
+                    for i in 0..r.combo.len() {
+                        r.combo[i] = a
+                            .checked_mul(p.combo[i])?
+                            .checked_add(b.checked_mul(q.combo[i])?)?;
+                    }
+                    let mut g = r.k.abs();
+                    for v in r.c.values().chain(r.combo.iter()) {
+                        g = lin_gcd(g, *v);
+                    }
+                    if g > 1 {
+                        r.k /= g;
+                        for v in r.c.values_mut() {
+                            *v /= g;
+                        }
+                        for v in r.combo.iter_mut() {
+                            *v /= g;
+                        }
+                    }
+                    Some(r)
+                };
+                if let Some(r) = comb() {
+                    rest.push(r);
+                }
+            }
+        }
+        if rest.len() > 4000 || rest.iter().any(|r| r.combo.iter().any(|m| *m > (1 << 40))) {
+            return None;
+        }
+        rows = rest;
+    }
+}
+
+/// A `Ring.ITerm` (built by `comm_ring_reify`) as a polynomial: monomials
+/// (sorted atom indices) to integer coefficients.
+fn iterm_poly(t: &Expr) -> Option<std::collections::BTreeMap<Vec<u64>, i128>> {
+    use std::collections::BTreeMap;
+    type P = BTreeMap<Vec<u64>, i128>;
+    fn add(a: &P, b: &P, s: i128) -> Option<P> {
+        let mut r = a.clone();
+        for (m, v) in b {
+            let e = r.entry(m.clone()).or_insert(0);
+            *e = e.checked_add(v.checked_mul(s)?)?;
+        }
+        r.retain(|_, v| *v != 0);
+        Some(r)
+    }
+    let (h, args) = t.unfold_apps();
+    let name = h.const_name().map(|n| n.to_string())?;
+    match (name.as_str(), args.len()) {
+        ("Ring.ITerm.num", 1) => {
+            let k = nat_lit(&args[0])? as i128;
+            let mut p = P::new();
+            if k != 0 {
+                p.insert(vec![], k);
+            }
+            Some(p)
+        }
+        ("Ring.ITerm.var", 1) => {
+            let i = nat_lit(&args[0])?;
+            let mut p = P::new();
+            p.insert(vec![i], 1);
+            Some(p)
+        }
+        ("Ring.ITerm.add", 2) => add(&iterm_poly(&args[0])?, &iterm_poly(&args[1])?, 1),
+        ("Ring.ITerm.sub", 2) => add(&iterm_poly(&args[0])?, &iterm_poly(&args[1])?, -1),
+        ("Ring.ITerm.neg", 1) => add(&P::new(), &iterm_poly(&args[0])?, -1),
+        ("Ring.ITerm.mul", 2) => {
+            let (a, b) = (iterm_poly(&args[0])?, iterm_poly(&args[1])?);
+            let mut r = P::new();
+            for (ma, va) in &a {
+                for (mb, vb) in &b {
+                    let mut m = ma.clone();
+                    m.extend(mb.iter().copied());
+                    m.sort();
+                    let e = r.entry(m).or_insert(0);
+                    *e = e.checked_add(va.checked_mul(*vb)?)?;
+                }
+            }
+            r.retain(|_, v| *v != 0);
+            Some(r)
+        }
+        _ => None,
+    }
+}
+
+/// A term of a commutative ring `rty` as a `Ring.ITerm` over `atoms`.
+fn comm_ring_reify(e: &Expr, rty: &Expr, atoms: &mut Vec<Expr>, same: Same) -> Expr {
+    let c = |n: &str| Expr::cnst(n.into(), vec![]);
+    let lit = |k: u64| Expr::nat(lee_core::bignum::BigNat::from_u64(k));
+    let (h, args) = e.unfold_apps();
+    let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+    let here = |x: &Expr| x == rty;
+    let bin = |k: &str, a: &Expr, b: &Expr, atoms: &mut Vec<Expr>, same: Same| {
+        let ta = comm_ring_reify(a, rty, atoms, same);
+        let tb = comm_ring_reify(b, rty, atoms, same);
+        Expr::apps(c(k), [ta, tb])
+    };
+    match (name.as_str(), args.len()) {
+        ("Add.add", 4) if here(&args[0]) => {
+            return bin("Ring.ITerm.add", &args[2], &args[3], atoms, same)
+        }
+        ("Mul.mul", 4) if here(&args[0]) => {
+            return bin("Ring.ITerm.mul", &args[2], &args[3], atoms, same)
+        }
+        ("Sub.sub", 4) if here(&args[0]) => {
+            return bin("Ring.ITerm.sub", &args[2], &args[3], atoms, same)
+        }
+        ("Neg.neg", 3) if here(&args[0]) => {
+            let t = comm_ring_reify(&args[2], rty, atoms, same);
+            return Expr::app(c("Ring.ITerm.neg"), t);
+        }
+        ("OfNat.ofNat", 3) if here(&args[0]) => {
+            if let Some(k) = nat_lit(&args[1]) {
+                return Expr::app(c("Ring.ITerm.num"), lit(k));
+            }
+        }
+        ("NatCast.natCast", 3) if here(&args[0]) => {
+            if let Some(k) = nat_lit(&args[2]) {
+                return Expr::app(c("Ring.ITerm.num"), lit(k));
+            }
+        }
+        ("IntCast.intCast", 3) if here(&args[0]) => {
+            let (ih, iargs) = args[2].unfold_apps();
+            match (ih.const_name().map(|n| &**n), iargs.len()) {
+                (Some("Int.ofNat"), 1) => {
+                    if let Some(k) = nat_lit(&iargs[0]) {
+                        return Expr::app(c("Ring.ITerm.num"), lit(k));
+                    }
+                }
+                (Some("OfNat.ofNat"), 3) => {
+                    if let Some(k) = nat_lit(&iargs[1]) {
+                        return Expr::app(c("Ring.ITerm.num"), lit(k));
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    let i = match atoms.iter().position(|a| same(a, e)) {
+        Some(i) => i,
+        None => {
+            atoms.push(e.clone());
+            atoms.len() - 1
+        }
+    };
+    Expr::app(c("Ring.ITerm.var"), lit(i as u64))
 }
 
 /// A Nat term as an `Omega.Term` and its coefficients (constant first).
@@ -5265,7 +7251,7 @@ fn fm_witness(rows: &[Vec<i128>], n: usize) -> Option<Vec<Rat>> {
 }
 
 /// The first `ite c …` / `dite c …` in `e` outside binders: (dependent, c).
-fn find_ite(e: &Expr) -> Option<(bool, Expr)> {
+fn find_ite(e: &Expr) -> Option<(bool, Expr, Expr)> {
     let (h, args) = e.unfold_apps();
     if let Some(n) = h.const_name() {
         if (&**n == "ite" || &**n == "dite") && args.len() >= 5 && args[1].bvar_range() == 0 {
@@ -5273,7 +7259,7 @@ fn find_ite(e: &Expr) -> Option<(bool, Expr)> {
             if let Some(r) = find_ite(&args[1]) {
                 return Some(r);
             }
-            return Some((&**n == "dite", args[1].clone()));
+            return Some((&**n == "dite", args[1].clone(), args[2].clone()));
         }
     }
     match e.kind() {

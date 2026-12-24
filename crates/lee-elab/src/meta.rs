@@ -1510,6 +1510,17 @@ impl<'e> Meta<'e> {
         }
         // Also the solution's type could mention a local the spine lacks;
         // the kernel catches anything wrong.
+        // Eta: `?m xs ys =?= g ys` (g not mentioning ys) gives `?m := fun xs => g`,
+        // not `fun xs ys => g ys`.
+        let t_full = t.clone();
+        while let Some(&last) = ids.last() {
+            let Kind::App(f, a) = t.kind() else { break };
+            if !matches!(a.kind(), Kind::FVar(x) if *x == last) || f.mentions_fvar(last) {
+                break;
+            }
+            t = f.clone();
+            ids.pop();
+        }
         let xs: Vec<Expr> = ids.iter().map(|x| Expr::fvar(*x)).collect();
         let val = {
             let mut r = t.abstract_fvars(&ids);
@@ -1549,7 +1560,7 @@ impl<'e> Meta<'e> {
         }
         self.assign(*id, val);
         if ok_shape {
-            let tty = self.infer(&t)?;
+            let tty = self.infer(&t_full)?;
             if !self.is_def_eq(&tty, &hty)? {
                 return Ok(Some(false));
             }

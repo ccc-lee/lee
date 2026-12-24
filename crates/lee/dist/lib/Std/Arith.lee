@@ -2,7 +2,7 @@
 
 namespace Nat
 
-theorem zero_add (n : Nat) : 0 + n = n := by
+@[simp] theorem zero_add (n : Nat) : 0 + n = n := by
   induction n with
   | zero => rfl
   | succ k ih => rw [add_succ, ih]
@@ -587,3 +587,23 @@ theorem mod_contra_common (ctx : List Nat) (a b : Term) (g ra rb : Nat) (C P Q :
   exact mod_core g ra rb _ _ ha hb (Nat.ne_of_beq_eq_false hne) e2
 
 end Omega
+
+namespace Nat
+
+theorem le_max_left (a b : Nat) : a ≤ Nat.max a b unfolding Nat.max := by
+  unfold Nat.max
+  split <;> omega
+
+theorem le_max_right (a b : Nat) : b ≤ Nat.max a b unfolding Nat.max := by
+  unfold Nat.max
+  split <;> omega
+
+theorem max_le {a b c : Nat} (h1 : a ≤ c) (h2 : b ≤ c) : Nat.max a b ≤ c unfolding Nat.max := by
+  unfold Nat.max
+  split <;> omega
+
+theorem succ_pos (n : Nat) : 0 < n + 1 := by omega
+
+theorem zero_lt_succ (n : Nat) : 0 < n + 1 := by omega
+
+end Nat

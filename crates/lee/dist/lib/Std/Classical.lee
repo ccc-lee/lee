@@ -56,7 +56,8 @@ theorem not_not {p : Prop} : ¬¬p ↔ p :=
   ⟨fun h => byContradiction h, fun hp hn => hn hp⟩
 
 -- Every proposition is decidable, classically. It has no run-time value.
-def propDecidable (p : Prop) : Decidable p :=
+-- An instance (of low priority) only where `Classical` is open, as in Lean.
+scoped instance (priority := low) propDecidable (p : Prop) : Decidable p :=
   choice (match em p with
     | .inl h => Nonempty.intro (Decidable.isTrue h)
     | .inr h => Nonempty.intro (Decidable.isFalse h))

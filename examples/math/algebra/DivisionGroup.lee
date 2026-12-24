@@ -1,0 +1,189 @@
+import Group
+import Std.Int
+
+/-!
+# 以「除法」為唯一原始操作的群
+
+原始概念只有一個二元運算 `div`（直觀上 a / b = a · b⁻¹），公理三條：
+
+* D1：`x / x = y / y`（所有 x / x 相同，記為么元 1）
+* D2：`x / (x / x) = x`（x / 1 = x）
+* D3：`(x / z) / (y / z) = x / y`
+
+由此定義 `1 := a / a`、`y⁻¹ := 1 / y`、`x · y := x / y⁻¹`，推出傳統群公理；
+反之每個群以 `a / b := a · b⁻¹` 滿足 D1–D3。兩個轉換互為反向。
+
+最後證明 Higman–Neumann（1952）的**單一公理**
+`x / ((((x / x) / y) / z) / (((x / x) / x) / z)) = y` 在每個除法群（因而每個群）中成立。
+-/
+
+namespace DivisionGroup
+
+open GroupAlgebra (Group)
+
+structure DivGroup where
+  Carrier : Type
+  div : Carrier → Carrier → Carrier
+  div_self_eq : ∀ x y, div x x = div y y
+  div_e : ∀ x, div x (div x x) = x
+  div_div_div : ∀ x y z, div (div x z) (div y z) = div x y
+
+section Derived
+
+variable (G : DivGroup) [Inhabited G.Carrier]
+
+/-! ### 由除法定義么元、逆元、乘法 -/
+
+def one : G.Carrier := G.div default default
+def inv (y : G.Carrier) : G.Carrier := G.div (one G) y
+def mul (x y : G.Carrier) : G.Carrier := G.div x (inv G y)
+
+theorem div_self (x : G.Carrier) : G.div x x = one G unfolding one := G.div_self_eq x default
+
+theorem div_one (x : G.Carrier) : G.div x (one G) = x := by
+  have h := G.div_e x
+  rwa [div_self] at h
+
+theorem one_div_div (a b : G.Carrier) : G.div (one G) (G.div a b) = G.div b a := by
+  have h := G.div_div_div b a b
+  rwa [div_self] at h
+
+theorem inv_inv (y : G.Carrier) : inv G (inv G y) = y := by
+  unfold inv
+  rw [one_div_div, div_one]
+
+theorem div_eq_mul_inv (x y : G.Carrier) : G.div x y = mul G x (inv G y) := by
+  unfold mul
+  rw [inv_inv]
+
+/-- 關鍵恆等式：x / (b / y) = (x / y⁻¹) / b -/
+theorem div_div_eq (x b y : G.Carrier) :
+    G.div x (G.div b y) = G.div (G.div x (inv G y)) b := by
+  have h1 := G.div_div_div x (G.div b y) (inv G y)
+  have h2 : G.div (G.div b y) (inv G y) = b := by
+    unfold inv
+    rw [G.div_div_div, div_one]
+  rw [h2] at h1
+  exact h1.symm
+
+/-! ### 推出群公理 -/
+
+theorem mul_assoc (x y z : G.Carrier) : mul G (mul G x y) z = mul G x (mul G y z) unfolding inv := by
+  unfold mul
+  have h : inv G (G.div y (inv G z)) = G.div (inv G z) y := one_div_div G y (inv G z)
+  rw [h, div_div_eq]
+
+theorem one_mul (x : G.Carrier) : mul G (one G) x = x unfolding one inv mul := inv_inv G x
+
+theorem inv_one : inv G (one G) = one G unfolding one inv mul := div_self G (one G)
+
+theorem mul_one (x : G.Carrier) : mul G x (one G) = x := by
+  unfold mul
+  rw [inv_one, div_one]
+
+theorem inv_mul (x : G.Carrier) : mul G (inv G x) x = one G := by
+  unfold mul
+  exact div_self G (inv G x)
+
+theorem mul_inv (x : G.Carrier) : mul G x (inv G x) = one G := by
+  unfold mul
+  rw [inv_inv]
+  exact div_self G x
+
+/-- 除法群 ⟹ 傳統群 -/
+@[reducible] def toGroup : Group where
+  Carrier := G.Carrier
+  mul := mul G
+  one := one G
+  inv := inv G
+  mul_assoc := mul_assoc G
+  one_mul := one_mul G
+  mul_one := mul_one G
+  inv_mul := inv_mul G
+  mul_inv := mul_inv G
+
+end Derived
+
+/-! ### 傳統群 ⟹ 除法群 -/
+
+theorem group_inv_one (H : Group) : H.inv H.one = H.one :=
+  (GroupAlgebra.inv_unique H (H.mul_one H.one)).symm
+
+@[reducible] def ofGroup (H : Group) : DivGroup where
+  Carrier := H.Carrier
+  div a b := H.mul a (H.inv b)
+  div_self_eq x y := by rw [H.mul_inv, H.mul_inv]
+  div_e x := by rw [H.mul_inv, group_inv_one, H.mul_one]
+  div_div_div x y z := by
+    rw [GroupAlgebra.mul_inv_rev, GroupAlgebra.inv_inv, H.mul_assoc,
+      ← H.mul_assoc (H.inv z), H.inv_mul, H.one_mul]
+
+instance (H : Group) : Inhabited (ofGroup H).Carrier := ⟨H.one⟩
+
+/-! ### 兩個轉換互為反向 -/
+
+/-- 除法群 → 群 → 除法群：除法不變 -/
+theorem ofGroup_toGroup_div (G : DivGroup) [Inhabited G.Carrier] (a b : G.Carrier) :
+    (ofGroup (toGroup G)).div a b = G.div a b unfolding one inv mul :=
+  (div_eq_mul_inv G a b).symm
+
+/-- 群 → 除法群 → 群：乘法、么元、逆元不變 -/
+theorem toGroup_ofGroup_mul (H : Group) (a b : H.Carrier) :
+    (toGroup (ofGroup H)).mul a b = H.mul a b unfolding one inv mul := by
+  show H.mul a (H.inv (H.mul (H.mul H.one (H.inv H.one)) (H.inv b))) = H.mul a b
+  rw [H.mul_inv, H.one_mul, GroupAlgebra.inv_inv]
+
+theorem toGroup_ofGroup_one (H : Group) : (toGroup (ofGroup H)).one = H.one unfolding one inv mul := by
+  show H.mul H.one (H.inv H.one) = H.one
+  exact H.mul_inv H.one
+
+theorem toGroup_ofGroup_inv (H : Group) (a : H.Carrier) :
+    (toGroup (ofGroup H)).inv a = H.inv a unfolding one inv mul := by
+  show H.mul (H.mul H.one (H.inv H.one)) (H.inv a) = H.inv a
+  rw [H.mul_inv, H.one_mul]
+
+/-! ### Higman–Neumann 單一公理 -/
+
+/-- 每個除法群都滿足 Higman–Neumann 單一公理 -/
+theorem higman_neumann (G : DivGroup) (x y z : G.Carrier) :
+    G.div x (G.div (G.div (G.div (G.div x x) y) z) (G.div (G.div (G.div x x) x) z)) = y unfolding one inv mul := by
+  haveI : Inhabited G.Carrier := ⟨x⟩
+  -- (x/x)/y = y⁻¹，(x/x)/x = x⁻¹；再用 D3 消去 z
+  have e1 : G.div x x = one G := div_self G x
+  rw [e1, G.div_div_div]
+  -- 目標：x / (y⁻¹ / x⁻¹) = y
+  show G.div x (G.div (inv G y) (inv G x)) = y
+  rw [div_div_eq, inv_inv, div_self]
+  exact inv_inv G y
+
+/-- 因而每個群（以 a / b := a b⁻¹）都滿足 Higman–Neumann 單一公理 -/
+theorem group_higman_neumann (H : Group) (x y z : H.Carrier) :
+    let d := fun a b => H.mul a (H.inv b)
+    d x (d (d (d (d x x) y) z) (d (d (d x x) x) z)) = y :=
+  higman_neumann (ofGroup H) x y z
+
+/-! ### 具體模型：整數的減法 -/
+
+@[reducible] def intDivGroup : DivGroup where
+  Carrier := Int
+  div a b := a - b
+  div_self_eq x y := by rw [Int.sub_self', Int.sub_self']
+  div_e x := by rw [Int.sub_self', Int.sub_zero']
+  div_div_div x y z := Int.sub_sub_sub_cancel' x y z
+
+instance : Inhabited intDivGroup.Carrier := ⟨(0 : Int)⟩
+
+/-! ### 測試 -/
+
+example : one intDivGroup = (0 : Int) unfolding one inv mul Int.sub Int.add Int.neg Int.subNatNat Int.posPart Int.negPart := rfl
+example : mul intDivGroup (3 : Int) (4 : Int) = (7 : Int) unfolding one inv mul Int.sub Int.add Int.neg Int.subNatNat Int.posPart Int.negPart := rfl
+example : inv intDivGroup (5 : Int) = (-5 : Int) unfolding one inv mul Int.sub Int.add Int.neg Int.subNatNat Int.posPart Int.negPart := rfl
+example (x y z : intDivGroup.Carrier) :
+    mul intDivGroup (mul intDivGroup x y) z = mul intDivGroup x (mul intDivGroup y z) :=
+  mul_assoc _ x y z
+example (x y z : Int) : x - ((((x - x) - y) - z) - (((x - x) - x) - z)) = y :=
+  higman_neumann intDivGroup x y z
+example (H : Group) (a : H.Carrier) : (toGroup (ofGroup H)).inv a = H.inv a :=
+  toGroup_ofGroup_inv H a
+
+end DivisionGroup

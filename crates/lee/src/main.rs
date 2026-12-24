@@ -170,7 +170,12 @@ fn elaborate(o: &Opts) -> Result<lee_elab::Elaborator, ExitCode> {
     match el.elab_file(file, &src) {
         Ok(()) => {
             for m in &el.st.messages {
-                println!("{m}");
+                // `lee dump` keeps stdout for the dump.
+                if o.core || o.ir {
+                    eprintln!("{m}");
+                } else {
+                    println!("{m}");
+                }
             }
             Ok(el)
         }

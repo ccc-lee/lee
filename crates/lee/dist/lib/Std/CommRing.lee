@@ -1,0 +1,254 @@
+-- Commutative rings, and the `ring` tactic over any of them.
+--
+-- `CommRing R` states the laws of `+ * - -` on `R`, with the integers mapped
+-- in by `IntCast`. `ring` proves an equation over such an `R` by putting
+-- both sides in a normal form (polynomials with integer coefficients, the
+-- same ones as for `Int`) and comparing them; `Ring.rprove` is the proved
+-- certificate. Instances: `Int` here, `Rat` in `Std.Rat`.
+
+import Std.Int
+
+class CommRing (R : Type u) [Add R] [Mul R] [Neg R] [Sub R] [IntCast R] where
+  add_assoc : ∀ a b c : R, a + b + c = a + (b + c)
+  add_comm : ∀ a b : R, a + b = b + a
+  mul_assoc : ∀ a b c : R, a * b * c = a * (b * c)
+  mul_comm : ∀ a b : R, a * b = b * a
+  mul_add : ∀ a b c : R, a * (b + c) = a * b + a * c
+  sub_eq_add_neg : ∀ a b : R, a - b = a + -b
+  neg_eq : ∀ a : R, -a = ((Int.negSucc 0 : Int) : R) * a
+  intCast_add : ∀ m n : Int, ((m + n : Int) : R) = (m : R) + (n : R)
+  intCast_mul : ∀ m n : Int, ((m * n : Int) : R) = (m : R) * (n : R)
+  zero_add : ∀ a : R, ((0 : Int) : R) + a = a
+  one_mul : ∀ a : R, ((1 : Int) : R) * a = a
+  zero_mul : ∀ a : R, ((0 : Int) : R) * a = ((0 : Int) : R)
+
+namespace CommRing
+
+variable {R : Type u} [Add R] [Mul R] [Neg R] [Sub R] [IntCast R] [CommRing R]
+
+theorem add_left_comm (a b c : R) : a + (b + c) = b + (a + c) := by
+  rw [← add_assoc, add_comm a b, add_assoc]
+
+theorem mul_left_comm (a b c : R) : a * (b * c) = b * (a * c) := by
+  rw [← mul_assoc, mul_comm a b, mul_assoc]
+
+theorem add_mul (a b c : R) : (a + b) * c = a * c + b * c := by
+  rw [mul_comm, mul_add, mul_comm c a, mul_comm c b]
+
+theorem add_zero (a : R) : a + ((0 : Int) : R) = a := by
+  rw [add_comm, zero_add]
+
+theorem mul_one (a : R) : a * ((1 : Int) : R) = a := by
+  rw [mul_comm, one_mul]
+
+theorem mul_zero (a : R) : a * ((0 : Int) : R) = ((0 : Int) : R) := by
+  rw [mul_comm, zero_mul]
+
+end CommRing
+
+instance : CommRing Int where
+  add_assoc := Int.add_assoc'
+  add_comm := Int.add_comm'
+  mul_assoc := Int.mul_assoc'
+  mul_comm := Int.mul_comm'
+  mul_add := Int.mul_add'
+  sub_eq_add_neg := Int.sub_eq_add_neg'
+  neg_eq := fun a => by
+    show -a = Int.negSucc 0 * a
+    rw [Int.negSucc_eq]
+    show -a = -((1 : Nat) : Int) * a
+    ring
+  intCast_add := fun _ _ => rfl
+  intCast_mul := fun _ _ => rfl
+  zero_add := fun a => by
+    show (0 : Int) + a = a
+    exact Int.zero_add' a
+  one_mul := fun a => by
+    show (1 : Int) * a = a
+    exact Int.one_mul' a
+  zero_mul := fun a => by
+    show (0 : Int) * a = 0
+    exact Int.zero_mul' a
+
+namespace Ring
+
+variable {R : Type u} [Add R] [Mul R] [Neg R] [Sub R] [IntCast R] [CommRing R]
+
+@[reducible] def rgetl : List R → Nat → R
+  | [], _ => ((0 : Int) : R)
+  | x :: _, 0 => x
+  | _ :: xs, i + 1 => rgetl xs i
+
+/-- An `ITerm` read over a commutative ring. -/
+@[reducible] def ITerm.rdenote (ctx : List R) : ITerm → R
+  | .num n => ((Int.ofNat n : Int) : R)
+  | .var i => rgetl ctx i
+  | .add a b => ITerm.rdenote ctx a + ITerm.rdenote ctx b
+  | .mul a b => ITerm.rdenote ctx a * ITerm.rdenote ctx b
+  | .neg a => -(ITerm.rdenote ctx a)
+  | .sub a b => ITerm.rdenote ctx a - ITerm.rdenote ctx b
+
+/-- A coefficient in `R`. -/
+@[reducible] def rc (c : Nat × Nat) : R := ((cval c : Int) : R)
+
+@[reducible] def rmden (ctx : List R) : List Nat → R
+  | [] => ((1 : Int) : R)
+  | i :: m => rgetl ctx i * rmden ctx m
+
+@[reducible] def rpden (ctx : List R) : List ((Nat × Nat) × List Nat) → R
+  | [] => ((0 : Int) : R)
+  | t :: p => rc t.1 * rmden ctx t.2 + rpden ctx p
+
+theorem rc_add (c d : Nat × Nat) : (rc (cadd c d) : R) = rc c + rc d := by
+  show ((cval (cadd c d) : Int) : R) = ((cval c : Int) : R) + ((cval d : Int) : R)
+  rw [cval_add, CommRing.intCast_add]
+
+theorem rc_mul (c d : Nat × Nat) : (rc (cmul c d) : R) = rc c * rc d := by
+  show ((cval (cmul c d) : Int) : R) = ((cval c : Int) : R) * ((cval d : Int) : R)
+  rw [cval_mul, CommRing.intCast_mul]
+
+theorem rmden_insert (ctx : List R) (i : Nat) (m : List Nat) :
+    rmden ctx (minsert i m) = rgetl ctx i * rmden ctx m := by
+  induction m with
+  | nil => rfl
+  | cons j m ih =>
+    by_cases h : Nat.ble i j = true
+    · show rmden ctx (cond (Nat.ble i j) (i :: j :: m) (j :: minsert i m)) = rgetl ctx i * rmden ctx (j :: m)
+      rw [h]
+    · show rmden ctx (cond (Nat.ble i j) (i :: j :: m) (j :: minsert i m)) = rgetl ctx i * rmden ctx (j :: m)
+      rw [Nat.bool_eq_false (Nat.ble i j) h]
+      show rgetl ctx j * rmden ctx (minsert i m) = rgetl ctx i * (rgetl ctx j * rmden ctx m)
+      rw [ih, CommRing.mul_left_comm]
+
+theorem rmden_mul (ctx : List R) : (m n : List Nat) → rmden ctx (mmul m n) = rmden ctx m * rmden ctx n
+  | [], n => by
+    show rmden ctx n = ((1 : Int) : R) * rmden ctx n
+    rw [CommRing.one_mul]
+  | i :: m, n => by
+    show rmden ctx (minsert i (mmul m n)) = rgetl ctx i * rmden ctx m * rmden ctx n
+    rw [rmden_insert, rmden_mul ctx m n, CommRing.mul_assoc]
+
+theorem rpden_ins (ctx : List R) (c : Nat × Nat) (m : List Nat) :
+    (p : List ((Nat × Nat) × List Nat)) → rpden ctx (ipins c m p) = rc c * rmden ctx m + rpden ctx p
+  | [] => rfl
+  | t :: p => by
+    show rpden ctx (cond (mbeq m t.2) ((cadd c t.1, t.2) :: p)
+        (cond (mlt m t.2) ((c, m) :: t :: p) (t :: ipins c m p)))
+      = rc c * rmden ctx m + (rc t.1 * rmden ctx t.2 + rpden ctx p)
+    by_cases h1 : mbeq m t.2 = true
+    · rw [h1]
+      show rc (cadd c t.1) * rmden ctx t.2 + rpden ctx p = rc c * rmden ctx m + (rc t.1 * rmden ctx t.2 + rpden ctx p)
+      rw [mbeq_eq m t.2 h1, rc_add, CommRing.add_mul, CommRing.add_assoc]
+    · rw [Nat.bool_eq_false (mbeq m t.2) h1]
+      by_cases h2 : mlt m t.2 = true
+      · rw [h2]
+      · rw [Nat.bool_eq_false (mlt m t.2) h2]
+        show rc t.1 * rmden ctx t.2 + rpden ctx (ipins c m p) = rc c * rmden ctx m + (rc t.1 * rmden ctx t.2 + rpden ctx p)
+        rw [rpden_ins ctx c m p, CommRing.add_left_comm]
+
+theorem rpden_add (ctx : List R) : (p q : List ((Nat × Nat) × List Nat)) →
+    rpden ctx (ipadd p q) = rpden ctx p + rpden ctx q
+  | [], q => by
+    show rpden ctx q = ((0 : Int) : R) + rpden ctx q
+    rw [CommRing.zero_add]
+  | t :: p, q => by
+    show rpden ctx (ipins t.1 t.2 (ipadd p q)) = rc t.1 * rmden ctx t.2 + rpden ctx p + rpden ctx q
+    rw [rpden_ins, rpden_add ctx p q, CommRing.add_assoc]
+
+theorem rpden_scale (ctx : List R) (c : Nat × Nat) (m : List Nat) (p : List ((Nat × Nat) × List Nat)) :
+    rpden ctx (ipscale c m p) = rc c * rmden ctx m * rpden ctx p := by
+  induction p with
+  | nil =>
+    show ((0 : Int) : R) = rc c * rmden ctx m * ((0 : Int) : R)
+    rw [CommRing.mul_zero]
+  | cons t p ih =>
+    show rpden ctx (ipins (cmul c t.1) (mmul m t.2) (ipscale c m p))
+      = rc c * rmden ctx m * (rc t.1 * rmden ctx t.2 + rpden ctx p)
+    rw [rpden_ins, ih, rmden_mul, rc_mul, CommRing.mul_add (rc c * rmden ctx m)]
+    rw [CommRing.mul_assoc (rc c) (rmden ctx m) (rc t.1 * rmden ctx t.2),
+      CommRing.mul_left_comm (rmden ctx m) (rc t.1) (rmden ctx t.2),
+      ← CommRing.mul_assoc (rc c) (rc t.1) (rmden ctx m * rmden ctx t.2)]
+
+theorem rpden_mul (ctx : List R) : (p q : List ((Nat × Nat) × List Nat)) →
+    rpden ctx (ipmul p q) = rpden ctx p * rpden ctx q
+  | [], q => by
+    show ((0 : Int) : R) = ((0 : Int) : R) * rpden ctx q
+    rw [CommRing.zero_mul]
+  | t :: p, q => by
+    show rpden ctx (ipadd (ipscale t.1 t.2 q) (ipmul p q)) = (rc t.1 * rmden ctx t.2 + rpden ctx p) * rpden ctx q
+    rw [rpden_add, rpden_scale, rpden_mul ctx p q, CommRing.add_mul]
+
+theorem rc_num (n : Nat) : (rc (n, 0) : R) = ((Int.ofNat n : Int) : R) := by
+  show ((cval (n, 0) : Int) : R) = ((Int.ofNat n : Int) : R)
+  rw [cval_num]
+
+theorem rc_neg_one : (rc (0, 1) : R) = ((Int.negSucc 0 : Int) : R) unfolding Int.subNatNat := rfl
+
+theorem rnorm_sound (ctx : List R) : (t : ITerm) → rpden ctx (inorm t) = ITerm.rdenote ctx t
+  | .num n => by
+    show rc (n, 0) * ((1 : Int) : R) + ((0 : Int) : R) = ((Int.ofNat n : Int) : R)
+    rw [rc_num, CommRing.mul_one, CommRing.add_zero]
+  | .var i => by
+    show rc (1, 0) * (rgetl ctx i * ((1 : Int) : R)) + ((0 : Int) : R) = rgetl ctx i
+    rw [rc_num, CommRing.add_zero, CommRing.mul_one]
+    exact CommRing.one_mul _
+  | .add a b => by
+    show rpden ctx (ipadd (inorm a) (inorm b)) = ITerm.rdenote ctx a + ITerm.rdenote ctx b
+    rw [rpden_add, rnorm_sound ctx a, rnorm_sound ctx b]
+  | .mul a b => by
+    show rpden ctx (ipmul (inorm a) (inorm b)) = ITerm.rdenote ctx a * ITerm.rdenote ctx b
+    rw [rpden_mul, rnorm_sound ctx a, rnorm_sound ctx b]
+  | .neg a => by
+    show rpden ctx (ipscale (0, 1) [] (inorm a)) = -(ITerm.rdenote ctx a)
+    rw [rpden_scale, rnorm_sound ctx a, rc_neg_one, CommRing.neg_eq]
+    show ((Int.negSucc 0 : Int) : R) * ((1 : Int) : R) * ITerm.rdenote ctx a =
+      ((Int.negSucc 0 : Int) : R) * ITerm.rdenote ctx a
+    rw [CommRing.mul_one]
+  | .sub a b => by
+    show rpden ctx (ipadd (inorm a) (ipscale (0, 1) [] (inorm b))) =
+      ITerm.rdenote ctx a - ITerm.rdenote ctx b
+    rw [rpden_add, rpden_scale, rnorm_sound ctx a, rnorm_sound ctx b, rc_neg_one, CommRing.sub_eq_add_neg, CommRing.neg_eq]
+    show ITerm.rdenote ctx a + ((Int.negSucc 0 : Int) : R) * ((1 : Int) : R) * ITerm.rdenote ctx b =
+      ITerm.rdenote ctx a + ((Int.negSucc 0 : Int) : R) * ITerm.rdenote ctx b
+    rw [CommRing.mul_one]
+
+theorem rclean_sound (ctx : List R) : (p : List ((Nat × Nat) × List Nat)) → rpden ctx (iclean p) = rpden ctx p unfolding Int.subNatNat
+  | [] => rfl
+  | t :: p => by
+    by_cases h : Nat.beq t.1.1 t.1.2 = true
+    · show rpden ctx (cond (Nat.beq t.1.1 t.1.2) (iclean p) (t :: iclean p)) = rc t.1 * rmden ctx t.2 + rpden ctx p
+      rw [h, rclean_sound ctx p]
+      have z : cval t.1 = cval (0, 0) := by
+        apply cval_eq
+        show Nat.beq (t.1.1 + 0) (0 + t.1.2) = true
+        rw [Nat.add_zero, Nat.zero_add]
+        exact h
+      have z' : (rc t.1 : R) = ((0 : Int) : R) := by
+        show ((cval t.1 : Int) : R) = ((0 : Int) : R)
+        rw [z]
+      rw [z', CommRing.zero_mul, CommRing.zero_add]
+    · show rpden ctx (cond (Nat.beq t.1.1 t.1.2) (iclean p) (t :: iclean p)) = rc t.1 * rmden ctx t.2 + rpden ctx p
+      rw [Nat.bool_eq_false (Nat.beq t.1.1 t.1.2) h]
+      show rc t.1 * rmden ctx t.2 + rpden ctx (iclean p) = rc t.1 * rmden ctx t.2 + rpden ctx p
+      rw [rclean_sound ctx p]
+
+theorem rpbeq_eq (ctx : List R) : (p q : List ((Nat × Nat) × List Nat)) → ipbeq p q = true →
+    rpden ctx p = rpden ctx q
+  | [], [], _ => rfl
+  | [], _ :: _, h => False.elim (Bool.false_ne_true h)
+  | _ :: _, [], h => False.elim (Bool.false_ne_true h)
+  | (c, m) :: p, (d, n) :: q, h => by
+    have e1 : cval c = cval d := cval_eq (Omega.and_left (Omega.and_left h))
+    have e2 : m = n := mbeq_eq m n (Omega.and_right (Omega.and_left h))
+    have e3 := rpbeq_eq ctx p q (Omega.and_right h)
+    show ((cval c : Int) : R) * rmden ctx m + rpden ctx p = ((cval d : Int) : R) * rmden ctx n + rpden ctx q
+    rw [e1, e2, e3]
+
+/-- The certificate `ring` builds over a commutative ring. -/
+theorem rprove (ctx : List R) (a b : ITerm) (h : ipbeq (iclean (inorm a)) (iclean (inorm b)) = true) :
+    ITerm.rdenote ctx a = ITerm.rdenote ctx b := by
+  rw [← rnorm_sound ctx a, ← rnorm_sound ctx b, ← rclean_sound ctx (inorm a),
+    ← rclean_sound ctx (inorm b)]
+  exact rpbeq_eq ctx _ _ h
+
+end Ring

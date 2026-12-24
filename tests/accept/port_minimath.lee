@@ -1,0 +1,47 @@
+-- Features the minimath port needed (v1.3): `open X (a b)`, `rwa`,
+-- `def … where`, `haveI`, `rw` with an instance argument, a λ field value
+-- reducing in the types of later fields, and `rw` matching up to
+-- reducible definitions before the `unfolding` list.
+import Std.Arith
+
+namespace Port
+
+structure Mag where
+  Carrier : Type
+  op : Carrier → Carrier → Carrier
+  op_self : ∀ x y, op x x = op y y
+
+def twice (x : Nat) : Nat := x + x
+
+theorem twice_eq (x : Nat) : twice x = x + x unfolding twice := rfl
+
+def natMag : Mag where
+  Carrier := Nat
+  op a b := 0 * (a + b)
+  -- `rw` needs the field type `0 * (x + x) = …`, not `(fun a b => …) x x`.
+  op_self x y := by rw [Nat.zero_mul, Nat.zero_mul]
+
+def pick (α : Type) [Inhabited α] : α := default
+
+theorem pick_eq (α : Type) [Inhabited α] : pick α = default unfolding pick := rfl
+
+-- The instance does not occur in the equation: `rw` must synthesize it.
+theorem twice_eq' (α : Type) [Inhabited α] (l : List α) : twice l.length = l.length + l.length :=
+  twice_eq l.length
+
+end Port
+
+open Port (twice twice_eq)
+
+example (x : Nat) (h : twice x = 4) : x + x = 4 := by
+  rwa [twice_eq] at h
+
+example : Port.pick Nat = default := by
+  rw [Port.pick_eq]
+
+example (x : Nat) : twice x = x + x := by
+  haveI h := twice_eq x
+  exact h
+
+example (l : List Nat) : twice l.length = l.length + l.length := by
+  rw [Port.twice_eq']

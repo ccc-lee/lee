@@ -4,6 +4,7 @@
 -- the natural numbers `posPart` and `negPart`, which `omega` proves.
 import Std.Arith
 import Std.Ring
+import Std.Gcd
 
 -- The integers: `ofNat n` is `n`, `negSucc n` is `-(n + 1)`.
 inductive Int where
@@ -348,5 +349,821 @@ theorem neg_mul' (a b : Int) : -a * b = -(a * b) := by
 
 theorem mul_neg' (a b : Int) : a * -b = -(a * b) := by
   rw [mul_comm', neg_mul', mul_comm']
+
+/-! ## Subtraction -/
+
+/-- `-0 = 0`. -/
+theorem neg_zero' : -(0 : Int) = 0 unfolding neg subNatNat posPart negPart := rfl
+theorem sub_eq_add_neg' (a b : Int) : a - b = a + -b unfolding sub := rfl
+theorem sub_self' (x : Int) : x - x = 0 := by
+  rw [sub_eq_add_neg', add_right_neg']
+theorem sub_zero' (x : Int) : x - 0 = x := by
+  rw [sub_eq_add_neg', neg_zero', add_zero']
+theorem neg_add' (a b : Int) : -(a + b) = -a + -b := by
+  have h : -a + -b + (a + b) = 0 := by
+    rw [add_comm' a b, add_assoc', ← add_assoc' (-b) b a, add_left_neg',
+      zero_add', add_left_neg']
+  exact (eq_neg_of_add_eq_zero h).symm
+theorem sub_sub_sub_cancel' (x y z : Int) : (x - z) - (y - z) = x - y := by
+  rw [sub_eq_add_neg', sub_eq_add_neg', sub_eq_add_neg', sub_eq_add_neg', neg_add', neg_neg',
+    add_assoc', ← add_assoc' (-z) (-y) z, add_comm' (-z) (-y), add_assoc' (-y),
+    add_left_neg', add_zero']
+
+end Int
+
+namespace Int
+
+/-! ## `ring` over `Int`: differences of natural-number polynomials -/
+
+/-- `subNatNat` adds as differences do. -/
+theorem add_subNatNat (a b c d : Nat) :
+    add (subNatNat a b) (subNatNat c d) = subNatNat (a + c) (b + d) unfolding add := by
+  unfold add
+  apply sub_eq
+  have h1 := posPart_sub a b
+  have h2 := posPart_sub c d
+  omega
+
+theorem neg_subNatNat (a b : Nat) : neg (subNatNat a b) = subNatNat b a unfolding neg := by
+  unfold neg
+  apply sub_eq
+  have h1 := posPart_sub a b
+  omega
+
+/-- The arithmetic behind `mul_subNatNat`. -/
+theorem mul_core (a b c d P N : Nat)
+    (h1 : P + b = a + N) (h2 : Q + d = c + M) :
+    P * Q + N * M + (a * d + b * c) = a * c + b * d + (P * M + N * Q) := by
+  have x1 : (P + b) * (Q + d) = (a + N) * (c + M) := by rw [h1, h2]
+  have x2 : (P + b) * d = (a + N) * d := by rw [h1]
+  have x3 : b * (Q + d) = b * (c + M) := by rw [h2]
+  have x4 : (P + b) * M = (a + N) * M := by rw [h1]
+  have x5 : N * (Q + d) = N * (c + M) := by rw [h2]
+  have r1 : (P + b) * (Q + d) = P * Q + P * d + b * Q + b * d := by ring
+  have r2 : (a + N) * (c + M) = a * c + a * M + N * c + N * M := by ring
+  have r3 : (P + b) * d = P * d + b * d := by ring
+  have r4 : (a + N) * d = a * d + N * d := by ring
+  have r5 : b * (Q + d) = b * Q + b * d := by ring
+  have r6 : b * (c + M) = b * c + b * M := by ring
+  have r7 : (P + b) * M = P * M + b * M := by ring
+  have r8 : (a + N) * M = a * M + N * M := by ring
+  have r9 : N * (Q + d) = N * Q + N * d := by ring
+  have r10 : N * (c + M) = N * c + N * M := by ring
+  omega
+
+theorem mul_subNatNat (a b c d : Nat) :
+    mul (subNatNat a b) (subNatNat c d) = subNatNat (a * c + b * d) (a * d + b * c) unfolding mul := by
+  unfold mul
+  apply sub_eq
+  exact mul_core a b c d _ _ (posPart_sub a b) (posPart_sub c d)
+
+end Int
+
+namespace Ring
+
+/-- A term of a commutative ring with `-`: `ring` over `Int`. -/
+inductive ITerm where
+  | num (n : Nat)
+  | var (i : Nat)
+  | add (a b : ITerm)
+  | mul (a b : ITerm)
+  | neg (a : ITerm)
+  | sub (a b : ITerm)
+
+@[reducible] def iget : List Int → Nat → Int
+  | [], _ => Int.ofNat 0
+  | x :: _, 0 => x
+  | _ :: xs, i + 1 => iget xs i
+
+@[reducible] def ITerm.denote (ctx : List Int) : ITerm → Int
+  | .num n => Int.ofNat n
+  | .var i => iget ctx i
+  | .add a b => Int.add (ITerm.denote ctx a) (ITerm.denote ctx b)
+  | .mul a b => Int.mul (ITerm.denote ctx a) (ITerm.denote ctx b)
+  | .neg a => Int.neg (ITerm.denote ctx a)
+  | .sub a b => Int.sub (ITerm.denote ctx a) (ITerm.denote ctx b)
+
+/-- The positive (`true`) or negative (`false`) part of a term, as a `Nat`
+term over the context `parts ctx`. -/
+@[reducible] def ITerm.part : ITerm → Bool → Term
+  | .num n, true => .num n
+  | .num _, false => .num 0
+  | .var i, true => .var (2 * i)
+  | .var i, false => .var (2 * i + 1)
+  | .add a b, s => .add (ITerm.part a s) (ITerm.part b s)
+  | .mul a b, true => .add (.mul (ITerm.part a true) (ITerm.part b true)) (.mul (ITerm.part a false) (ITerm.part b false))
+  | .mul a b, false => .add (.mul (ITerm.part a true) (ITerm.part b false)) (.mul (ITerm.part a false) (ITerm.part b true))
+  | .neg a, true => ITerm.part a false
+  | .neg a, false => ITerm.part a true
+  | .sub a b, true => .add (ITerm.part a true) (ITerm.part b false)
+  | .sub a b, false => .add (ITerm.part a false) (ITerm.part b true)
+
+@[reducible] def parts : List Int → List Nat
+  | [] => []
+  | x :: xs => Int.posPart x :: Int.negPart x :: parts xs
+
+theorem get_nil : (i : Nat) → Omega.get [] i = 0 unfolding Omega.get Omega.hd Omega.tl
+  | 0 => rfl
+  | i + 1 => get_nil i
+
+theorem get_parts_pos : (ctx : List Int) → (i : Nat) →
+    Omega.get (parts ctx) (2 * i) = Int.posPart (iget ctx i)
+    unfolding parts iget Omega.get Int.posPart Int.negPart
+  | [], i => get_nil (2 * i)
+  | _ :: _, 0 => rfl
+  | x :: xs, i + 1 => by
+    have e : 2 * (i + 1) = 2 * i + 1 + 1 := by omega
+    rw [e]
+    exact get_parts_pos xs i
+
+theorem get_parts_neg : (ctx : List Int) → (i : Nat) →
+    Omega.get (parts ctx) (2 * i + 1) = Int.negPart (iget ctx i)
+    unfolding parts iget Omega.get Int.posPart Int.negPart
+  | [], i => get_nil (2 * i + 1)
+  | _ :: _, 0 => rfl
+  | x :: xs, i + 1 => by
+    have e : 2 * (i + 1) + 1 = 2 * i + 1 + 1 + 1 := by omega
+    rw [e]
+    exact get_parts_neg xs i
+
+/-- A term is the difference of its parts. -/
+theorem part_sound (ctx : List Int) : (t : ITerm) →
+    ITerm.denote ctx t = Int.subNatNat (Term.denote (parts ctx) (ITerm.part t true))
+      (Term.denote (parts ctx) (ITerm.part t false))
+    unfolding ITerm.denote ITerm.part Term.denote Int.sub
+  | .num n => by
+    show Int.ofNat n = Int.subNatNat n 0
+    rw [Int.subNatNat_of_le (Nat.zero_le n)]
+  | .var i => by
+    show iget ctx i = Int.subNatNat (Omega.get (parts ctx) (2 * i)) (Omega.get (parts ctx) (2 * i + 1))
+    rw [get_parts_pos, get_parts_neg, Int.eta]
+  | .add a b => by
+    show Int.add (ITerm.denote ctx a) (ITerm.denote ctx b) = _
+    rw [part_sound ctx a, part_sound ctx b, Int.add_subNatNat]
+  | .mul a b => by
+    show Int.mul (ITerm.denote ctx a) (ITerm.denote ctx b) = _
+    rw [part_sound ctx a, part_sound ctx b, Int.mul_subNatNat]
+  | .neg a => by
+    show Int.neg (ITerm.denote ctx a) = _
+    rw [part_sound ctx a, Int.neg_subNatNat]
+  | .sub a b => by
+    show Int.add (ITerm.denote ctx a) (Int.neg (ITerm.denote ctx b)) = _
+    rw [part_sound ctx a, part_sound ctx b, Int.neg_subNatNat, Int.add_subNatNat]
+
+/-- `ring` over `Int`: equal when the parts are equal as `Nat` polynomials. -/
+theorem iprove (ctx : List Int) (a b : ITerm)
+    (h : pbeq (norm (.add (ITerm.part a true) (ITerm.part b false)))
+      (norm (.add (ITerm.part b true) (ITerm.part a false))) = true) :
+    ITerm.denote ctx a = ITerm.denote ctx b unfolding Term.denote := by
+  rw [part_sound ctx a, part_sound ctx b]
+  apply Int.sub_eq
+  exact prove (parts ctx) (.add (ITerm.part a true) (ITerm.part b false))
+    (.add (ITerm.part b true) (ITerm.part a false)) h
+
+end Ring
+
+/-- `(i : R)` for an integer `i` (as in Lean). -/
+class IntCast (R : Type u) where
+  intCast : Int → R
+
+instance : IntCast Int := ⟨fun i => i⟩
+instance : NatCast Int := ⟨Int.ofNat⟩
+
+namespace Int
+
+/-! ## Casts from `Nat` -/
+
+theorem natCast_eq (n : Nat) : (n : Int) = ofNat n := rfl
+
+theorem natCast_add (a b : Nat) : ((a + b : Nat) : Int) = (a : Int) + (b : Int)
+    unfolding add posPart negPart := by
+  show ofNat (a + b) = subNatNat (a + b) (0 + 0)
+  rw [subNatNat_of_le (Nat.zero_le _)]
+
+theorem natCast_mul (a b : Nat) : ((a * b : Nat) : Int) = (a : Int) * (b : Int)
+    unfolding mul posPart negPart := by
+  show ofNat (a * b) = subNatNat (a * b + 0 * 0) (a * 0 + 0 * b)
+  rw [Nat.zero_mul, Nat.mul_zero, Nat.zero_mul, Nat.add_zero, Nat.add_zero]
+  rw [subNatNat_of_le (Nat.zero_le _)]
+
+theorem natCast_le {a b : Nat} : (a : Int) ≤ (b : Int) ↔ a ≤ b unfolding le posPart negPart := by
+  show a + 0 ≤ b + 0 ↔ a ≤ b
+  omega
+
+theorem natCast_lt {a b : Nat} : (a : Int) < (b : Int) ↔ a < b unfolding lt posPart negPart := by
+  show a + 0 + 1 ≤ b + 0 ↔ a < b
+  omega
+
+theorem natCast_inj {a b : Nat} (h : (a : Int) = (b : Int)) : a = b := by
+  cases h
+  rfl
+
+/-! ## Order -/
+
+theorem lt_iff_parts (a b : Int) : a < b ↔ posPart a + negPart b + 1 ≤ posPart b + negPart a := Iff.rfl
+theorem le_iff_parts (a b : Int) : a ≤ b ↔ posPart a + negPart b ≤ posPart b + negPart a := Iff.rfl
+
+theorem lt_irrefl (a : Int) : ¬ a < a := by
+  intro h
+  rw [lt_iff_parts] at h
+  omega
+
+theorem lt_trans {a b c : Int} (h1 : a < b) (h2 : b < c) : a < c := by
+  rw [lt_iff_parts] at h1 h2 ⊢
+  omega
+
+theorem le_of_lt {a b : Int} (h : a < b) : a ≤ b := by
+  rw [lt_iff_parts] at h
+  rw [le_iff_parts]
+  omega
+
+theorem lt_of_lt_of_le {a b c : Int} (h1 : a < b) (h2 : b ≤ c) : a < c := by
+  rw [lt_iff_parts] at h1 ⊢
+  rw [le_iff_parts] at h2
+  omega
+
+theorem lt_of_le_of_lt {a b c : Int} (h1 : a ≤ b) (h2 : b < c) : a < c := by
+  rw [lt_iff_parts] at h2 ⊢
+  rw [le_iff_parts] at h1
+  omega
+
+theorem not_le {a b : Int} : ¬ a ≤ b ↔ b < a := by
+  show ¬ (posPart a + negPart b ≤ posPart b + negPart a) ↔ posPart b + negPart a + 1 ≤ posPart a + negPart b
+  omega
+
+theorem not_lt {a b : Int} : ¬ a < b ↔ b ≤ a := by
+  show ¬ (posPart a + negPart b + 1 ≤ posPart b + negPart a) ↔ posPart b + negPart a ≤ posPart a + negPart b
+  omega
+
+theorem lt_or_ge (a b : Int) : a < b ∨ b ≤ a := by
+  show posPart a + negPart b + 1 ≤ posPart b + negPart a ∨ posPart b + negPart a ≤ posPart a + negPart b
+  omega
+
+theorem lt_iff_le_and_ne {a b : Int} : a < b ↔ a ≤ b ∧ a ≠ b := by
+  constructor
+  · intro h
+    refine ⟨le_of_lt h, ?_⟩
+    intro e
+    rw [e] at h
+    exact lt_irrefl b h
+  · intro ⟨h1, h2⟩
+    rcases lt_or_ge a b with h | h
+    · exact h
+    · exact absurd (le_antisymm h1 h) h2
+
+theorem le_trans' {a b c : Int} (h1 : a ≤ b) (h2 : b ≤ c) : a ≤ c := le_trans h1 h2
+
+/-! ## Multiplication by a positive natural number -/
+
+/-- The parts of `a * c` for a natural number `c`. -/
+theorem mul_natCast_parts (a : Int) (c : Nat) :
+    posPart (a * (c : Int)) + negPart a * c = posPart a * c + negPart (a * (c : Int))
+    unfolding mul posPart negPart := by
+  show posPart (subNatNat (posPart a * c + negPart a * 0) (posPart a * 0 + negPart a * c)) + negPart a * c =
+    posPart a * c + negPart (subNatNat (posPart a * c + negPart a * 0) (posPart a * 0 + negPart a * c))
+  have h := posPart_sub (posPart a * c + negPart a * 0) (posPart a * 0 + negPart a * c)
+  have z1 : negPart a * 0 = 0 := Nat.mul_zero _
+  have z2 : posPart a * 0 = 0 := Nat.mul_zero _
+  omega
+
+theorem mul_natCast_lt_iff {a b : Int} {c : Nat} (hc : 0 < c) :
+    a * (c : Int) < b * (c : Int) ↔ a < b := by
+  show posPart (a * (c : Int)) + negPart (b * (c : Int)) + 1 ≤ posPart (b * (c : Int)) + negPart (a * (c : Int)) ↔
+    posPart a + negPart b + 1 ≤ posPart b + negPart a
+  have ha := mul_natCast_parts a c
+  have hb := mul_natCast_parts b c
+  constructor
+  · intro h
+    have k : (posPart a + negPart b) * c < (posPart b + negPart a) * c := by
+      rw [Nat.add_mul, Nat.add_mul]
+      omega
+    have := Nat.lt_of_mul_lt_mul k
+    omega
+  · intro h
+    have k := Nat.mul_lt_mul_of_lt c hc h
+    rw [Nat.add_mul, Nat.add_mul] at k
+    omega
+
+theorem mul_natCast_le_iff {a b : Int} {c : Nat} (hc : 0 < c) :
+    a * (c : Int) ≤ b * (c : Int) ↔ a ≤ b := by
+  constructor
+  · intro h
+    apply not_lt.mp
+    intro h2
+    exact not_lt.mpr h ((mul_natCast_lt_iff hc).mpr h2)
+  · intro h
+    apply not_lt.mp
+    intro h2
+    exact not_lt.mpr h ((mul_natCast_lt_iff hc).mp h2)
+
+theorem mul_natCast_cancel {a b : Int} {c : Nat} (hc : 0 < c)
+    (h : a * (c : Int) = b * (c : Int)) : a = b := by
+  apply le_antisymm
+  · apply (mul_natCast_le_iff hc).mp
+    rw [h]
+    exact le_refl _
+  · apply (mul_natCast_le_iff hc).mp
+    rw [h]
+    exact le_refl _
+
+/-! ## Absolute value -/
+
+theorem natAbs_natCast (n : Nat) : natAbs (n : Int) = n unfolding natAbs posPart negPart := rfl
+
+theorem natAbs_neg (a : Int) : natAbs (-a) = natAbs a unfolding natAbs neg := by
+  show posPart (subNatNat (negPart a) (posPart a)) + negPart (subNatNat (negPart a) (posPart a)) =
+    posPart a + negPart a
+  have h := posPart_sub (negPart a) (posPart a)
+  have z1 := sub_zero_part (negPart a) (posPart a)
+  have z2 := part_zero a
+  omega
+
+theorem mul_eq_zero_of_left {a : Nat} (h : a = 0) (b : Nat) : a * b = 0 := by
+  rw [h, Nat.zero_mul]
+
+theorem mul_eq_zero_of_right (a : Nat) {b : Nat} (h : b = 0) : a * b = 0 := by
+  rw [h, Nat.mul_zero]
+
+/-- The arithmetic behind `natAbs_mul`. -/
+theorem natAbs_core (p n q m P N : Nat) (hz : p = 0 ∨ n = 0) (hz' : q = 0 ∨ m = 0)
+    (hZ : P = 0 ∨ N = 0) (h : P + (p * m + n * q) = p * q + n * m + N) :
+    P + N = (p + n) * (q + m) := by
+  have ex : (p + n) * (q + m) = p * q + p * m + (n * q + n * m) := by ring
+  rcases hz with e | e
+  · have a1 := mul_eq_zero_of_left e q
+    have a2 := mul_eq_zero_of_left e m
+    rcases hz' with e' | e'
+    · have a3 := mul_eq_zero_of_right n e'
+      omega
+    · have a3 := mul_eq_zero_of_right n e'
+      omega
+  · have a1 := mul_eq_zero_of_left e q
+    have a2 := mul_eq_zero_of_left e m
+    rcases hz' with e' | e'
+    · have a3 := mul_eq_zero_of_right p e'
+      omega
+    · have a3 := mul_eq_zero_of_right p e'
+      omega
+
+theorem natAbs_mul (a b : Int) : natAbs (a * b) = natAbs a * natAbs b unfolding natAbs mul := by
+  show posPart (mul a b) + negPart (mul a b) = (posPart a + negPart a) * (posPart b + negPart b)
+  unfold mul
+  exact natAbs_core _ _ _ _ _ _ (part_zero a) (part_zero b) (sub_zero_part _ _) (posPart_sub _ _)
+
+theorem natAbs_zero_iff {a : Int} : natAbs a = 0 ↔ a = 0 unfolding natAbs posPart negPart := by
+  constructor
+  · intro h
+    apply ext
+    show posPart a + 0 = 0 + negPart a
+    unfold natAbs at h
+    omega
+  · intro h
+    rw [h]
+
+/-! ## Division by a natural number that divides -/
+
+theorem divNat_mul {a : Int} {g : Nat} (hg : 0 < g) (h : Nat.dvd g (natAbs a)) :
+    divNat a g * (g : Int) = a unfolding divNat natAbs Nat.dvd neg posPart negPart := by
+  cases a with
+  | ofNat n =>
+    obtain ⟨c, hc⟩ := h
+    have hc : n = g * c := hc
+    show divNat (ofNat n) g * ofNat g = ofNat n
+    have e : n / g = c := by
+      apply Nat.div_unique n g c (by omega)
+      · rw [hc]
+        exact Nat.le_refl _
+      · rw [hc]
+        omega
+    show ofNat (n / g) * ofNat g = ofNat n
+    rw [e, ← natCast_eq, ← natCast_eq, ← natCast_eq, ← natCast_mul, Nat.mul_comm, ← hc]
+  | negSucc n =>
+    obtain ⟨c, hc⟩ := h
+    show neg (ofNat ((n + 1) / g)) * ofNat g = negSucc n
+    have hc' : n + 1 = g * c := by
+      have hh : posPart (negSucc n) + negPart (negSucc n) = g * c := hc
+      have : posPart (negSucc n) + negPart (negSucc n) = n + 1 := by
+        show 0 + (n + 1) = n + 1
+        omega
+      omega
+    have e : (n + 1) / g = c := by
+      apply Nat.div_unique (n + 1) g c (by omega)
+      · rw [hc']
+        exact Nat.le_refl _
+      · rw [hc']
+        omega
+    rw [e]
+    have m : neg (ofNat c) * ofNat g = neg (ofNat c * ofNat g) := neg_mul' (ofNat c) (ofNat g)
+    rw [m, ← natCast_eq, ← natCast_eq, ← natCast_mul, Nat.mul_comm, ← hc']
+    have z : neg (ofNat (n + 1)) = subNatNat 0 (n + 1) := rfl
+    show neg (ofNat (n + 1)) = negSucc n
+    rw [z, subNatNat_of_lt (show 0 < n + 1 by omega)]
+
+theorem natAbs_divNat (a : Int) (g : Nat) : natAbs (divNat a g) = natAbs a / g
+    unfolding divNat natAbs posPart negPart := by
+  cases a with
+  | ofNat n => rfl
+  | negSucc n =>
+    show natAbs (neg (ofNat ((n + 1) / g))) = (0 + (n + 1)) / g
+    rw [natAbs_neg, Nat.zero_add]
+
+end Int
+
+namespace Ring
+
+/-! ## `ring` over `Int`: polynomials with integer coefficients
+
+A coefficient is a pair `(p, n)` of natural numbers, the integer `p - n`, so
+that the kernel computes with natural numbers only. -/
+
+/-- The integer a coefficient stands for. -/
+@[reducible] def cval (c : Nat × Nat) : Int := Int.subNatNat c.1 c.2
+
+@[reducible] def cadd (c d : Nat × Nat) : Nat × Nat := (c.1 + d.1, c.2 + d.2)
+@[reducible] def cmul (c d : Nat × Nat) : Nat × Nat := (c.1 * d.1 + c.2 * d.2, c.1 * d.2 + c.2 * d.1)
+
+theorem cval_add (c d : Nat × Nat) : cval (cadd c d) = cval c + cval d := by
+  show Int.subNatNat (c.1 + d.1) (c.2 + d.2) = Int.add (Int.subNatNat c.1 c.2) (Int.subNatNat d.1 d.2)
+  rw [Int.add_subNatNat]
+
+theorem cval_mul (c d : Nat × Nat) : cval (cmul c d) = cval c * cval d := by
+  show Int.subNatNat (c.1 * d.1 + c.2 * d.2) (c.1 * d.2 + c.2 * d.1) = Int.mul (Int.subNatNat c.1 c.2) (Int.subNatNat d.1 d.2)
+  rw [Int.mul_subNatNat]
+
+theorem cval_eq {c d : Nat × Nat} (h : Nat.beq (c.1 + d.2) (d.1 + c.2) = true) : cval c = cval d := by
+  show Int.subNatNat c.1 c.2 = Int.subNatNat d.1 d.2
+  exact Int.sub_eq (beq_eq _ _ h)
+
+@[reducible] def imden (ctx : List Int) : List Nat → Int
+  | [] => 1
+  | i :: m => iget ctx i * imden ctx m
+
+@[reducible] def ipden (ctx : List Int) : List ((Nat × Nat) × List Nat) → Int
+  | [] => 0
+  | t :: p => cval t.1 * imden ctx t.2 + ipden ctx p
+
+@[reducible] def ipins (c : Nat × Nat) (m : List Nat) :
+    List ((Nat × Nat) × List Nat) → List ((Nat × Nat) × List Nat)
+  | [] => [(c, m)]
+  | t :: p => cond (mbeq m t.2) ((cadd c t.1, t.2) :: p)
+      (cond (mlt m t.2) ((c, m) :: t :: p) (t :: ipins c m p))
+
+@[reducible] def ipadd : List ((Nat × Nat) × List Nat) → List ((Nat × Nat) × List Nat) →
+    List ((Nat × Nat) × List Nat)
+  | [], q => q
+  | t :: p, q => ipins t.1 t.2 (ipadd p q)
+
+@[reducible] def ipscale (c : Nat × Nat) (m : List Nat) :
+    List ((Nat × Nat) × List Nat) → List ((Nat × Nat) × List Nat)
+  | [] => []
+  | t :: p => ipins (cmul c t.1) (mmul m t.2) (ipscale c m p)
+
+@[reducible] def ipmul : List ((Nat × Nat) × List Nat) → List ((Nat × Nat) × List Nat) →
+    List ((Nat × Nat) × List Nat)
+  | [], _ => []
+  | t :: p, q => ipadd (ipscale t.1 t.2 q) (ipmul p q)
+
+@[reducible] def inorm : ITerm → List ((Nat × Nat) × List Nat)
+  | .num n => [((n, 0), [])]
+  | .var i => [((1, 0), [i])]
+  | .add a b => ipadd (inorm a) (inorm b)
+  | .mul a b => ipmul (inorm a) (inorm b)
+  | .neg a => ipscale (0, 1) [] (inorm a)
+  | .sub a b => ipadd (inorm a) (ipscale (0, 1) [] (inorm b))
+
+/-- Drops the terms whose coefficient is zero. -/
+@[reducible] def iclean : List ((Nat × Nat) × List Nat) → List ((Nat × Nat) × List Nat)
+  | [] => []
+  | t :: p => cond (Nat.beq t.1.1 t.1.2) (iclean p) (t :: iclean p)
+
+/-- Equal monomials with coefficients equal as integers. -/
+@[reducible] def ipbeq : List ((Nat × Nat) × List Nat) → List ((Nat × Nat) × List Nat) → Bool
+  | [], [] => true
+  | s :: p, t :: q => and (and (Nat.beq (s.1.1 + t.1.2) (t.1.1 + s.1.2)) (mbeq s.2 t.2)) (ipbeq p q)
+  | _, _ => false
+
+theorem imden_insert (ctx : List Int) (i : Nat) :
+    (m : List Nat) → imden ctx (minsert i m) = iget ctx i * imden ctx m
+  | [] => rfl
+  | j :: m => by
+    by_cases h : Nat.ble i j = true
+    · show imden ctx (cond (Nat.ble i j) (i :: j :: m) (j :: minsert i m)) = iget ctx i * imden ctx (j :: m)
+      rw [h]
+    · show imden ctx (cond (Nat.ble i j) (i :: j :: m) (j :: minsert i m)) = iget ctx i * imden ctx (j :: m)
+      rw [Nat.bool_eq_false (Nat.ble i j) h]
+      show iget ctx j * imden ctx (minsert i m) = iget ctx i * (iget ctx j * imden ctx m)
+      rw [imden_insert ctx i m]
+      ring
+
+theorem imden_mul (ctx : List Int) : (m n : List Nat) → imden ctx (mmul m n) = imden ctx m * imden ctx n
+  | [], n => by
+    show imden ctx n = 1 * imden ctx n
+    rw [Int.one_mul']
+  | i :: m, n => by
+    show imden ctx (minsert i (mmul m n)) = iget ctx i * imden ctx m * imden ctx n
+    rw [imden_insert, imden_mul ctx m n, Int.mul_assoc']
+
+theorem ipden_ins (ctx : List Int) (c : Nat × Nat) (m : List Nat) :
+    (p : List ((Nat × Nat) × List Nat)) → ipden ctx (ipins c m p) = cval c * imden ctx m + ipden ctx p
+  | [] => rfl
+  | t :: p => by
+    show ipden ctx (cond (mbeq m t.2) ((cadd c t.1, t.2) :: p)
+        (cond (mlt m t.2) ((c, m) :: t :: p) (t :: ipins c m p)))
+      = cval c * imden ctx m + (cval t.1 * imden ctx t.2 + ipden ctx p)
+    by_cases h1 : mbeq m t.2 = true
+    · rw [h1]
+      show cval (cadd c t.1) * imden ctx t.2 + ipden ctx p = cval c * imden ctx m + (cval t.1 * imden ctx t.2 + ipden ctx p)
+      rw [mbeq_eq m t.2 h1, cval_add]
+      ring
+    · rw [Nat.bool_eq_false (mbeq m t.2) h1]
+      by_cases h2 : mlt m t.2 = true
+      · rw [h2]
+      · rw [Nat.bool_eq_false (mlt m t.2) h2]
+        show cval t.1 * imden ctx t.2 + ipden ctx (ipins c m p) = cval c * imden ctx m + (cval t.1 * imden ctx t.2 + ipden ctx p)
+        rw [ipden_ins ctx c m p]
+        ring
+
+theorem ipden_add (ctx : List Int) : (p q : List ((Nat × Nat) × List Nat)) →
+    ipden ctx (ipadd p q) = ipden ctx p + ipden ctx q
+  | [], q => by
+    show ipden ctx q = 0 + ipden ctx q
+    rw [Int.zero_add']
+  | t :: p, q => by
+    show ipden ctx (ipins t.1 t.2 (ipadd p q)) = cval t.1 * imden ctx t.2 + ipden ctx p + ipden ctx q
+    rw [ipden_ins, ipden_add ctx p q, Int.add_assoc']
+
+theorem ipden_scale (ctx : List Int) (c : Nat × Nat) (m : List Nat) :
+    (p : List ((Nat × Nat) × List Nat)) → ipden ctx (ipscale c m p) = cval c * imden ctx m * ipden ctx p
+  | [] => by
+    show 0 = cval c * imden ctx m * 0
+    rw [Int.mul_zero']
+  | t :: p => by
+    show ipden ctx (ipins (cmul c t.1) (mmul m t.2) (ipscale c m p))
+      = cval c * imden ctx m * (cval t.1 * imden ctx t.2 + ipden ctx p)
+    rw [ipden_ins, ipden_scale ctx c m p, imden_mul, cval_mul]
+    ring
+
+theorem ipden_mul (ctx : List Int) : (p q : List ((Nat × Nat) × List Nat)) →
+    ipden ctx (ipmul p q) = ipden ctx p * ipden ctx q
+  | [], q => by
+    show 0 = 0 * ipden ctx q
+    rw [Int.zero_mul']
+  | t :: p, q => by
+    show ipden ctx (ipadd (ipscale t.1 t.2 q) (ipmul p q)) = (cval t.1 * imden ctx t.2 + ipden ctx p) * ipden ctx q
+    rw [ipden_add, ipden_scale, ipden_mul ctx p q]
+    ring
+
+theorem cval_num (n : Nat) : cval (n, 0) = Int.ofNat n := by
+  show Int.subNatNat n 0 = Int.ofNat n
+  rw [Int.subNatNat_of_le (Nat.zero_le n)]
+
+theorem cval_neg_one : cval (0, 1) = -(Int.ofNat 1) unfolding Int.neg Int.posPart Int.negPart := rfl
+
+theorem inorm_sound (ctx : List Int) : (t : ITerm) → ipden ctx (inorm t) = ITerm.denote ctx t
+  | .num n => by
+    show cval (n, 0) * 1 + 0 = Int.ofNat n
+    rw [cval_num]
+    ring
+  | .var i => by
+    show cval (1, 0) * (iget ctx i * 1) + 0 = iget ctx i
+    rw [cval_num]
+    ring
+  | .add a b => by
+    show ipden ctx (ipadd (inorm a) (inorm b)) = ITerm.denote ctx a + ITerm.denote ctx b
+    rw [ipden_add, inorm_sound ctx a, inorm_sound ctx b]
+  | .mul a b => by
+    show ipden ctx (ipmul (inorm a) (inorm b)) = ITerm.denote ctx a * ITerm.denote ctx b
+    rw [ipden_mul, inorm_sound ctx a, inorm_sound ctx b]
+  | .neg a => by
+    show ipden ctx (ipscale (0, 1) [] (inorm a)) = -(ITerm.denote ctx a)
+    rw [ipden_scale, inorm_sound ctx a, cval_neg_one]
+    show -(Int.ofNat 1) * 1 * ITerm.denote ctx a = -(ITerm.denote ctx a)
+    ring
+  | .sub a b => by
+    show ipden ctx (ipadd (inorm a) (ipscale (0, 1) [] (inorm b))) =
+      ITerm.denote ctx a - ITerm.denote ctx b
+    rw [ipden_add, ipden_scale, inorm_sound ctx a, inorm_sound ctx b, cval_neg_one]
+    show ITerm.denote ctx a + -(Int.ofNat 1) * 1 * ITerm.denote ctx b = ITerm.denote ctx a - ITerm.denote ctx b
+    ring
+
+theorem iclean_sound (ctx : List Int) : (p : List ((Nat × Nat) × List Nat)) → ipden ctx (iclean p) = ipden ctx p
+  | [] => rfl
+  | t :: p => by
+    by_cases h : Nat.beq t.1.1 t.1.2 = true
+    · show ipden ctx (cond (Nat.beq t.1.1 t.1.2) (iclean p) (t :: iclean p)) = cval t.1 * imden ctx t.2 + ipden ctx p
+      rw [h, iclean_sound ctx p]
+      have z : cval t.1 = cval (0, 0) := by
+        apply cval_eq
+        show Nat.beq (t.1.1 + 0) (0 + t.1.2) = true
+        rw [Nat.add_zero, Nat.zero_add]
+        exact h
+      rw [z]
+      show ipden ctx p = Int.subNatNat 0 0 * imden ctx t.2 + ipden ctx p
+      rw [Int.subNatNat_of_le (Nat.zero_le 0)]
+      show ipden ctx p = 0 * imden ctx t.2 + ipden ctx p
+      ring
+    · show ipden ctx (cond (Nat.beq t.1.1 t.1.2) (iclean p) (t :: iclean p)) = cval t.1 * imden ctx t.2 + ipden ctx p
+      rw [Nat.bool_eq_false (Nat.beq t.1.1 t.1.2) h]
+      show cval t.1 * imden ctx t.2 + ipden ctx (iclean p) = cval t.1 * imden ctx t.2 + ipden ctx p
+      rw [iclean_sound ctx p]
+
+theorem ipbeq_eq (ctx : List Int) : (p q : List ((Nat × Nat) × List Nat)) → ipbeq p q = true →
+    ipden ctx p = ipden ctx q
+  | [], [], _ => rfl
+  | [], _ :: _, h => False.elim (Bool.false_ne_true h)
+  | _ :: _, [], h => False.elim (Bool.false_ne_true h)
+  | (c, m) :: p, (d, n) :: q, h => by
+    have e1 : cval c = cval d := cval_eq (Omega.and_left (Omega.and_left h))
+    have e2 : m = n := mbeq_eq m n (Omega.and_right (Omega.and_left h))
+    have e3 := ipbeq_eq ctx p q (Omega.and_right h)
+    show cval c * imden ctx m + ipden ctx p = cval d * imden ctx n + ipden ctx q
+    rw [e1, e2, e3]
+
+/-- The certificate `ring` builds over `Int`. -/
+theorem iprove2 (ctx : List Int) (a b : ITerm) (h : ipbeq (iclean (inorm a)) (iclean (inorm b)) = true) :
+    ITerm.denote ctx a = ITerm.denote ctx b := by
+  rw [← inorm_sound ctx a, ← inorm_sound ctx b, ← iclean_sound ctx (inorm a),
+    ← iclean_sound ctx (inorm b)]
+  exact ipbeq_eq ctx _ _ h
+
+end Ring
+
+namespace Int
+
+/-! ## Order: signs of differences and products -/
+
+theorem add_lt_add_right' {i j : Int} (h : i < j) (k : Int) : i + k < j + k unfolding add := by
+  have h' : posPart i + negPart j + 1 ≤ posPart j + negPart i := h
+  show posPart (add i k) + negPart (add j k) + 1 ≤ posPart (add j k) + negPart (add i k)
+  unfold add
+  have h1 := posPart_sub (posPart i + posPart k) (negPart i + negPart k)
+  have h2 := posPart_sub (posPart j + posPart k) (negPart j + negPart k)
+  omega
+
+theorem add_le_add_right' {i j : Int} (h : i ≤ j) (k : Int) : i + k ≤ j + k := add_le_add_right h k
+
+theorem sub_nonneg_of_le {a b : Int} (h : a ≤ b) : 0 ≤ b - a := by
+  have k := add_le_add_right' h (-a)
+  rw [add_right_neg', ← sub_eq_add_neg'] at k
+  exact k
+
+theorem le_of_sub_nonneg {a b : Int} (h : 0 ≤ b - a) : a ≤ b := by
+  have k := add_le_add_right' h a
+  rw [zero_add', sub_eq_add_neg', add_assoc', add_left_neg', add_zero'] at k
+  exact k
+
+theorem sub_pos_of_lt {a b : Int} (h : a < b) : 0 < b - a := by
+  have k := add_lt_add_right' h (-a)
+  rw [add_right_neg', ← sub_eq_add_neg'] at k
+  exact k
+
+theorem lt_of_sub_pos {a b : Int} (h : 0 < b - a) : a < b := by
+  have k := add_lt_add_right' h a
+  rw [zero_add', sub_eq_add_neg', add_assoc', add_left_neg', add_zero'] at k
+  exact k
+
+theorem natCast_nonneg (n : Nat) : 0 ≤ (n : Int) := natCast_le.mpr (Nat.zero_le n)
+
+theorem natCast_pos {n : Nat} (h : 0 < n) : 0 < (n : Int) := natCast_lt.mpr h
+
+/-- A nonnegative integer is a natural number. -/
+theorem eq_natAbs_of_nonneg {a : Int} (h : 0 ≤ a) : a = (natAbs a : Int) unfolding natAbs posPart negPart := by
+  have z := part_zero a
+  have h' : 0 + negPart a ≤ posPart a + 0 := h
+  have hn : negPart a = 0 := by omega
+  apply ext
+  show posPart a + 0 = (posPart a + negPart a) + negPart a
+  omega
+
+theorem mul_nonneg {a b : Int} (ha : 0 ≤ a) (hb : 0 ≤ b) : 0 ≤ a * b := by
+  rw [eq_natAbs_of_nonneg ha, eq_natAbs_of_nonneg hb, ← natCast_mul]
+  exact natCast_nonneg _
+
+theorem add_nonneg {a b : Int} (ha : 0 ≤ a) (hb : 0 ≤ b) : 0 ≤ a + b := by
+  rw [eq_natAbs_of_nonneg ha, eq_natAbs_of_nonneg hb, ← natCast_add]
+  exact natCast_nonneg _
+
+theorem pos_iff_natAbs {a : Int} (h : 0 < a) : 0 < natAbs a ∧ a = (natAbs a : Int) := by
+  have e := eq_natAbs_of_nonneg (le_of_lt h)
+  refine ⟨?_, e⟩
+  rw [e] at h
+  exact natCast_lt.mp h
+
+theorem mul_pos {a b : Int} (ha : 0 < a) (hb : 0 < b) : 0 < a * b := by
+  have ⟨pa, ea⟩ := pos_iff_natAbs ha
+  have ⟨pb, eb⟩ := pos_iff_natAbs hb
+  rw [ea, eb, ← natCast_mul]
+  exact natCast_pos (Nat.mul_pos pa pb)
+
+theorem add_pos_of_pos_of_nonneg {a b : Int} (ha : 0 < a) (hb : 0 ≤ b) : 0 < a + b := by
+  have ⟨pa, ea⟩ := pos_iff_natAbs ha
+  rw [ea, eq_natAbs_of_nonneg hb, ← natCast_add]
+  exact natCast_pos (by omega)
+
+theorem add_pos {a b : Int} (ha : 0 < a) (hb : 0 < b) : 0 < a + b :=
+  add_pos_of_pos_of_nonneg ha (le_of_lt hb)
+
+theorem nonneg_of_mul_natCast {x : Int} {c : Nat} (hc : 0 < c) (h : 0 ≤ x * (c : Int)) : 0 ≤ x := by
+  apply (mul_natCast_le_iff hc).mp
+  rw [zero_mul']
+  exact h
+
+theorem pos_of_mul_natCast {x : Int} {c : Nat} (hc : 0 < c) (h : 0 < x * (c : Int)) : 0 < x := by
+  apply (mul_natCast_lt_iff hc).mp
+  rw [zero_mul']
+  exact h
+
+theorem mul_natCast_nonneg {x : Int} (c : Nat) (h : 0 ≤ x) : 0 ≤ x * (c : Int) :=
+  mul_nonneg h (natCast_nonneg c)
+
+theorem mul_natCast_pos {x : Int} {c : Nat} (hc : 0 < c) (h : 0 < x) : 0 < x * (c : Int) :=
+  mul_pos h (natCast_pos hc)
+
+/-- Two inequalities agree when their differences differ by a positive factor. -/
+theorem le_iff_of_diff_eq {x y u v : Int} {c : Nat} (hc : 0 < c) (h : y - x = (v - u) * (c : Int)) :
+    x ≤ y ↔ u ≤ v := by
+  constructor
+  · intro k
+    have k1 := sub_nonneg_of_le k
+    rw [h] at k1
+    exact le_of_sub_nonneg (nonneg_of_mul_natCast hc k1)
+  · intro k
+    have k1 := mul_natCast_nonneg c (sub_nonneg_of_le k)
+    rw [← h] at k1
+    exact le_of_sub_nonneg k1
+
+theorem lt_iff_of_diff_eq {x y u v : Int} {c : Nat} (hc : 0 < c) (h : y - x = (v - u) * (c : Int)) :
+    x < y ↔ u < v := by
+  constructor
+  · intro k
+    have k1 := sub_pos_of_lt k
+    rw [h] at k1
+    exact lt_of_sub_pos (pos_of_mul_natCast hc k1)
+  · intro k
+    have k1 := mul_natCast_pos hc (sub_pos_of_lt k)
+    rw [← h] at k1
+    exact lt_of_sub_pos k1
+
+theorem sub_nonneg {a b : Int} : 0 ≤ b - a ↔ a ≤ b := ⟨le_of_sub_nonneg, sub_nonneg_of_le⟩
+
+theorem sub_pos {a b : Int} : 0 < b - a ↔ a < b := ⟨lt_of_sub_pos, sub_pos_of_lt⟩
+
+theorem nonneg_iff_of_eq {E F : Int} {k : Nat} (hk : 0 < k) (h : E = F * (k : Int)) : 0 ≤ E ↔ 0 ≤ F := by
+  rw [h]
+  exact ⟨nonneg_of_mul_natCast hk, mul_natCast_nonneg k⟩
+
+theorem pos_iff_of_eq {E F : Int} {k : Nat} (hk : 0 < k) (h : E = F * (k : Int)) : 0 < E ↔ 0 < F := by
+  rw [h]
+  exact ⟨pos_of_mul_natCast hk, mul_natCast_pos hk⟩
+
+/-- The natural number part: `0` for negative numbers. -/
+def toNat : Int → Nat
+  | .ofNat n => n
+  | .negSucc _ => 0
+
+theorem self_le_toNat (a : Int) : a ≤ (toNat a : Int) unfolding toNat posPart negPart := by
+  cases a with
+  | ofNat n =>
+    show Int.ofNat n ≤ (n : Int)
+    rw [← natCast_eq]
+    exact le_refl _
+  | negSucc n =>
+    show posPart (Int.negSucc n) + negPart (Int.ofNat 0) ≤ posPart (Int.ofNat 0) + negPart (Int.negSucc n)
+    show 0 + 0 ≤ 0 + (n + 1)
+    omega
+
+theorem neg_le_neg' {a b : Int} (h : a ≤ b) : -b ≤ -a := by
+  apply sub_nonneg.mp
+  have e : -a - -b = b - a := by ring
+  rw [e]
+  exact sub_nonneg.mpr h
+
+instance decEq (i j : Int) : Decidable (i = j) :=
+  if h : i ≤ j ∧ j ≤ i then Decidable.isTrue (le_antisymm h.1 h.2)
+  else Decidable.isFalse (fun e => h ⟨by rw [e]; exact le_refl _, by rw [e]; exact le_refl _⟩)
+
+/-- The sign: `1`, `0` or `-1`. -/
+def sgn : Int → Int
+  | .ofNat 0 => 0
+  | .ofNat (_ + 1) => 1
+  | .negSucc _ => -1
+
+theorem negSucc_eq (k : Nat) : Int.negSucc k = -((k + 1 : Nat) : Int) unfolding neg subNatNat posPart negPart := by
+  show negSucc k = subNatNat 0 (k + 1)
+  rw [subNatNat_of_lt (show 0 < k + 1 by omega)]
+
+theorem mul_sgn (a : Int) : a * sgn a = (natAbs a : Int) unfolding sgn natAbs posPart negPart mul subNatNat := by
+  cases a with
+  | ofNat n =>
+    cases n with
+    | zero => rfl
+    | succ k =>
+      show ofNat (k + 1) * 1 = ofNat (k + 1 + 0)
+      rw [Int.mul_one']
+  | negSucc k =>
+    show negSucc k * -1 = ofNat (0 + (k + 1))
+    rw [negSucc_eq, Nat.zero_add]
+    have e : -((k + 1 : Nat) : Int) * -1 = ((k + 1 : Nat) : Int) := by ring
+    exact e
 
 end Int

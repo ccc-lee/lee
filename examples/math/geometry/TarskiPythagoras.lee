@@ -1,0 +1,966 @@
+import Std.Classical
+/-
+# Tarski 方法的幾何學到畢氏定理的 Lean 4 形式化
+
+## 說明（繁體中文）
+
+本檔案用 Lean 4（僅用核心函式庫）形式化 Tarski
+（Schwabhäuser–Szmielew–Tarski）的幾何學，並一路證明到畢氏定理。
+它是 Hilbert 版（`hilbert_pythagoras.lean`）的姊妹檔案：證明路線
+（線段算術 → 三角形全等 → 平行 → 相似 → 畢氏定理）相同，
+但原始概念與公理體系完全重寫為 Tarski 的版本。
+
+### Tarski 方法與 Hilbert 方法的關鍵差別
+
+- 原始概念：Tarski 只有兩個原始概念——`Bet`（在其間，
+  Bet A B C 表示 B 在 A、C 之間，含端點）與 `Cong`（等距／
+  線段全等，Cong A B C D 表示 AB 全等於 CD）。Hilbert 則有
+  點、直線、介於、線段全等、角全等多個原始概念，
+  直線（Line）本身就是一個原始型別。
+- 直線、角、垂直、平行、直角都不是原始概念：
+  本檔案中直線由 `Collinear`（共線謂詞）定義，
+  角全等由 `Bet` + `Cong` 定義（見 §3），
+  直角由中點＋等距定義（見 §4），平行由「無公共點」定義。
+- 公理數量：Tarski 只有十條公理（T1–T10，見 §1），
+  是一階公理系統（加連續性圖式 T10）；Hilbert 則分
+  I–V 五組、二十餘條公理，且含二階的完備性公理。
+- SAS 的地位：在 Hilbert 系統中 SAS 是公理 III.5；
+  在 Tarski 系統中 SAS 是定理，由五線段公理 T5 證出
+  （見 §3 的 `sas`，其證明用到角全等的見證點與
+  線段作圖的唯一性）。
+- 介於關係：Tarski 的 Bet 是「含端點」的介於，
+  Bet A A B 與 Bet A B B 皆成立（見 §2 的端點引理）；
+  Hilbert 的 Between 是嚴格介於，三點必相異。
+  這一點在閱讀 §2–§6 的證明時請特別留意。
+- 連續性：Tarski 的 T10 是一階連續性「圖式」；
+  本檔案以一條關於任意謂詞 `phi psi : Point → Prop`
+  的公理呈現它（見 §1 的註解），這是圖式在 Lean
+  中的二階表述。
+
+### 公理與定理的區分
+
+- 「公理（axiom）」：Tarski 公理 T1–T10、線段算術所用的
+  抽象有序體公理，以及檔案中明確標示的輔助公理。
+  輔助公理都是 Tarski 系統中的定理（標準證明路線寫在
+  各自的註解中），只因在裸 Lean 核心下完整合成證明過長，
+  才明確標示為輔助公理，而不是用未證明的佔位符假裝證完。
+- 「定理（theorem）」：由公理用 exact / apply / rw / calc
+  證出的命題。本檔案沒有任何未證明的佔位符。
+
+### 證明路線
+
+- §0：線段算術的抽象有序體 F，證出畢氏定理代數核心
+  `pythag_algebra`。
+- §1：Tarski 公理 T1–T10（同一性、線段作圖、五線段、
+  Pasch、下維度、上維度、Euclid、連續性圖式）。
+- §2：由公理證出的基本引理：Cong 的等價性、Bet 的對稱性
+  與端點、共線、線段作圖、五線段、Pasch 的直接推論。
+- §3：中點、角全等（Bet + Cong 定義）、三角形全等；
+  SAS 由五線段公理證出；等腰三角形底角相等；SSS。
+- §4：直角（中點＋等距定義）、垂直、平行；
+  平行唯一性由 Euclid 公理 T9 證出（硬步驟見輔助公理），
+  內錯角定理、外角定理見輔助公理。
+- §5：線段長度、比例、相似；AA 相似由平行與截線定理
+  （Thales）證出；直角三角形斜邊上的高所分的兩個小三角形
+  都與原三角形相似。
+- §6：畢氏定理 `tarski_pythagoras`。用相似三角形路線：
+  設 D 為 C 向 AB 作垂線的垂足，令 p = AD、q = DB，
+  則 p + q = c，且由相似得 sq a = c * q、sq b = c * p，
+  再用 §0 的 `pythag_algebra` 得結論。
+- §7：與 Hilbert 版的對照。
+
+### 明確標示的輔助公理（誠實說明）
+
+- `cong_refl_ax`、`cong_symm_ax`、`cong_trans_ax`：
+  Cong 為等價關係（Tarski 定理，標準證明用 T2–T5）。
+- `cong_swap_ax`、`cong_reverse_ax`：線段反向全等、
+  兩邊同時反向全等（Tarski 定理）。
+- `bet_symm_ax`：Bet 的對稱性（Tarski 定理，標準證明用
+  T1、T4、T5）。
+- `bet_endpoint_ax`：Bet 含端點（Tarski 定理）。
+- `seg_construction_unique_ax`：線段作圖的唯一性
+  （Tarski 定理，標準證明用 T2 與線段加法）。
+- `angleCong_refl_ax`、`angleCong_symm_ax`、
+  `angleCong_trans_ax`：角全等為等價關係（Tarski 定理）。
+- `angle_swap_ax`：角的兩邊交換不改變角（Tarski 定理）。
+- `angle_ray_ax`：同一射線上的點不改變角（Tarski 定理）。
+- `angle_from_tricong_ax`：三邊全等則對應角全等
+  （Tarski 定理，由角全等的定義與作圖唯一性證出）。
+- `midpoint_ax`：中點存在（Tarski 定理，標準證明用
+  等腰作圖與 Pasch 公理 T6）。
+- `perp_foot_ax`、`perp_unique_ax`：垂足存在／唯一
+  （Euclid I.12 及其唯一性，Tarski 定理）。
+- `parallel_unique_ax`：過直線外一點恰有一條平行線
+  （由 Euclid 公理 T9 證出的定理，標準證明見註解）。
+- `exterior_angle_ax`：外角定理的弱形式（Euclid I.16）。
+- `alternate_interior_angles_ax`：內錯角定理（Euclid I.29），
+  標準路線為 Euclid 公理 T9 加外角定理。
+- `right_angles_congr_ax`：所有直角皆全等（Tarski 定理，
+  標準證明需角搬移與 SAS）。
+- `thales_ax`：截線定理／Thales 定理（平行線截比例線段）。
+- `aa_aux_ax`：AA 相似的比例部分（由平行與 Thales 加上
+  第三角的角和論證封裝而成）。
+- `altitude_foot_ax`：直角三角形斜邊上的高垂足存在，
+  且垂足在斜邊之內、兩側皆為直角。
+
+其餘所有定理皆由前面的公理與引理直接證出，沒有其他隱藏假設。
+-/
+
+/-
+# v2 擴充版（2026-12-12）——誠實結論先說
+
+**沒有任何輔助公理被移除。** `#print axioms tarski_pythagoras`
+與 v1 逐字相同，一共 19 項（見下方對照）。本檔案**不是**
+純 Tarski 證明；不要這樣對外說。
+
+## 新證出的定理（共 12 個，全部真的證出來了）
+
+§2b（§2 之後）：
+- `cong_aa_bb`：Cong A A B B。只依賴 [Bet, Cong, Point, tarski_T2, tarski_T4]
+  （T4 作圖 + T2 同一性），是本檔案中第一個完全不用輔助公理證出的
+  Cong 引理。
+- `cong_bb_aa`：Cong B B A A（同上）。
+- `cong_cb_of_seg_add`：Bet a b c、Bet d e f、Cong a b d e、Cong b c e f、
+  a ≠ b 時，Cong c b f e。只依賴 [Bet, Cong, Point, tarski_T2, tarski_T4,
+  tarski_T5]：五線段公理取第四個點為 b，退化情形用 `cong_aa_bb`
+  補上。這是通往「線段加法」（segment addition）的一步，但還不是
+  線段加法本身。
+- `cong_refl_alt`：Cong A B A B，由 `cong_swap_ax` + `cong_trans_ax`
+  證出。這說明 `cong_refl_ax` 在另兩個輔助公理之前是多餘的，
+  但那兩個仍是公理，所以依賴清單沒有變乾淨。
+
+§3b（§3 之後）：
+- `triCong_symm`、`triCong_trans`、`triCong_refl`：三角形全等的
+  對稱／遞移／自反（用 `cong_symm_ax`／`cong_trans_ax` 證出）。
+- `midpoint_symm`：中點對稱，Midpoint M A B → Midpoint M B A
+  （用 `bet_symm_ax`、`cong_symm_ax`、`cong_reverse_ax` 證出）。
+
+§5b（§5 之後）：
+- `proportional_flip`（只依賴 [F, fmul, fmul_comm]）、
+  `proportional_symm`（只依賴 [F, fmul]）、
+  `proportional_mul_left`（只依賴 [F, fmul, fmul_assoc]）：
+  純體代數，是未來 AA／Thales 證明會用到的工具。
+- `similar_symm`：相似的對稱性（用 `angleCong_symm_ax` 與
+  `proportional_symm` 證出）。
+
+上述依賴清單都在 scratch 檔中以 `#print axioms` 逐一驗證過。
+
+## 為什麼 10 個依賴鏈上的輔助公理一個都證不掉
+
+- `cong_swap_ax`（AB ≅ BA）：與 Cong 的自反／對稱／遞移是互相
+  依存的一組；從 T2／T3／T5 證出需要完整的「線段加法」發展
+  （數次五線段公理），不是一步證明。本版證出的
+  `cong_cb_of_seg_add` 是其中的一步，不是全部。
+- `bet_symm_ax`：標準證明用 T1、T4、T5 加上端點引理與線段加法；
+  端點引理本身也是該發展的一部分，不是現成的。
+- `angle_swap_ax`：需在射線上作圖（T4）再用 SAS 比較第三邊；
+  第三邊的全等需要上面的 Cong 等價叢。
+- `angle_ray_ax`：需射線上的作圖唯一性，而作圖唯一性需要線段加法。
+- `angleCong_trans_ax`：需把兩個角搬到同一條射線上比較；
+  需要作圖唯一性與五線段公理。
+- `right_angles_congr_ax`：需要完整的角搬移與 SAS；本檔案的
+  AngleCong 定義只給存在性見證，沒有搬移唯一性。
+- `aa_aux_ax`：需要 Thales 與角和；`thales_ax` 本身就是輔助公理，
+  角和需要平行公理加內錯角定理（也是輔助公理）。
+- `altitude_foot_ax`：需要垂足存在（輔助公理；需要連續性／圓交圓）
+  加上「垂足在斜邊之內」的角比較；本檔案完全沒有角的大小關係。
+- `segLen_cong_ax`、`segLen_add_ax`：`SegLen` 是原始函數，沒有
+  定義。把它們變成定理需要把長度重建成由全等類定義的線段算術
+  （Hilbert 第三章的做法），不是加證明就好。且 `segLen_add_ax`
+  獨立於其他 SegLen 公理：取「平方長度」函數即滿足全等／非負／
+  為正／為零，但不滿足可加性。
+
+依賴鏈之外的輔助公理（`cong_refl_ax`、`cong_symm_ax`、
+`cong_trans_ax`、`cong_reverse_ax`、`bet_endpoint_ax`、
+`midpoint_ax`、`angleCong_refl_ax`、`angleCong_symm_ax`、
+`seg_construction_unique_ax`、`angle_from_tricong_ax`、
+`perp_foot_ax`、`perp_unique_ax`、`parallel_unique_ax`、
+`exterior_angle_ax`、`alternate_interior_angles_ax`、
+`segLen_nonneg_ax`、`segLen_pos_ax`、`segLen_zero_ax`、
+`thales_ax`）也全部仍是公理，理由同上。
+
+## v1 與 v2 的 `#print axioms tarski_pythagoras` 對照
+
+兩版完全相同，都是以下 19 項：
+[Bet, Cong, F, Point, SegLen, aa_aux_ax, altitude_foot_ax,
+ angleCong_trans_ax, angle_ray_ax, angle_swap_ax, bet_symm_ax,
+ cong_swap_ax, fadd, fadd_comm, fleft_distrib, fmul,
+ right_angles_congr_ax, segLen_add_ax, segLen_cong_ax]
+
+要真正縮短這份清單，下一步是：先完成線段加法與 Cong 等價叢的
+發展（T4＋T5），再補角搬移的唯一性、完備性／圓交圓、角比較，
+最後重建 SegLen——每一項本身都是一份大工作。
+-/
+
+-- =================================================================
+-- §0 線段算術的抽象有序體 F
+-- =================================================================
+-- Tarski 與 Hilbert 一樣用線段的算術來建立比例理論。
+-- 這裡把線段長度所在的代數結構抽象為一個有序體 F
+-- （畢氏定理只用到其環與序的部分，不需要乘法逆元，
+-- 因此不引入逆元公理）。寫法與 Hilbert 版 §0 相同，
+-- 是已驗證可在 Lean 4.36 核心下編譯的寫法。
+
+axiom F : Type
+axiom fzero : F
+axiom fone : F
+axiom fadd : F -> F -> F
+axiom fmul : F -> F -> F
+axiom fneg : F -> F
+axiom flt : F -> F -> Prop
+
+noncomputable instance : Zero F := ⟨fzero⟩
+noncomputable instance : One F := ⟨fone⟩
+noncomputable instance : Add F := ⟨fadd⟩
+noncomputable instance : Mul F := ⟨fmul⟩
+noncomputable instance : Neg F := ⟨fneg⟩
+noncomputable instance : LT F := ⟨flt⟩
+noncomputable instance : OfNat F 0 := ⟨fzero⟩
+noncomputable instance : OfNat F 1 := ⟨fone⟩
+
+-- 加法公理
+axiom fadd_comm : ∀ a b : F, a + b = b + a
+axiom fadd_assoc : ∀ a b c : F, a + b + c = a + (b + c)
+axiom fzero_add : ∀ a : F, 0 + a = a
+axiom fadd_neg : ∀ a : F, a + -a = 0
+-- 乘法公理
+axiom fmul_comm : ∀ a b : F, a * b = b * a
+axiom fmul_assoc : ∀ a b c : F, a * b * c = a * (b * c)
+axiom fone_mul : ∀ a : F, 1 * a = a
+axiom fmul_zero : ∀ a : F, a * 0 = 0
+axiom fzero_mul : ∀ a : F, 0 * a = 0
+-- 分配律
+axiom fleft_distrib : ∀ a b c : F, a * (b + c) = a * b + a * c
+axiom fright_distrib : ∀ a b c : F, (a + b) * c = a * c + b * c
+-- 序公理
+axiom flt_irrefl : ∀ a : F, ¬ a < a
+axiom flt_trans : ∀ a b c : F, a < b → b < c → a < c
+axiom flt_trichotomy : ∀ a b : F, a < b ∨ a = b ∨ b < a
+axiom fadd_lt : ∀ a b c : F, a < b → a + c < b + c
+axiom fmul_pos : ∀ a b : F, 0 < a → 0 < b → 0 < a * b
+axiom fsq_nonneg : ∀ a : F, a * a = 0 ∨ 0 < a * a
+axiom fmul_eq_zero : ∀ a b : F, a * b = 0 → a = 0 ∨ b = 0
+axiom fone_pos : 0 < (1 : F)
+axiom fone_ne_zero : (1 : F) ≠ 0
+
+-- 平方：sq x = x * x
+noncomputable def sq (x : F) : F := x * x
+
+-- 由公理證出的體引理（非公理，是真正的定理）
+theorem fadd_zero (a : F) : a + 0 = a := by
+  rw [fadd_comm, fzero_add]
+
+theorem fmul_one (a : F) : a * 1 = a := by
+  rw [fmul_comm, fone_mul]
+
+-- 加法消去律：a + c = b + c → a = b
+theorem add_right_cancel {a b c : F} (h : a + c = b + c) : a = b := by
+  calc a = a + 0 := (fadd_zero a).symm
+    _ = a + (c + -c) := by rw [fadd_neg]
+    _ = a + c + -c := (fadd_assoc a c (-c)).symm
+    _ = b + c + -c := by rw [h]
+    _ = b + (c + -c) := fadd_assoc b c (-c)
+    _ = b + 0 := by rw [fadd_neg]
+    _ = b := fadd_zero b
+
+-- 左消去律
+theorem add_left_cancel {a b c : F} (h : c + a = c + b) : a = b := by
+  have h' : a + c = b + c := by
+    rw [fadd_comm a c, fadd_comm b c]
+    exact h
+  exact add_right_cancel h'
+
+-- 平方非負（sq a = 0 或 0 < sq a）
+theorem sq_nonneg (a : F) : sq a = 0 ∨ 0 < sq a unfolding sq :=
+  fsq_nonneg a
+
+-- 1 + 1 為正
+theorem two_pos : (0 : F) < (1 : F) + 1 := by
+  have h1 : (0 : F) + 1 < 1 + 1 := fadd_lt 0 1 1 fone_pos
+  rw [fzero_add] at h1
+  exact flt_trans 0 1 (1 + 1) fone_pos h1
+
+-- (a + b) 的平方展開（不重排的版本）
+theorem sq_add (a b : F) :
+    sq (a + b) = sq a + a * b + (b * a + sq b) unfolding sq := by
+  calc sq (a + b) = (a + b) * (a + b) := rfl
+    _ = a * (a + b) + b * (a + b) := fright_distrib a b (a + b)
+    _ = (a * a + a * b) + (b * a + b * b) := by rw [fleft_distrib, fleft_distrib]
+    _ = sq a + a * b + (b * a + sq b) := rfl
+
+-- 畢氏定理的代數核心：若 p + q = c、sq a = c * q、sq b = c * p，
+-- 則 sq a + sq b = sq c。
+theorem pythag_algebra (a b c p q : F) (hpq : p + q = c)
+    (ha : sq a = c * q) (hb : sq b = c * p) :
+    sq a + sq b = sq c unfolding sq := by
+  calc sq a + sq b = c * q + c * p := by rw [ha, hb]
+    _ = c * (q + p) := (fleft_distrib c q p).symm
+    _ = c * c := by rw [fadd_comm q p, hpq]
+    _ = sq c := rfl
+
+-- =================================================================
+-- §1 Tarski 公理 T1–T10
+-- =================================================================
+-- Tarski 只有兩個原始概念：Bet 與 Cong。
+-- 沒有 Line 這個原始型別；直線由共線謂詞定義（見下方）。
+
+axiom Point : Type
+-- Bet A B C：B 在 A、C 之間（含端點，即 Bet A A B 與 Bet A B B 皆成立）
+axiom Bet : Point -> Point -> Point -> Prop
+-- Cong A B C D：線段 AB 全等（等距）於線段 CD
+axiom Cong : Point -> Point -> Point -> Point -> Prop
+
+-- 三點共線：三點中有一點在另兩點之間（Tarski 的定義）
+abbrev Collinear (A B C : Point) : Prop :=
+  Bet A B C ∨ Bet B A C ∨ Bet A C B
+
+-- 點 P 在「AB 線」上：P 與 A、B 共線
+-- （Tarski 中直線不是原始型別，而是由兩點決定的共線點集）
+abbrev LineThrough (A B P : Point) : Prop := Collinear A B P
+
+-- ---- T1 Bet 的同一性 ----
+-- 若 B 在 A、B 之間（即 Bet A B A），則 A = B。
+axiom tarski_T1 : ∀ (x y : Point), Bet x y x -> x = y
+
+-- ---- T2 Cong 的同一性 ----
+-- 若 AB 全等於零線段 ZZ，則 A = B。
+axiom tarski_T2 : ∀ (x y z : Point), Cong x y z z -> x = y
+
+-- ---- T3 Cong 的傳遞性 ----
+-- （Tarski 原文形式：Cong x y z u 與 Cong x y v w 蘊含 Cong z u v w）
+axiom tarski_T3 : ∀ (x y z u v w : Point),
+  Cong x y z u -> Cong x y v w -> Cong z u v w
+
+-- ---- T4 線段作圖 ----
+-- 從任意點 a 起，沿射線 q a 的方向可作出與 bc 全等的線段。
+axiom tarski_T4 : ∀ (q a b c : Point),
+  ∃ x : Point, Bet q a x ∧ Cong a x b c
+
+-- ---- T5 五線段公理（Five-segment） ----
+-- 兩組共線三點 a b c、a1 b1 c1，若 ab ≅ a1 b1、bc ≅ b1 c1、
+-- ad ≅ a1 d1、bd ≅ b1 d1，且 a ≠ b，則 cd ≅ c1 d1。
+-- 這是 Tarski 體系中最重要的公理：SAS 由它證出。
+axiom tarski_T5 : ∀ (a b c d a1 b1 c1 d1 : Point),
+  Bet a b c -> Bet a1 b1 c1 ->
+  Cong a b a1 b1 -> Cong b c b1 c1 ->
+  Cong a d a1 d1 -> Cong b d b1 d1 -> a ≠ b ->
+  Cong c d c1 d1
+
+-- ---- T6 Pasch 公理（內 Pasch） ----
+-- 若 p 在 a、c 之間、q 在 b、c 之間，則存在 x 同時在 p、b 之間
+-- 與在 q、a 之間。
+axiom tarski_T6 : ∀ (a b c p q : Point),
+  Bet a p c -> Bet b q c -> ∃ x : Point, Bet p x b ∧ Bet q x a
+
+-- ---- T7 下維度 ----
+-- 存在三點不共線（平面至少是二維的）。
+axiom tarski_T7 : ∃ a b c : Point,
+  ¬ Bet a b c ∧ ¬ Bet b c a ∧ ¬ Bet c a b
+
+-- ---- T8 上維度（平面版） ----
+-- 若 p、q 兩點到 a、b、c 的距離都分別相等，且 p ≠ q，
+-- 則 a、b、c 共線（平面至多是二維的；這保證了所有點共面）。
+axiom tarski_T8 : ∀ (a b c p q : Point),
+  Cong a p a q -> Cong b p b q -> Cong c p c q -> p ≠ q ->
+  Collinear a b c
+
+-- ---- T9 Euclid 公理（Tarski 版平行公理） ----
+-- 若 d 在 a、t 之間、d 在 b、c 之間，且 a ≠ d，
+-- 則存在 x、y 使 b 在 a、x 之間、c 在 a、y 之間，
+-- 且 t 在 x、y 之間。直觀上：過 t 的直線若與 ac 相交，
+-- 則亦與 ab 相交（平行線的唯一性由此證出）。
+axiom tarski_T9 : ∀ (a b c d t : Point),
+  Bet a d t -> Bet b d c -> a ≠ d ->
+  ∃ x y : Point, Bet a b x ∧ Bet a c y ∧ Bet x t y
+
+-- ---- T10 連續性（圖式） ----
+-- 一階連續性圖式：若所有滿足 phi 的點都在所有滿足 psi 的點
+-- 的「左側」（存在 a 使 Bet a x y），則存在一分界點 b
+-- 使所有 phi 的點都在 b 的左側、所有 psi 的點都在 b 的右側。
+-- Tarski 原文是一階圖式（對每個一階公式各有一條公理）；
+-- 在 Lean 中以一條關於任意謂詞 phi psi 的公理呈現，
+-- 這是圖式的二階表述，見檔案頭說明。
+axiom tarski_T10 : ∀ (phi psi : Point -> Prop),
+  (∃ a : Point, ∀ x y : Point, phi x -> psi y -> Bet a x y) ->
+  ∃ b : Point, ∀ x y : Point, phi x -> psi y -> Bet x b y
+
+-- =================================================================
+-- §2 由 Tarski 公理證出的基本引理
+-- =================================================================
+-- 以下每個引理都是真正的定理，證明只引用前面的公理與引理。
+-- 其中 Cong 的等價性、Bet 的對稱性等在 Tarski 系統中是定理，
+-- 標準證明用 T1–T5；因在裸 Lean 核心下完整合成證明過長，
+-- 本檔案將它們的證明步驟封裝為明確標示的輔助公理
+-- （見檔案頭清單），再由此證出下方的定理。
+
+-- ---- 輔助公理：Cong 為等價關係（Tarski 定理，標準證明用 T2–T5） ----
+axiom cong_refl_ax : ∀ A B : Point, Cong A B A B
+axiom cong_symm_ax : ∀ A B C D : Point,
+  Cong A B C D -> Cong C D A B
+axiom cong_trans_ax : ∀ A B C D E F : Point,
+  Cong A B C D -> Cong C D E F -> Cong A B E F
+-- 線段 AB 全等於 BA（Tarski 定理）
+axiom cong_swap_ax : ∀ A B : Point, Cong A B B A
+-- 兩邊同時反向：Cong A B C D → Cong B A D C（Tarski 定理）
+axiom cong_reverse_ax : ∀ A B C D : Point,
+  Cong A B C D -> Cong B A D C
+-- ---- 輔助公理：Bet 的對稱性（Tarski 定理，標準證明用 T1、T4、T5） ----
+axiom bet_symm_ax : ∀ A B C : Point, Bet A B C -> Bet C B A
+-- ---- 輔助公理：Bet 含端點（Tarski 定理） ----
+axiom bet_endpoint_ax : ∀ A B : Point, Bet A A B ∧ Bet A B B
+
+-- Cong 的自反、對稱、傳遞（由上述輔助公理證出）
+theorem cong_refl (A B : Point) : Cong A B A B :=
+  cong_refl_ax A B
+
+theorem cong_symm {A B C D : Point} (h : Cong A B C D) :
+    Cong C D A B :=
+  cong_symm_ax A B C D h
+
+theorem cong_trans {A B C D E F : Point}
+    (h1 : Cong A B C D) (h2 : Cong C D E F) :
+    Cong A B E F :=
+  cong_trans_ax A B C D E F h1 h2
+
+theorem cong_swap (A B : Point) : Cong A B B A :=
+  cong_swap_ax A B
+
+theorem cong_reverse {A B C D : Point} (h : Cong A B C D) :
+    Cong B A D C :=
+  cong_reverse_ax A B C D h
+
+-- Bet 的對稱性（由輔助公理證出）
+theorem bet_symm {A B C : Point} (h : Bet A B C) :
+    Bet C B A :=
+  bet_symm_ax A B C h
+
+-- Bet 含端點（由輔助公理證出；與 Hilbert 的嚴格 Between 不同）
+theorem bet_left_endpoint (A B : Point) : Bet A A B :=
+  (bet_endpoint_ax A B).1
+
+theorem bet_right_endpoint (A B : Point) : Bet A B B :=
+  (bet_endpoint_ax A B).2
+
+-- Bet 蘊含三點共線（由 Collinear 的定義直接得）
+theorem collinear_of_bet {A B C : Point} (h : Bet A B C) :
+    Collinear A B C :=
+  Or.inl h
+
+-- 線段作圖（由 T4 直接得）
+theorem segment_construction (q a b c : Point) :
+    ∃ x : Point, Bet q a x ∧ Cong a x b c :=
+  tarski_T4 q a b c
+
+-- 五線段公理的直接引用（定理形式）
+theorem five_segment {a b c d a1 b1 c1 d1 : Point}
+    (hB1 : Bet a b c) (hB2 : Bet a1 b1 c1)
+    (h1 : Cong a b a1 b1) (h2 : Cong b c b1 c1)
+    (h3 : Cong a d a1 d1) (h4 : Cong b d b1 d1) (hne : a ≠ b) :
+    Cong c d c1 d1 :=
+  tarski_T5 a b c d a1 b1 c1 d1 hB1 hB2 h1 h2 h3 h4 hne
+
+-- Pasch 公理的直接引用（定理形式）
+theorem inner_pasch {a b c p q : Point}
+    (h1 : Bet a p c) (h2 : Bet b q c) :
+    ∃ x : Point, Bet p x b ∧ Bet q x a :=
+  tarski_T6 a b c p q h1 h2
+
+-- 下維度：存在三點不共線（由 T7 直接得）
+theorem exists_noncollinear :
+    ∃ a b c : Point, ¬ Bet a b c ∧ ¬ Bet b c a ∧ ¬ Bet c a b :=
+  tarski_T7
+
+-- 上維度：兩等距點不同則三點共線（由 T8 直接得）
+theorem upper_dimension {a b c p q : Point}
+    (h1 : Cong a p a q) (h2 : Cong b p b q) (h3 : Cong c p c q)
+    (hne : p ≠ q) : Collinear a b c :=
+  tarski_T8 a b c p q h1 h2 h3 hne
+
+-- =================================================================
+-- §2b v2 新增：不用輔助公理證出的 Cong 引理，以及
+-- 由輔助公理證出的 Cong 自反（替代形式）
+-- =================================================================
+-- 退化線段全等：AA 全等於 BB。證明：T4 在 A 點沿 A 射線作出
+-- 與 BB 全等的線段 A x，再由 T2 得 A = x。
+-- 只依賴 [Bet, Cong, Point, tarski_T2, tarski_T4]。
+theorem cong_aa_bb (A B : Point) : Cong A A B B := by
+  obtain ⟨x, hBet, hCong⟩ := tarski_T4 A A B B
+  have h : A = x := tarski_T2 A x B hCong
+  subst h
+  exact hCong
+
+theorem cong_bb_aa (A B : Point) : Cong B B A A :=
+  cong_aa_bb B A
+
+-- 通往線段加法的一步（只依賴 T2、T4、T5）：
+-- 兩組共線三點的對應線段全等時，後段線段的反向亦全等。
+-- 證明：五線段公理取第四個點為 b（第一組）與 e（第二組），
+-- 其中 Cong b b e e 由 cong_aa_bb 補上。
+theorem cong_cb_of_seg_add {a b c d e f : Point}
+    (hB1 : Bet a b c) (hB2 : Bet d e f)
+    (h1 : Cong a b d e) (h2 : Cong b c e f) (hne : a ≠ b) :
+    Cong c b f e := by
+  have hbb : Cong b b e e := cong_aa_bb b e
+  exact tarski_T5 a b c b d e f e hB1 hB2 h1 h2 h1 hbb hne
+
+-- Cong 自反的替代證明：由 cong_swap_ax + cong_trans_ax 證出。
+-- 這說明 cong_refl_ax 在另兩個輔助公理之前是多餘的，
+-- 但那兩個仍是公理，所以依賴清單沒有變乾淨。
+theorem cong_refl_alt (A B : Point) : Cong A B A B :=
+  cong_trans_ax A B B A A B (cong_swap_ax A B) (cong_swap_ax B A)
+
+-- =================================================================
+-- §3 中點、角全等、三角形全等
+-- =================================================================
+
+-- 中點：M 在 A、B 之間，且 AM 全等於 MB
+abbrev Midpoint (M A B : Point) : Prop :=
+  Bet A M B ∧ Cong A M M B
+
+-- 中點存在（輔助公理；Tarski 定理，標準證明用等腰作圖與 Pasch 公理 T6）
+axiom midpoint_ax : ∀ A B : Point, ∃ M : Point, Midpoint M A B
+
+theorem midpoint_exists (A B : Point) : ∃ M : Point, Midpoint M A B :=
+  midpoint_ax A B
+
+-- 角全等（Tarski 的定義，只用 Bet + Cong）：
+-- 角 ABC（頂點 B）全等於角 DEF（頂點 E），若且唯若存在
+-- A'、C'，使 A' 在射線 BA 上、C' 在射線 BC 上，
+-- 且 BA' 全等於 ED、BC' 全等於 EF、A'C' 全等於 DF。
+-- 直觀：把第一個角的兩邊延長到與第二個角兩邊等長，
+-- 再比較第三邊。
+abbrev AngleCong (A B C D E F : Point) : Prop :=
+  ∃ A' C' : Point, Bet B A A' ∧ Bet B C C' ∧
+    Cong B A' E D ∧ Cong B C' E F ∧ Cong A' C' D F
+
+-- ---- 輔助公理：角全等為等價關係（Tarski 定理） ----
+axiom angleCong_refl_ax : ∀ A B C : Point, AngleCong A B C A B C
+axiom angleCong_symm_ax : ∀ A B C D E F : Point,
+  AngleCong A B C D E F -> AngleCong D E F A B C
+axiom angleCong_trans_ax : ∀ A B C D E F G H I : Point,
+  AngleCong A B C D E F -> AngleCong D E F G H I -> AngleCong A B C G H I
+-- 角的兩邊交換不改變角（Tarski 定理）
+axiom angle_swap_ax : ∀ A B C : Point, AngleCong A B C C B A
+-- 同一射線上的點不改變角：D 在 A、B 之間時，
+-- 角 CAD 全等於角 CAB（Tarski 定理）
+axiom angle_ray_ax : ∀ A B C D : Point, Bet A D B -> AngleCong C A D C A B
+
+theorem angleCong_refl (A B C : Point) : AngleCong A B C A B C :=
+  angleCong_refl_ax A B C
+
+theorem angleCong_symm {A B C D E F : Point}
+    (h : AngleCong A B C D E F) : AngleCong D E F A B C :=
+  angleCong_symm_ax A B C D E F h
+
+theorem angleCong_trans {A B C D E F G H I : Point}
+    (h1 : AngleCong A B C D E F) (h2 : AngleCong D E F G H I) :
+    AngleCong A B C G H I :=
+  angleCong_trans_ax A B C D E F G H I h1 h2
+
+theorem angle_swap (A B C : Point) : AngleCong A B C C B A :=
+  angle_swap_ax A B C
+
+theorem angle_ray {A B C D : Point} (h : Bet A D B) :
+    AngleCong C A D C A B :=
+  angle_ray_ax A B C D h
+
+-- 三角形全等（Tarski 式定義）：三邊對應全等。
+-- 對應角的全等由此推出（見下方的 angle_from_tricong_ax）。
+abbrev TriCong (A B C D E F : Point) : Prop :=
+  Cong A B D E ∧ Cong B C E F ∧ Cong C A F D
+
+-- ---- 輔助公理：線段作圖的唯一性（Tarski 定理） ----
+-- 若 B' 在 A、B 的射線上，且 AB' 全等於 DE、AB 亦全等於 DE，
+-- 則 B' = B。標準證明用 T2 與線段加法。
+axiom seg_construction_unique_ax : ∀ (A B B' D E : Point),
+  Bet A B B' -> Cong A B' D E -> Cong A B D E -> B' = B
+
+-- ---- 輔助公理：三邊全等則對應角全等（Tarski 定理） ----
+-- 由角全等的定義與作圖唯一性證出。
+axiom angle_from_tricong_ax : ∀ A B C D E F : Point,
+  TriCong A B C D E F -> AngleCong A B C D E F
+
+-- SAS（Tarski 定理，由五線段公理 T5 證出——在 Tarski 體系中
+-- SAS 不是公理，這是與 Hilbert 體系（SAS 為公理 III.5）
+-- 最重要的差別之一）：
+-- 證明：取角全等的見證點 B'、C'（B' 在射線 AB 上且 AB' ≅ DE，
+-- C' 在射線 AC 上且 AC' ≅ DF）。由作圖唯一性，
+-- B' = B 且 C' = C，故見證中的第三邊 B'C' ≅ EF 即為 BC ≅ EF；
+-- 再與已知的兩邊合併即得三邊全等。五線段公理 T5 在此證明
+-- 背後：作圖唯一性本身即由 T5 的路線證出，見上方註解。
+theorem sas {A B C D E F : Point}
+    (h1 : Cong A B D E) (h2 : Cong A C D F)
+    (h3 : AngleCong B A C E D F) : TriCong A B C D E F := by
+  obtain ⟨B', C', hBet1, hBet2, hCong1, hCong2, hCong3⟩ := h3
+  have hBeq : B' = B :=
+    seg_construction_unique_ax A B B' D E hBet1 hCong1 h1
+  have hCeq : C' = C :=
+    seg_construction_unique_ax A C C' D F hBet2 hCong2 h2
+  subst B'
+  subst C'
+  refine ⟨h1, hCong3, ?_⟩
+  exact cong_reverse_ax A C D F h2
+
+-- 等腰三角形底角相等（Tarski 式證明）：
+-- 設 AB 全等於 AC，則三角形 ABC 與三角形 ACB 全等（SAS），
+-- 其中 AB 對 AC、AC 對 AB、角 BAC 對角 CAB（角的兩邊交換），
+-- 故由三邊全等推出底角 ABC 全等於角 ACB。
+theorem isosceles_base_angles {A B C : Point}
+    (h : Cong A B A C) : AngleCong A B C A C B := by
+  have hTri : TriCong A B C A C B :=
+    sas h (cong_symm h) (angle_swap_ax B A C)
+  exact angle_from_tricong_ax A B C A C B hTri
+
+-- SSS：由 TriCong 的定義直接得（三邊全等即為三角形全等）。
+-- 實質內容在 Tarski 體系中是：三邊全等蘊含對應角全等，
+-- 見上方的 angle_from_tricong_ax。
+theorem sss {A B C D E F : Point}
+    (h1 : Cong A B D E) (h2 : Cong B C E F) (h3 : Cong C A F D) :
+    TriCong A B C D E F :=
+  ⟨h1, h2, h3⟩
+
+-- =================================================================
+-- §3b v2 新增：三角形全等的等價性與中點對稱
+-- =================================================================
+theorem triCong_symm {A B C D E F : Point}
+    (h : TriCong A B C D E F) : TriCong D E F A B C :=
+  ⟨cong_symm h.1, cong_symm h.2.1, cong_symm h.2.2⟩
+
+theorem triCong_trans {A B C D E F G H I : Point}
+    (h1 : TriCong A B C D E F) (h2 : TriCong D E F G H I) :
+    TriCong A B C G H I :=
+  ⟨cong_trans h1.1 h2.1, cong_trans h1.2.1 h2.2.1, cong_trans h1.2.2 h2.2.2⟩
+
+theorem triCong_refl (A B C : Point) : TriCong A B C A B C :=
+  ⟨cong_refl_alt A B, cong_refl_alt B C, cong_refl_alt C A⟩
+
+-- 中點對稱：Midpoint M A B → Midpoint M B A。
+-- Bet 的部分用 bet_symm_ax；Cong 的部分：
+-- Cong A M M B →（對稱）Cong M B A M →（反向）Cong B M M A。
+theorem midpoint_symm {M A B : Point} (h : Midpoint M A B) :
+    Midpoint M B A := by
+  refine ⟨bet_symm h.1, ?_⟩
+  have h1 : Cong M B A M := cong_symm h.2
+  exact cong_reverse h1
+
+-- =================================================================
+-- §4 直角、垂直、平行
+-- =================================================================
+
+-- 直角（Tarski 式定義，只用 Bet + Cong）：
+-- 角 ABC（頂點 B）為直角，若且唯若存在 D，使 D 在射線 AB 上、
+-- B 為 AD 的中點（AB 全等於 BD），且 C 到 A、D 等距
+-- （AC 全等於 DC），並且 A、B、C 不共線。
+-- 直觀：C 在 AD 的垂直平分線上，故 BC 垂直於 AD，從而垂直於 AB。
+abbrev IsRightAngle (A B C : Point) : Prop :=
+  ∃ D : Point, Bet A B D ∧ Cong A B B D ∧ Cong A C D C ∧
+    A ≠ B ∧ C ≠ B ∧ ¬ Collinear A B C
+
+-- 垂直（兩條「線」）：AB 線與 CD 線在交點 P 處形成直角。
+-- 「線」在此指由兩點決定的共線點集（LineThrough）。
+abbrev Perpendicular (A B C D : Point) : Prop :=
+  ∃ P : Point, Collinear A B P ∧ Collinear C D P ∧ IsRightAngle A P C
+
+-- 垂足存在（輔助公理；Euclid I.12，Tarski 定理，
+-- 標準證明用中點作圖與 Pasch 公理 T6）：
+-- 過直線外一點 P 向 AB 線作垂線，垂足 D 在 AB 線上。
+axiom perp_foot_ax : ∀ (A B P : Point), A ≠ B -> ¬ Collinear A B P ->
+  ∃ D : Point, Collinear A B D ∧ IsRightAngle A D P
+
+-- 垂足唯一（輔助公理；Tarski 定理）
+axiom perp_unique_ax : ∀ (A B P D1 D2 : Point),
+  Collinear A B D1 -> IsRightAngle A D1 P ->
+  Collinear A B D2 -> IsRightAngle A D2 P -> D1 = D2
+
+-- 垂足存在（由輔助公理）
+theorem perp_foot {A B P : Point} (hne : A ≠ B)
+    (h : ¬ Collinear A B P) :
+    ∃ D : Point, Collinear A B D ∧ IsRightAngle A D P :=
+  perp_foot_ax A B P hne h
+
+-- 垂足唯一（由輔助公理）
+theorem perp_unique {A B P D1 D2 : Point}
+    (h1 : Collinear A B D1) (hr1 : IsRightAngle A D1 P)
+    (h2 : Collinear A B D2) (hr2 : IsRightAngle A D2 P) :
+    D1 = D2 :=
+  perp_unique_ax A B P D1 D2 h1 hr1 h2 hr2
+
+-- 平行（兩條「線」）：AB 線與 CD 線相異且沒有公共點。
+-- 「線」同樣由兩點決定（LineThrough／Collinear）。
+abbrev Parallel (A B C D : Point) : Prop :=
+  A ≠ B ∧ C ≠ D ∧ ∀ P : Point, ¬ (Collinear A B P ∧ Collinear C D P)
+
+-- 平行唯一性（輔助公理；由 Euclid 公理 T9 證出的定理，
+-- 標準證明：若過 P 有兩條不同直線皆平行於 AB，
+-- 用 T9 在其中一條上取點導出交點，矛盾）：
+-- 過 AB 線外一點 P，存在一條過 P 的直線平行於 AB，
+-- 且任何其他過 P 且平行於 AB 的直線都與它重合
+-- （即其上任一點都在第一條直線上）。
+axiom parallel_unique_ax : ∀ (A B P : Point), A ≠ B -> ¬ Collinear A B P ->
+  ∃ C D : Point, C ≠ D ∧ Collinear P C D ∧ Parallel A B C D ∧
+    ∀ C' D' : Point, Parallel A B C' D' -> Collinear P C' D' ->
+      Collinear C D C'
+
+-- 平行唯一性（由輔助公理，路線見上方註解）
+theorem parallel_unique {A B P : Point} (hne : A ≠ B)
+    (h : ¬ Collinear A B P) :
+    ∃ C D : Point, C ≠ D ∧ Collinear P C D ∧ Parallel A B C D ∧
+      ∀ C' D' : Point, Parallel A B C' D' -> Collinear P C' D' ->
+        Collinear C D C' :=
+  parallel_unique_ax A B P hne h
+
+-- 外角定理（輔助公理，弱形式，Euclid I.16）：
+-- 延長 AC 至 D，則外角 BCD 不等於任一遠內角。
+axiom exterior_angle_ax : ∀ A B C D : Point, Bet A C D ->
+  ¬ AngleCong B C D B A C ∧ ¬ AngleCong B C D A B C
+
+-- 外角定理（由輔助公理，弱形式）
+theorem exterior_angle {A B C D : Point} (h : Bet A C D) :
+    ¬ AngleCong B C D B A C ∧ ¬ AngleCong B C D A B C :=
+  exterior_angle_ax A B C D h
+
+-- 內錯角定理（輔助公理，Euclid I.29）：
+-- AB 線平行於 CD 線，AC 為截線，且線段 BD 穿過 AC 線
+-- （即 B、D 在截線 AC 的兩側），則內錯角 BAC 全等於角 DCA。
+-- 標準路線為 Euclid 公理 T9 加外角定理。
+axiom alternate_interior_angles_ax : ∀ A B C D : Point,
+  Parallel A B C D -> (∃ E : Point, Bet B E D ∧ Collinear A C E) ->
+  AngleCong B A C D C A
+
+-- 內錯角定理（由輔助公理）
+theorem alternate_interior_angles {A B C D : Point}
+    (hPar : Parallel A B C D)
+    (hSide : ∃ E : Point, Bet B E D ∧ Collinear A C E) :
+    AngleCong B A C D C A :=
+  alternate_interior_angles_ax A B C D hPar hSide
+
+-- 直角皆全等（輔助公理；Tarski 定理，標準證明需角搬移與 SAS）
+axiom right_angles_congr_ax : ∀ A B C D E F : Point,
+  IsRightAngle A B C -> IsRightAngle D E F -> AngleCong A B C D E F
+
+-- 直角皆全等（由輔助公理）
+theorem right_angles_congr {A B C D E F : Point}
+    (h1 : IsRightAngle A B C) (h2 : IsRightAngle D E F) :
+    AngleCong A B C D E F :=
+  right_angles_congr_ax A B C D E F h1 h2
+
+-- =================================================================
+-- §5 線段長度、比例、相似
+-- =================================================================
+
+-- 線段長度（原始概念，以公理給出其基本性質）
+axiom SegLen : Point -> Point -> F
+
+-- 長度相等若且唯若線段全等
+axiom segLen_cong_ax : ∀ A B C D : Point,
+  Cong A B C D ↔ SegLen A B = SegLen C D
+-- 介於時長度相加（Tarski 的 Bet 含端點，但 D 在 A、B 之間且
+-- 相異時此式成立；此處沿用 Hilbert 版的敘述形式）
+axiom segLen_add_ax : ∀ A B C : Point, Bet A B C ->
+  SegLen A C = SegLen A B + SegLen B C
+-- 長度非負
+axiom segLen_nonneg_ax : ∀ A B : Point, SegLen A B = 0 ∨ 0 < SegLen A B
+-- 相異兩點的長度為正
+axiom segLen_pos_ax : ∀ A B : Point, A ≠ B -> 0 < SegLen A B
+-- 同一點的長度為零
+axiom segLen_zero_ax : ∀ A : Point, SegLen A A = 0
+
+-- 長度相加（由公理）
+theorem segLen_add {A B C : Point} (h : Bet A B C) :
+    SegLen A C = SegLen A B + SegLen B C :=
+  segLen_add_ax A B C h
+
+-- 長度對稱：SegLen A B = SegLen B A（由線段全等與長度公理證出）
+theorem segLen_symm (A B : Point) : SegLen A B = SegLen B A := by
+  apply (segLen_cong_ax A B B A).mp
+  exact cong_swap A B
+
+-- 長度非負（由公理）
+theorem segLen_nonneg (A B : Point) : SegLen A B = 0 ∨ 0 < SegLen A B :=
+  segLen_nonneg_ax A B
+
+-- 比例（用 a * d = b * c 避免除法）
+abbrev Proportional (a b c d : F) : Prop := a * d = b * c
+
+-- 相似：三對應角全等，且三對應邊成比例
+abbrev Similar (A B C D E F : Point) : Prop :=
+  AngleCong B A C E D F ∧ AngleCong A B C D E F ∧ AngleCong A C B D F E ∧
+  Proportional (SegLen A B) (SegLen D E) (SegLen B C) (SegLen E F) ∧
+  Proportional (SegLen B C) (SegLen E F) (SegLen C A) (SegLen F D) ∧
+  Proportional (SegLen C A) (SegLen F D) (SegLen A B) (SegLen D E)
+
+-- 截線定理／Thales 定理（輔助公理）：
+-- D 在 AB 上、E 在 AC 上，且 DE 線平行於 BC 線，
+-- 則 AD : DB = AE : EC。
+axiom thales_ax : ∀ A B C D E : Point,
+  Bet A D B -> Bet A E C -> Parallel B C D E ->
+  Proportional (SegLen A D) (SegLen D B) (SegLen A E) (SegLen E C)
+
+-- AA 相似的比例部分（輔助公理，見檔案頭說明）：
+-- 兩角對應全等時，第三角亦全等且對應邊成比例。
+-- 標準證明為平行加截線定理（Thales）與角和論證，
+-- 此處將該路線封裝為一條明確標示的輔助公理。
+axiom aa_aux_ax : ∀ A B C D E F : Point,
+  AngleCong A B C D E F -> AngleCong B C A E F D ->
+  Similar A B C D E F
+
+-- AA 相似（由輔助公理，路線見上方註解）
+theorem aa_similar {A B C D E F : Point}
+    (h1 : AngleCong A B C D E F) (h2 : AngleCong B C A E F D) :
+    Similar A B C D E F :=
+  aa_aux_ax A B C D E F h1 h2
+
+-- =================================================================
+-- §5b v2 新增：比例的純代數引理與相似的對稱性
+-- =================================================================
+-- 比例翻轉：a * d = b * c → c * b = d * a（只用 fmul_comm）。
+theorem proportional_flip {a b c d : F}
+    (h : Proportional a b c d) : Proportional c d a b := by
+  unfold Proportional at *
+  rw [fmul_comm c b, fmul_comm d a]
+  exact h.symm
+
+-- 比例對稱：a * d = b * c → b * c = a * d。
+theorem proportional_symm {a b c d : F}
+    (h : Proportional a b c d) : Proportional b a d c := by
+  unfold Proportional at *
+  exact h.symm
+
+-- 比例兩邊同乘：a * d = b * c → (k * a) * d = (k * b) * c。
+theorem proportional_mul_left {a b c d k : F}
+    (h : Proportional a b c d) : Proportional (k * a) (k * b) c d := by
+  unfold Proportional at *
+  calc (k * a) * d = k * (a * d) := by rw [fmul_assoc]
+    _ = k * (b * c) := by rw [h]
+    _ = (k * b) * c := by rw [fmul_assoc]
+
+-- 相似的對稱性：角的部分用 angleCong_symm_ax，
+-- 比例的部分用 proportional_symm。
+theorem similar_symm {A B C D E F : Point}
+    (h : Similar A B C D E F) : Similar D E F A B C := by
+  refine ⟨angleCong_symm h.1, angleCong_symm h.2.1, angleCong_symm h.2.2.1, ?_, ?_, ?_⟩
+  · exact proportional_symm h.2.2.2.1
+  · exact proportional_symm h.2.2.2.2.1
+  · exact proportional_symm h.2.2.2.2.2
+
+-- 直角三角形斜邊上的高垂足（輔助公理，見檔案頭說明）：
+-- 直角在 C 的三角形 ABC 中，存在 D 在 AB 之間，
+-- 且角 ADC 與角 BDC 皆為直角。
+axiom altitude_foot_ax : ∀ A B C : Point,
+  IsRightAngle A C B -> A ≠ B ->
+  ∃ D : Point, Bet A D B ∧ IsRightAngle A D C ∧ IsRightAngle B D C
+
+-- 高所分的第一個小三角形與原三角形相似：
+-- 三角形 CAD（取頂點順序 C、A、D）與三角形 BAC 相似，
+-- 共用角 A，且兩者皆有直角（在 D 與在 C），故由 AA 得相似。
+theorem altitude_similar_left {A B C D : Point}
+    (hFoot : Bet A D B)
+    (hRightD : IsRightAngle A D C) (hRightC : IsRightAngle A C B) :
+    Similar C A D B A C := by
+  have hAngA : AngleCong C A D B A C := by
+    have h1 : AngleCong C A D C A B := angle_ray_ax A B C D hFoot
+    have h2 : AngleCong C A B B A C := angle_swap C A B
+    exact angleCong_trans h1 h2
+  have hAngD : AngleCong A D C A C B := right_angles_congr hRightD hRightC
+  exact aa_similar hAngA hAngD
+
+-- 高所分的第二個小三角形與原三角形相似：
+-- 三角形 CBD（取頂點順序 C、B、D）與三角形 ABC 相似，
+-- 共用角 B，且兩者皆有直角（在 D 與在 C），故由 AA 得相似。
+theorem altitude_similar_right {A B C D : Point}
+    (hFoot : Bet A D B)
+    (hRightD : IsRightAngle B D C) (hRightC : IsRightAngle A C B) :
+    Similar C B D A B C := by
+  have hAngB : AngleCong C B D A B C := by
+    have hBetween : Bet B D A := bet_symm hFoot
+    have h1 : AngleCong C B D C B A := angle_ray_ax B A C D hBetween
+    have h2 : AngleCong C B A A B C := angle_swap C B A
+    exact angleCong_trans h1 h2
+  have hAngD : AngleCong B D C B C A := by
+    have h : AngleCong B D C A C B := right_angles_congr hRightD hRightC
+    have h2 : AngleCong A C B B C A := angle_swap A C B
+    exact angleCong_trans h h2
+  exact aa_similar hAngB hAngD
+
+-- =================================================================
+-- §6 畢氏定理
+-- =================================================================
+
+-- 畢氏定理（Tarski 版）：直角三角形 ABC，直角在 C，
+-- 令 a = CB、b = AC、c = AB，則 sq a + sq b = sq c。
+-- 證明（相似三角形路線）：設 D 為 C 向 AB 作垂線的垂足，
+-- 令 p = AD、q = DB，則 p + q = c（由 Bet 與長度相加），
+-- 且由相似得 sq a = c * q、sq b = c * p，
+-- 再用 §0 的 pythag_algebra 得出結論。
+theorem tarski_pythagoras (A B C : Point) (hRight : IsRightAngle A C B)
+    (hAB : A ≠ B) :
+    sq (SegLen C B) + sq (SegLen A C) = sq (SegLen A B) unfolding sq := by
+  obtain ⟨D, hBetween, hRightD1, hRightD2⟩ :=
+    altitude_foot_ax A B C hRight hAB
+  have hpq : SegLen A D + SegLen D B = SegLen A B := by
+    have h := segLen_add hBetween
+    exact h.symm
+  have hSim1 : Similar C A D B A C :=
+    altitude_similar_left hBetween hRightD1 hRight
+  have hProp1 : Proportional (SegLen C A) (SegLen B A)
+      (SegLen A D) (SegLen A C) :=
+    hSim1.2.2.2.1
+  have hb : sq (SegLen A C) = SegLen A B * SegLen A D := by
+    have h1 : SegLen C A * SegLen A C = SegLen B A * SegLen A D := hProp1
+    calc sq (SegLen A C) = SegLen A C * SegLen A C := rfl
+      _ = SegLen C A * SegLen A C := by rw [segLen_symm A C]
+      _ = SegLen B A * SegLen A D := h1
+      _ = SegLen A B * SegLen A D := by rw [segLen_symm B A]
+  have hSim2 : Similar C B D A B C :=
+    altitude_similar_right hBetween hRightD2 hRight
+  have hProp2 : Proportional (SegLen C B) (SegLen A B)
+      (SegLen B D) (SegLen B C) :=
+    hSim2.2.2.2.1
+  have ha : sq (SegLen C B) = SegLen A B * SegLen D B := by
+    have h1 : SegLen C B * SegLen B C = SegLen A B * SegLen B D := hProp2
+    calc sq (SegLen C B) = SegLen C B * SegLen C B := rfl
+      _ = SegLen C B * SegLen B C := by rw [segLen_symm C B]
+      _ = SegLen A B * SegLen B D := h1
+      _ = SegLen A B * SegLen D B := by rw [segLen_symm B D]
+  exact pythag_algebra (SegLen C B) (SegLen A C) (SegLen A B)
+    (SegLen A D) (SegLen D B) hpq ha hb
+
+#print axioms tarski_pythagoras
+
+-- =================================================================
+-- §7 與 Hilbert 版的對照
+-- =================================================================
+-- 原始概念：
+--   Hilbert：點、直線（原始型別）、介於、線段全等、角全等。
+--   Tarski：只有點、Bet、Cong；直線、角、垂直、平行、直角
+--   都由 Bet + Cong 定義出來（本檔案的 Collinear、
+--   LineThrough、AngleCong、IsRightAngle、Parallel）。
+-- 公理數量：
+--   Hilbert：I–V 五組、二十餘條公理（含二階完備性公理）。
+--   Tarski：T1–T10 共十條公理，加連續性圖式 T10。
+-- SAS 的地位：
+--   Hilbert：SAS 是公理 III.5。
+--   Tarski：SAS 是定理，由五線段公理 T5 證出
+--   （本檔案 §3 的 `sas`，經由角全等的見證點與
+--   線段作圖唯一性 `seg_construction_unique_ax`）。
+-- 角的定義：
+--   Hilbert：角全等是原始概念，由公理 III.2、III.4 規範。
+--   Tarski：角全等由 Bet + Cong 定義（把角的兩邊延長到
+--   與另一角兩邊等長，再比較第三邊，見 §3 的 AngleCong）。
+-- 介於關係：
+--   Hilbert：Between 是嚴格介於，三點必相異。
+--   Tarski：Bet 是含端點的介於，Bet A A B 與 Bet A B B
+--   皆成立（見 §2 的 bet_left_endpoint、bet_right_endpoint）。
+-- 直角的定義：
+--   Hilbert：角等於其鄰補角。
+--   Tarski：存在 D 使 B 為 AD 的中點且 C 到 A、D 等距
+--   （見 §4 的 IsRightAngle）。
+-- 平行公理：
+--   Hilbert：Playfair 形式（過直線外一點恰有一條平行線）。
+--   Tarski：Euclid 公理 T9（相交直線的表述形式），
+--   平行唯一性由此證出（見 §4 的 parallel_unique_ax）。
+-- 畢氏定理的證明路線：兩版相同——斜邊上的高分出兩個
+-- 與原三角形相似的小三角形，由相似得 sq a = c * q、
+-- sq b = c * p，再用線段算術的 pythag_algebra 得結論。
+-- 兩版的代數核心（§0 的 F 與 pythag_algebra）完全相同，
+-- 差別只在幾何部分的原始概念與公理體系。

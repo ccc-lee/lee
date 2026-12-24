@@ -1,0 +1,222 @@
+import Std.Classical
+namespace HilbertGeometry
+
+structure Plane where
+  P : Type
+  L : Type
+  Inc : P → L → Prop
+
+  /- 公理 I：關聯公理 (Incidence) -/
+  inc_exists : ∀ A B : P, A ≠ B → ∃ l : L, Inc A l ∧ Inc B l
+  inc_unique : ∀ (A B : P) (l m : L), A ≠ B →
+    Inc A l → Inc B l → Inc A m → Inc B m → l = m
+  line_has_two : ∀ l : L, ∃ A B : P, A ≠ B ∧ Inc A l ∧ Inc B l
+  exists_noncollinear : ∃ A B C : P, ∀ l : L, ¬ (Inc A l ∧ Inc B l ∧ Inc C l)
+
+  /- 公理 II：次序公理 (Order / Betweenness) -/
+  Btw : P → P → P → Prop
+  bt_symm : ∀ A B C, Btw A B C → Btw C B A
+  bt_ne_left : ∀ A B C, Btw A B C → A ≠ B
+  bt_ne_ends : ∀ A B C, Btw A B C → A ≠ C
+  bt_ne_right : ∀ A B C, Btw A B C → B ≠ C
+  bt_not_left : ∀ A B C, Btw A B C → ¬ Btw B A C
+  bt_not_right : ∀ A B C, Btw A B C → ¬ Btw B C A
+  bt_exists : ∀ A C, A ≠ C → ∃ B, Btw A B C
+  bt_collinear : ∀ A B C, Btw A B C → ∃ l : L, Inc A l ∧ Inc B l ∧ Inc C l
+  /- II.4：Pasch 公理：直線穿過三角形一邊（且不經過頂點），必再穿過另一邊 -/
+  pasch : ∀ (A B C : P) (l : L),
+    (∀ m : L, ¬ (Inc A m ∧ Inc B m ∧ Inc C m)) →
+    ¬ Inc A l → ¬ Inc B l → ¬ Inc C l →
+    (∃ D, Inc D l ∧ Btw A D B) → ∃ E, Inc E l ∧ (Btw A E C ∨ Btw B E C)
+
+  /- 公理 III：全等公理 (Congruence) -/
+  Cong : P → P → P → P → Prop
+  cong_refl : ∀ A B, Cong A B A B
+  cong_symm : ∀ A B C D, Cong A B C D → Cong C D A B
+  cong_trans : ∀ A B C D E F, Cong A B C D → Cong C D E F → Cong A B E F
+  cong_swap_left : ∀ A B C D, Cong A B C D → Cong B A C D
+  cong_swap_right : ∀ A B C D, Cong A B C D → Cong A B D C
+  /- III.1：在射線 A'C' 上可截取與 AB 全等的線段 A'B' -/
+  seg_construct : ∀ A B A' C', A ≠ B → A' ≠ C' →
+    ∃ B', B' ≠ A' ∧ (B' = C' ∨ Btw A' B' C' ∨ Btw A' C' B') ∧ Cong A' B' A B
+  /- III.3：線段加法 -/
+  seg_add : ∀ A B C A' B' C', Btw A B C → Btw A' B' C' →
+    Cong A B A' B' → Cong B C B' C' → Cong A C A' C'
+
+  /- 角的全等：`CongA A B C D E F` 表示 ∠ABC ≅ ∠DEF（頂點在中間） -/
+  CongA : P → P → P → P → P → P → Prop
+  congA_refl : ∀ A B C, CongA A B C A B C
+  congA_symm : ∀ A B C D E F, CongA A B C D E F → CongA D E F A B C
+  congA_trans : ∀ A B C D E F G H I,
+    CongA A B C D E F → CongA D E F G H I → CongA A B C G H I
+  /- ∠ABC 與 ∠CBA 是同一個角 -/
+  congA_comm : ∀ A B C, CongA A B C C B A
+  /- III.5：SAS（兩邊夾一角全等 ⇒ 另一角全等） -/
+  sas : ∀ A B C A' B' C',
+    (∀ l : L, ¬ (Inc A l ∧ Inc B l ∧ Inc C l)) →
+    (∀ l : L, ¬ (Inc A' l ∧ Inc B' l ∧ Inc C' l)) →
+    Cong A B A' B' → Cong A C A' C' → CongA B A C B' A' C' → CongA A B C A' B' C'
+
+  /- 公理 IV：平行公理 (Playfair) -/
+  playfair : ∀ (A : P) (l : L), ¬ Inc A l →
+    ∃ m : L, (Inc A m ∧ ∀ B : P, ¬ (Inc B l ∧ Inc B m)) ∧
+      ∀ m' : L, (Inc A m' ∧ ∀ B : P, ¬ (Inc B l ∧ Inc B m')) → m' = m
+
+abbrev Collinear (G : Plane) (A B C : G.P) : Prop :=
+  ∃ l : G.L, G.Inc A l ∧ G.Inc B l ∧ G.Inc C l
+
+abbrev Parallel (G : Plane) (l m : G.L) : Prop :=
+  ∀ A : G.P, ¬ (G.Inc A l ∧ G.Inc A m)
+
+theorem inter_unique (G : Plane) {l m : G.L} (hne : l ≠ m)
+    {A B : G.P} (hAl : G.Inc A l) (hAm : G.Inc A m)
+    (hBl : G.Inc B l) (hBm : G.Inc B m) : A = B := by
+  by_cases hAB : A = B
+  · exact hAB
+  · exact absurd (G.inc_unique A B l m hAB hAl hBl hAm hBm) hne
+
+theorem line_unique (G : Plane) {A B : G.P} (hAB : A ≠ B)
+    {l m : G.L} (hAl : G.Inc A l) (hBl : G.Inc B l)
+    (hAm : G.Inc A m) (hBm : G.Inc B m) : l = m :=
+  G.inc_unique A B l m hAB hAl hBl hAm hBm
+
+theorem collinear_symm12 (G : Plane) {A B C : G.P}
+    (h : Collinear G A B C) : Collinear G B A C := by
+  obtain ⟨l, hA, hB, hC⟩ := h
+  exact ⟨l, hB, hA, hC⟩
+
+theorem bt_ne_left' (G : Plane) {A B C : G.P} (h : G.Btw A B C) : B ≠ A :=
+  (G.bt_ne_left A B C h).symm
+
+theorem bt_ne_right' (G : Plane) {A B C : G.P} (h : G.Btw A B C) : C ≠ B :=
+  (G.bt_ne_right A B C h).symm
+
+theorem bt_asymm (G : Plane) {A B C : G.P} (h : G.Btw A B C) :
+    ¬ G.Btw A C B := by
+  intro h2
+  exact G.bt_not_right A B C h (G.bt_symm A C B h2)
+
+theorem bt_irrefl (G : Plane) (A B : G.P) : ¬ G.Btw A A B := by
+  intro h
+  exact G.bt_ne_left A A B h rfl
+
+theorem bt_exists_ne (G : Plane) {A C : G.P} (h : A ≠ C) :
+    ∃ B : G.P, G.Btw A B C ∧ B ≠ A ∧ B ≠ C := by
+  obtain ⟨B, hB⟩ := G.bt_exists A C h
+  exact ⟨B, hB, bt_ne_left' G hB, G.bt_ne_right A B C hB⟩
+
+theorem cong_swap_both (G : Plane) {A B C D : G.P}
+    (h : G.Cong A B C D) : G.Cong B A D C :=
+  G.cong_swap_right B A C D (G.cong_swap_left A B C D h)
+
+theorem cong_refl' (G : Plane) (A B : G.P) : G.Cong A B B A :=
+  G.cong_swap_right A B A B (G.cong_refl A B)
+
+theorem not_parallel_self (G : Plane) (l : G.L) : ¬ Parallel G l l := by
+  obtain ⟨A, _B, _hAB, hAl, _hBl⟩ := G.line_has_two l
+  intro hp
+  exact hp A ⟨hAl, hAl⟩
+
+theorem parallel_symm (G : Plane) {l m : G.L}
+    (h : Parallel G l m) : Parallel G m l := by
+  intro A hA
+  exact h A ⟨hA.2, hA.1⟩
+
+theorem parallel_unique (G : Plane) {A : G.P} {l m n : G.L}
+    (hA : ¬ G.Inc A l)
+    (hm : G.Inc A m) (hmp : Parallel G l m)
+    (hn : G.Inc A n) (hnp : Parallel G l n) : m = n := by
+  obtain ⟨m₀, ⟨_hm₀, hpar₀⟩, huniq⟩ := G.playfair A l hA
+  have h1 : m = m₀ := huniq m ⟨hm, hmp⟩
+  have h2 : n = m₀ := huniq n ⟨hn, hnp⟩
+  exact h1.trans h2.symm
+
+theorem parallel_exists (G : Plane) {A : G.P} {l : G.L}
+    (hA : ¬ G.Inc A l) : ∃ m : G.L, G.Inc A m ∧ Parallel G l m := by
+  obtain ⟨m, hm, _⟩ := G.playfair A l hA
+  obtain ⟨hinc, hpar⟩ := hm
+  exact ⟨m, hinc, hpar⟩
+
+theorem bt_collinear' (G : Plane) {A B C : G.P} (h : G.Btw A B C) :
+    Collinear G A B C :=
+  G.bt_collinear A B C h
+
+theorem collinear_swap23 (G : Plane) {A B C : G.P}
+    (h : Collinear G A B C) : Collinear G A C B := by
+  obtain ⟨l, hA, hB, hC⟩ := h
+  exact ⟨l, hA, hC, hB⟩
+
+theorem collinear_swap13 (G : Plane) {A B C : G.P}
+    (h : Collinear G A B C) : Collinear G C B A := by
+  obtain ⟨l, hA, hB, hC⟩ := h
+  exact ⟨l, hC, hB, hA⟩
+
+theorem bt_collinear_perm (G : Plane) {A B C : G.P} (h : G.Btw A B C) :
+    Collinear G B A C ∧ Collinear G C B A ∧ Collinear G A C B := by
+  have hc := G.bt_collinear A B C h
+  exact ⟨collinear_symm12 G hc, collinear_swap13 G hc, collinear_swap23 G hc⟩
+
+theorem bt_on_line (G : Plane) {A B C : G.P} (h : G.Btw A B C) {l : G.L}
+    (hAl : G.Inc A l) (hBl : G.Inc B l) : G.Inc C l := by
+  obtain ⟨m, hAm, hBm, hCm⟩ := G.bt_collinear A B C h
+  have hAB : A ≠ B := G.bt_ne_left A B C h
+  have hlm : l = m := G.inc_unique A B l m hAB hAl hBl hAm hBm
+  rw [hlm]
+  exact hCm
+
+/-! ### 更多關聯與平行定理 -/
+
+/-- 每條直線外都有點 -/
+theorem exists_point_not_on (G : Plane) (l : G.L) : ∃ A : G.P, ¬ G.Inc A l := by
+  obtain ⟨A, B, C, h⟩ := G.exists_noncollinear
+  by_cases hA : G.Inc A l
+  · by_cases hB : G.Inc B l
+    · by_cases hC : G.Inc C l
+      · exact absurd ⟨hA, hB, hC⟩ (h l)
+      · exact ⟨C, hC⟩
+    · exact ⟨B, hB⟩
+  · exact ⟨A, hA⟩
+
+/-- 平行的傳遞性：l ∥ m、m ∥ n 且 l ≠ n ⟹ l ∥ n -/
+theorem parallel_trans (G : Plane) {l m n : G.L}
+    (hlm : Parallel G l m) (hmn : Parallel G m n) (hln : l ≠ n) : Parallel G l n := by
+  intro A ⟨hAl, hAn⟩
+  have hAm : ¬ G.Inc A m := fun h => hlm A ⟨hAl, h⟩
+  exact hln (parallel_unique G hAm hAl (parallel_symm G hlm) hAn hmn)
+
+/-! ### 全等三角形 -/
+
+abbrev NonCollinear (G : Plane) (A B C : G.P) : Prop :=
+  ∀ l : G.L, ¬ (G.Inc A l ∧ G.Inc B l ∧ G.Inc C l)
+
+theorem noncollinear_swap23 (G : Plane) {A B C : G.P}
+    (h : NonCollinear G A B C) : NonCollinear G A C B :=
+  fun l ⟨hA, hC, hB⟩ => h l ⟨hA, hB, hC⟩
+
+/-- 等腰三角形兩底角相等（pons asinorum），由 SAS 直接得到 -/
+theorem pons_asinorum (G : Plane) {A B C : G.P} (hnc : NonCollinear G A B C)
+    (hiso : G.Cong A B A C) : G.CongA A B C A C B :=
+  G.sas A B C A C B hnc (noncollinear_swap23 G hnc) hiso (G.cong_symm A B A C hiso)
+    (G.congA_comm B A C)
+
+/-- 直線外一點所在三角形的 Pasch 推論：線穿過 AB 中間，則穿過 AC 或 BC -/
+theorem pasch' (G : Plane) {A B C D : G.P} {l : G.L} (hnc : NonCollinear G A B C)
+    (hA : ¬ G.Inc A l) (hB : ¬ G.Inc B l) (hC : ¬ G.Inc C l)
+    (hD : G.Inc D l) (hADB : G.Btw A D B) :
+    ∃ E, G.Inc E l ∧ (G.Btw A E C ∨ G.Btw B E C) :=
+  G.pasch A B C l hnc hA hB hC ⟨D, hD, hADB⟩
+
+/-! ### 測試 -/
+
+example (G : Plane) (A B C : G.P) (h : G.Btw A B C) : ¬ G.Btw B A C := G.bt_not_left A B C h
+example (G : Plane) (A B C : G.P) (h : G.Btw A B C) : ¬ G.Btw A C B := bt_asymm G h
+example (G : Plane) (A B C : G.P) (h : G.Btw A B C) : Collinear G C B A :=
+  (bt_collinear_perm G h).2.1
+example (G : Plane) (l : G.L) : ¬ Parallel G l l := not_parallel_self G l
+example (G : Plane) (A B : G.P) : G.Cong A B B A := cong_refl' G A B
+
+example (G : Plane) (l : G.L) : ∃ A : G.P, ¬ G.Inc A l := exists_point_not_on G l
+example (G : Plane) (A B C : G.P) (h : NonCollinear G A B C) (hc : G.Cong A B A C) :
+    G.CongA A B C A C B := pons_asinorum G h hc
+
+end HilbertGeometry

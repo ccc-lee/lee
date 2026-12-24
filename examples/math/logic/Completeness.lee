@@ -1,0 +1,268 @@
+import Std.Classical
+import Std.List
+import NaturalDeduction
+
+/-!
+# 自然演繹的完備性（古典命題邏輯）
+
+定理：`Entails Γ φ → Derives Γ φ`。
+
+證法（反駁式、類似 Wang 演算法／語意樹）：
+1. 由 RAA，只需證明「不可滿足的公式串列 Δ 能推出 ⊥」。
+2. 對 Δ 的「大小」作強歸納：若 Δ 中有非文字（literal）公式，就把它拆成較小的公式
+   （∧ 拆成兩個、∨ 分兩支、→ 用排中律分兩支、各種否定式下推），
+   新串列仍不可滿足且更小，由歸納假設得 ⊥，再用推導規則組回 Δ ⊢ ⊥。
+3. 若 Δ 只剩文字（原子、⊥、¬原子），則必含 ⊥ 或互補的 p、¬p；
+   否則令 v n := (atom n ∈ Δ) 即可滿足 Δ，矛盾。
+-/
+
+namespace NaturalDeduction
+
+open Classical
+
+/-! ### 公式大小與文字 -/
+
+/-- 大小：⊥ 為 0，使 ¬a = a → ⊥ 比 a → b（b ≠ ⊥）小 -/
+def size : Form → Nat
+  | .atom _ => 1
+  | .bot => 0
+  | .imp a b => size a + size b + 1
+  | .conj a b => size a + size b + 2
+  | .disj a b => size a + size b + 2
+
+def msr : List Form → Nat
+  | [] => 0
+  | φ :: l => size φ + msr l
+
+theorem msr_append (l1 l2 : List Form) : msr (l1 ++ l2) = msr l1 + msr l2 := by
+  induction l1 with
+  | nil => simp [msr]
+  | cons φ l ih => simp [msr, ih]; omega
+
+theorem size_eq_zero {b : Form} (h : size b = 0) : b = .bot := by
+  cases b <;> simp [size] at h ⊢
+
+/-- 文字：原子、⊥、¬原子 -/
+def isLit : Form → Bool
+  | .atom _ => true
+  | .bot => true
+  | .imp (.atom _) .bot => true
+  | _ => false
+
+abbrev Unsat (Δ : List Form) : Prop := ∀ v : Val, ¬ ∀ ψ ∈ Δ, eval v ψ
+
+/-! ### 推導的輔助規則 -/
+
+theorem derives_of_nil {Δ : List Form} {φ : Form} (h : Derives [] φ) : Derives Δ φ :=
+  weakening h (fun _ hψ => by cases hψ)
+
+/-- 切消（cut）：Γ, a ⊢ χ 且 Δ ⊇ Γ、Δ ⊢ a，則 Δ ⊢ χ -/
+theorem cut {Γ Δ : List Form} {a χ : Form} (h : Derives (a :: Γ) χ)
+    (hsub : ∀ ψ ∈ Γ, ψ ∈ Δ) (ha : Derives Δ a) : Derives Δ χ := by
+  refine Derives.impE (Derives.impI (weakening h ?_)) ha
+  intro ψ hψ
+  cases hψ with
+  | head => exact List.Mem.head _
+  | tail _ h' => exact List.Mem.tail _ (hsub ψ h')
+
+theorem cut2 {Γ Δ : List Form} {a b χ : Form} (h : Derives (a :: b :: Γ) χ)
+    (hsub : ∀ ψ ∈ Γ, ψ ∈ Δ) (ha : Derives Δ a) (hb : Derives Δ b) : Derives Δ χ := by
+  have h1 : Derives (b :: Δ) χ := by
+    refine cut h ?_ (weakening ha (fun ψ hψ => List.Mem.tail _ hψ))
+    intro ψ hψ
+    cases hψ with
+    | head => exact List.Mem.head _
+    | tail _ h' => exact List.Mem.tail _ (hsub ψ h')
+  exact cut h1 (fun _ h => h) hb
+
+/-- 以排中律分情形：Δ, a ⊢ χ 且 Δ, ¬a ⊢ χ ⟹ Δ ⊢ χ -/
+theorem by_cases_on {Δ : List Form} (a : Form) {χ : Form}
+    (h1 : Derives (a :: Δ) χ) (h2 : Derives (Form.neg a :: Δ) χ) : Derives Δ χ :=
+  Derives.orE (derives_of_nil (d_lem a)) h1 h2
+
+/-- 把「從較小串列推出 ⊥」搬到原串列：新串列 = 新公式 :: rest -/
+theorem lift {rest Δ : List Form} {a : Form} (hsub : ∀ ψ ∈ rest, ψ ∈ Δ)
+    (h : Derives (a :: rest) .bot) : Derives (a :: Δ) .bot :=
+  weakening h (fun ψ hψ => by
+    cases hψ with
+    | head => exact List.Mem.head _
+    | tail _ h' => exact List.Mem.tail _ (hsub ψ h'))
+
+/-! ### 拆解一步 -/
+
+theorem reduce_step {Δ l1 l2 : List Form} {φ : Form}
+    (hΔ : Δ = l1 ++ φ :: l2) (hlit : isLit φ = false) (hun : Unsat Δ)
+    (ih : ∀ Δ', msr Δ' < msr Δ → Unsat Δ' → Derives Δ' .bot) :
+    Derives Δ .bot unfolding eval Form.neg isLit := by
+  -- rest 與 Δ 的關係
+  have hm : msr Δ = size φ + msr (l1 ++ l2) := by
+    subst hΔ; simp only [msr_append, msr]; omega
+  have hφ : φ ∈ Δ := by rw [hΔ]; simp
+  have hsub : ∀ ψ ∈ l1 ++ l2, ψ ∈ Δ := by
+    intro ψ h; rw [hΔ]; simp at h ⊢; rcases h with h | h
+    · exact Or.inl h
+    · exact Or.inr (Or.inr h)
+  -- 若 v 滿足 rest 且 φ 為真，則 v 滿足 Δ
+  have hsat : ∀ v, (∀ ψ ∈ l1 ++ l2, eval v ψ) → eval v φ → ∀ ψ ∈ Δ, eval v ψ := by
+    intro v hr hp ψ h
+    rw [hΔ] at h; simp at h
+    rcases h with h | h | h
+    · exact hr ψ (by simp [h])
+    · rw [h]; exact hp
+    · exact hr ψ (by simp [h])
+  have hpφ : Derives Δ φ := Derives.hyp hφ
+  generalize hR : l1 ++ l2 = rest at hm hsub hsat
+  match φ, hlit, hm, hpφ, hsat with
+  | .conj a b, _, hm, hpφ, hsat =>
+      have h := ih (a :: b :: rest) (by simp [msr]; simp [size] at hm; omega) (by
+        intro v hv
+        exact hun v (hsat v (fun ψ h => hv ψ (by simp [h]))
+          ⟨hv a (by simp), hv b (by simp)⟩))
+      exact cut2 h hsub (.andE1 hpφ) (.andE2 hpφ)
+  | .disj a b, _, hm, hpφ, hsat =>
+      have h1 := ih (a :: rest) (by simp [msr]; simp [size] at hm; omega) (by
+        intro v hv
+        exact hun v (hsat v (fun ψ h => hv ψ (by simp [h])) (Or.inl (hv a (by simp)))))
+      have h2 := ih (b :: rest) (by simp [msr]; simp [size] at hm; omega) (by
+        intro v hv
+        exact hun v (hsat v (fun ψ h => hv ψ (by simp [h])) (Or.inr (hv b (by simp)))))
+      exact .orE hpφ (lift hsub h1) (lift hsub h2)
+  | .imp a b, hlit, hm, hpφ, hsat =>
+      by_cases hb : b = .bot
+      · subst hb
+        cases a with
+        | atom n => simp [isLit] at hlit
+        | bot =>
+            -- ¬⊥ 恆真：直接丟掉
+            have h := ih rest (by simp [size] at hm; omega) (by
+              intro v hv
+              exact hun v (hsat v hv (fun h => h)))
+            exact weakening h hsub
+        | conj c d =>
+            -- ¬(c ∧ d)：分 ¬c、¬d 兩支
+            have h1 := ih (Form.neg c :: rest) (by simp [msr, Form.neg, size]; simp [size] at hm; omega) (by
+              intro v hv
+              exact hun v (hsat v (fun ψ h => hv ψ (by simp [h]))
+                (fun hcd => hv (Form.neg c) (by simp) hcd.1)))
+            have h2 := ih (Form.neg d :: rest) (by simp [msr, Form.neg, size]; simp [size] at hm; omega) (by
+              intro v hv
+              exact hun v (hsat v (fun ψ h => hv ψ (by simp [h]))
+                (fun hcd => hv (Form.neg d) (by simp) hcd.2)))
+            refine by_cases_on c ?_ (lift hsub h1)
+            refine by_cases_on d ?_ (weakening (lift hsub h2) (fun ψ hψ => by
+              cases hψ with
+              | head => exact List.Mem.head _
+              | tail _ h' => exact List.Mem.tail _ (List.Mem.tail _ h')))
+            exact .impE (weakening hpφ (fun ψ h => List.Mem.tail _ (List.Mem.tail _ h)))
+              (.andI (.hyp (List.Mem.tail _ (List.Mem.head _))) (.hyp (List.Mem.head _)))
+        | disj c d =>
+            -- ¬(c ∨ d)：得 ¬c 與 ¬d
+            have h := ih (Form.neg c :: Form.neg d :: rest)
+              (by simp [msr, Form.neg, size]; simp [size] at hm; omega) (by
+              intro v hv
+              exact hun v (hsat v (fun ψ h => hv ψ (by simp [h]))
+                (fun hcd => hcd.elim (hv (Form.neg c) (by simp)) (hv (Form.neg d) (by simp)))))
+            refine cut2 h hsub ?_ ?_
+            · exact .impI (.impE (weakening hpφ (fun ψ h => List.Mem.tail _ h))
+                (.orI1 (.hyp (List.Mem.head _))))
+            · exact .impI (.impE (weakening hpφ (fun ψ h => List.Mem.tail _ h))
+                (.orI2 (.hyp (List.Mem.head _))))
+        | imp c d =>
+            -- ¬(c → d)：得 c 與 ¬d
+            have h := ih (c :: Form.neg d :: rest)
+              (by simp [msr, Form.neg, size]; simp [size] at hm; omega) (by
+              intro v hv
+              exact hun v (hsat v (fun ψ h => hv ψ (by simp [h]))
+                (fun hcd => hv (Form.neg d) (by simp) (hcd (hv c (by simp))))))
+            refine cut2 h hsub ?_ ?_
+            · -- Δ ⊢ c：用 RAA
+              refine .raa (.impE (weakening hpφ (fun ψ h => List.Mem.tail _ h)) ?_)
+              exact .impI (.botE (.impE (.hyp (List.Mem.tail _ (List.Mem.head _)))
+                (.hyp (List.Mem.head _))))
+            · exact .impI (.impE (weakening hpφ (fun ψ h => List.Mem.tail _ h))
+                (.impI (.hyp (List.Mem.tail _ (List.Mem.head _)))))
+      · -- a → b（b ≠ ⊥）：分 ¬a、b 兩支
+        have hbpos : 0 < size b := by
+          cases hs : size b with
+          | zero => exact absurd (size_eq_zero hs) hb
+          | succ k => omega
+        have h1 := ih (Form.neg a :: rest) (by simp [msr, Form.neg, size]; simp [size] at hm; omega) (by
+          intro v hv
+          exact hun v (hsat v (fun ψ h => hv ψ (by simp [h]))
+            (fun ha => (hv (Form.neg a) (by simp) ha).elim)))
+        have h2 := ih (b :: rest) (by simp [msr]; simp [size] at hm; omega) (by
+          intro v hv
+          exact hun v (hsat v (fun ψ h => hv ψ (by simp [h])) (fun _ => hv b (by simp))))
+        refine by_cases_on a ?_ (lift hsub h1)
+        refine cut (lift hsub h2) (fun ψ h => List.Mem.tail _ h) ?_
+        exact .impE (weakening hpφ (fun ψ h => List.Mem.tail _ h)) (.hyp (List.Mem.head _))
+
+/-! ### 只剩文字的情形 -/
+
+theorem lit_case {Δ : List Form} (hall : ∀ φ ∈ Δ, isLit φ = true) (hun : Unsat Δ) :
+    Derives Δ .bot unfolding eval Form.neg isLit := by
+  by_cases hbot : Form.bot ∈ Δ
+  · exact .hyp hbot
+  by_cases hpair : ∃ n, Form.atom n ∈ Δ ∧ Form.neg (Form.atom n) ∈ Δ
+  · obtain ⟨n, h1, h2⟩ := hpair
+    exact .impE (.hyp h2) (.hyp h1)
+  · exfalso
+    apply hun (fun n => Form.atom n ∈ Δ)
+    intro ψ hψ
+    have hl := hall ψ hψ
+    match ψ, hψ, hl with
+    | .atom n, hψ, _ => exact hψ
+    | .bot, hψ, _ => exact hbot hψ
+    | .imp (.atom n) .bot, hψ, _ =>
+        intro hn
+        exact hpair ⟨n, hn, hψ⟩
+
+/-! ### 主定理 -/
+
+theorem unsat_derives_bot : ∀ (n : Nat) (Δ : List Form), msr Δ < n → Unsat Δ →
+    Derives Δ .bot := by
+  intro n
+  induction n with
+  | zero => intro Δ h; omega
+  | succ n ih =>
+      intro Δ hlt hun
+      by_cases hred : ∃ φ ∈ Δ, isLit φ = false
+      · obtain ⟨φ, hφ, hlit⟩ := hred
+        obtain ⟨l1, l2, hΔ⟩ := List.append_of_mem hφ
+        exact reduce_step hΔ hlit hun (fun Δ' h' hun' => ih Δ' (by omega) hun')
+      · apply lit_case _ hun
+        intro φ hφ
+        cases h : isLit φ with
+        | true => rfl
+        | false => exact absurd ⟨φ, hφ, h⟩ hred
+
+/-- 完備性：語意蘊含 ⟹ 可推導 -/
+theorem completeness {Γ : List Form} {φ : Form} (h : Entails Γ φ) : Derives Γ φ unfolding eval Form.neg isLit := by
+  apply Derives.raa
+  apply unsat_derives_bot (msr (Form.neg φ :: Γ) + 1) _ (by omega)
+  intro v hv
+  exact hv (Form.neg φ) (List.Mem.head _) (h v (fun ψ hψ => hv ψ (List.Mem.tail _ hψ)))
+
+/-- 可推導 ⟺ 語意蘊含 -/
+theorem derives_iff_entails {Γ : List Form} {φ : Form} : Derives Γ φ ↔ Entails Γ φ :=
+  ⟨soundness, completeness⟩
+
+/-! ### 測試 -/
+
+/-- Peirce 定律：直接由語意得到推導 -/
+example (p q : Form) : Derives [] (.imp (.imp (.imp p q) p) p) unfolding eval Form.neg isLit := by
+  apply completeness
+  intro v _ h
+  by_cases hp : eval v p
+  · exact hp
+  · exact h (fun hp' => (hp hp').elim)
+
+example (p q : Form) : Derives [Form.neg (.conj p q)] (.disj (Form.neg p) (Form.neg q)) unfolding eval Form.neg isLit := by
+  apply completeness
+  intro v hv
+  have h := hv _ (List.Mem.head _)
+  by_cases hp : eval v p
+  · exact Or.inr (fun hq => h ⟨hp, hq⟩)
+  · exact Or.inl hp
+
+end NaturalDeduction

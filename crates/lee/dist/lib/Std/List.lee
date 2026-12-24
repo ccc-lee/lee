@@ -4,12 +4,12 @@ import Std.Arith
 
 namespace List
 
-theorem nil_append {α : Type u} (as : List α) : [] ++ as = as unfolding List.append := rfl
+@[simp] theorem nil_append {α : Type u} (as : List α) : [] ++ as = as unfolding List.append := rfl
 
-theorem cons_append {α : Type u} (a : α) (as bs : List α) : (a :: as) ++ bs = a :: (as ++ bs)
+@[simp] theorem cons_append {α : Type u} (a : α) (as bs : List α) : (a :: as) ++ bs = a :: (as ++ bs)
     unfolding List.append := rfl
 
-theorem append_nil {α : Type u} : (as : List α) → as ++ [] = as unfolding List.append
+@[simp] theorem append_nil {α : Type u} : (as : List α) → as ++ [] = as unfolding List.append
   | [] => rfl
   | a :: as => by
     show a :: (as ++ []) = a :: as
@@ -38,6 +38,31 @@ theorem length_map {α : Type u} {β : Type v} (f : α → β) : (as : List α) 
   | a :: as => by
     show (as.map f).length + 1 = as.length + 1
     rw [length_map f as]
+
+@[simp] theorem map_nil {α : Type u} {β : Type v} (f : α → β) : ([] : List α).map f = [] unfolding List.map := rfl
+
+@[simp] theorem map_cons {α : Type u} {β : Type v} (f : α → β) (a : α) (as : List α) :
+    (a :: as).map f = f a :: as.map f unfolding List.map := rfl
+
+theorem mem_map {α : Type u} {β : Type v} {f : α → β} {b : β} {l : List α} :
+    b ∈ l.map f ↔ ∃ a, a ∈ l ∧ f a = b := by
+  induction l with
+  | nil =>
+      rw [map_nil]
+      exact ⟨fun h => (not_mem_nil b h).elim, fun ⟨c, h, _⟩ => (not_mem_nil c h).elim⟩
+  | cons a l ih =>
+      rw [map_cons]
+      constructor
+      · intro h
+        cases h with
+        | head => exact ⟨a, List.Mem.head _, rfl⟩
+        | tail _ h =>
+            obtain ⟨c, hc, e⟩ := ih.mp h
+            exact ⟨c, List.Mem.tail _ hc, e⟩
+      · intro ⟨c, hc, e⟩
+        cases hc with
+        | head => rw [← e]; exact List.Mem.head _
+        | tail _ h => exact List.Mem.tail _ (ih.mpr ⟨c, h, e⟩)
 
 theorem map_append {α : Type u} {β : Type v} (f : α → β) :
     (as bs : List α) → (as ++ bs).map f = as.map f ++ bs.map f unfolding List.map List.append

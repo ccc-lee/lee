@@ -1,6 +1,6 @@
 # Lee v1.x 路線圖
 
-v1.0 是好用、穩定的語言與工具鏈（見 [roadmap.md](roadmap.md) 的 MT、MS、MF）。v1.x 把 v1.0 前延後的主題做完：系統程式、驗證作業系統、硬體與 CPU、端到端定理、AI、驗證後端，以及 Lee 寫的 tactic。
+v1.0 是好用、穩定的語言與工具鏈（見 [roadmap.md](roadmap.md) 的 MT、MS、MF）。v1.x 把 v1.0 前延後的主題做完，證明能力與標準函式庫優先：標準函式庫、證明能力（含 Lee 寫的 tactic）、系統程式、硬體與 CPU、驗證後端、AI。作業系統與端到端定理交給 [leeos](#作業系統交給-leeos)。作業系統與端到端定理交給 [leeos](#作業系統交給-leeos)。
 
 本規劃隨時可以修改：做的過程中發現順序不對、某一項太大或不值得，就直接改這份文件（在[修改紀錄](#修改紀錄)記一行）。
 
@@ -20,24 +20,18 @@ flowchart LR
   V10[v1.0] --> V11[v1.1 效能]
   V10 --> V12[v1.2 證明工具]
   V12 --> V13[v1.3 小型數學系統]
-  V11 --> V14[v1.4 系統程式]
-  V14 --> V15[v1.5 Lee 寫的核心]
-  V12 --> V16[v1.6 驗證作業系統]
-  V15 --> V16
+  V10 --> V14[v1.4 標準函式庫]
+  V13 --> V15[v1.5 證明能力]
+  V11 --> V16[v1.6 系統程式]
   V10 --> V17[v1.7 HLS]
   V17 --> V18[v1.8 驗證 CPU]
-  V12 --> V18
-  V12 --> V19[v1.9 驗證後端]
-  V16 --> V110[v1.10 端到端]
-  V18 --> V110
-  V19 --> V110
-  V11 --> V111[v1.11 MLIR 後端]
-  V111 --> V112[v1.12 神經網路套件]
-  V17 --> V112
-  V12 --> V113[v1.13 Lee 寫的 tactic]
-  V110 --> V114[v1.14 收尾]
-  V112 --> V114
-  V113 --> V114
+  V15 --> V19[v1.9 驗證後端]
+  V11 --> V110[v1.10–v1.11 AI：交給 leeai]
+  V14 --> V112[v1.12 收尾]
+  V15 --> V112
+  V16 --> V112
+  V18 --> V112
+  V19 --> V112
 ```
 
 | 版本 | 主題 | 來自 roadmap.md |
@@ -45,17 +39,16 @@ flowchart LR
 | v1.1 | 效能：單態化、unboxing、Perceus 重用、JIT | M9 |
 | v1.2 | 證明工具：`syntax` 宣告、完整 Presburger、匯入 Lean 證明 | M8 |
 | v1.3 | 小型數學系統：邏輯、代數、幾何、微積分、測度，各兩套公理化體系 | 新增 |
-| v1.4 | 系統程式：freestanding、`volatile`、inline assembly、FFI 結構、effect | M9 |
-| v1.5 | Lee 寫的核心：在 QEMU 開機進入 shell | M10 |
-| v1.6 | 驗證作業系統：定理 ⓪、① | M10 |
+| v1.4 | 完整的標準函式庫：網路、regex、壓縮、編碼、檔案系統、並行…… | 新增 |
+| v1.5 | 證明能力：`grind` 式自動化、`field_simp` 等、Lee 寫的 tactic 與巨集 | M6 |
+| v1.6 | 系統程式：freestanding、`volatile`、inline assembly、FFI 結構、effect | M9 |
 | v1.7 | HLS 交給 leeda；Lee 只做 leeda 需要的語言與工具鏈改動 | M11 |
 | v1.8 | 驗證 CPU 交給 leeda；Lee 提供穩定的 `Models.RiscV` | M12 |
 | v1.9 | 驗證後端：定理 ②、④ | M14 |
-| v1.10 | 端到端定理（Capstone） | Capstone |
-| v1.11 | MLIR 後端：浮點張量、自動微分、CPU 與 GPU | M13 |
-| v1.12 | 神經網路套件：CNN、Transformer、GPT、Diffusion | M13 |
-| v1.13 | Lee 寫的 tactic 與巨集 | M6 |
-| v1.14 | 收尾：文件、效能、相容性總檢 | — |
+| leeai | MLIR 後端：浮點張量、自動微分、CPU 與 GPU | M13 |
+| leeai | 神經網路套件：CNN、Transformer、GPT、Diffusion（交給 leeai） | M13 |
+| v1.12 | 收尾：文件、效能、相容性總檢 | — |
+| leeos | 作業系統：Lee 寫的核心、驗證作業系統（定理 ⓪、①）、端到端定理（交給 leeos） | M10、Capstone |
 
 版本號只表示順序；彼此獨立的主題（例如 v1.7 與 v1.2）可以交錯進行，完成時再依完成順序編號。每個主題通常需要好幾個 v1.x 小版本（v1.1 可能是 v1.1、v1.1.x 加上幾個中間版），表中的編號是目標，不是一版一個。
 
@@ -101,7 +94,41 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 **驗收**：五個領域、十套體系都通過 `lee check` 與獨立檢查器 `lee-check`；每個領域兩套體系的對應定理都證出來；`lee report` 沒有多出的公理。
 
-## v1.4：系統程式
+## v1.4：標準函式庫
+
+- [ ] 完整的標準函式庫（參考 Rust std、Go、Python 與 Lean 的 Std／Batteries；能用純 Lee 寫的就用純 Lee，並盡量附正確性定理）：
+  - 文字：`Std.String`（切割、搜尋、取代、修剪、Unicode 類別與大小寫）、`Std.Format`（printf 式格式化）、`Std.Regex`（Thompson NFA／DFA，線性時間，含擷取群組；定理：比對結果符合正規式語意）
+  - 編碼：`Std.Base64`、`Std.Hex`、`Std.Utf8`、`Std.Csv`、`Std.Toml`、`Std.Url`（已有 `Std.Json`；各附編碼與解碼的往返定理）
+  - 壓縮與封存：`Std.Deflate`（inflate 與 deflate）、`Std.Gzip`、`Std.Zip`（讀寫 zip 檔）、`Std.Tar`；定理：解壓縮（壓縮 x）= x
+  - 雜湊與亂數：`Std.Crc32`、`Std.Sha256`、`Std.Sha1`、`Std.Md5`、`Std.Random`（可設種子的 PCG／xoshiro）
+  - 資料結構：`Std.HashSet`、`Std.TreeSet`、`Std.PriorityQueue`（heap）、`Std.Array` 的排序與二分搜尋、`Std.BitSet`（已有 HashMap、TreeMap、Deque）
+  - 數學：`Std.BigInt`、`Std.Complex`、`Std.Float` 的數學函數（三角、指數、對數）、`Std.Matrix`
+  - 系統：`Std.FS`（檔案、目錄、路徑 `Std.Path`）、`Std.Env`（環境變數、命令列參數與 `Std.Args` 解析）、`Std.Process`（啟動子行程、管線）、`Std.Time`（時鐘、時間長度、日期與格式）
+  - 並行：`Std.Thread`、`Std.Channel`、`Std.Mutex`、`Std.Atomic`
+  - 網路（託管模式，經 FFI 呼叫 POSIX socket）：`Std.Net`（位址、DNS、`IO (Except NetError α)`）、`Std.Tcp`（`listen`、`accept`、`connect`、`send`、`recv`）、`Std.Udp`（`bind`、`sendTo`、`recvFrom`）、`Std.Http`（HTTP/1.1 請求與回應解析為純 Lee，可證明往返；簡單的用戶端與伺服器）
+  - 其他：`Std.Log`、`Std.Test`（單元測試與性質測試）
+  - 每個套件有範例、測試與 `doc/` 中的說明；`lee doc` 產生 API 文件
+
+**驗收**：Lee 寫的 HTTP 伺服器在本機回應 `curl`；`Std.Zip` 寫出的檔案能被 `unzip` 解開，`Std.Regex` 通過一組常見正規式測試；編碼與壓縮套件有往返定理。
+
+## v1.5：證明能力
+
+補齊 v1.3 移植時記下的工具缺口，並讓使用者用 Lee 擴充證明工具（不做完整自舉，2026-12-23 決定）。
+
+- [ ] `grind` 式的自動化：同餘閉包（congruence closure）加上 `linarith`、`ring`、`omega` 與情形分析
+- [ ] `ac_rfl`、`field_simp`（體的正規化，處理 `⁻¹` 與 `/`）、`positivity`、`nlinarith`（乘積項）、`norm_num`
+- [ ] `linarith` 支援 `Int`、`Nat` 與一般有序體；`simp` 的算術化簡（像 Lean 的 simproc：`n < n`、`n < n + 1`）與 `simp_all`
+- [ ] `split` 與 `next h => …`；`conv`（`lhs`、`rhs`、`arg i`、`ext x`）；`rw` 支援 `@f R _ _` 的實例洞
+- [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
+
+- [ ] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic
+- [ ] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任
+- [ ] 把一兩個 Rust 寫的 tactic 改寫成 Lee，作為範例與測試
+- [ ] 巨集可以執行 Lee 程式（elaboration 期的計算）
+
+**驗收**：v1.3 的範例拿掉「`-- Lean: grind`」等手寫替代後仍能通過（至少大部分）；`ring` 或 `omega` 的一部分用 Lee 寫，在函式庫中與 Rust 版本結果相同。
+
+## v1.6：系統程式
 
 - [ ] Freestanding 模式：不連結 libc、`#[no_alloc]` 子集（編譯期檢查不配置）、自訂 allocator
 - [ ] `volatile` 存取、inline assembly、`repr(C)`、section、linker script
@@ -110,27 +137,6 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] 在 QEMU 上執行 Lee 編譯出的 RISC-V 64 程式（freestanding，沒有 newlib）
 
 **驗收**：一個不連結 libc 的 Lee 程式在 QEMU `virt` 上印出字並結束。
-
-## v1.5：Lee 寫的核心
-
-目前（v0.124）核心的機制是 C 與組合語言，只有排程與系統呼叫的策略是 Lee。
-
-- [ ] 行程的建立、等待、結束與記憶體配置由 Lee 決定
-- [ ] RV64 與 Sv39：切換 `satp` 的排程器
-- [ ] `models/platform`：virtio（區塊裝置），把 `Models.Plic` 接到 `Models.Platform`
-- [ ] 簡單的檔案系統（在 virtio 區塊裝置上）
-- [ ] shell：讀一行、執行使用者程式、`ls`、`cat`
-
-**驗收**：在 QEMU 上開機進入 shell，執行一個用 Lee 寫的使用者程式。
-
-## v1.6：驗證作業系統
-
-- [ ] 精化 ① 的其餘部分：暫存器在 trap 時保存、返回時恢復；`satp` 切換對應 `Os.Spec` 的 `switch`
-- [ ] 證明實作精化抽象規格 ①：頁表 `map`／`unmap`、trap 進出、系統呼叫
-- [ ] RV64：v1.5 的核心滿足 `Good`；M 模式、外部中斷
-- [ ] inline assembly 的合約以 ISA 規格證明
-
-**驗收**：定理 ⓪、① 通過 §8.5 的標準。
 
 ## v1.7：HLS（交給 leeda）
 
@@ -170,62 +176,25 @@ Lee 這邊只做：
 
 **驗收**：定理 ②、④ 通過 §8.5。
 
-## v1.10：端到端定理
+## v1.10、v1.11：AI 交給 leeai
 
-- [ ] 用 `lib/logic/refine` 的組合定理把 ①②③ 接成 $\mathit{cpu}(\mathrm{compile}(\mathit{os})) \models \Phi$；定理 ③ 來自 leeda（以 `lee add leeda` 相依）
-- [ ] 在 leeda 的 CPU（FPGA）上執行 v1.5 的作業系統
+**AI 由 [leeai](https://github.com/ccc2027/leeai) 負責（2026-12-25 決定）**：浮點張量、張量 IR、自動微分、MLIR 後端（CPU／GPU）與神經網路套件（CNN、Transformer、GPT、Diffusion）都在 leeai 做。Lee 只做 leeai 需求清單（`leeai/doc/lee-requests.md`）中屬於語言、編譯器與執行時期的項目。既有的 `Std.Tensor`、`Std.TensorAD`、`Std.AD`、`Std.Nn` 留在 Lee 當作範例，不再擴充。
 
-**驗收**：`lee-check --show` 印出端到端定理，除了「模型符合真實硬體」這類明列的假設外沒有其他公理。
-
-## v1.11：MLIR 後端
-
-神經網路需要浮點運算、大型張量與 GPU；現有的 C 後端與定點數（`Std.Nn`）只適合小例子。這一版讓張量程式經 MLIR 編譯到 CPU 與 GPU。
-
-- [ ] 浮點張量 `Tensor Float [d₀, …]`（形狀仍寫在型別裡），儲存是連續的記憶體，不是巢狀串列
-- [ ] 張量運算的 IR：逐項運算、broadcast、`matmul`、reduce、reshape／transpose、卷積、gather／scatter
-- [ ] 對一般 Lee 函數的自動微分（編譯器轉換，前向與反向模式）；`TensorAD` 與 `Std.AD` 的對應定理
-- [ ] MLIR 後端：張量 IR 降到 `linalg`／`tensor`／`arith`，再經 MLIR 的 pass 到 CPU（LLVM）與 GPU（`gpu` dialect：CUDA、Metal 或 Vulkan，視機器而定）
-- [ ] 執行時期：裝置記憶體、主機與裝置間的傳輸、與 C 後端的程式互相呼叫
-- [ ] 沒有 MLIR 時退回 C 後端（慢，但結果相同）；測試比對兩者的輸出（浮點容許誤差）
-- [ ] 基準測試：矩陣乘法、卷積與 PyTorch（CPU／GPU）相比
-
-**驗收**：一個 MLP 在 MLIR 後端（CPU 與 GPU）與 C 後端上訓練出相同的結果（誤差內）；`matmul` 在 GPU 上的速度與 PyTorch 同級。
-
-## v1.12：神經網路套件
-
-`Std.Nn` 擴充成完整的套件（可以是獨立的 `lee` 套件，以 `lee add` 使用），模型的形狀錯誤在編譯期報出。
-
-- [ ] 層：Linear、Conv1d／Conv2d、池化、Embedding、LayerNorm／BatchNorm／GroupNorm、Dropout、注意力（multi-head、causal mask）、殘差
-- [ ] 激活與損失：ReLU、GELU、SiLU、softmax、cross-entropy、MSE
-- [ ] 最佳化器：SGD（momentum）、Adam／AdamW；學習率排程；梯度裁剪
-- [ ] 資料：資料集與 batch、隨機打亂、讀取 MNIST 等常見格式；權重的儲存與載入（safetensors）
-- [ ] 模型與範例，每個都能訓練並收斂：
-  - [ ] CNN：MNIST 分類（LeNet）、CIFAR-10（小型 ResNet）
-  - [ ] Transformer：序列到序列的小任務
-  - [ ] GPT：字元級語言模型（nanoGPT 規模）訓練與文字生成（取樣、temperature、top-k）
-  - [ ] Diffusion：在 MNIST 上的 DDPM（U-Net、noise schedule、取樣）
-- [ ] 推論：載入預先訓練的權重（例如 GPT-2 small）並產生文字，結果與參考實作相同
-- [ ] 用 HLS（v1.7）設計 systolic array 加速器，執行矩陣乘法
-- [ ] 證明：層的形狀正確（型別已保證）；梯度的正確性（自動微分對應定理）；選幾個運算子（softmax、LayerNorm）證明數值性質
-
-**驗收**：上面四個範例在 GPU 上訓練並達到參考實作的準確率或 loss；GPT-2 small 推論與參考實作輸出相同的 token。
-
-## v1.13：Lee 寫的 tactic 與巨集
-
-不做完整自舉（2026-12-23 決定）；只讓使用者用 Lee 擴充證明工具。
-
-- [ ] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic
-- [ ] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任
-- [ ] 把一兩個 Rust 寫的 tactic 改寫成 Lee，作為範例與測試
-- [ ] 巨集可以執行 Lee 程式（elaboration 期的計算）
-
-**驗收**：`ring` 或 `omega` 的一部分用 Lee 寫，在函式庫中與 Rust 版本結果相同。
-
-## v1.14：收尾
+## v1.12：收尾
 
 - [ ] 文件：語言教學、標準函式庫參考（`lee doc`）、證明教學
 - [ ] 相容性總檢：v1.0 的相容性測試集與所有 v1.x 的範例
 - [ ] 整理[留給 v2.0](#留給-v20)，決定 v2.0 的範圍
+
+## 作業系統交給 leeos
+
+**作業系統由 [leeos](https://github.com/ccc2027/leeos) 負責（2026-12-25 決定）**，就像硬體交給 leeda：Lee 寫的核心（行程、Sv39 排程、virtio、檔案系統、shell）、驗證作業系統（定理 ⓪、①、inline assembly 合約）與端到端定理（①②③ 組合、在 leeda 的 FPGA CPU 上開機）都在 leeos 做。Lee 這邊只做：
+
+- v1.6 的 freestanding、`volatile`、inline assembly、QEMU 執行等語言與工具鏈功能
+- v1.8 穩定的 `Models.RiscV`、`models/platform` API；v1.9 的定理 ②④（編譯器與 RTL 的語意保持）
+- leeos 的需求清單（`leeos/doc/lee-requests.md`）中屬於 Lee 的項目
+
+既有的 `lib/Os`、`runtime/virt` 與 `tests/virt` 留在 Lee 當作範例與回歸測試，不再擴充；leeos 需要時可搬過去。
 
 ## 留給 v2.0
 
@@ -244,3 +213,9 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-24 | RISC-V CPU 硬體交給 leeda（使用者同意）：v1.8 的 CPU、周邊、FPGA 與定理 ③ 在 leeda 做；RISC-V 當編譯目標、ISA 模型、作業系統與 v1.10 端到端定理留在 Lee |
 | 2026-12-25 | v1.1.0 的量測：list 為主的程式（mapfold、quicksort）瓶頸是鏈結串列的記憶體存取，不經融合（fusion）或改用陣列，$1.5\times$ 的驗收在這兩項上達不到；$1.5\times$ 仍是目標，`bench/README.md` 逐版記錄每項與 Rust 的比值；v1.1 的其他項目完成時不以這兩項為阻擋 |
 | 2026-12-25 | v1.1 先發布 v1.1.0、v1.1.1（表頭、unboxing、證明欄位、IR 化簡）；單態化、Float 放進暫存器、借用推論與 JIT（Cranelift 是新的外部相依，下載前要先問使用者）留到 v1.x 完成後的效能階段，先做 v1.2 |
+| 2026-12-25 | v1.4 加入網路套件 `Std.Net`、`Std.Tcp`、`Std.Udp`、`Std.Http`（使用者要求：標準函式庫原本沒有 socket、TCP、UDP、HTTP） |
+| 2026-12-25 | v1.4 的網路套件擴大成完整的標準函式庫（使用者要求，參考其他語言：regex、zip 等都要有）：文字、編碼、壓縮與封存、雜湊與亂數、資料結構、數學、系統、並行、網路 |
+| 2026-12-25 | 作業系統移到 v2.x（使用者要求：v1.x 先完成其他主題）：原 v1.5 Lee 寫的核心、v1.6 驗證作業系統、v1.10 端到端定理移到[作業系統交給 leeos](#作業系統交給-leeos)；其餘依序重新編號為 v1.5 HLS、v1.6 驗證 CPU、v1.7 驗證後端、v1.8 MLIR、v1.9 神經網路、v1.10 tactic、v1.11 收尾 |
+| 2026-12-25 | 證明能力與標準函式庫優先（使用者要求）：v1.4 只做標準函式庫；新 v1.5 證明能力（v1.3 記下的缺口：`grind` 式自動化、`ac_rfl`、`field_simp` 等，加上原 v1.10 的 Lee 寫的 tactic）；系統程式改為 v1.6，其後 v1.7 HLS、v1.8 驗證 CPU、v1.9 驗證後端、v1.10 MLIR、v1.11 神經網路、v1.12 收尾 |
+| 2026-12-25 | 作業系統不放 v2.x，整個交給新專案 leeos（使用者要求，<https://github.com/ccc2027/leeos>）：核心、定理 ⓪①、端到端定理都在 leeos；Lee 只做它需要的語言與工具鏈改動 |
+| 2026-12-25 | AI 交給新專案 leeai（使用者要求，<https://github.com/ccc2027/leeai>）：v1.10 MLIR 後端與 v1.11 神經網路套件都在 leeai；Lee 只做它需要的語言與工具鏈改動 |

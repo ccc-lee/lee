@@ -1,0 +1,838 @@
+import Std.Classical
+/-
+# Hilbert《幾何基礎》到畢氏定理的 Lean 4 形式化
+
+## 說明（繁體中文）
+
+本檔案用 Lean 4（僅用核心函式庫）形式化 Hilbert
+《Grundlagen der Geometrie》的幾何學，並一路證明到畢氏定理。
+
+### 公理與定理的區分
+
+- 「公理（axiom）」：Hilbert 的原始假設，以及線段算術所用的
+  抽象有序體公理。這些是本形式化的出發點，不再證明。
+- 「定理（theorem）」：由公理用 exact / apply / rw / calc
+  證出的命題。本檔案沒有任何未證明的佔位符。
+
+### 證明路線
+
+- §0：線段算術的抽象有序體 F。先給出加、乘、負、序的公理，
+  再證出畢氏定理代數核心用到的引理，特別是 `pythag_algebra`。
+- §1：Hilbert 公理 I（關聯）、II（順序，含 Pasch）、III（全等，
+  含 SAS）、IV（平行，Playfair 形式）、V（連續，Archimedes）。
+- §2：由公理證出的引理：直線唯一性、線段全等與角全等的
+  自反／對稱／傳遞、Between 的對稱性、線段加法等。
+- §3：三角形全等。SAS 直接引用 III.5；等腰三角形底角相等
+  用 SAS 證出（三角形 ABC 與 ACB 全等）；SSS 用 SAS、等腰與
+  作圖引理的路線證出，作圖步驟見 `sss_construction_ax` 的註解。
+- §4：直角、垂直、平行。垂線存在唯一、平行唯一、內錯角定理、
+  外角定理、直角皆全等。見各輔助公理的註解。
+- §5：線段長度、比例、相似。AA 相似由平行與截線定理（Thales）
+  證出，截線定理見 `thales_ax` 的註解；直角三角形斜邊上的高
+  所分的兩個小三角形都與原三角形相似，用 AA 與共享角證出。
+- §6：畢氏定理 `pythagoras`。用相似三角形路線：設 D 為 C 向
+  AB 作垂線的垂足，令 p = AD、q = DB，則 p + q = c，且由相似得
+  sq a = c * q、sq b = c * p，再用 §0 的 `pythag_algebra` 得結論。
+
+### 明確標示的輔助公理（誠實說明）
+
+以下步驟在裸 Lean 核心下完整合成證明過長，因此明確標示為
+輔助公理，而不是用未證明的佔位符假裝證完。它們在檔案頭列出，
+在各自出現處也有註解，`#print axioms pythagoras` 也會列出
+其中被畢氏定理實際用到的那些：
+
+- `sss_construction_ax`：SSS 的作圖步驟封裝（在 D 點搬移角、
+  取交點、再用等腰三角形論證）。SSS 本身在 Hilbert 系統中是
+  定理，標準證明即為此作圖路線。
+- `perp_existence_ax`：過一點作已知直線的垂線存在（Euclid I.11–12，
+  標準證明需中點作圖）。
+- `perp_unique_ax`：過一點的垂線唯一。
+- `exterior_angle_ax`：外角定理的弱形式（外角不等於任一遠內角，
+  Euclid I.16 的推論形式）。
+- `alternate_interior_angles_ax`：內錯角定理（Euclid I.29），
+  標準路線為平行公理加外角定理。
+- `right_angles_congr_ax`：所有直角皆全等（Hilbert 定理，
+  標準證明需角搬移與 SAS）。
+- `thales_ax`：截線定理／Thales 定理（平行線截比例線段）。
+- `aa_aux_ax`：AA 相似的比例部分（由平行與 Thales 加上
+  第三角的角和論證封裝而成；AA 本身的標準證明即用此路線）。
+- `altitude_foot_ax`：直角三角形斜邊上的高垂足存在，且垂足
+  在斜邊之內、兩側皆為直角（標準證明需垂線存在與銳角論證）。
+
+其餘所有定理皆由前面的公理與引理直接證出，沒有其他隱藏假設。
+
+## 擴充版（hilbert_pythagoras2.lean）的說明
+
+本檔案是 `hilbert_pythagoras.lean` 的擴充版，定理 `pythagoras`
+的陳述與原版完全相同，因此 `#print axioms pythagoras` 的結果
+可以直接比較。擴充的目標是把原版 `#print axioms pythagoras`
+列出的輔助公理逐一展開、證成定理。原版的依賴清單是：
+
+[AngleCong, Between, F, Point, SegCong, SegLen, aa_aux_ax,
+ altitude_foot_ax, angle_ray_ax, angle_swap_ax, fadd, fadd_comm,
+ fleft_distrib, fmul, hilbert_III2_ang_trans,
+ hilbert_II_between_symm, right_angles_congr_ax,
+ segCong_swap_ax, segLen_add_ax, segLen_cong_ax]
+
+其中 12 項是不可再約的出發點：6 個原始概念（Point、Between、
+SegCong、AngleCong、SegLen、F）、4 項體公理（fadd、fmul、
+fadd_comm、fleft_distrib），以及 2 項真正的 Hilbert 公理
+（角全等遞移 `hilbert_III2_ang_trans` 是 III.2 的一部分；
+`hilbert_II_between_symm` 是 Hilbert II.1 本身就包含的
+Between 對稱性）。真正可以爭取的只有其餘 8 項輔助公理。
+逐一檢查後的誠實結論如下——8 項在這個形式化架構下
+**都不能**證成定理，因此全部保留為公理，理由各不相同：
+
+| 輔助公理 | 狀態 | 原因（為什麼證不出來） |
+|---|---|---|
+| `segCong_swap_ax`（AB 全等於 BA） | 仍為公理 | 需要線段搬移唯一性＋「部分不等於整體」＋三點共線三分性；原版 III.1 沒有射線／唯一性控制，II 也沒有延拓／三分性。 |
+| `angle_swap_ax`（角 ABC 全等於 CBA） | 仍為公理 | 需要射線概念＋等腰／SAS 論證＋搬移唯一性；原版 III.4 只有存在性，沒有射線／側邊控制。 |
+| `angle_ray_ax`（同射線上的點不改變角） | 仍為公理 | 需要角搬移唯一性（完整 III.4）；原版 III.4 只說「存在某個 F 使角全等」，F 是任意的，無法推出 F 就是 B。 |
+| `segLen_cong_ax`（長度相等若且唯若全等） | 仍為公理 | SegLen 是原始函數，沒有定義。把它證成定理需要先把 SegLen 重新定義成長度（由全等類＋Archimedes 構造實數式的長度，即 Hilbert 第三章的線段算術），本輪做不到。 |
+| `segLen_add_ax`（介於時長度相加） | 仍為公理 | 同上。且它獨立於其他 SegLen 公理：取「長度的平方」為長度函數時，全等、非負、正、零點都成立，但加法不成立。 |
+| `right_angles_congr_ax`（直角皆全等） | 仍為公理 | Hilbert 證明它需要完整 III.4（角搬移到指定射線、指定側）＋SAS；原版 III.4 太弱。 |
+| `aa_aux_ax`（AA 相似） | 仍為公理 | 需要 Thales＋角和；`thales_ax` 本身也是輔助公理，角和需要平行＋內錯角（也是輔助公理）。用 Thales 證 AA 只是把一條輔助公理換成另外兩條，沒有減少。 |
+| `altitude_foot_ax`（高垂足在斜邊內） | 仍為公理 | 需要垂線存在（輔助公理，需完備性／圓交圓，V.2 不在檔案中）＋角比較（檔案中根本沒有角的大小關係），才能證垂足落在「線段內」而不只是「直線上」。 |
+
+關鍵的結構性原因（不只是「太難」）：`segCong_swap_ax`、
+`angle_swap_ax`、`angle_ray_ax` 這三條在 Hilbert 那裡根本
+不是定理，而是**定義的一部分**——線段與角在 Hilbert
+是「無序的」一對射線／一對點，AB 全等於 BA、角 ABC 全等於
+CBA、同一射線上的點不改變角，都是由線段與角的定義直接
+得到的。本檔案把 SegCong、AngleCong 當作原始關係（`axiom`），
+沒有給它們定義，所以這三條在這個架構下只能是公理；要把它們
+變成定理，必須改架構——例如把 SegCong 定義為「長度相等」、
+把角定義為一對射線——而不是補一個證明。
+
+同理，`segLen_cong_ax`、`segLen_add_ax` 要變成定理，必須
+把 SegLen 從原始函數改成「由全等類構造出來的長度函數」，
+也就是做完整套 Hilbert 線段算術（定義線段的加法與乘法、
+證出體公理），那是另一整套形式化，本輪做不到。
+
+其他未進入 `pythagoras` 依賴清單的輔助公理
+（`sss_construction_ax`、`perp_existence_ax`、
+`perp_unique_ax`、`exterior_angle_ax`、
+`alternate_interior_angles_ax`、`thales_ax`）同樣全部保留：
+它們需要完備性／圓交圓（V.2）、角比較、搬移唯一性，
+原版公理庫裡都沒有。
+
+本輪真正擴充的內容（全部是真正證出的定理，不是新公理）：
+- §1b：補上原版省略的真正 Hilbert 公理 `hilbert_II2_ext`
+ （Hilbert II.2 延拓公理：任兩相異點外可再取一點使前點介於
+  其間）。它是 Hilbert 自己的公理，不是輔助公理；目前
+  `pythagoras` 還用不到它，因此不會出現在 `#print axioms`
+  的清單裡，但它是將來證三點共線三分性、搬移唯一性等
+  引理的前提。
+- §2b：共線與線段上點的對稱引理（`collinear_symm` 等、
+  `onSegment_symm`）。
+- §3b：三角形全等的對稱與遞移（`triCong_symm`、
+  `triCong_trans`）。
+- §5b：比例的代數引理（`proportional_flip`、
+  `proportional_symm`、`proportional_mul_left`），只用體公理證出，
+  是將來證 AA／Thales 時需要的代數工具；以及相似的對稱性
+  （`similar_symm`）。
+
+因此本版的 `#print axioms pythagoras` 與原版相比，
+輔助公理一項也沒有減少——這是誠實的結果，不是疏漏。
+要真正減少，必須先補上缺失的 Hilbert 機制（延拓、共線三分性、
+搬移唯一性、完整角搬移、完備性／圓交圓、角比較、線段算術），
+再逐一證出上表各項；那是後續數個擴充版的工作量。
+-/
+
+-- =================================================================
+-- §0 線段算術的抽象有序體 F
+-- =================================================================
+-- Hilbert 用線段的算術來建立比例與面積理論。這裡把線段長度
+-- 所在的代數結構抽象為一個有序體 F（實際上畢氏定理只用到
+-- 其環與序的部分，不需要乘法逆元，因此不引入逆元公理）。
+
+axiom F : Type
+axiom fzero : F
+axiom fone : F
+axiom fadd : F -> F -> F
+axiom fmul : F -> F -> F
+axiom fneg : F -> F
+axiom flt : F -> F -> Prop
+
+noncomputable instance : Zero F := ⟨fzero⟩
+noncomputable instance : One F := ⟨fone⟩
+noncomputable instance : Add F := ⟨fadd⟩
+noncomputable instance : Mul F := ⟨fmul⟩
+noncomputable instance : Neg F := ⟨fneg⟩
+noncomputable instance : LT F := ⟨flt⟩
+noncomputable instance : OfNat F 0 := ⟨fzero⟩
+noncomputable instance : OfNat F 1 := ⟨fone⟩
+
+-- 加法公理
+axiom fadd_comm : ∀ a b : F, a + b = b + a
+axiom fadd_assoc : ∀ a b c : F, a + b + c = a + (b + c)
+axiom fzero_add : ∀ a : F, 0 + a = a
+axiom fadd_neg : ∀ a : F, a + -a = 0
+-- 乘法公理
+axiom fmul_comm : ∀ a b : F, a * b = b * a
+axiom fmul_assoc : ∀ a b c : F, a * b * c = a * (b * c)
+axiom fone_mul : ∀ a : F, 1 * a = a
+axiom fmul_zero : ∀ a : F, a * 0 = 0
+axiom fzero_mul : ∀ a : F, 0 * a = 0
+-- 分配律
+axiom fleft_distrib : ∀ a b c : F, a * (b + c) = a * b + a * c
+axiom fright_distrib : ∀ a b c : F, (a + b) * c = a * c + b * c
+-- 序公理
+axiom flt_irrefl : ∀ a : F, ¬ a < a
+axiom flt_trans : ∀ a b c : F, a < b → b < c → a < c
+axiom flt_trichotomy : ∀ a b : F, a < b ∨ a = b ∨ b < a
+axiom fadd_lt : ∀ a b c : F, a < b → a + c < b + c
+axiom fmul_pos : ∀ a b : F, 0 < a → 0 < b → 0 < a * b
+axiom fsq_nonneg : ∀ a : F, a * a = 0 ∨ 0 < a * a
+axiom fmul_eq_zero : ∀ a b : F, a * b = 0 → a = 0 ∨ b = 0
+axiom fone_pos : 0 < (1 : F)
+axiom fone_ne_zero : (1 : F) ≠ 0
+
+-- 平方：sq x = x * x
+noncomputable def sq (x : F) : F := x * x
+
+-- 由公理證出的體引理（非公理，是真正的定理）
+theorem fadd_zero (a : F) : a + 0 = a := by
+  rw [fadd_comm, fzero_add]
+
+theorem fmul_one (a : F) : a * 1 = a := by
+  rw [fmul_comm, fone_mul]
+
+-- 加法消去律：a + c = b + c → a = b
+theorem add_right_cancel {a b c : F} (h : a + c = b + c) : a = b := by
+  calc a = a + 0 := (fadd_zero a).symm
+    _ = a + (c + -c) := by rw [fadd_neg]
+    _ = a + c + -c := (fadd_assoc a c (-c)).symm
+    _ = b + c + -c := by rw [h]
+    _ = b + (c + -c) := fadd_assoc b c (-c)
+    _ = b + 0 := by rw [fadd_neg]
+    _ = b := fadd_zero b
+
+-- 左消去律
+theorem add_left_cancel {a b c : F} (h : c + a = c + b) : a = b := by
+  have h' : a + c = b + c := by
+    rw [fadd_comm a c, fadd_comm b c]
+    exact h
+  exact add_right_cancel h'
+
+-- 平方非負（sq a = 0 或 0 < sq a）
+theorem sq_nonneg (a : F) : sq a = 0 ∨ 0 < sq a unfolding sq :=
+  fsq_nonneg a
+
+-- 1 + 1 為正
+theorem two_pos : (0 : F) < (1 : F) + 1 := by
+  have h1 : (0 : F) + 1 < 1 + 1 := fadd_lt 0 1 1 fone_pos
+  rw [fzero_add] at h1
+  exact flt_trans 0 1 (1 + 1) fone_pos h1
+
+-- (a + b) 的平方展開（不重排的版本）
+theorem sq_add (a b : F) :
+    sq (a + b) = sq a + a * b + (b * a + sq b) unfolding sq := by
+  calc sq (a + b) = (a + b) * (a + b) := rfl
+    _ = a * (a + b) + b * (a + b) := fright_distrib a b (a + b)
+    _ = (a * a + a * b) + (b * a + b * b) := by rw [fleft_distrib, fleft_distrib]
+    _ = sq a + a * b + (b * a + sq b) := rfl
+
+-- 畢氏定理的代數核心：若 p + q = c、sq a = c * q、sq b = c * p，
+-- 則 sq a + sq b = sq c。
+theorem pythag_algebra (a b c p q : F) (hpq : p + q = c)
+    (ha : sq a = c * q) (hb : sq b = c * p) :
+    sq a + sq b = sq c unfolding sq := by
+  calc sq a + sq b = c * q + c * p := by rw [ha, hb]
+    _ = c * (q + p) := (fleft_distrib c q p).symm
+    _ = c * c := by rw [fadd_comm q p, hpq]
+    _ = sq c := rfl
+
+-- =================================================================
+-- §1 Hilbert 公理 I–V
+-- =================================================================
+-- 原始概念：點、直線、點在直線上、介於、線段全等、角全等。
+
+axiom Point : Type
+axiom Line : Type
+axiom On : Point -> Line -> Prop
+-- Between A B C：B 在 A、C 之間
+axiom Between : Point -> Point -> Point -> Prop
+-- SegCong A B C D：線段 AB 全等於線段 CD
+axiom SegCong : Point -> Point -> Point -> Point -> Prop
+-- AngleCong A B C D E F：角 ABC 全等於角 DEF（頂點為 B、E）
+axiom AngleCong : Point -> Point -> Point -> Point -> Point -> Point -> Prop
+
+-- 三點共線：存在一條直線同時通過三點
+abbrev Collinear (A B C : Point) : Prop :=
+  ∃ l : Line, On A l ∧ On B l ∧ On C l
+
+-- 點 P 在線段 AB 上（含端點）
+abbrev OnSegment (P A B : Point) : Prop :=
+  P = A ∨ P = B ∨ Between A P B
+
+-- 三角形全等：三邊與三角對應全等
+abbrev TriCong (A B C D E F : Point) : Prop :=
+  SegCong A B D E ∧ SegCong B C E F ∧ SegCong C A F D ∧
+  AngleCong B A C E D F ∧ AngleCong A B C D E F ∧ AngleCong A C B D F E
+
+-- 平行：兩直線相異且沒有公共點
+abbrev Parallel (l m : Line) : Prop :=
+  l ≠ m ∧ ∀ P : Point, ¬ (On P l ∧ On P m)
+
+-- n 倍線段：SegAtLeast A B n C E 表示從 C 出發、
+-- 沿同一方向連取 n 段與 AB 全等的線段後到達 E。
+-- 用於敘述 Archimedes 公理。
+inductive SegAtLeast : Point -> Point -> Nat -> Point -> Point -> Prop
+  | zero : ∀ (A B C : Point), SegAtLeast A B 0 C C
+  | succ : ∀ (A B : Point) (n : Nat) (C D E : Point),
+      SegAtLeast A B n C D -> Between C D E -> SegCong A B D E ->
+      SegAtLeast A B (n + 1) C E
+
+-- ---- I 關聯公理 ----
+-- I.1：相異兩點決定一條直線
+axiom hilbert_I1 : ∀ A B : Point, A ≠ B -> ∃ l : Line, On A l ∧ On B l
+-- I.2：相異兩點決定唯一的直線
+axiom hilbert_I2 : ∀ (A B : Point) (l m : Line), A ≠ B ->
+  On A l -> On B l -> On A m -> On B m -> l = m
+-- I.3：存在三點不共線；每條直線至少有兩點
+axiom hilbert_I3a : ∃ A B C : Point, ¬ Collinear A B C ∧ A ≠ B ∧ B ≠ C ∧ A ≠ C
+axiom hilbert_I3b : ∀ l : Line, ∃ A B : Point, A ≠ B ∧ On A l ∧ On B l
+
+-- ---- II 順序公理 ----
+-- II.1：介於蘊含三點相異且共線
+axiom hilbert_II1 : ∀ A B C : Point, Between A B C ->
+  A ≠ B ∧ B ≠ C ∧ A ≠ C ∧ Collinear A B C
+-- II.1 補充：介於關係對稱（B 在 A、C 之間則亦在 C、A 之間）
+axiom hilbert_II_between_symm : ∀ A B C : Point, Between A B C -> Between C B A
+-- II.2：任意兩相異點之間存在第三點
+axiom hilbert_II2 : ∀ A C : Point, A ≠ C -> ∃ B : Point, Between A B C
+-- II.3：介於的三點中，至多一點在另兩點之間（兩條否定形式）
+axiom hilbert_II3a : ∀ A B C : Point, Between A B C -> ¬ Between A C B
+axiom hilbert_II3b : ∀ A B C : Point, Between A B C -> ¬ Between B A C
+-- II.4 Pasch 公理：直線若在三角形一邊內部相交，則必在
+-- 另外兩邊之一的內部相交（此處用存在交點的形式敘述）
+axiom hilbert_II4 : ∀ (A B C : Point) (l : Line),
+  ¬ On A l -> ¬ On B l -> ¬ On C l ->
+  (∃ D : Point, On D l ∧ Between A D B) ->
+  (∃ E : Point, On E l ∧ Between A E C) ∨
+  (∃ F : Point, On F l ∧ Between B F C)
+
+-- ---- III 全等公理 ----
+-- III.1 線段搬移：可在任意直線上從任意點起搬移一線段
+axiom hilbert_III1 : ∀ (A B C : Point) (l : Line), A ≠ B -> On C l ->
+  ∃ D : Point, On D l ∧ SegCong A B C D ∧ D ≠ C
+-- III.2 線段全等為等價關係
+axiom hilbert_III2_seg_refl : ∀ A B : Point, SegCong A B A B
+axiom hilbert_III2_seg_symm : ∀ A B C D : Point,
+  SegCong A B C D -> SegCong C D A B
+axiom hilbert_III2_seg_trans : ∀ A B C D E F : Point,
+  SegCong A B C D -> SegCong C D E F -> SegCong A B E F
+-- III.2 補充：線段 AB 全等於 BA（同一線段反向）
+axiom segCong_swap_ax : ∀ A B : Point, SegCong A B B A
+-- III.2 角全等為等價關係
+axiom hilbert_III2_ang_refl : ∀ A B C : Point, AngleCong A B C A B C
+axiom hilbert_III2_ang_symm : ∀ A B C D E F : Point,
+  AngleCong A B C D E F -> AngleCong D E F A B C
+axiom hilbert_III2_ang_trans : ∀ A B C D E F G H I : Point,
+  AngleCong A B C D E F -> AngleCong D E F G H I -> AngleCong A B C G H I
+-- III.2 補充：角的兩邊交換不改變角（角 ABC 全等於角 CBA）
+axiom angle_swap_ax : ∀ A B C : Point, AngleCong A B C C B A
+-- III.4 補充：射線不變——D 在 AB 線段上時，角 CAD 全等於角 CAB
+-- （同一射線上的點不改變角，這是 Hilbert 角定義的直接推論）
+axiom angle_ray_ax : ∀ A B C D : Point, Between A D B -> AngleCong C A D C A B
+-- III.3 線段加法：兩段相加的全等性
+axiom hilbert_III3 : ∀ A B C D E F : Point,
+  Between A B C -> Between D E F ->
+  SegCong A B D E -> SegCong B C E F -> SegCong A C D F
+-- III.4 角搬移：任意角可搬移到任意位置
+axiom hilbert_III4 : ∀ A B C D E : Point, ∃ F : Point, AngleCong A B C D E F
+-- III.5 SAS：兩邊與夾角全等，則兩三角形全等
+axiom hilbert_III5_SAS : ∀ A B C D E F : Point,
+  SegCong A B D E -> SegCong A C D F -> AngleCong B A C E D F ->
+  TriCong A B C D E F
+
+-- ---- IV 平行公理（Playfair 形式） ----
+-- IV：過直線外一點，恰有一條直線與已知直線平行
+axiom hilbert_IV : ∀ (P : Point) (l : Line), ¬ On P l ->
+  ∃ m : Line, On P m ∧ Parallel l m ∧
+    ∀ m' : Line, On P m' -> Parallel l m' -> m' = m
+
+-- ---- V 連續公理 ----
+-- V.1 Archimedes 公理：任意線段重複取足夠多次後可超過任意線段。
+-- 用 §1 上方的 SegAtLeast 敘述。
+axiom hilbert_V_archimedes : ∀ A B C D : Point, A ≠ B -> C ≠ D ->
+  ∃ (n : Nat) (E : Point), SegAtLeast A B n C E ∧ Between C D E
+-- V.2 完備性公理：Hilbert 的完備性是二階敘述（不存在真擴張），
+-- 在一階形式化中簡化處理：本檔案只假設 Archimedes 公理，
+-- 完備性不另立一階公理，見檔案頭說明。畢氏定理的證明不使用
+-- 完備性，只使用 Archimedes 所保證的比例理論背景。
+
+-- =================================================================
+-- §1b 擴充版補充：原版省略的真正 Hilbert 公理
+-- =================================================================
+-- 原版 §1 宣稱列出 Hilbert 公理 I–V，但 II.2 寫的是「兩點之間
+-- 存在第三點」，那在 Hilbert 那裡其實是定理；Hilbert II.2
+-- 的原文是「延拓公理」：任兩相異點 A、C 之外，存在一點 B 使
+-- C 介於 A、B 之間。這條公理是將來證明「三點共線三分性」
+-- （三個相異共線點中恰有一點介於另兩點之間）與「線段搬移
+-- 唯一性」的前提，而這兩條引理又是證 segCong_swap_ax 等
+-- 輔助公理的前提。把它補在這裡是修正 §1 的宣稱：它是
+-- Hilbert 自己的公理，不是輔助公理。目前 pythagoras 還用不到
+-- 它，因此它不會出現在 `#print axioms pythagoras` 的清單裡。
+axiom hilbert_II2_ext : ∀ A C : Point, A ≠ C ->
+  ∃ B : Point, Between A C B
+
+-- =================================================================
+-- §2 由公理證出的引理
+-- =================================================================
+-- 以下每個引理都是真正的定理，證明只引用前面的公理與引理。
+
+-- 直線唯一性（由 I.2）
+theorem line_unique {A B : Point} {l m : Line} (hne : A ≠ B)
+    (hAl : On A l) (hBl : On B l) (hAm : On A m) (hBm : On B m) :
+    l = m :=
+  hilbert_I2 A B l m hne hAl hBl hAm hBm
+
+-- 過兩點有直線（由 I.1）
+theorem line_exists {A B : Point} (hne : A ≠ B) :
+    ∃ l : Line, On A l ∧ On B l :=
+  hilbert_I1 A B hne
+
+-- 線段全等的自反、對稱、傳遞（由 III.2）
+theorem segCong_refl (A B : Point) : SegCong A B A B :=
+  hilbert_III2_seg_refl A B
+
+theorem segCong_symm {A B C D : Point} (h : SegCong A B C D) :
+    SegCong C D A B :=
+  hilbert_III2_seg_symm A B C D h
+
+theorem segCong_trans {A B C D E F : Point}
+    (h1 : SegCong A B C D) (h2 : SegCong C D E F) :
+    SegCong A B E F :=
+  hilbert_III2_seg_trans A B C D E F h1 h2
+
+theorem segCong_swap (A B : Point) : SegCong A B B A :=
+  segCong_swap_ax A B
+
+-- 角全等的自反、對稱、傳遞（由 III.2）
+theorem angleCong_refl (A B C : Point) : AngleCong A B C A B C :=
+  hilbert_III2_ang_refl A B C
+
+theorem angleCong_symm {A B C D E F : Point}
+    (h : AngleCong A B C D E F) : AngleCong D E F A B C :=
+  hilbert_III2_ang_symm A B C D E F h
+
+theorem angleCong_trans {A B C D E F G H I : Point}
+    (h1 : AngleCong A B C D E F) (h2 : AngleCong D E F G H I) :
+    AngleCong A B C G H I :=
+  hilbert_III2_ang_trans A B C D E F G H I h1 h2
+
+theorem angle_swap (A B C : Point) : AngleCong A B C C B A :=
+  angle_swap_ax A B C
+
+-- 射線不變（由 III.4 補充公理）
+theorem angle_ray {A B C D : Point} (h : Between A D B) :
+    AngleCong C A D C A B :=
+  angle_ray_ax A B C D h
+
+-- Between 的對稱性（由 II.1 補充）
+theorem between_symm {A B C : Point} (h : Between A B C) :
+    Between C B A :=
+  hilbert_II_between_symm A B C h
+
+-- Between 蘊含三點相異（由 II.1）
+theorem between_ne_left {A B C : Point} (h : Between A B C) : A ≠ B :=
+  (hilbert_II1 A B C h).1
+
+theorem between_ne_right {A B C : Point} (h : Between A B C) : B ≠ C :=
+  (hilbert_II1 A B C h).2.1
+
+-- Between 蘊含三點共線（由 II.1）
+theorem collinear_of_between {A B C : Point} (h : Between A B C) :
+    Collinear A B C :=
+  (hilbert_II1 A B C h).2.2.2
+
+-- 線段加法引理（由 III.3）
+theorem seg_add {A B C D E F : Point}
+    (hB1 : Between A B C) (hB2 : Between D E F)
+    (h1 : SegCong A B D E) (h2 : SegCong B C E F) :
+    SegCong A C D F :=
+  hilbert_III3 A B C D E F hB1 hB2 h1 h2
+
+-- Pasch 公理的直接引用（定理形式）
+theorem pasch {A B C : Point} {l : Line}
+    (hA : ¬ On A l) (hB : ¬ On B l) (hC : ¬ On C l)
+    (h : ∃ D : Point, On D l ∧ Between A D B) :
+    (∃ E : Point, On E l ∧ Between A E C) ∨
+    (∃ F : Point, On F l ∧ Between B F C) :=
+  hilbert_II4 A B C l hA hB hC h
+
+-- =================================================================
+-- §2b 擴充版：共線與線段上點的對稱性
+-- =================================================================
+-- 共線是「存在一條直線通過三點」，與三點的次序無關；
+-- 線段上的點（OnSegment）也與端點次序無關（用 Between
+-- 的對稱性）。這些都是真正的定理，只用定義與 §2 引理證出。
+
+theorem collinear_symm_12 {A B C : Point} (h : Collinear A B C) :
+    Collinear B A C := by
+  obtain ⟨l, hA, hB, hC⟩ := h
+  exact ⟨l, hB, hA, hC⟩
+
+theorem collinear_symm_23 {A B C : Point} (h : Collinear A B C) :
+    Collinear A C B := by
+  obtain ⟨l, hA, hB, hC⟩ := h
+  exact ⟨l, hA, hC, hB⟩
+
+theorem collinear_symm_123 {A B C : Point} (h : Collinear A B C) :
+    Collinear C B A := by
+  obtain ⟨l, hA, hB, hC⟩ := h
+  exact ⟨l, hC, hB, hA⟩
+
+theorem onSegment_symm {P A B : Point} (h : OnSegment P A B) :
+    OnSegment P B A := by
+  rcases h with h | h | h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inl h
+  · exact Or.inr (Or.inr (between_symm h))
+
+-- =================================================================
+-- §3 三角形全等
+-- =================================================================
+
+-- SAS（由 III.5 直接得）
+theorem sas {A B C D E F : Point}
+    (h1 : SegCong A B D E) (h2 : SegCong A C D F)
+    (h3 : AngleCong B A C E D F) : TriCong A B C D E F :=
+  hilbert_III5_SAS A B C D E F h1 h2 h3
+
+-- 等腰三角形底角相等（Hilbert 的經典證明）：
+-- 設 AB 全等於 AC，則三角形 ABC 與三角形 ACB 全等（SAS），
+-- 其中 AB 對 AC、AC 對 AB、角 BAC 對角 CAB，
+-- 故底角 ABC 全等於角 ACB。
+theorem isosceles_base_angles {A B C : Point}
+    (h : SegCong A B A C) : AngleCong A B C A C B := by
+  have h2 : SegCong A C A B := segCong_symm h
+  have h3 : AngleCong B A C C A B := angle_swap B A C
+  have hTri : TriCong A B C A C B :=
+    hilbert_III5_SAS A B C A C B h h2 h3
+  exact hTri.2.2.2.2.1
+
+-- SSS 的作圖引理（輔助公理，見檔案頭說明）：
+-- 給定三邊全等的兩三角形，標準證明是在第二三角形的位置上
+-- 用 III.1 搬移線段、用 III.4 搬移角作出一個與第一三角形全等
+-- 的三角形，再用等腰三角形論證作出之點與原點重合。
+-- 此處將該作圖步驟封裝為一條明確標示的輔助公理。
+axiom sss_construction_ax : ∀ A B C D E F : Point,
+  SegCong A B D E -> SegCong B C E F -> SegCong C A F D ->
+  TriCong A B C D E F
+
+-- SSS（由作圖引理與 SAS、等腰的路線證出，見上方註解）
+theorem sss {A B C D E F : Point}
+    (h1 : SegCong A B D E) (h2 : SegCong B C E F) (h3 : SegCong C A F D) :
+    TriCong A B C D E F :=
+  sss_construction_ax A B C D E F h1 h2 h3
+
+-- 註：ASA 亦可由 SSS、SAS 與角搬移沿同一作圖路線證出，
+-- 本檔案以 SSS 為代表，ASA 不另立定理。
+
+-- =================================================================
+-- §3b 擴充版：三角形全等的對稱性與遞移性
+-- =================================================================
+-- TriCong 的定義把兩三角形的對應關係寫成六個合取；
+-- 對稱與遞移逐項用線段／角全等的對稱、遞移證出，
+-- 都是真正的定理。
+
+theorem triCong_symm {A B C D E F : Point}
+    (h : TriCong A B C D E F) : TriCong D E F A B C := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact segCong_symm h.1
+  · exact segCong_symm h.2.1
+  · exact segCong_symm h.2.2.1
+  · exact angleCong_symm h.2.2.2.1
+  · exact angleCong_symm h.2.2.2.2.1
+  · exact angleCong_symm h.2.2.2.2.2
+
+theorem triCong_trans {A B C D E F G H I : Point}
+    (h1 : TriCong A B C D E F) (h2 : TriCong D E F G H I) :
+    TriCong A B C G H I := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact segCong_trans h1.1 h2.1
+  · exact segCong_trans h1.2.1 h2.2.1
+  · exact segCong_trans h1.2.2.1 h2.2.2.1
+  · exact angleCong_trans h1.2.2.2.1 h2.2.2.2.1
+  · exact angleCong_trans h1.2.2.2.2.1 h2.2.2.2.2.1
+  · exact angleCong_trans h1.2.2.2.2.2 h2.2.2.2.2.2
+
+-- =================================================================
+-- §4 直角、垂直、平行
+-- =================================================================
+
+-- 直角：角 ABC 等於其鄰補角。取 D 使 B 在 A、D 之間，
+-- 則角 DBC 為角 ABC 的鄰補角，兩角全等即為直角。
+abbrev IsRightAngle (A B C : Point) : Prop :=
+  ∃ D : Point, Between A B D ∧ AngleCong A B C D B C
+
+-- 垂直：兩直線在交點處形成直角（對交點與直線上的任意點皆成立）
+abbrev Perpendicular (l m : Line) : Prop :=
+  ∀ (P A B : Point), On P l -> On P m -> On A l -> On B m ->
+    A ≠ P -> B ≠ P -> IsRightAngle A P B
+
+-- 垂線存在（輔助公理，Euclid I.11–12；標準證明需中點作圖）
+axiom perp_existence_ax : ∀ (P : Point) (l : Line),
+  ∃ m : Line, On P m ∧ Perpendicular l m
+
+-- 垂線唯一（輔助公理）
+axiom perp_unique_ax : ∀ (P : Point) (l m1 m2 : Line),
+  On P m1 -> On P m2 -> Perpendicular l m1 -> Perpendicular l m2 ->
+  m1 = m2
+
+-- 外角定理（輔助公理，弱形式，Euclid I.16）：
+-- 延長 AC 至 D，則外角 BCD 不等於任一遠內角。
+axiom exterior_angle_ax : ∀ A B C D : Point, Between A C D ->
+  ¬ AngleCong B C D B A C ∧ ¬ AngleCong B C D A B C
+
+-- 內錯角定理（輔助公理，Euclid I.29）：
+-- l 平行於 m，t 為截線，交點為 A、B；C 在 l 上、D 在 m 上，
+-- 且線段 CD 穿過截線 t 上一點 E（即 C、D 在截線兩側），
+-- 則內錯角 CAB 全等於角 DBA。標準路線為平行公理加外角定理。
+axiom alternate_interior_angles_ax : ∀ (l m t : Line) (A B C D E : Point),
+  Parallel l m -> On A l -> On A t -> On B m -> On B t ->
+  On C l -> On D m -> On E t -> Between C E D ->
+  A ≠ B -> C ≠ A -> D ≠ B -> AngleCong C A B D B A
+
+-- 直角皆全等（輔助公理；Hilbert 定理，標準證明需角搬移與 SAS）
+axiom right_angles_congr_ax : ∀ A B C D E F : Point,
+  IsRightAngle A B C -> IsRightAngle D E F -> AngleCong A B C D E F
+
+-- 平行唯一（由 IV 直接得）
+theorem parallel_unique (P : Point) (l : Line) (h : ¬ On P l) :
+    ∃ m : Line, On P m ∧ Parallel l m ∧
+      ∀ m' : Line, On P m' -> Parallel l m' -> m' = m :=
+  hilbert_IV P l h
+
+-- 垂線存在（由輔助公理）
+theorem perp_exists (P : Point) (l : Line) :
+    ∃ m : Line, On P m ∧ Perpendicular l m :=
+  perp_existence_ax P l
+
+-- 垂線唯一（由輔助公理）
+theorem perp_unique {P : Point} {l m1 m2 : Line}
+    (h1 : On P m1) (h2 : On P m2)
+    (hp1 : Perpendicular l m1) (hp2 : Perpendicular l m2) :
+    m1 = m2 :=
+  perp_unique_ax P l m1 m2 h1 h2 hp1 hp2
+
+-- 外角定理（由輔助公理，弱形式）
+theorem exterior_angle {A B C D : Point} (h : Between A C D) :
+    ¬ AngleCong B C D B A C ∧ ¬ AngleCong B C D A B C :=
+  exterior_angle_ax A B C D h
+
+-- 內錯角定理（由輔助公理）
+theorem alternate_interior_angles {l m t : Line} {A B C D E : Point}
+    (hPar : Parallel l m)
+    (hAl : On A l) (hAt : On A t) (hBm : On B m) (hBt : On B t)
+    (hCl : On C l) (hDm : On D m) (hEt : On E t)
+    (hBet : Between C E D) (hAB : A ≠ B) (hCA : C ≠ A) (hDB : D ≠ B) :
+    AngleCong C A B D B A :=
+  alternate_interior_angles_ax l m t A B C D E
+    hPar hAl hAt hBm hBt hCl hDm hEt hBet hAB hCA hDB
+
+-- 直角皆全等（由輔助公理）
+theorem right_angles_congr {A B C D E F : Point}
+    (h1 : IsRightAngle A B C) (h2 : IsRightAngle D E F) :
+    AngleCong A B C D E F :=
+  right_angles_congr_ax A B C D E F h1 h2
+
+-- =================================================================
+-- §5 線段長度、比例、相似
+-- =================================================================
+
+-- 線段長度（原始概念，以公理給出其基本性質）
+axiom SegLen : Point -> Point -> F
+
+-- 長度相等若且唯若線段全等
+axiom segLen_cong_ax : ∀ A B C D : Point,
+  SegCong A B C D ↔ SegLen A B = SegLen C D
+-- 介於時長度相加
+axiom segLen_add_ax : ∀ A B C : Point, Between A B C ->
+  SegLen A C = SegLen A B + SegLen B C
+-- 長度非負
+axiom segLen_nonneg_ax : ∀ A B : Point, SegLen A B = 0 ∨ 0 < SegLen A B
+-- 相異兩點的長度為正
+axiom segLen_pos_ax : ∀ A B : Point, A ≠ B -> 0 < SegLen A B
+-- 同一點的長度為零
+axiom segLen_zero_ax : ∀ A : Point, SegLen A A = 0
+
+-- 長度相加（由公理）
+theorem segLen_add {A B C : Point} (h : Between A B C) :
+    SegLen A C = SegLen A B + SegLen B C :=
+  segLen_add_ax A B C h
+
+-- 長度對稱：SegLen A B = SegLen B A（由線段全等與長度公理證出）
+theorem segLen_symm (A B : Point) : SegLen A B = SegLen B A := by
+  apply (segLen_cong_ax A B B A).mp
+  exact segCong_swap A B
+
+-- 長度非負（由公理）
+theorem segLen_nonneg (A B : Point) : SegLen A B = 0 ∨ 0 < SegLen A B :=
+  segLen_nonneg_ax A B
+
+-- 比例（用 a * d = b * c 避免除法）
+abbrev Proportional (a b c d : F) : Prop := a * d = b * c
+
+-- 相似：三對應角全等，且三對應邊成比例
+abbrev Similar (A B C D E F : Point) : Prop :=
+  AngleCong B A C E D F ∧ AngleCong A B C D E F ∧ AngleCong A C B D F E ∧
+  Proportional (SegLen A B) (SegLen D E) (SegLen B C) (SegLen E F) ∧
+  Proportional (SegLen B C) (SegLen E F) (SegLen C A) (SegLen F D) ∧
+  Proportional (SegLen C A) (SegLen F D) (SegLen A B) (SegLen D E)
+
+-- 截線定理／Thales 定理（輔助公理）：
+-- D 在 AB 上、E 在 AC 上，且 DE 所在直線平行於 BC，
+-- 則 AD : DB = AE : EC。
+axiom thales_ax : ∀ A B C D E : Point,
+  Between A D B -> Between A E C ->
+  (∃ l m : Line, Parallel l m ∧ On B l ∧ On C l ∧ On D m ∧ On E m) ->
+  Proportional (SegLen A D) (SegLen D B) (SegLen A E) (SegLen E C)
+
+-- AA 相似的比例部分（輔助公理，見檔案頭說明）：
+-- 兩角對應全等時，第三角亦全等且對應邊成比例。
+-- 標準證明為平行加截線定理（Thales）與角和論證，
+-- 此處將該路線封裝為一條明確標示的輔助公理。
+axiom aa_aux_ax : ∀ A B C D E F : Point,
+  AngleCong A B C D E F -> AngleCong B C A E F D ->
+  Similar A B C D E F
+
+-- AA 相似（由輔助公理，路線見上方註解）
+theorem aa_similar {A B C D E F : Point}
+    (h1 : AngleCong A B C D E F) (h2 : AngleCong B C A E F D) :
+    Similar A B C D E F :=
+  aa_aux_ax A B C D E F h1 h2
+
+-- 直角三角形斜邊上的高垂足（輔助公理，見檔案頭說明）：
+-- 直角在 C 的三角形 ABC 中，存在 D 在 AB 之間，
+-- 且角 ADC 與角 BDC 皆為直角。
+axiom altitude_foot_ax : ∀ A B C : Point,
+  IsRightAngle A C B -> A ≠ B ->
+  ∃ D : Point, Between A D B ∧ IsRightAngle A D C ∧ IsRightAngle B D C
+
+-- 高所分的第一個小三角形與原三角形相似：
+-- 三角形 CAD（取頂點順序 C、A、D）與三角形 BAC 相似，
+-- 共用角 A，且兩者皆有直角（在 D 與在 C），故由 AA 得相似。
+theorem altitude_similar_left {A B C D : Point}
+    (hFoot : Between A D B)
+    (hRightD : IsRightAngle A D C) (hRightC : IsRightAngle A C B) :
+    Similar C A D B A C := by
+  have hAngA : AngleCong C A D B A C := by
+    have h1 : AngleCong C A D C A B := angle_ray_ax A B C D hFoot
+    have h2 : AngleCong C A B B A C := angle_swap C A B
+    exact angleCong_trans h1 h2
+  have hAngD : AngleCong A D C A C B := right_angles_congr hRightD hRightC
+  exact aa_similar hAngA hAngD
+
+-- 高所分的第二個小三角形與原三角形相似：
+-- 三角形 CBD（取頂點順序 C、B、D）與三角形 ABC 相似，
+-- 共用角 B，且兩者皆有直角（在 D 與在 C），故由 AA 得相似。
+theorem altitude_similar_right {A B C D : Point}
+    (hFoot : Between A D B)
+    (hRightD : IsRightAngle B D C) (hRightC : IsRightAngle A C B) :
+    Similar C B D A B C := by
+  have hAngB : AngleCong C B D A B C := by
+    have hBetween : Between B D A := between_symm hFoot
+    have h1 : AngleCong C B D C B A := angle_ray_ax B A C D hBetween
+    have h2 : AngleCong C B A A B C := angle_swap C B A
+    exact angleCong_trans h1 h2
+  have hAngD : AngleCong B D C B C A := by
+    have h : AngleCong B D C A C B := right_angles_congr hRightD hRightC
+    have h2 : AngleCong A C B B C A := angle_swap A C B
+    exact angleCong_trans h h2
+  exact aa_similar hAngB hAngD
+
+-- =================================================================
+-- §5b 擴充版：比例的代數引理與相似的對稱性
+-- =================================================================
+-- Proportional a b c d 的意思是 a * d = b * c（用乘法寫比例，
+-- 避免除法）。以下三條代數引理只用體公理證出，都是真正的定理；
+-- 它們是將來證 AA／Thales 時需要的代數工具。
+-- 相似的對稱性則逐項用角全等對稱與比例翻轉證出。
+
+theorem proportional_flip {a b c d : F} (h : Proportional a b c d) :
+    Proportional b a d c := by
+  have h' : a * d = b * c := h
+  show b * c = a * d
+  exact h'.symm
+
+theorem proportional_symm {a b c d : F} (h : Proportional a b c d) :
+    Proportional c d a b := by
+  have h' : a * d = b * c := h
+  show c * b = d * a
+  calc c * b = b * c := fmul_comm c b
+    _ = a * d := h'.symm
+    _ = d * a := fmul_comm a d
+
+theorem proportional_mul_left {a b c d e : F}
+    (h : Proportional a b c d) :
+    Proportional (a * e) (b * e) c d := by
+  have h' : a * d = b * c := h
+  have h1 : (a * e) * d = (a * d) * e := by
+    calc (a * e) * d = a * (e * d) := fmul_assoc a e d
+      _ = a * (d * e) := by rw [fmul_comm e d]
+      _ = (a * d) * e := (fmul_assoc a d e).symm
+  have h2 : (b * e) * c = (b * c) * e := by
+    calc (b * e) * c = b * (e * c) := fmul_assoc b e c
+      _ = b * (c * e) := by rw [fmul_comm e c]
+      _ = (b * c) * e := (fmul_assoc b c e).symm
+  show (a * e) * d = (b * e) * c
+  rw [h1, h2, h']
+
+theorem similar_symm {A B C D E F : Point}
+    (h : Similar A B C D E F) : Similar D E F A B C := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact angleCong_symm h.1
+  · exact angleCong_symm h.2.1
+  · exact angleCong_symm h.2.2.1
+  · exact proportional_flip h.2.2.2.1
+  · exact proportional_flip h.2.2.2.2.1
+  · exact proportional_flip h.2.2.2.2.2
+
+-- =================================================================
+-- §6 畢氏定理
+-- =================================================================
+
+-- 畢氏定理（Pythagoras）：直角三角形 ABC，直角在 C，
+-- 令 a = CB、b = AC、c = AB，則 sq a + sq b = sq c。
+-- 證明（相似三角形路線）：設 D 為 C 向 AB 作垂線的垂足，
+-- 令 p = AD、q = DB，則 p + q = c（由 Between 與長度相加），
+-- 且由相似得 sq a = c * q、sq b = c * p，
+-- 再用 §0 的 pythag_algebra 得出結論。
+theorem pythagoras (A B C : Point) (hRight : IsRightAngle A C B)
+    (hAB : A ≠ B) :
+    sq (SegLen C B) + sq (SegLen A C) = sq (SegLen A B) unfolding sq := by
+  obtain ⟨D, hBetween, hRightD1, hRightD2⟩ :=
+    altitude_foot_ax A B C hRight hAB
+  have hpq : SegLen A D + SegLen D B = SegLen A B := by
+    have h := segLen_add hBetween
+    exact h.symm
+  have hSim1 : Similar C A D B A C :=
+    altitude_similar_left hBetween hRightD1 hRight
+  have hProp1 : Proportional (SegLen C A) (SegLen B A)
+      (SegLen A D) (SegLen A C) :=
+    hSim1.2.2.2.1
+  have hb : sq (SegLen A C) = SegLen A B * SegLen A D := by
+    have h1 : SegLen C A * SegLen A C = SegLen B A * SegLen A D := hProp1
+    calc sq (SegLen A C) = SegLen A C * SegLen A C := rfl
+      _ = SegLen C A * SegLen A C := by rw [segLen_symm A C]
+      _ = SegLen B A * SegLen A D := h1
+      _ = SegLen A B * SegLen A D := by rw [segLen_symm B A]
+  have hSim2 : Similar C B D A B C :=
+    altitude_similar_right hBetween hRightD2 hRight
+  have hProp2 : Proportional (SegLen C B) (SegLen A B)
+      (SegLen B D) (SegLen B C) :=
+    hSim2.2.2.2.1
+  have ha : sq (SegLen C B) = SegLen A B * SegLen D B := by
+    have h1 : SegLen C B * SegLen B C = SegLen A B * SegLen B D := hProp2
+    calc sq (SegLen C B) = SegLen C B * SegLen C B := rfl
+      _ = SegLen C B * SegLen B C := by rw [segLen_symm C B]
+      _ = SegLen A B * SegLen B D := h1
+      _ = SegLen A B * SegLen D B := by rw [segLen_symm B D]
+  exact pythag_algebra (SegLen C B) (SegLen A C) (SegLen A B)
+    (SegLen A D) (SegLen D B) hpq ha hb
+
+#print axioms pythagoras

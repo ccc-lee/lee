@@ -1,0 +1,56 @@
+-- v1.3: features added while porting minimath (examples/math).
+import Std.Rat
+import Std.List
+import Std.Classical
+
+-- rintro with anonymous constructors and alternatives
+theorem t_rintro (p q r : Prop) : (p ∧ q) ∨ r → q ∨ r := by
+  rintro (⟨_, hq⟩ | hr)
+  · exact Or.inl hq
+  · exact Or.inr hr
+
+-- subst keeps the other term as written; `a = b` eliminates `b`
+theorem t_subst (k : Rat) (x : Rat) (h : k = 0) : k * x = 0 := by
+  subst h
+  ring
+
+-- linarith splits ∧ and sees through let
+theorem t_linarith (a b : Rat) (h : a ≤ b ∧ 0 ≤ a) : 0 ≤ b := by
+  linarith
+
+theorem t_linarith_div (t : Rat) (h : 0 ≤ t) : 0 ≤ t / 2 + t / 2 := by
+  linarith
+
+-- rw with a def by arms uses its equations
+def sumTo : Nat → Nat
+  | 0 => 0
+  | n + 1 => (n + 1) + sumTo n
+
+theorem t_rw_eqns (n : Nat) : sumTo (n + 1) = (n + 1) + sumTo n := by
+  rw [sumTo]
+
+-- section variables: a recursive call may leave them out
+section
+variable (c : Rat)
+def scaleSum : List Rat → Rat
+  | [] => 0
+  | x :: xs => c * x + scaleSum xs
+
+theorem t_scaleSum_nil : scaleSum c [] = 0 := by
+  simp only [scaleSum]
+end
+
+-- simp on map and mem_map from Std.List
+theorem t_map (f : Nat → Nat) : ([] : List Nat).map f = [] := by simp
+
+theorem t_mem_map (b : Nat) (l : List Nat) (h : b ∈ l.map (· + 1)) : ∃ a, a ∈ l ∧ a + 1 = b :=
+  List.mem_map.mp h
+
+-- split rewrites every `if` on the same condition
+theorem t_split (p : Prop) [Decidable p] (a b : Nat) :
+    (if p then a else b) + (if p then a else b) = (if p then a + a else b + b) := by
+  split <;> rfl
+
+-- open … in
+open List in
+theorem t_open_in (f : Nat → Nat) : ([] : List Nat).map f = [] := map_nil f

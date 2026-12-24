@@ -412,6 +412,8 @@ pub enum TacticKind {
     Right,
     Decide,
     Omega,
+    /// `linarith [e₁, …]`: linear arithmetic over `Rat`.
+    Linarith(Vec<Expr>),
     /// An equation of commutative semiring terms over `Nat` (`Std.Ring`).
     Ring,
     Exists(Vec<Expr>),
@@ -438,6 +440,9 @@ pub enum TacticKind {
     Then(Box<Tactic>, Box<Tactic>),
     First(Vec<Vec<Tactic>>),
     Try(Vec<Tactic>),
+    /// `… at *`: the tactic at each hypothesis (location `*` in it), then
+    /// at the goal; each may fail.
+    AtAll(Box<Tactic>, Box<Tactic>),
     Repeat(Vec<Tactic>),
     AllGoals(Vec<Tactic>),
     /// `next x y => tacs`: names the inaccessible locals of the goal
@@ -462,6 +467,9 @@ pub enum TacticKind {
     Split,
     /// `by_cases h : p`
     ByCases(Option<String>, Expr),
+    /// `generalize h : e = x at h₁ h₂`: `e` becomes the new variable `x`
+    /// in the goal and in `h₁ h₂`, with `h : e = x`.
+    Generalize(Option<String>, Expr, String, Vec<String>),
     /// `calc a = b := p _ = c := q`
     Calc(Vec<(Expr, Expr)>),
 }
@@ -472,4 +480,24 @@ pub enum RPat {
     Name(String),
     Tuple(Vec<RPat>),
     Alts(Vec<RPat>),
+}
+
+impl TacticKind {
+    /// The tactic with its location `*` set to `h`.
+    pub fn at_loc(&self, h: &str) -> TacticKind {
+        let set = |at: &Option<String>| match at {
+            Some(x) if x == "*" => Some(h.to_string()),
+            a => a.clone(),
+        };
+        match self {
+            TacticKind::Rw(r, at) => TacticKind::Rw(r.clone(), set(at)),
+            TacticKind::Simp { only, rules, at } => TacticKind::Simp {
+                only: *only,
+                rules: rules.clone(),
+                at: set(at),
+            },
+            TacticKind::Unfold(n, at) => TacticKind::Unfold(n.clone(), set(at)),
+            k => k.clone(),
+        }
+    }
 }

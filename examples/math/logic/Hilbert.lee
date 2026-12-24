@@ -1,0 +1,172 @@
+import Std.Classical
+
+namespace HilbertLogic
+
+inductive Form where
+  | atom : Nat → Form
+  | bot : Form
+  | imp : Form → Form → Form
+  | conj : Form → Form → Form
+  | disj : Form → Form → Form
+
+abbrev Val := Nat → Prop
+
+def eval (v : Val) : Form → Prop
+  | Form.atom n => v n
+  | Form.bot => False
+  | Form.imp a b => eval v a → eval v b
+  | Form.conj a b => eval v a ∧ eval v b
+  | Form.disj a b => eval v a ∨ eval v b
+
+abbrev Tautology (φ : Form) : Prop := ∀ v : Val, eval v φ
+
+/- Hilbert 式命題邏輯：以 K、S 與 MP 為核心，另加合取、析取與爆炸公理 -/
+inductive Proof : Form → Prop where
+  | axK (φ ψ : Form) : Proof (Form.imp φ (Form.imp ψ φ))
+  | axS (φ ψ χ : Form) :
+      Proof (Form.imp (Form.imp φ (Form.imp ψ χ))
+        (Form.imp (Form.imp φ ψ) (Form.imp φ χ)))
+  | axAndI (φ ψ : Form) : Proof (Form.imp φ (Form.imp ψ (Form.conj φ ψ)))
+  | axAndE1 (φ ψ : Form) : Proof (Form.imp (Form.conj φ ψ) φ)
+  | axAndE2 (φ ψ : Form) : Proof (Form.imp (Form.conj φ ψ) ψ)
+  | axOrI1 (φ ψ : Form) : Proof (Form.imp φ (Form.disj φ ψ))
+  | axOrI2 (φ ψ : Form) : Proof (Form.imp ψ (Form.disj φ ψ))
+  | axOrE (φ ψ χ : Form) :
+      Proof (Form.imp (Form.imp φ χ)
+        (Form.imp (Form.imp ψ χ) (Form.imp (Form.disj φ ψ) χ)))
+  | axBot (φ : Form) : Proof (Form.imp Form.bot φ)
+  | mp {φ ψ : Form} : Proof (Form.imp φ ψ) → Proof φ → Proof ψ
+
+theorem soundness {φ : Form} (h : Proof φ) : Tautology φ unfolding eval := by
+  induction h with
+  | axK φ ψ => intro v a b; exact a
+  | axS φ ψ χ => intro v a b c; exact a c (b c)
+  | axAndI φ ψ => intro v a b; exact ⟨a, b⟩
+  | axAndE1 φ ψ => intro v h; exact h.1
+  | axAndE2 φ ψ => intro v h; exact h.2
+  | axOrI1 φ ψ => intro v a; exact Or.inl a
+  | axOrI2 φ ψ => intro v b; exact Or.inr b
+  | axOrE φ ψ χ => intro v f g h; exact h.elim f g
+  | axBot φ => intro v h; exact h.elim
+  | mp hp hq ihp ihq => intro v; exact ihp v (ihq v)
+
+theorem id_proof (φ : Form) : Proof (Form.imp φ φ) :=
+  Proof.mp
+    (Proof.mp (Proof.axS φ (Form.imp φ φ) φ) (Proof.axK φ (Form.imp φ φ)))
+    (Proof.axK φ φ)
+
+theorem id_sound (φ : Form) : Tautology (Form.imp φ φ) :=
+  soundness (id_proof φ)
+
+theorem taut_lem (p : Form) : Tautology (Form.disj p (Form.imp p Form.bot)) unfolding eval := by
+  intro v
+  exact Classical.em (eval v p)
+
+theorem taut_dne (p : Form) :
+    Tautology (Form.imp (Form.imp (Form.imp p Form.bot) Form.bot) p) unfolding eval := by
+  intro v h
+  cases Classical.em (eval v p) with
+  | inl hp => exact hp
+  | inr hn => exact (h hn).elim
+
+theorem taut_peirce (p q : Form) :
+    Tautology (Form.imp (Form.imp (Form.imp p q) p) p) unfolding eval := by
+  intro v h
+  cases Classical.em (eval v p) with
+  | inl hp => exact hp
+  | inr hn => exact h (fun hp => (hn hp).elim)
+
+theorem taut_de_morgan (p q : Form) :
+    Tautology (Form.imp (Form.imp (Form.conj p q) Form.bot)
+      (Form.disj (Form.imp p Form.bot) (Form.imp q Form.bot))) unfolding eval := by
+  intro v h
+  cases Classical.em (eval v p) with
+  | inl hp =>
+      cases Classical.em (eval v q) with
+      | inl hq => exact (h ⟨hp, hq⟩).elim
+      | inr hnq => exact Or.inr hnq
+  | inr hnp => exact Or.inl hnp
+
+/-! ### 由假設推導與演繹定理 -/
+
+/-- 在假設集 Γ 下的推導：公理定理、假設、MP -/
+inductive Deriv (Γ : List Form) : Form → Prop where
+  | thm {φ : Form} : Proof φ → Deriv Γ φ
+  | hyp {φ : Form} : φ ∈ Γ → Deriv Γ φ
+  | mp {φ ψ : Form} : Deriv Γ (Form.imp φ ψ) → Deriv Γ φ → Deriv Γ ψ
+
+/-- 演繹定理：Γ, φ ⊢ ψ ⟹ Γ ⊢ φ → ψ -/
+theorem deduction {Γ : List Form} {φ ψ : Form}
+    (h : Deriv (φ :: Γ) ψ) : Deriv Γ (Form.imp φ ψ) := by
+  induction h with
+  | thm hp => exact Deriv.mp (Deriv.thm (Proof.axK _ φ)) (Deriv.thm hp)
+  | hyp hm =>
+      cases hm with
+      | head => exact Deriv.thm (id_proof φ)
+      | tail _ hm' => exact Deriv.mp (Deriv.thm (Proof.axK _ φ)) (Deriv.hyp hm')
+  | mp _ _ ih1 ih2 =>
+      exact Deriv.mp (Deriv.mp (Deriv.thm (Proof.axS φ _ _)) ih1) ih2
+
+/-- 演繹定理的逆 -/
+theorem deduction_inv {Γ : List Form} {φ ψ : Form}
+    (h : Deriv Γ (Form.imp φ ψ)) : Deriv (φ :: Γ) ψ := by
+  have weaken : ∀ {χ}, Deriv Γ χ → Deriv (φ :: Γ) χ := by
+    intro χ hχ
+    induction hχ with
+    | thm hp => exact Deriv.thm hp
+    | hyp hm => exact Deriv.hyp (List.Mem.tail _ hm)
+    | mp _ _ ih1 ih2 => exact Deriv.mp ih1 ih2
+  exact Deriv.mp (weaken h) (Deriv.hyp (List.Mem.head _))
+
+theorem proof_of_deriv_nil {φ : Form} (h : Deriv [] φ) : Proof φ := by
+  induction h with
+  | thm hp => exact hp
+  | hyp hm => cases hm
+  | mp _ _ ih1 ih2 => exact Proof.mp ih1 ih2
+
+/-- 推導的可靠性：假設皆真則結論為真 -/
+theorem deriv_sound {Γ : List Form} {φ : Form} (h : Deriv Γ φ) :
+    ∀ v : Val, (∀ ψ ∈ Γ, eval v ψ) → eval v φ unfolding eval := by
+  induction h with
+  | thm hp => intro v _; exact soundness hp v
+  | hyp hm => intro v hv; exact hv _ hm
+  | mp _ _ ih1 ih2 => intro v hv; exact ih1 v hv (ih2 v hv)
+
+/-- 三段論：(φ → ψ) → (ψ → χ) → (φ → χ)，用演繹定理證出 -/
+theorem syllogism (φ ψ χ : Form) :
+    Proof (Form.imp (Form.imp φ ψ) (Form.imp (Form.imp ψ χ) (Form.imp φ χ))) := by
+  apply proof_of_deriv_nil
+  apply deduction; apply deduction; apply deduction
+  -- 假設：φ, ψ → χ, φ → ψ
+  have hφ : Deriv [φ, Form.imp ψ χ, Form.imp φ ψ] φ := Deriv.hyp (by simp)
+  have hψχ : Deriv [φ, Form.imp ψ χ, Form.imp φ ψ] (Form.imp ψ χ) := Deriv.hyp (by simp)
+  have hφψ : Deriv [φ, Form.imp ψ χ, Form.imp φ ψ] (Form.imp φ ψ) := Deriv.hyp (by simp)
+  exact Deriv.mp hψχ (Deriv.mp hφψ hφ)
+
+/-- 合取交換律 -/
+theorem conj_comm (φ ψ : Form) : Proof (Form.imp (Form.conj φ ψ) (Form.conj ψ φ)) := by
+  apply proof_of_deriv_nil
+  apply deduction
+  have h : Deriv [Form.conj φ ψ] (Form.conj φ ψ) := Deriv.hyp (by simp)
+  exact Deriv.mp (Deriv.mp (Deriv.thm (Proof.axAndI ψ φ))
+    (Deriv.mp (Deriv.thm (Proof.axAndE2 φ ψ)) h))
+    (Deriv.mp (Deriv.thm (Proof.axAndE1 φ ψ)) h)
+
+/-- 一致性：⊥ 不可證 -/
+theorem consistency : ¬ Proof Form.bot unfolding eval := by
+  intro h
+  exact soundness h (fun _ => True)
+
+/-! ### 測試 -/
+
+example : Proof (Form.imp (Form.atom 0) (Form.atom 0)) := id_proof _
+example : Tautology (Form.imp (Form.atom 0) (Form.imp (Form.atom 1) (Form.atom 0))) :=
+  soundness (Proof.axK _ _)
+example : Proof (Form.imp (Form.conj (Form.atom 0) (Form.atom 1))
+    (Form.conj (Form.atom 1) (Form.atom 0))) := conj_comm _ _
+example : Tautology (Form.imp (Form.imp (Form.atom 0) (Form.atom 1))
+    (Form.imp (Form.imp (Form.atom 1) (Form.atom 2)) (Form.imp (Form.atom 0) (Form.atom 2)))) :=
+  soundness (syllogism _ _ _)
+example : ¬ Proof Form.bot := consistency
+
+end HilbertLogic

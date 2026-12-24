@@ -264,6 +264,26 @@ fn golden() {
 /// The evaluator of the erased program written in Lee
 /// (`compiler/back/Sem.lee`, built natively) prints what the VM prints for
 /// every `tests/run` program with a `main`.
+/// The mathematics in `examples/math` (ported from Lean) checks.
+#[test]
+fn math_examples() {
+    let mut v = Vec::new();
+    collect(&root().join("../examples/math"), "lee", &mut v);
+    assert!(!v.is_empty(), "no files in examples/math");
+    let failures = par(&v, |f| {
+        let o = lee(&["check"], f);
+        if o.status.success() {
+            return vec![];
+        }
+        vec![format!(
+            "{}: {}",
+            f.display(),
+            String::from_utf8_lossy(&o.stderr)
+        )]
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn ir_semantics() {
     if !has_cc() {

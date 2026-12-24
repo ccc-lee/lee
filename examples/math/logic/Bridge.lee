@@ -1,0 +1,169 @@
+import Hilbert
+import NaturalDeduction
+
+/-!
+# 邏輯兩套體系的對照
+
+* Hilbert 系統（`HilbertLogic`）只含 K、S、連詞公理與爆炸公理，是**直覺主義**命題邏輯。
+* 自然演繹（`NaturalDeduction.Derives`）另含歸謬法 RAA，是**古典**命題邏輯。
+
+本檔證明：
+1. Hilbert 可證 ⇒ 自然演繹可推導（`hilbert_to_nd`）。
+2. 去掉 RAA 的直覺主義自然演繹 `IDerives` 與 Hilbert 系統**等價**（`ideriv_iff_hilbert`）。
+-/
+
+namespace LogicBridge
+
+open NaturalDeduction (Form Derives)
+abbrev HForm := HilbertLogic.Form
+
+/-! ### 公式互相翻譯 -/
+
+def toN : HForm → Form
+  | .atom n => .atom n
+  | .bot => .bot
+  | .imp a b => .imp (toN a) (toN b)
+  | .conj a b => .conj (toN a) (toN b)
+  | .disj a b => .disj (toN a) (toN b)
+
+def toH : Form → HForm
+  | .atom n => .atom n
+  | .bot => .bot
+  | .imp a b => .imp (toH a) (toH b)
+  | .conj a b => .conj (toH a) (toH b)
+  | .disj a b => .disj (toH a) (toH b)
+
+theorem toH_toN (φ : HForm) : toH (toN φ) = φ unfolding toH toN := by
+  induction φ with
+  | atom n => rfl
+  | bot => rfl
+  | imp a b iha ihb => simp [toN, toH, iha, ihb]
+  | conj a b iha ihb => simp [toN, toH, iha, ihb]
+  | disj a b iha ihb => simp [toN, toH, iha, ihb]
+
+theorem toN_toH (φ : Form) : toN (toH φ) = φ unfolding toH toN := by
+  induction φ with
+  | atom n => rfl
+  | bot => rfl
+  | imp a b iha ihb => simp [toN, toH, iha, ihb]
+  | conj a b iha ihb => simp [toN, toH, iha, ihb]
+  | disj a b iha ihb => simp [toN, toH, iha, ihb]
+
+/-! ### 直覺主義自然演繹（無 RAA） -/
+
+inductive IDerives : List Form → Form → Prop where
+  | hyp {Γ φ} : φ ∈ Γ → IDerives Γ φ
+  | impI {Γ φ ψ} : IDerives (φ :: Γ) ψ → IDerives Γ (Form.imp φ ψ)
+  | impE {Γ φ ψ} : IDerives Γ (Form.imp φ ψ) → IDerives Γ φ → IDerives Γ ψ
+  | andI {Γ φ ψ} : IDerives Γ φ → IDerives Γ ψ → IDerives Γ (Form.conj φ ψ)
+  | andE1 {Γ φ ψ} : IDerives Γ (Form.conj φ ψ) → IDerives Γ φ
+  | andE2 {Γ φ ψ} : IDerives Γ (Form.conj φ ψ) → IDerives Γ ψ
+  | orI1 {Γ φ ψ} : IDerives Γ φ → IDerives Γ (Form.disj φ ψ)
+  | orI2 {Γ φ ψ} : IDerives Γ ψ → IDerives Γ (Form.disj φ ψ)
+  | orE {Γ φ ψ χ} : IDerives Γ (Form.disj φ ψ) →
+      IDerives (φ :: Γ) χ → IDerives (ψ :: Γ) χ → IDerives Γ χ
+  | botE {Γ φ} : IDerives Γ Form.bot → IDerives Γ φ
+
+/-- 直覺主義推導是古典推導的特例 -/
+theorem ideriv_to_deriv {Γ : List Form} {φ : Form} (h : IDerives Γ φ) : Derives Γ φ := by
+  induction h with
+  | hyp hm => exact .hyp hm
+  | impI _ ih => exact .impI ih
+  | impE _ _ ih1 ih2 => exact .impE ih1 ih2
+  | andI _ _ ih1 ih2 => exact .andI ih1 ih2
+  | andE1 _ ih => exact .andE1 ih
+  | andE2 _ ih => exact .andE2 ih
+  | orI1 _ ih => exact .orI1 ih
+  | orI2 _ ih => exact .orI2 ih
+  | orE _ _ _ ih1 ih2 ih3 => exact .orE ih1 ih2 ih3
+  | botE _ ih => exact .botE ih
+
+/-! ### Hilbert ⇒ 直覺主義自然演繹 -/
+
+/-- Hilbert 的每條公理在 IDerives 中都可推導；MP 對應 →E -/
+theorem hilbert_to_ind {φ : HForm} (h : HilbertLogic.Proof φ) : IDerives [] (toN φ) unfolding toH toN := by
+  induction h with
+  | axK φ ψ =>
+      exact .impI (.impI (.hyp (by simp [toN])))
+  | axS φ ψ χ =>
+      refine .impI (.impI (.impI ?_))
+      have hφ : IDerives [toN φ, .imp (toN φ) (toN ψ), .imp (toN φ) (.imp (toN ψ) (toN χ))]
+          (toN φ) := .hyp (by simp [toN])
+      have hφψ : IDerives [toN φ, .imp (toN φ) (toN ψ), .imp (toN φ) (.imp (toN ψ) (toN χ))]
+          (.imp (toN φ) (toN ψ)) := .hyp (by simp [toN])
+      have hφψχ : IDerives [toN φ, .imp (toN φ) (toN ψ), .imp (toN φ) (.imp (toN ψ) (toN χ))]
+          (.imp (toN φ) (.imp (toN ψ) (toN χ))) := .hyp (by simp [toN])
+      exact .impE (.impE hφψχ hφ) (.impE hφψ hφ)
+  | axAndI φ ψ =>
+      simp only [toN]
+      exact .impI (.impI (.andI (.hyp (by simp [toN])) (.hyp (by simp [toN]))))
+  | axAndE1 φ ψ =>
+      simp only [toN]
+      exact .impI (.andE1 (ψ := toN ψ) (.hyp (List.Mem.head _)))
+  | axAndE2 φ ψ =>
+      simp only [toN]
+      exact .impI (.andE2 (φ := toN φ) (.hyp (List.Mem.head _)))
+  | axOrI1 φ ψ =>
+      simp only [toN]
+      exact .impI (.orI1 (.hyp (by simp [toN])))
+  | axOrI2 φ ψ =>
+      simp only [toN]
+      exact .impI (.orI2 (.hyp (by simp [toN])))
+  | axOrE φ ψ χ =>
+      simp only [toN]
+      refine .impI (.impI (.impI ?_))
+      refine .orE (φ := toN φ) (ψ := toN ψ) (.hyp (List.Mem.head _)) ?_ ?_
+      · exact .impE (.hyp (by simp [toN])) (.hyp (List.Mem.head _))
+      · exact .impE (.hyp (by simp [toN])) (.hyp (List.Mem.head _))
+  | axBot φ =>
+      simp only [toN]
+      exact .impI (.botE (.hyp (by simp [toN])))
+  | mp _ _ ih1 ih2 =>
+      exact .impE ih1 ih2
+
+/-- Hilbert 可證 ⇒ 古典自然演繹可推導 -/
+theorem hilbert_to_nd {φ : HForm} (h : HilbertLogic.Proof φ) : Derives [] (toN φ) :=
+  ideriv_to_deriv (hilbert_to_ind h)
+
+/-! ### 直覺主義自然演繹 ⇒ Hilbert（利用演繹定理） -/
+
+open HilbertLogic (Deriv deduction) in
+theorem ind_to_hilbert {Γ : List Form} {φ : Form} (h : IDerives Γ φ) :
+    Deriv (Γ.map toH) (toH φ) unfolding toH toN List.map := by
+  induction h with
+  | hyp hm => exact .hyp (List.mem_map_of_mem hm)
+  | impI _ ih => exact deduction ih
+  | impE _ _ ih1 ih2 => exact .mp ih1 ih2
+  | andI _ _ ih1 ih2 =>
+      exact .mp (.mp (.thm (HilbertLogic.Proof.axAndI _ _)) ih1) ih2
+  | andE1 _ ih => exact .mp (.thm (HilbertLogic.Proof.axAndE1 _ _)) ih
+  | andE2 _ ih => exact .mp (.thm (HilbertLogic.Proof.axAndE2 _ _)) ih
+  | orI1 _ ih => exact .mp (.thm (HilbertLogic.Proof.axOrI1 _ _)) ih
+  | orI2 _ ih => exact .mp (.thm (HilbertLogic.Proof.axOrI2 _ _)) ih
+  | orE _ _ _ ih1 ih2 ih3 =>
+      exact .mp (.mp (.mp (.thm (HilbertLogic.Proof.axOrE _ _ _)) (deduction ih2))
+        (deduction ih3)) ih1
+  | botE _ ih => exact .mp (.thm (HilbertLogic.Proof.axBot _)) ih
+
+/-- Hilbert 系統 ⇔ 直覺主義自然演繹（無假設時） -/
+theorem ideriv_iff_hilbert (φ : HForm) :
+    IDerives [] (toN φ) ↔ HilbertLogic.Proof φ unfolding toH toN List.map := by
+  constructor
+  · intro h
+    have := ind_to_hilbert h
+    rw [toH_toN] at this
+    exact HilbertLogic.proof_of_deriv_nil this
+  · exact hilbert_to_ind
+
+/-! ### 測試 -/
+
+example (φ ψ : HForm) : Derives [] (toN (.imp φ (.imp ψ φ))) :=
+  hilbert_to_nd (HilbertLogic.Proof.axK φ ψ)
+
+example (φ : HForm) : HilbertLogic.Proof (.imp φ φ) unfolding toH toN List.map :=
+  (ideriv_iff_hilbert (.imp φ φ)).mp (.impI (.hyp (List.Mem.head _)))
+
+example : HilbertLogic.Proof (.imp (.conj (.atom 0) (.atom 1)) (.atom 0)) unfolding toH toN List.map :=
+  (ideriv_iff_hilbert _).mp (.impI (.andE1 (.hyp (List.Mem.head _))))
+
+end LogicBridge

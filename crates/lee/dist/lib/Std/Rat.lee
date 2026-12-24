@@ -1,0 +1,873 @@
+/-!
+Rational numbers in normal form: the numerator and the denominator are
+coprime and the denominator is positive, so equal rationals have equal
+representations (`Rat.num`, `Rat.den`, as in Lean).
+
+Every operation computes on a fraction `n / d` and normalizes it
+(`Rat.normalize`). The laws go through `normalize_eq`: two fractions
+normalize to the same rational when `n * d' = n' * d`, so a law of the
+rationals becomes an identity of integers, which `ring` proves; the order
+goes through `normalize_le_iff` the same way.
+-/
+import Std.CommRing
+
+structure Rat where
+  num : Int
+  den : Nat
+  den_nz : den ≠ 0
+  reduced : Nat.gcd (Int.natAbs num) den = 1
+
+namespace Rat
+
+theorem den_pos (r : Rat) : 0 < r.den := by
+  have := r.den_nz
+  omega
+
+/-! ## Normalization -/
+
+/-- `n / d` in lowest terms. -/
+def normalize (n : Int) (d : Nat) (hd : d ≠ 0) : Rat where
+  num := Int.divNat n (Nat.gcd (Int.natAbs n) d)
+  den := d / Nat.gcd (Int.natAbs n) d
+  den_nz := by
+    have hd' : 0 < d := by omega
+    have hg := Nat.gcd_pos_of_right (Int.natAbs n) hd'
+    have e := Nat.div_mul_cancel_of_dvd hg (Nat.gcd_dvd_right (Int.natAbs n) d)
+    intro h
+    rw [h, Nat.zero_mul] at e
+    omega
+  reduced := by
+    rw [Int.natAbs_divNat]
+    exact Nat.gcd_div_gcd (Int.natAbs n) d (by omega)
+
+/-- The normal form is a multiple-free version of the fraction. -/
+theorem normalize_spec (n : Int) (d : Nat) (hd : d ≠ 0) :
+    (normalize n d hd).num * (d : Int) = n * ((normalize n d hd).den : Int) unfolding normalize := by
+  show Int.divNat n (Nat.gcd (Int.natAbs n) d) * (d : Int) =
+    n * ((d / Nat.gcd (Int.natAbs n) d : Nat) : Int)
+  have hg := Nat.gcd_pos_of_right (Int.natAbs n) (show 0 < d by omega)
+  have hn := Int.divNat_mul hg (Nat.gcd_dvd_left (Int.natAbs n) d)
+  have hd2 := Nat.div_mul_cancel_of_dvd hg (Nat.gcd_dvd_right (Int.natAbs n) d)
+  have hdc : (d : Int) = ((d / Nat.gcd (Int.natAbs n) d : Nat) : Int) * (Nat.gcd (Int.natAbs n) d : Int) := by
+    rw [← Int.natCast_mul, hd2]
+  calc Int.divNat n (Nat.gcd (Int.natAbs n) d) * (d : Int)
+      = Int.divNat n (Nat.gcd (Int.natAbs n) d) *
+          (((d / Nat.gcd (Int.natAbs n) d : Nat) : Int) * (Nat.gcd (Int.natAbs n) d : Int)) := by
+        rw [← hdc]
+    _ = (Int.divNat n (Nat.gcd (Int.natAbs n) d) * (Nat.gcd (Int.natAbs n) d : Int)) *
+          ((d / Nat.gcd (Int.natAbs n) d : Nat) : Int) := by ring
+    _ = n * ((d / Nat.gcd (Int.natAbs n) d : Nat) : Int) := by rw [hn]
+
+/-- Rationals are equal when their fractions are (the normal form is unique). -/
+theorem eq_of_mul_eq {r s : Rat} (h : r.num * (s.den : Int) = s.num * (r.den : Int)) : r = s := by
+  have ha : Int.natAbs r.num * s.den = Int.natAbs s.num * r.den := by
+    have e := congrArg Int.natAbs h
+    rw [Int.natAbs_mul, Int.natAbs_mul, Int.natAbs_natCast, Int.natAbs_natCast] at e
+    exact e
+  have d1 : Nat.dvd r.den s.den := by
+    apply Nat.dvd_of_dvd_mul_coprime r.reduced
+    rw [ha]
+    exact Nat.dvd_mul_left r.den (Int.natAbs s.num)
+  have d2 : Nat.dvd s.den r.den := by
+    apply Nat.dvd_of_dvd_mul_coprime s.reduced
+    rw [← ha]
+    exact Nat.dvd_mul_left s.den (Int.natAbs r.num)
+  have hd : r.den = s.den := Nat.dvd_antisymm d1 d2
+  rw [hd] at h
+  have hn : r.num = s.num := Int.mul_natCast_cancel (den_pos s) h
+  cases r with
+  | mk rn rd h1 h2 =>
+    cases s with
+    | mk sn sd h3 h4 =>
+      have hn' : rn = sn := hn
+      have hd' : rd = sd := hd
+      subst hn'
+      subst hd'
+      rfl
+
+/-- Two fractions with equal cross products normalize to the same rational. -/
+theorem normalize_eq {n n' : Int} {d d' : Nat} (hd : d ≠ 0) (hd' : d' ≠ 0)
+    (h : n * (d' : Int) = n' * (d : Int)) : normalize n d hd = normalize n' d' hd' := by
+  apply eq_of_mul_eq
+  have hA := normalize_spec n d hd
+  have hB := normalize_spec n' d' hd'
+  have p : 0 < d * d' := Nat.mul_pos (by omega) (by omega)
+  apply Int.mul_natCast_cancel p
+  rw [Int.natCast_mul]
+  calc (normalize n d hd).num * ((normalize n' d' hd').den : Int) * ((d : Int) * (d' : Int))
+      = ((normalize n d hd).num * (d : Int)) * (((normalize n' d' hd').den : Int) * (d' : Int)) := by ring
+    _ = (n * ((normalize n d hd).den : Int)) * (((normalize n' d' hd').den : Int) * (d' : Int)) := by rw [hA]
+    _ = (n * (d' : Int)) * (((normalize n d hd).den : Int) * ((normalize n' d' hd').den : Int)) := by ring
+    _ = (n' * (d : Int)) * (((normalize n d hd).den : Int) * ((normalize n' d' hd').den : Int)) := by rw [h]
+    _ = (n' * ((normalize n' d' hd').den : Int)) * (((normalize n d hd).den : Int) * (d : Int)) := by ring
+    _ = ((normalize n' d' hd').num * (d' : Int)) * (((normalize n d hd).den : Int) * (d : Int)) := by rw [hB]
+    _ = (normalize n' d' hd').num * ((normalize n d hd).den : Int) * ((d : Int) * (d' : Int)) := by ring
+
+/-- Every rational is its own normal form. -/
+theorem eta (r : Rat) : r = normalize r.num r.den r.den_nz := by
+  apply eq_of_mul_eq
+  have h := normalize_spec r.num r.den r.den_nz
+  rw [h]
+
+/-! ## Operations -/
+
+theorem one_ne_zero' : (1 : Nat) ≠ 0 := by omega
+
+/-- An integer as a rational. -/
+def ofInt (n : Int) : Rat := ⟨n, 1, one_ne_zero', Nat.gcd_one_right _⟩
+
+instance {n : Nat} : OfNat Rat n := ⟨ofInt (Int.ofNat n)⟩
+instance : NatCast Rat := ⟨fun n => ofInt (Int.ofNat n)⟩
+instance : IntCast Rat := ⟨ofInt⟩
+instance : Inhabited Rat := ⟨ofInt 0⟩
+
+theorem mul_den_ne (r s : Rat) : r.den * s.den ≠ 0 := by
+  have := Nat.mul_pos (den_pos r) (den_pos s)
+  omega
+
+def add (r s : Rat) : Rat :=
+  normalize (r.num * (s.den : Int) + s.num * (r.den : Int)) (r.den * s.den) (mul_den_ne r s)
+
+def neg (r : Rat) : Rat := ⟨-r.num, r.den, r.den_nz, by rw [Int.natAbs_neg]; exact r.reduced⟩
+
+def sub (r s : Rat) : Rat := add r (neg s)
+
+def mul (r s : Rat) : Rat :=
+  normalize (r.num * s.num) (r.den * s.den) (mul_den_ne r s)
+
+/-- The inverse; `0⁻¹ = 0`, as in Lean. -/
+def inv (r : Rat) : Rat :=
+  if h : Int.natAbs r.num = 0 then ofInt 0
+  else normalize (Int.sgn r.num * (r.den : Int)) (Int.natAbs r.num) h
+
+def div (r s : Rat) : Rat := mul r (inv s)
+
+/-- `r ≤ s`, on the fractions. -/
+abbrev le (r s : Rat) : Prop := r.num * (s.den : Int) ≤ s.num * (r.den : Int)
+/-- `r < s`, on the fractions. -/
+abbrev lt (r s : Rat) : Prop := r.num * (s.den : Int) < s.num * (r.den : Int)
+
+instance : Add Rat := ⟨add⟩
+instance : Neg Rat := ⟨neg⟩
+instance : Sub Rat := ⟨sub⟩
+instance : Mul Rat := ⟨mul⟩
+instance : Inv Rat := ⟨inv⟩
+instance : Div Rat := ⟨div⟩
+instance : LE Rat := ⟨le⟩
+instance : LT Rat := ⟨lt⟩
+instance (r s : Rat) : Decidable (r ≤ s) := inferInstanceAs (Decidable (r.num * (s.den : Int) ≤ s.num * (r.den : Int)))
+instance (r s : Rat) : Decidable (r < s) := inferInstanceAs (Decidable (r.num * (s.den : Int) < s.num * (r.den : Int)))
+
+/-! ## Fractions: every operation on normal forms -/
+
+theorem mul_ne {d d' : Nat} (hd : d ≠ 0) (hd' : d' ≠ 0) : d * d' ≠ 0 := by
+  have := Nat.mul_pos (show 0 < d by omega) (show 0 < d' by omega)
+  omega
+
+theorem add_def (r s : Rat) : r + s =
+    normalize (r.num * (s.den : Int) + s.num * (r.den : Int)) (r.den * s.den) (mul_den_ne r s) unfolding add mul sub neg := rfl
+
+theorem mul_def (r s : Rat) : r * s = normalize (r.num * s.num) (r.den * s.den) (mul_den_ne r s) unfolding add mul sub neg := rfl
+
+theorem sub_eq_add_neg (r s : Rat) : r - s = r + -s unfolding add mul sub neg := rfl
+
+theorem neg_num (r : Rat) : (-r).num = -r.num unfolding add mul sub neg := rfl
+
+theorem neg_den (r : Rat) : (-r).den = r.den unfolding add mul sub neg := rfl
+
+theorem add_nn {n n' : Int} {d d' : Nat} (hd : d ≠ 0) (hd' : d' ≠ 0) :
+    normalize n d hd + normalize n' d' hd' =
+      normalize (n * (d' : Int) + n' * (d : Int)) (d * d') (mul_ne hd hd') := by
+  rw [add_def]
+  apply normalize_eq
+  have hA := normalize_spec n d hd
+  have hB := normalize_spec n' d' hd'
+  rw [Int.natCast_mul, Int.natCast_mul]
+  calc ((normalize n d hd).num * ((normalize n' d' hd').den : Int) +
+        (normalize n' d' hd').num * ((normalize n d hd).den : Int)) * ((d : Int) * (d' : Int))
+      = ((normalize n d hd).num * (d : Int)) * (((normalize n' d' hd').den : Int) * (d' : Int)) +
+        ((normalize n' d' hd').num * (d' : Int)) * (((normalize n d hd).den : Int) * (d : Int)) := by ring
+    _ = (n * ((normalize n d hd).den : Int)) * (((normalize n' d' hd').den : Int) * (d' : Int)) +
+        (n' * ((normalize n' d' hd').den : Int)) * (((normalize n d hd).den : Int) * (d : Int)) := by
+        rw [hA, hB]
+    _ = (n * (d' : Int) + n' * (d : Int)) *
+        (((normalize n d hd).den : Int) * ((normalize n' d' hd').den : Int)) := by ring
+
+theorem mul_nn {n n' : Int} {d d' : Nat} (hd : d ≠ 0) (hd' : d' ≠ 0) :
+    normalize n d hd * normalize n' d' hd' = normalize (n * n') (d * d') (mul_ne hd hd') := by
+  rw [mul_def]
+  apply normalize_eq
+  have hA := normalize_spec n d hd
+  have hB := normalize_spec n' d' hd'
+  rw [Int.natCast_mul, Int.natCast_mul]
+  calc (normalize n d hd).num * (normalize n' d' hd').num * ((d : Int) * (d' : Int))
+      = ((normalize n d hd).num * (d : Int)) * ((normalize n' d' hd').num * (d' : Int)) := by ring
+    _ = (n * ((normalize n d hd).den : Int)) * (n' * ((normalize n' d' hd').den : Int)) := by rw [hA, hB]
+    _ = n * n' * (((normalize n d hd).den : Int) * ((normalize n' d' hd').den : Int)) := by ring
+
+theorem neg_n {n : Int} {d : Nat} (hd : d ≠ 0) : -(normalize n d hd) = normalize (-n) d hd := by
+  rw [eta (-(normalize n d hd))]
+  apply normalize_eq
+  have hA := normalize_spec n d hd
+  rw [neg_num, neg_den]
+  calc -(normalize n d hd).num * (d : Int) = -((normalize n d hd).num * (d : Int)) := by ring
+    _ = -(n * ((normalize n d hd).den : Int)) := by rw [hA]
+    _ = -n * ((normalize n d hd).den : Int) := by ring
+
+theorem ofInt_eq (n : Int) : ofInt n = normalize n 1 one_ne_zero' unfolding ofInt := by
+  rw [eta (ofInt n)]
+
+theorem zero_eq : (0 : Rat) = normalize 0 1 one_ne_zero' := ofInt_eq 0
+
+theorem one_eq : (1 : Rat) = normalize 1 1 one_ne_zero' := ofInt_eq 1
+
+theorem natCast_eq (n : Nat) : (n : Rat) = normalize (n : Int) 1 one_ne_zero' := ofInt_eq _
+
+theorem intCast_eq (n : Int) : (n : Rat) = normalize n 1 one_ne_zero' := ofInt_eq n
+
+/-! ## The field laws -/
+
+theorem add_comm (a b : Rat) : a + b = b + a := by
+  rw [eta a, eta b, add_nn, add_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem add_assoc (a b c : Rat) : a + b + c = a + (b + c) := by
+  rw [eta a, eta b, eta c, add_nn, add_nn, add_nn, add_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem add_zero (a : Rat) : a + 0 = a := by
+  rw [zero_eq, eta a, add_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem zero_add (a : Rat) : 0 + a = a := by
+  rw [add_comm, add_zero]
+
+theorem neg_add_cancel (a : Rat) : -a + a = 0 := by
+  rw [eta a, neg_n, add_nn, zero_eq]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem add_neg_cancel (a : Rat) : a + -a = 0 := by
+  rw [add_comm, neg_add_cancel]
+
+theorem sub_self {a : Rat} : a - a = 0 := by
+  rw [sub_eq_add_neg, add_neg_cancel]
+
+theorem mul_comm (a b : Rat) : a * b = b * a := by
+  rw [eta a, eta b, mul_nn, mul_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem mul_assoc (a b c : Rat) : a * b * c = a * (b * c) := by
+  rw [eta a, eta b, eta c, mul_nn, mul_nn, mul_nn, mul_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem mul_one (a : Rat) : a * 1 = a := by
+  rw [one_eq, eta a, mul_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem one_mul (a : Rat) : 1 * a = a := by
+  rw [mul_comm, mul_one]
+
+theorem mul_zero (a : Rat) : a * 0 = 0 := by
+  rw [zero_eq, eta a, mul_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem zero_mul (a : Rat) : 0 * a = 0 := by
+  rw [mul_comm, mul_zero]
+
+theorem mul_add (a b c : Rat) : a * (b + c) = a * b + a * c := by
+  rw [eta a, eta b, eta c, add_nn, mul_nn, mul_nn, mul_nn, add_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem add_mul (a b c : Rat) : (a + b) * c = a * c + b * c := by
+  rw [mul_comm, mul_add, mul_comm c a, mul_comm c b]
+
+theorem neg_neg (a : Rat) : -(-a) = a := by
+  rw [eta a, neg_n, neg_n]
+  apply normalize_eq
+  ring
+
+theorem neg_add {a b : Rat} : -(a + b) = -a + -b := by
+  rw [eta a, eta b, add_nn, neg_n, neg_n, neg_n, add_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem neg_mul (a b : Rat) : -a * b = -(a * b) := by
+  rw [eta a, eta b, mul_nn, neg_n, neg_n, mul_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem mul_neg (a b : Rat) : a * -b = -(a * b) := by
+  rw [mul_comm, neg_mul, mul_comm]
+
+theorem neg_sub (a b : Rat) : -(a - b) = b - a := by
+  rw [sub_eq_add_neg, sub_eq_add_neg, neg_add, neg_neg, add_comm]
+
+theorem sub_add_cancel {a b : Rat} : a - b + b = a := by
+  rw [sub_eq_add_neg, add_assoc, neg_add_cancel, add_zero]
+
+theorem add_sub_cancel {a b : Rat} : a + b - b = a := by
+  rw [sub_eq_add_neg, add_assoc, add_neg_cancel, add_zero]
+
+theorem neg_zero : -(0 : Rat) = 0 := by
+  rw [zero_eq, neg_n]
+  apply normalize_eq
+  ring
+
+/-! ## `Rat` is a commutative ring (so `ring` works over it) -/
+
+theorem intCast_add (m n : Int) : ((m + n : Int) : Rat) = (m : Rat) + (n : Rat) := by
+  rw [intCast_eq, intCast_eq, intCast_eq, add_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  ring
+
+theorem intCast_mul (m n : Int) : ((m * n : Int) : Rat) = (m : Rat) * (n : Rat) := by
+  rw [intCast_eq, intCast_eq, intCast_eq, mul_nn]
+
+theorem neg_eq (r : Rat) : -r = normalize (-r.num) r.den r.den_nz unfolding neg := eta (-r)
+
+theorem neg_eq_mul (a : Rat) : -a = ((Int.negSucc 0 : Int) : Rat) * a := by
+  have k : ((Int.negSucc 0 : Int) : Rat) * a =
+      normalize (Int.negSucc 0) 1 one_ne_zero' * normalize a.num a.den a.den_nz := by
+    rw [intCast_eq]
+    exact congrArg (fun y => normalize (Int.negSucc 0) 1 one_ne_zero' * y) (eta a)
+  rw [k, mul_nn, neg_eq a]
+  apply normalize_eq
+  rw [Int.negSucc_eq]
+  simp only [Int.natCast_mul]
+  show -a.num * (((1 : Nat) : Int) * (a.den : Int)) = -((1 : Nat) : Int) * a.num * (a.den : Int)
+  ring
+
+instance : CommRing Rat where
+  add_assoc := add_assoc
+  add_comm := add_comm
+  mul_assoc := mul_assoc
+  mul_comm := mul_comm
+  mul_add := mul_add
+  sub_eq_add_neg := sub_eq_add_neg
+  neg_eq := neg_eq_mul
+  intCast_add := intCast_add
+  intCast_mul := intCast_mul
+  zero_add := fun a => by
+    show (0 : Rat) + a = a
+    exact zero_add a
+  one_mul := fun a => by
+    show (1 : Rat) * a = a
+    exact one_mul a
+  zero_mul := fun a => by
+    show (0 : Rat) * a = 0
+    exact zero_mul a
+
+/-! ## Inverse and division -/
+
+theorem zero_num : (0 : Rat).num = 0 unfolding inv div ofInt := rfl
+theorem zero_den : (0 : Rat).den = 1 unfolding inv div ofInt := rfl
+
+theorem eq_zero_of_num {a : Rat} (h : a.num = 0) : a = 0 := by
+  apply eq_of_mul_eq
+  rw [h, zero_num]
+  ring
+
+theorem num_ne_zero {a : Rat} (h : a ≠ 0) : Int.natAbs a.num ≠ 0 :=
+  fun h0 => h (eq_zero_of_num (Int.natAbs_zero_iff.mp h0))
+
+theorem inv_of_ne {a : Rat} (h : a ≠ 0) :
+    a⁻¹ = normalize (Int.sgn a.num * (a.den : Int)) (Int.natAbs a.num) (num_ne_zero h) := by
+  show inv a = _
+  unfold inv
+  rw [dif_neg (num_ne_zero h)]
+
+theorem div_def (a b : Rat) : a / b = a * b⁻¹ unfolding inv div ofInt := rfl
+
+theorem mul_inv_cancel (a : Rat) (h : a ≠ 0) : a * a⁻¹ = 1 := by
+  rw [inv_of_ne h]
+  have key : ∀ X : Rat, a * X = normalize a.num a.den a.den_nz * X :=
+    fun X => congrArg (fun y => y * X) (eta a)
+  rw [key, mul_nn, one_eq]
+  apply normalize_eq
+  simp only [Int.natCast_mul]
+  have hs : a.num * Int.sgn a.num = (Int.natAbs a.num : Int) := Int.mul_sgn a.num
+  calc a.num * (Int.sgn a.num * (a.den : Int)) * ((1 : Nat) : Int)
+      = (a.num * Int.sgn a.num) * (a.den : Int) := by ring
+    _ = (Int.natAbs a.num : Int) * (a.den : Int) := by rw [hs]
+    _ = 1 * ((a.den : Int) * (Int.natAbs a.num : Int)) := by ring
+
+theorem inv_mul_cancel (a : Rat) (h : a ≠ 0) : a⁻¹ * a = 1 := by
+  rw [mul_comm, mul_inv_cancel a h]
+
+theorem div_mul_cancel {a b : Rat} (hb : b ≠ 0) : a / b * b = a := by
+  rw [div_def, mul_assoc, inv_mul_cancel _ hb, mul_one]
+
+theorem zero_lt_one : (0 : Rat) < 1 := by decide
+
+theorem inv_zero : (0 : Rat)⁻¹ = 0 := by
+  show inv 0 = 0
+  unfold inv
+  rw [dif_pos (show Int.natAbs (0 : Rat).num = 0 by decide)]
+
+/-! ## Order -/
+
+theorem le_def (a b : Rat) : a ≤ b ↔ a.num * (b.den : Int) ≤ b.num * (a.den : Int) := Iff.rfl
+theorem lt_def (a b : Rat) : a < b ↔ a.num * (b.den : Int) < b.num * (a.den : Int) := Iff.rfl
+
+theorem normalize_cross {n n' : Int} {d d' : Nat} (hd : d ≠ 0) (hd' : d' ≠ 0) :
+    (normalize n d hd).num * ((normalize n' d' hd').den : Int) * ((d * d' : Nat) : Int) =
+      (n * (d' : Int)) * (((normalize n d hd).den * (normalize n' d' hd').den : Nat) : Int) := by
+  have hA := normalize_spec n d hd
+  rw [Int.natCast_mul, Int.natCast_mul]
+  calc (normalize n d hd).num * ((normalize n' d' hd').den : Int) * ((d : Int) * (d' : Int))
+      = ((normalize n d hd).num * (d : Int)) * (((normalize n' d' hd').den : Int) * (d' : Int)) := by ring
+    _ = (n * ((normalize n d hd).den : Int)) * (((normalize n' d' hd').den : Int) * (d' : Int)) := by rw [hA]
+    _ = (n * (d' : Int)) * (((normalize n d hd).den : Int) * ((normalize n' d' hd').den : Int)) := by ring
+
+theorem normalize_le_iff {n n' : Int} {d d' : Nat} (hd : d ≠ 0) (hd' : d' ≠ 0) :
+    normalize n d hd ≤ normalize n' d' hd' ↔ n * (d' : Int) ≤ n' * (d : Int) := by
+  have p : 0 < d * d' := Nat.mul_pos (by omega) (by omega)
+  have q := Nat.mul_pos (den_pos (normalize n d hd)) (den_pos (normalize n' d' hd'))
+  have e1 := normalize_cross (n := n) (n' := n') hd hd'
+  have e2 := normalize_cross (n := n') (n' := n) hd' hd
+  rw [Nat.mul_comm d' d, Nat.mul_comm (normalize n' d' hd').den] at e2
+  constructor
+  · intro h
+    have h' : (normalize n d hd).num * ((normalize n' d' hd').den : Int) ≤
+        (normalize n' d' hd').num * ((normalize n d hd).den : Int) := h
+    have h1 := (Int.mul_natCast_le_iff p).mpr h'
+    rw [e1, e2] at h1
+    exact (Int.mul_natCast_le_iff q).mp h1
+  · intro h
+    have h1 := (Int.mul_natCast_le_iff q).mpr h
+    rw [← e1, ← e2] at h1
+    exact (Int.mul_natCast_le_iff p).mp h1
+
+theorem normalize_lt_iff {n n' : Int} {d d' : Nat} (hd : d ≠ 0) (hd' : d' ≠ 0) :
+    normalize n d hd < normalize n' d' hd' ↔ n * (d' : Int) < n' * (d : Int) := by
+  have p : 0 < d * d' := Nat.mul_pos (by omega) (by omega)
+  have q := Nat.mul_pos (den_pos (normalize n d hd)) (den_pos (normalize n' d' hd'))
+  have e1 := normalize_cross (n := n) (n' := n') hd hd'
+  have e2 := normalize_cross (n := n') (n' := n) hd' hd
+  rw [Nat.mul_comm d' d, Nat.mul_comm (normalize n' d' hd').den] at e2
+  constructor
+  · intro h
+    have h' : (normalize n d hd).num * ((normalize n' d' hd').den : Int) <
+        (normalize n' d' hd').num * ((normalize n d hd).den : Int) := h
+    have h1 := (Int.mul_natCast_lt_iff p).mpr h'
+    rw [e1, e2] at h1
+    exact (Int.mul_natCast_lt_iff q).mp h1
+  · intro h
+    have h1 := (Int.mul_natCast_lt_iff q).mpr h
+    rw [← e1, ← e2] at h1
+    exact (Int.mul_natCast_lt_iff p).mp h1
+
+theorem le_refl {a : Rat} : a ≤ a := Int.le_refl _
+
+theorem lt_irrefl {a : Rat} : ¬a < a := Int.lt_irrefl _
+
+theorem le_of_lt {a b : Rat} (ha : a < b) : a ≤ b := Int.le_of_lt ha
+
+theorem not_le {a b : Rat} : ¬a ≤ b ↔ b < a := Int.not_le
+
+theorem not_lt {a b : Rat} : ¬a < b ↔ b ≤ a := Int.not_lt
+
+theorem le_total {a b : Rat} : a ≤ b ∨ b ≤ a := by
+  rcases Int.lt_or_ge (a.num * (b.den : Int)) (b.num * (a.den : Int)) with h | h
+  · exact Or.inl (Int.le_of_lt h)
+  · exact Or.inr h
+
+theorem le_trans {a b c : Rat} (hab : a ≤ b) (hbc : b ≤ c) : a ≤ c := by
+  have h1 := Int.mul_natCast_nonneg c.den (Int.sub_nonneg_of_le hab)
+  have h2 := Int.mul_natCast_nonneg a.den (Int.sub_nonneg_of_le hbc)
+  have h3 := Int.add_nonneg h1 h2
+  have e : (b.num * (a.den : Int) - a.num * (b.den : Int)) * (c.den : Int) +
+      (c.num * (b.den : Int) - b.num * (c.den : Int)) * (a.den : Int) =
+      (c.num * (a.den : Int) - a.num * (c.den : Int)) * (b.den : Int) := by ring
+  rw [e] at h3
+  exact Int.le_of_sub_nonneg (Int.nonneg_of_mul_natCast (den_pos b) h3)
+
+theorem lt_of_lt_of_le {a b c : Rat} (hab : a < b) (hbc : b ≤ c) : a < c := by
+  have h1 := Int.mul_natCast_pos (den_pos c) (Int.sub_pos_of_lt hab)
+  have h2 := Int.mul_natCast_nonneg a.den (Int.sub_nonneg_of_le hbc)
+  have h3 := Int.add_pos_of_pos_of_nonneg h1 h2
+  have e : (b.num * (a.den : Int) - a.num * (b.den : Int)) * (c.den : Int) +
+      (c.num * (b.den : Int) - b.num * (c.den : Int)) * (a.den : Int) =
+      (c.num * (a.den : Int) - a.num * (c.den : Int)) * (b.den : Int) := by ring
+  rw [e] at h3
+  exact Int.lt_of_sub_pos (Int.pos_of_mul_natCast (den_pos b) h3)
+
+theorem lt_of_le_of_lt {a b c : Rat} (hab : a ≤ b) (hbc : b < c) : a < c := by
+  have h1 := Int.mul_natCast_nonneg c.den (Int.sub_nonneg_of_le hab)
+  have h2 := Int.mul_natCast_pos (den_pos a) (Int.sub_pos_of_lt hbc)
+  have h3 := Int.add_pos_of_pos_of_nonneg h2 h1
+  have e : (c.num * (b.den : Int) - b.num * (c.den : Int)) * (a.den : Int) +
+      (b.num * (a.den : Int) - a.num * (b.den : Int)) * (c.den : Int) =
+      (c.num * (a.den : Int) - a.num * (c.den : Int)) * (b.den : Int) := by ring
+  rw [e] at h3
+  exact Int.lt_of_sub_pos (Int.pos_of_mul_natCast (den_pos b) h3)
+
+theorem lt_trans {a b c : Rat} (hab : a < b) (hbc : b < c) : a < c :=
+  lt_of_lt_of_le hab (le_of_lt hbc)
+
+theorem le_antisymm {a b : Rat} (hab : a ≤ b) (hba : b ≤ a) : a = b :=
+  eq_of_mul_eq (Int.le_antisymm hab hba)
+
+instance decEq (a b : Rat) : Decidable (a = b) :=
+  if h : a ≤ b ∧ b ≤ a then Decidable.isTrue (le_antisymm h.1 h.2)
+  else Decidable.isFalse (fun e => h ⟨by rw [e]; exact le_refl, by rw [e]; exact le_refl⟩)
+
+theorem ne_of_lt {a b : Rat} (h : a < b) : a ≠ b := by
+  intro e
+  rw [e] at h
+  exact lt_irrefl h
+
+theorem ne_of_gt {a b : Rat} (ha : a < b) : b ≠ a := fun e => ne_of_lt ha e.symm
+
+theorem lt_iff_le_and_ne {a b : Rat} : a < b ↔ a ≤ b ∧ a ≠ b := by
+  constructor
+  · intro h
+    exact ⟨le_of_lt h, ne_of_lt h⟩
+  · intro ⟨h1, h2⟩
+    rcases Int.lt_or_ge (a.num * (b.den : Int)) (b.num * (a.den : Int)) with h | h
+    · exact h
+    · exact absurd (le_antisymm h1 h) h2
+
+/-! ### Order and the operations
+
+Each inequality becomes `0 ≤ E` or `0 < E` for an integer `E` (`le_via`,
+`lt_via`); `ring` relates the integers. -/
+
+theorem le_via {x y : Rat} {n n' : Int} {d d' : Nat} {hd : d ≠ 0} {hd' : d' ≠ 0}
+    (hx : x = normalize n d hd) (hy : y = normalize n' d' hd') :
+    x ≤ y ↔ 0 ≤ n' * (d : Int) - n * (d' : Int) := by
+  rw [hx, hy]
+  exact Iff.trans (normalize_le_iff hd hd') Int.sub_nonneg.symm
+
+theorem lt_via {x y : Rat} {n n' : Int} {d d' : Nat} {hd : d ≠ 0} {hd' : d' ≠ 0}
+    (hx : x = normalize n d hd) (hy : y = normalize n' d' hd') :
+    x < y ↔ 0 < n' * (d : Int) - n * (d' : Int) := by
+  rw [hx, hy]
+  exact Iff.trans (normalize_lt_iff hd hd') Int.sub_pos.symm
+
+theorem dd_pos (c : Rat) : 0 < c.den * c.den := Nat.mul_pos (den_pos c) (den_pos c)
+
+theorem add_le_add_left {a b c : Rat} : c + a ≤ c + b ↔ a ≤ b := by
+  apply Iff.trans (le_via (add_def c a) (add_def c b))
+  apply Iff.trans _ (le_via (eta a) (eta b)).symm
+  apply Int.nonneg_iff_of_eq (dd_pos c)
+  simp only [Int.natCast_mul]
+  ring
+
+theorem add_le_add_right {a b c : Rat} : a + c ≤ b + c ↔ a ≤ b := by
+  rw [add_comm a c, add_comm b c]
+  exact add_le_add_left
+
+theorem add_lt_add_left {a b c : Rat} : c + a < c + b ↔ a < b := by
+  apply Iff.trans (lt_via (add_def c a) (add_def c b))
+  apply Iff.trans _ (lt_via (eta a) (eta b)).symm
+  apply Int.pos_iff_of_eq (dd_pos c)
+  simp only [Int.natCast_mul]
+  ring
+
+theorem add_lt_add_right {a b c : Rat} : a + c < b + c ↔ a < b := by
+  rw [add_comm a c, add_comm b c]
+  exact add_lt_add_left
+
+theorem le_iff_sub_nonneg (a b : Rat) : a ≤ b ↔ 0 ≤ b - a := by
+  apply Iff.trans (add_le_add_right (c := -a)).symm
+  rw [add_neg_cancel, ← sub_eq_add_neg]
+
+theorem lt_iff_sub_pos (a b : Rat) : a < b ↔ 0 < b - a := by
+  apply Iff.trans (add_lt_add_right (c := -a)).symm
+  rw [add_neg_cancel, ← sub_eq_add_neg]
+
+theorem sub_lt_iff {a b c : Rat} : a - c < b ↔ a < b + c := by
+  apply Iff.trans (add_lt_add_right (a := a - c) (c := c)).symm
+  rw [sub_add_cancel]
+
+theorem neg_le_neg {a b : Rat} (h : a ≤ b) : -b ≤ -a := by
+  apply (le_via (neg_eq b) (neg_eq a)).mpr
+  have k := (le_via (eta a) (eta b)).mp h
+  have e : -a.num * (b.den : Int) - -b.num * (a.den : Int) = b.num * (a.den : Int) - a.num * (b.den : Int) := by ring
+  rw [e]
+  exact k
+
+theorem neg_lt_neg {a b : Rat} (h : a < b) : -b < -a := by
+  apply (lt_via (neg_eq b) (neg_eq a)).mpr
+  have k := (lt_via (eta a) (eta b)).mp h
+  have e : -a.num * (b.den : Int) - -b.num * (a.den : Int) = b.num * (a.den : Int) - a.num * (b.den : Int) := by ring
+  rw [e]
+  exact k
+
+theorem nonneg_iff (a : Rat) : 0 ≤ a ↔ 0 ≤ a.num := by
+  apply Iff.trans (le_via zero_eq (eta a))
+  apply Int.nonneg_iff_of_eq (k := 1) (by decide)
+  ring
+
+theorem pos_iff (a : Rat) : 0 < a ↔ 0 < a.num := by
+  apply Iff.trans (lt_via zero_eq (eta a))
+  apply Int.pos_iff_of_eq (k := 1) (by decide)
+  ring
+
+theorem mul_nonneg {a b : Rat} (ha : 0 ≤ a) (hb : 0 ≤ b) : 0 ≤ a * b := by
+  apply (le_via zero_eq (mul_def a b)).mpr
+  have e : a.num * b.num * ((1 : Nat) : Int) - 0 * ((a.den * b.den : Nat) : Int) = a.num * b.num := by
+    simp only [Int.natCast_mul]
+    ring
+  rw [e]
+  exact Int.mul_nonneg ((nonneg_iff a).mp ha) ((nonneg_iff b).mp hb)
+
+theorem mul_pos {a b : Rat} (ha : 0 < a) (hb : 0 < b) : 0 < a * b := by
+  apply (lt_via zero_eq (mul_def a b)).mpr
+  have e : a.num * b.num * ((1 : Nat) : Int) - 0 * ((a.den * b.den : Nat) : Int) = a.num * b.num := by
+    simp only [Int.natCast_mul]
+    ring
+  rw [e]
+  exact Int.mul_pos ((pos_iff a).mp ha) ((pos_iff b).mp hb)
+
+theorem mul_sub_distrib (c a b : Rat) : c * (b - a) = c * b - c * a := by
+  rw [sub_eq_add_neg, mul_add, mul_neg, ← sub_eq_add_neg]
+
+theorem mul_le_mul_of_nonneg_left {a b c : Rat} (ha : a ≤ b) (hc : 0 ≤ c) : c * a ≤ c * b := by
+  have h1 := mul_nonneg hc ((le_iff_sub_nonneg a b).mp ha)
+  rw [mul_sub_distrib] at h1
+  exact (le_iff_sub_nonneg _ _).mpr h1
+
+theorem mul_le_mul_of_nonneg_right {a b c : Rat} (ha : a ≤ b) (hc : 0 ≤ c) : a * c ≤ b * c := by
+  rw [mul_comm _ c, mul_comm _ c]
+  exact mul_le_mul_of_nonneg_left ha hc
+
+theorem mul_lt_mul_of_pos_left {a b c : Rat} (ha : a < b) (hc : 0 < c) : c * a < c * b := by
+  have h1 := mul_pos hc ((lt_iff_sub_pos a b).mp ha)
+  rw [mul_sub_distrib] at h1
+  exact (lt_iff_sub_pos _ _).mpr h1
+
+theorem mul_lt_mul_of_pos_right {a b c : Rat} (ha : a < b) (hc : 0 < c) : a * c < b * c := by
+  rw [mul_comm _ c, mul_comm _ c]
+  exact mul_lt_mul_of_pos_left ha hc
+
+theorem inv_pos {a : Rat} : 0 < a⁻¹ ↔ 0 < a := by
+  constructor
+  · intro h
+    by_cases k : 0 < a
+    · exact k
+    · have k1 : a ≤ 0 := not_lt.mp k
+      have z : a ≠ 0 := by
+        intro e
+        rw [e, inv_zero] at h
+        exact lt_irrefl h
+      have k2 := mul_le_mul_of_nonneg_right k1 (le_of_lt h)
+      rw [mul_inv_cancel a z, zero_mul] at k2
+      exact absurd k2 (not_le.mpr zero_lt_one)
+  · intro h
+    by_cases k : 0 < a⁻¹
+    · exact k
+    · have k1 : a⁻¹ ≤ 0 := not_lt.mp k
+      have k2 := mul_le_mul_of_nonneg_left k1 (le_of_lt h)
+      rw [mul_inv_cancel a (ne_of_gt h), mul_zero] at k2
+      exact absurd k2 (not_le.mpr zero_lt_one)
+
+theorem div_lt_iff {a b c : Rat} (hb : 0 < b) : a / b < c ↔ a < c * b := by
+  constructor
+  · intro h
+    have k := mul_lt_mul_of_pos_right h hb
+    rw [div_mul_cancel (ne_of_gt hb)] at k
+    exact k
+  · intro h
+    have k := mul_lt_mul_of_pos_right h (inv_pos.mpr hb)
+    rw [mul_assoc, mul_inv_cancel b (ne_of_gt hb), mul_one, ← div_def] at k
+    exact k
+
+/-! ## Casts -/
+
+theorem intCast_natCast (n : Nat) : ((n : Int) : Rat) = (n : Rat) := rfl
+
+theorem natCast_add (a b : Nat) : ((a + b : Nat) : Rat) = (a : Rat) + (b : Rat) := by
+  rw [natCast_eq, natCast_eq, natCast_eq, add_nn]
+  apply normalize_eq
+  simp only [Int.natCast_mul, Int.natCast_add]
+  ring
+
+theorem intCast_le_intCast {a b : Int} : (a : Rat) ≤ (b : Rat) ↔ a ≤ b := by
+  apply Iff.trans (le_via (intCast_eq a) (intCast_eq b))
+  apply Iff.trans _ Int.sub_nonneg
+  apply Int.nonneg_iff_of_eq (k := 1) (by decide)
+  ring
+
+theorem intCast_lt_intCast {a b : Int} : (a : Rat) < (b : Rat) ↔ a < b := by
+  apply Iff.trans (lt_via (intCast_eq a) (intCast_eq b))
+  apply Iff.trans _ Int.sub_pos
+  apply Int.pos_iff_of_eq (k := 1) (by decide)
+  ring
+
+theorem natCast_le_natCast {a b : Nat} : (a : Rat) ≤ (b : Rat) ↔ a ≤ b :=
+  Iff.trans (@intCast_le_intCast (a : Int) (b : Int)) Int.natCast_le
+
+theorem natCast_lt_natCast {a b : Nat} : (a : Rat) < (b : Rat) ↔ a < b :=
+  Iff.trans (@intCast_lt_intCast (a : Int) (b : Int)) Int.natCast_lt
+
+theorem natCast_pos {a : Nat} : 0 < (a : Rat) ↔ 0 < a := @natCast_lt_natCast 0 a
+
+/-! ## Ceiling -/
+
+/-- The least integer `≥ x`. -/
+def ceil (x : Rat) : Int :=
+  match x.num with
+  | .ofNat n => Int.ofNat ((n + x.den - 1) / x.den)
+  | .negSucc n => -(Int.ofNat ((n + 1) / x.den))
+
+theorem le_ceil {x : Rat} : x ≤ (x.ceil : Rat) unfolding ceil := by
+  apply (le_via (eta x) (intCast_eq x.ceil)).mpr
+  apply Int.sub_nonneg.mpr
+  have hd := den_pos x
+  unfold ceil
+  cases h : x.num with
+  | ofNat n =>
+    have k1 := Nat.mod_add_div_mul (n + x.den - 1) x.den hd
+    have k2 := Nat.mod_lt (n + x.den - 1) x.den hd
+    rw [Nat.mul_comm] at k1
+    show Int.ofNat n * ((1 : Nat) : Int) ≤ Int.ofNat ((n + x.den - 1) / x.den) * (x.den : Int)
+    rw [← Int.natCast_eq, ← Int.natCast_eq, ← Int.natCast_mul, ← Int.natCast_mul]
+    apply Int.natCast_le.mpr
+    omega
+  | negSucc n =>
+    have k1 := Nat.mod_add_div_mul (n + 1) x.den hd
+    rw [Nat.mul_comm] at k1
+    show Int.negSucc n * ((1 : Nat) : Int) ≤ -(Int.ofNat ((n + 1) / x.den)) * (x.den : Int)
+    rw [Int.negSucc_eq, ← Int.natCast_eq]
+    have e2 : -((n + 1 : Nat) : Int) * ((1 : Nat) : Int) = -(((n + 1 : Nat) : Int)) := by ring
+    have e3 : -(((n + 1) / x.den : Nat) : Int) * (x.den : Int) = -((((n + 1) / x.den * x.den : Nat)) : Int) := by
+      rw [Int.natCast_mul]
+      ring
+    rw [e2, e3]
+    apply Int.neg_le_neg'
+    apply Int.natCast_le.mpr
+    omega
+
+/-! ## Certificates for `linarith`
+
+`linarith` proves a goal from linear facts by adding nonnegative multiples of
+them up to a contradiction `0 ≤ -k` (`k > 0`) or `0 < -k`; `ring` checks the
+sum. -/
+
+theorem lin_le (a b : Rat) (h : a ≤ b) : 0 ≤ b - a := (le_iff_sub_nonneg a b).mp h
+
+theorem lin_lt (a b : Rat) (h : a < b) : 0 < b - a := (lt_iff_sub_pos a b).mp h
+
+theorem lin_eq (a b : Rat) (h : a = b) : 0 ≤ b - a := by
+  rw [h, sub_self]
+  exact le_refl
+
+theorem lin_eq' (a b : Rat) (h : a = b) : 0 ≤ a - b := by
+  rw [h, sub_self]
+  exact le_refl
+
+theorem lin_not_lt (a b : Rat) (h : ¬a < b) : 0 ≤ a - b := lin_le b a (not_lt.mp h)
+
+theorem lin_not_le (a b : Rat) (h : ¬a ≤ b) : 0 < a - b := lin_lt b a (not_le.mp h)
+
+theorem natCast_nonneg' (k : Nat) : 0 ≤ (k : Rat) :=
+  (natCast_le_natCast (a := 0) (b := k)).mpr (Nat.zero_le k)
+
+theorem lin_scale_le (k : Nat) {x : Rat} (h : 0 ≤ x) : 0 ≤ (k : Rat) * x :=
+  mul_nonneg (natCast_nonneg' k) h
+
+theorem lin_scale_lt (k : Nat) (hk : 0 < k) {x : Rat} (h : 0 < x) : 0 < (k : Rat) * x :=
+  mul_pos (natCast_pos.mpr hk) h
+
+theorem lin_add_le_le {x y : Rat} (h1 : 0 ≤ x) (h2 : 0 ≤ y) : 0 ≤ x + y := by
+  have k := add_le_add_left (c := x) |>.mpr h2
+  rw [add_zero] at k
+  exact le_trans h1 k
+
+theorem lin_add_lt_le {x y : Rat} (h1 : 0 < x) (h2 : 0 ≤ y) : 0 < x + y := by
+  have k := add_le_add_left (c := x) |>.mpr h2
+  rw [add_zero] at k
+  exact lt_of_lt_of_le h1 k
+
+theorem lin_add_le_lt {x y : Rat} (h1 : 0 ≤ x) (h2 : 0 < y) : 0 < x + y := by
+  rw [add_comm]
+  exact lin_add_lt_le h2 h1
+
+theorem lin_add_lt_lt {x y : Rat} (h1 : 0 < x) (h2 : 0 < y) : 0 < x + y :=
+  lin_add_lt_le h1 (le_of_lt h2)
+
+theorem lin_false_le {x : Rat} (k : Nat) (hk : 0 < k) (h : 0 ≤ x) (e : x = -(k : Rat)) : False := by
+  rw [e] at h
+  have h2 := neg_le_neg h
+  rw [neg_neg, neg_zero] at h2
+  exact absurd (natCast_le_natCast.mp h2) (by omega)
+
+theorem lin_false_lt {x : Rat} (k : Nat) (h : 0 < x) (e : x = -(k : Rat)) : False := by
+  rw [e] at h
+  have h2 := neg_lt_neg h
+  rw [neg_neg, neg_zero] at h2
+  exact absurd (natCast_lt_natCast.mp h2) (by omega)
+
+theorem lin_goal_lt {a b : Rat} (h : b ≤ a → False) : a < b := not_le.mp h
+
+theorem lin_goal_le {a b : Rat} (h : b < a → False) : a ≤ b := not_lt.mp h
+
+/-! ## More on the inverse -/
+
+theorem inv_eq_of_mul_eq_one {a b : Rat} (ha : a ≠ 0) (h : a * b = 1) : a⁻¹ = b := by
+  have e : a⁻¹ * (a * b) = (a * a⁻¹) * b := by ring
+  rw [h, mul_one, mul_inv_cancel a ha, one_mul] at e
+  exact e
+
+theorem neg_ne_zero {a : Rat} (h : a ≠ 0) : -a ≠ 0 := by
+  intro e
+  have k := congrArg Neg.neg e
+  rw [neg_neg, neg_zero] at k
+  exact h k
+
+theorem inv_neg (a : Rat) : (-a)⁻¹ = -a⁻¹ := by
+  by_cases h : a = 0
+  · rw [h, neg_zero, inv_zero, neg_zero]
+  · apply inv_eq_of_mul_eq_one (neg_ne_zero h)
+    have e : -a * -a⁻¹ = a * a⁻¹ := by ring
+    rw [e, mul_inv_cancel a h]
+
+theorem mul_inv (a b : Rat) : (a * b)⁻¹ = a⁻¹ * b⁻¹ := by
+  by_cases ha : a = 0
+  · rw [ha, zero_mul, inv_zero, zero_mul]
+  · by_cases hb : b = 0
+    · rw [hb, mul_zero, inv_zero, mul_zero]
+    · have hab : a * b ≠ 0 := by
+        intro e
+        have k := congrArg (fun x => x * b⁻¹ * a⁻¹) e
+        have e1 : a * b * b⁻¹ * a⁻¹ = (a * a⁻¹) * (b * b⁻¹) := by ring
+        rw [e1, mul_inv_cancel a ha, mul_inv_cancel b hb, zero_mul, zero_mul, mul_one] at k
+        exact absurd k (ne_of_gt zero_lt_one)
+      apply inv_eq_of_mul_eq_one hab
+      have e : a * b * (a⁻¹ * b⁻¹) = (a * a⁻¹) * (b * b⁻¹) := by ring
+      rw [e, mul_inv_cancel a ha, mul_inv_cancel b hb, mul_one]
+
+theorem ofNat_eq_natCast (k : Nat) : (@OfNat.ofNat Rat k _) = (k : Rat) unfolding instOfNatRatn instNatCastRat := rfl
+
+theorem ofNat_ne_zero (k : Nat) (hk : 0 < k) : (@OfNat.ofNat Rat k _) ≠ 0 := by
+  rw [ofNat_eq_natCast]
+  exact ne_of_gt (natCast_pos.mpr hk)
+
+/-- For `linarith`: `t / k` with a numeral `k` is `t` over `k`. -/
+theorem div_lit_mul (t : Rat) (k : Nat) (hk : 0 < k) : t / (@OfNat.ofNat Rat k _) * (@OfNat.ofNat Rat k _) = t :=
+  div_mul_cancel (ofNat_ne_zero k hk)
+
+end Rat

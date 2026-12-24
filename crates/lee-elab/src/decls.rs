@@ -252,9 +252,17 @@ fn elab_decl_at(st: &mut State, d: &ast::Decl) -> EResult<()> {
 
 pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
     if let Some(d2) = with_variables(st, d) {
+        let added = match (d, &d2) {
+            (ast::Decl::Def { binders: a, .. }, ast::Decl::Def { binders: b, .. }) => {
+                b.len() - a.len()
+            }
+            _ => 0,
+        };
         let saved = std::mem::take(&mut st.variables);
+        let saved_k = std::mem::replace(&mut st.var_prefix, added);
         let r = elab_decl(st, &d2);
         st.variables = saved;
+        st.var_prefix = saved_k;
         return r;
     }
     match d {
@@ -485,6 +493,9 @@ fn search_roots(file: &str) -> Vec<std::path::PathBuf> {
                 .map(std::path::PathBuf::from),
         );
     }
+    // Last, the folders above this file, so `import calculus.Cauchy` finds
+    // `../calculus/Cauchy.lee` as Lean finds it from the package root.
+    roots.extend(abs.ancestors().skip(1).map(|a| a.to_path_buf()));
     roots
 }
 
@@ -1016,7 +1027,7 @@ fn import_lee(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
             .map(|r| r.join(&rel))
             .find(|p| p.is_file())
     }) else {
-        return err(pos, format!("cannot find module `{m}` (looked for `{rel}` beside this file, in `lib/` and in LEE_PATH)"));
+        return err(pos, format!("cannot find module `{m}` (looked for `{rel}` beside this file, in `lib/`, in LEE_PATH and in the folders above this file)"));
     };
     let key = std::fs::canonicalize(&path)
         .unwrap_or(path.clone())
@@ -1081,6 +1092,38 @@ fn command(st: &mut State, c: &str, e: &ast::Expr, pos: Pos) -> EResult<()> {
                 return err(pos, format!("unknown `{n}`"));
             };
             gen_aux(st, &n, pos)
+        }
+        // `#print axioms f`: the axioms `f` rests on, as Lean prints them.
+        "print" => {
+            let ast::ExprKind::App(h, args) = &e.kind else {
+                return err(pos, "`#print axioms NAME`");
+            };
+            let (ast::ExprKind::Ident(kw, _), [ast::Arg::Pos(x)]) = (&h.kind, args.as_slice())
+            else {
+                return err(pos, "`#print axioms NAME`");
+            };
+            let ast::ExprKind::Ident(n, _) = &x.kind else {
+                return err(pos, "`#print axioms NAME`");
+            };
+            if kw != "axioms" {
+                return err(pos, "`#print axioms NAME`");
+            }
+            let Some(full) = st.resolve_global(n) else {
+                return err(pos, format!("unknown `{n}`"));
+            };
+            let mut ax: Vec<String> = st
+                .env
+                .axioms_of(&full)
+                .iter()
+                .map(|a| a.to_string())
+                .collect();
+            ax.sort();
+            st.messages.push(if ax.is_empty() {
+                format!("'{full}' does not depend on any axioms")
+            } else {
+                format!("'{full}' depends on axioms: [{}]", ax.join(", "))
+            });
+            Ok(())
         }
         "check" => {
             let msg = {
@@ -1241,6 +1284,18 @@ fn elab_def(
         name.to_string()
     };
     let full = st.full_name(&name);
+    if let (DefKind::Def | DefKind::Abbrev, DefBody::Arms(arms)) = (kind, body) {
+        st.def_arms
+            .insert(full.as_str().into(), (binders.to_vec(), arms.clone()));
+        if st.var_prefix > 0 {
+            let vs = binders
+                .iter()
+                .take(st.var_prefix)
+                .map(|b| b.name.clone())
+                .collect();
+            st.def_vars.insert(full.as_str().into(), vs);
+        }
+    }
     // `requires h : P` is a last argument `(h : P)` that each call proves.
     let with_pre;
     let binders = if mods.requires.is_empty() {
@@ -1424,7 +1479,7 @@ fn elab_def_main(
         let mut order: Vec<usize> = (0..n).filter(|p| !implicit.contains(p)).collect();
         order.extend(implicit.iter().copied());
         let mut first_err = None;
-        let mut first_inapplicable = true;
+        let mut first_rank = 0;
         let mut found = None;
         let mut exhausted = false;
         for p in order {
@@ -1470,11 +1525,20 @@ fn elab_def_main(
                 }
                 Err(e) => {
                     // Prefer the error of an argument recursion could use.
-                    let inapplicable = e.msg.contains("is not of an inductive type")
+                    // and among those, an error in the body over a call
+                    // that does not decrease this argument.
+                    let rank = if e.msg.contains("is not of an inductive type")
                         || e.msg.contains("is not an earlier argument")
-                        || e.msg.contains("is not available");
-                    if first_err.is_none() || (!inapplicable && first_inapplicable) {
-                        first_inapplicable = inapplicable;
+                        || e.msg.contains("is not available")
+                    {
+                        0
+                    } else if e.msg.contains("is not a structural subterm") {
+                        1
+                    } else {
+                        2
+                    };
+                    if first_err.is_none() || rank > first_rank {
+                        first_rank = rank;
                         first_err = Some(e);
                     }
                 }
@@ -1510,10 +1574,24 @@ fn elab_def_main(
         .map(|u| st.resolve_global(u).unwrap_or_else(|| u.as_str().into()))
         .collect();
     // Definitions a tactic unfolded (`unfold f`, `simp [f]`, `rw [f]`).
-    for n in st.tac_unfold.borrow_mut().drain(..) {
-        if !unfold_n.contains(&n) {
-            unfold_n.push(n);
+    // Its value may hold proofs that unfold others: those too.
+    let mut todo: Vec<Name> = st.tac_unfold.borrow_mut().drain(..).collect();
+    // So do the definitions it lists itself.
+    for n in &unfold_n {
+        if let Some(lee_core::env::DeclKind::Def { unfold, .. }) = st.env.get(n).map(|d| &d.kind) {
+            todo.extend(unfold.iter().cloned());
         }
+    }
+    while let Some(n) = todo.pop() {
+        if unfold_n.contains(&n) {
+            continue;
+        }
+        if let Some(d) = st.env.get(&n) {
+            if let lee_core::env::DeclKind::Def { unfold, .. } = &d.kind {
+                todo.extend(unfold.iter().cloned());
+            }
+        }
+        unfold_n.push(n);
     }
     // Axioms a tactic relies on (`smt`), declared first.
     let axioms: Vec<Command> = st.tac_axioms.borrow_mut().drain(..).collect();
@@ -1645,6 +1723,9 @@ fn elab_def_main(
                 .and_then(|n| n.parse::<u32>().ok())
         }) {
             st.inst_prio.insert(fname.clone(), p);
+        }
+        if mods.attrs.iter().any(|a| a == "scoped") {
+            st.inst_scoped.insert(fname.clone(), st.ns.clone());
         }
     }
     if mods.attrs.iter().any(|a| a == "class") {
@@ -1987,6 +2068,7 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
             let fid = Meta::fvar_id(&frec);
             e.runtime = true;
             e.rec = Some(RecCtx {
+                fixed_vars: all.iter().take(e.st.var_prefix).cloned().collect(),
                 frec: fid,
                 full: spec.full.as_str().into(),
                 short: spec.short.clone(),
@@ -2192,6 +2274,7 @@ fn wf_rec(
         e.m.push_local(&spec.short, full_ty.clone(), None, BinderInfo::Default);
     let fid = Meta::fvar_id(&frec);
     e.rec = Some(RecCtx {
+        fixed_vars: all.iter().take(e.st.var_prefix).cloned().collect(),
         frec: fid,
         full: spec.full.as_str().into(),
         short: spec.short.clone(),
@@ -2469,6 +2552,7 @@ fn struct_rec(
     let goal = sub(&e.m.instantiate(r_ty), &ids, &vals);
     let discrs: Vec<Expr> = intro.iter().map(|d| sub(d, &ids, &vals)).collect();
     e.rec = Some(RecCtx {
+        fixed_vars: all.iter().take(e.st.var_prefix).cloned().collect(),
         frec: fid,
         full: spec.full.as_str().into(),
         short: spec.short.clone(),

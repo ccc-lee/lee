@@ -1,0 +1,377 @@
+import SigmaAlgebra
+import Daniell
+import Std.List
+
+-- 移植註：Lean 版的 `grind` 在此一律改為 `(first | ring | linarith)`，個別無法處理的地方另行改寫。
+
+/-!
+# 測度論兩套體系的對應
+
+1. **積分 ⇒ 測度**：若 Daniell 空間的 L 含有某 σ-代數中所有集合的指示函數，
+   則 μ A := I(1_A) 是該 σ-代數上的可數可加測度（`measureOfDaniell`）。
+   可數可加性正是由 Daniell 的單調收斂定理得到。
+2. **測度 ⇒ 積分**：給定測度，簡單函數 Σ cᵢ·1_{Aᵢ} 的積分定義為 Σ cᵢ·μ(Aᵢ)。
+   證明此定義與表示法無關（`integ_well_defined`）、線性、單調。
+-/
+
+namespace MeasureBridge
+
+open SigmaAlgebra
+open CauchyCalculus (Converges)
+
+variable {α : Type}
+
+open Classical in
+/-- 指示函數 -/
+noncomputable def ind (A : Set α) : α → Rat := fun x => if A x then 1 else 0
+
+theorem ind_nonneg (A : Set α) (x : α) : 0 ≤ ind A x := by
+  unfold ind; split <;> decide
+
+theorem ind_empty : ind (empty : Set α) = fun _ => 0 := by
+  funext x; simp [ind, empty]
+
+/-! ## 1. Daniell 積分 ⇒ 可數可加測度 -/
+
+/-- 前 n 個集合的聯集 -/
+abbrev finUnion (A : Nat → Set α) (n : Nat) : Set α := fun x => ∃ i, i < n ∧ A i x
+
+open Classical in
+theorem finUnion_meas (S : SigmaAlg α) {A : Nat → Set α} (hA : ∀ n, S.Meas (A n)) (n : Nat) :
+    S.Meas (finUnion A n) := by
+  have e : finUnion A n = iUnion (fun i => if i < n then A i else empty) := by
+    apply set_ext
+    intro x
+    constructor
+    · rintro ⟨i, hi, hx⟩
+      exact ⟨i, by simp [hi, hx]⟩
+    · rintro ⟨i, hx⟩
+      by_cases hi : i < n
+      · simp [hi] at hx; exact ⟨i, hi, hx⟩
+      · simp [hi, empty] at hx
+  rw [e]
+  apply S.meas_iUnion
+  intro i
+  by_cases hi : i < n
+  · simp [hi]; exact hA i
+  · simp [hi]; exact S.meas_empty
+
+/-- 不相交時：1_{B(n+1)} = 1_{B n} + 1_{A n} -/
+theorem ind_finUnion_succ {A : Nat → Set α} (hd : PairwiseDisjoint A) (n : Nat) :
+    ind (finUnion A (n + 1)) = fun x => ind (finUnion A n) x + ind (A n) x := by
+  funext x
+  by_cases hn : A n x
+  · have h1 : finUnion A (n + 1) x := ⟨n, by omega, hn⟩
+    have h2 : ¬ finUnion A n x := by
+      rintro ⟨i, hi, hx⟩
+      exact hd i n (by omega) x ⟨hx, hn⟩
+    simp [ind, h1, h2, hn, Rat.zero_add]
+  · by_cases hb : finUnion A n x
+    · have h1 : finUnion A (n + 1) x := by
+        obtain ⟨i, hi, hx⟩ := hb; exact ⟨i, by omega, hx⟩
+      simp [ind, h1, hb, hn, Rat.add_zero]
+    · have h1 : ¬ finUnion A (n + 1) x := by
+        rintro ⟨i, hi, hx⟩
+        by_cases hin : i = n
+        · subst hin; exact hn hx
+        · exact hb ⟨i, by omega, hx⟩
+      simp [ind, h1, hb, hn, Rat.add_zero]
+
+/-- 由 Daniell 積分得到的集合函數是可數可加測度 -/
+noncomputable def measureOfDaniell (D : Daniell.DaniellSpace α) (S : SigmaAlg α)
+    (hS : ∀ A, S.Meas A → D.L (ind A)) : Measure S unfolding psum where
+  μ A := D.I (ind A)
+  nonneg A hA := D.I_nonneg (hS A hA) (ind_nonneg A)
+  empty_zero := by rw [ind_empty]; exact D.I_zero
+  countably_additive A hA hd := by
+    have hB : ∀ n, D.L (ind (finUnion A n)) := fun n => hS _ (finUnion_meas S hA n)
+    -- 部分和 = 前 n 個聯集的積分
+    have hp : ∀ n, psum (fun i => D.I (ind (A i))) n = D.I (ind (finUnion A n)) := by
+      intro n
+      induction n with
+      | zero =>
+          have e : finUnion A 0 = empty := set_ext fun x => ⟨fun ⟨_, hi, _⟩ => by omega, False.elim⟩
+          rw [e, ind_empty, D.I_zero]
+      | succ n ih =>
+          rw [psum, ih, ind_finUnion_succ hd n, D.I_add (hB n) (hS _ (hA n))]
+    have e : (psum fun i => D.I (ind (A i))) = fun n => D.I (ind (finUnion A n)) := funext hp
+    rw [e]
+    -- 單調收斂：1_{B n} 遞增，逐點收斂到 1_{⋃ A}
+    apply D.monotone_convergence hB (hS _ (S.meas_iUnion A hA))
+    · intro n x
+      rw [ind_finUnion_succ hd n]
+      have := ind_nonneg (A n) x
+      (first | ring | linarith)
+    · intro x
+      by_cases hx : iUnion A x
+      · obtain ⟨k, hk⟩ := hx
+        apply converges_of_eventually (k + 1)
+        intro n hn
+        have h1 : finUnion A n x := ⟨k, by omega, hk⟩
+        have h2 : iUnion A x := ⟨k, hk⟩
+        simp [ind, h1, h2]
+      · apply converges_of_eventually 0
+        intro n _
+        have h1 : ¬ finUnion A n x := fun ⟨i, _, h⟩ => hx ⟨i, h⟩
+        simp [ind, h1, hx]
+
+-- Lee：敘述中用到「點估值的 L 恆真」，Lean 靠定義透明直接用 `trivial`；
+-- Lee 的定義預設不展開，所以先證成引理。
+theorem pointEval_L (x₀ : α) (f : α → Rat) : (Daniell.pointEval x₀).L f unfolding Daniell.pointEval :=
+  trivial
+
+/-- 例：點估值積分導出的正是 Dirac 測度 -/
+theorem pointEval_is_dirac (x₀ : α) (A : Set α) :
+    (measureOfDaniell (Daniell.pointEval x₀) (SigmaAlg.powerset α)
+      (fun _ _ => pointEval_L x₀ _)).μ A = (dirac x₀).μ A
+    unfolding Daniell.pointEval measureOfDaniell ind dirac := rfl
+
+/-! ## 2. 測度 ⇒ 簡單函數的積分 -/
+
+/-- 簡單函數：有限個 (係數, 集合) 的組合 Σ cᵢ·1_{Aᵢ} -/
+abbrev SimpleFn (α : Type) := List (Rat × Set α)
+
+noncomputable def eval : SimpleFn α → α → Rat
+  | [] => fun _ => 0
+  | (c, A) :: t => fun x => c * ind A x + eval t x
+
+abbrev AllMeas (S : SigmaAlg α) (s : SimpleFn α) : Prop := ∀ p ∈ s, S.Meas p.2
+
+section Integral
+
+variable {S : SigmaAlg α} (m : Measure S)
+
+/-- 簡單函數的積分 Σ cᵢ·μ(Aᵢ) -/
+def integ : SimpleFn α → Rat
+  | [] => 0
+  | (c, A) :: t => c * m.μ A + integ t
+
+/-- 限制在 E 上的積分 Σ cᵢ·μ(Aᵢ ∩ E) -/
+def integOn (E : Set α) : SimpleFn α → Rat
+  | [] => 0
+  | (c, A) :: t => c * m.μ (inter A E) + integOn E t
+
+theorem allMeas_tail {c : Rat} {A : Set α} {t : SimpleFn α}
+    (h : AllMeas S ((c, A) :: t)) : S.Meas A ∧ AllMeas S t :=
+  ⟨h (c, A) (List.Mem.head _), fun p hp => h p (List.Mem.tail _ hp)⟩
+
+/-- 把 E 分成 E ∩ A 與 E \ A -/
+theorem integOn_split {E A : Set α} (hE : S.Meas E) (hA : S.Meas A) :
+    ∀ s : SimpleFn α, AllMeas S s →
+      integOn m E s = integOn m (inter E A) s + integOn m (diff E A) s unfolding integ integOn eval := by
+  intro s
+  induction s with
+  | nil => intro _; show (0 : Rat) = 0 + 0; (first | ring | linarith)
+  | cons p t ih =>
+      intro hs
+      obtain ⟨c, B⟩ := p
+      obtain ⟨hB, ht⟩ := allMeas_tail hs
+      have hsplit : m.μ (inter B E) = m.μ (inter B (inter E A)) + m.μ (inter B (diff E A)) := by
+        have e : inter B E = union (inter B (inter E A)) (inter B (diff E A)) := by
+          apply set_ext
+          intro x
+          constructor
+          · rintro ⟨hb, he⟩
+            by_cases ha : A x
+            · exact Or.inl ⟨hb, he, ha⟩
+            · exact Or.inr ⟨hb, he, ha⟩
+          · rintro (⟨hb, he, _⟩ | ⟨hb, he, _⟩) <;> exact ⟨hb, he⟩
+        rw [e]
+        exact m.additive (S.meas_inter hB (S.meas_inter hE hA))
+          (S.meas_inter hB (S.meas_diff hE hA))
+          (fun x ⟨⟨_, _, ha⟩, ⟨_, _, hna⟩⟩ => hna ha)
+      simp only [integOn]
+      rw [ih ht, hsplit]
+      (first | ring | linarith)
+
+theorem measure_split {E A : Set α} (hE : S.Meas E) (hA : S.Meas A) :
+    m.μ E = m.μ (inter E A) + m.μ (diff E A) := by
+  have e : E = union (inter E A) (diff E A) := by
+    apply set_ext
+    intro x
+    constructor
+    · intro he
+      by_cases ha : A x
+      · exact Or.inl ⟨he, ha⟩
+      · exact Or.inr ⟨he, ha⟩
+    · rintro (⟨he, _⟩ | ⟨he, _⟩) <;> exact he
+  -- Lean: `conv => lhs; rw [e]`（Lee 沒有 `conv`）
+  rw [congrArg m.μ e]
+  exact m.additive (S.meas_inter hE hA) (S.meas_diff hE hA)
+    (fun x ⟨⟨_, ha⟩, ⟨_, hna⟩⟩ => hna ha)
+
+theorem inter_comm_set (A E : Set α) : inter A E = inter E A :=
+  set_ext fun _ => ⟨fun ⟨a, b⟩ => ⟨b, a⟩, fun ⟨a, b⟩ => ⟨b, a⟩⟩
+
+theorem empty_of_not_exists {E : Set α} (h : ¬ ∃ x, E x) : E = empty :=
+  set_ext fun x => ⟨fun hx => h ⟨x, hx⟩, False.elim⟩
+
+/-- 關鍵引理：簡單函數在 E 上恆等於 k，則 Σ cᵢ·μ(Aᵢ ∩ E) = k·μ(E) -/
+theorem integOn_const :
+    ∀ s : SimpleFn α, AllMeas S s → ∀ (E : Set α) (k : Rat), S.Meas E →
+      (∀ x, E x → eval s x = k) → integOn m E s = k * m.μ E unfolding integOn integ eval := by
+  intro s
+  induction s with
+  | nil =>
+      intro _ E k hE hk
+      show (0 : Rat) = k * m.μ E
+      by_cases hne : ∃ x, E x
+      · obtain ⟨x, hx⟩ := hne
+        have : k = 0 := (hk x hx).symm
+        subst this; (first | ring | linarith)
+      · rw [empty_of_not_exists hne, m.empty_zero]; (first | ring | linarith)
+  | cons p t ih =>
+      intro hs E k hE hk
+      obtain ⟨c, A⟩ := p
+      obtain ⟨hA, ht⟩ := allMeas_tail hs
+      have h1 := ih ht (inter E A) (k - c) (S.meas_inter hE hA) (fun x ⟨he, ha⟩ => by
+        have := hk x he
+        simp [eval, ind, ha] at this
+        (first | ring | linarith))
+      have h2 := ih ht (diff E A) k (S.meas_diff hE hA) (fun x ⟨he, ha⟩ => by
+        have := hk x he
+        simp [eval, ind, ha] at this
+        (first | ring | linarith))
+      show c * m.μ (inter A E) + integOn m E t = k * m.μ E
+      rw [integOn_split m hE hA t ht, h1, h2, inter_comm_set, measure_split m hE hA]
+      (first | ring | linarith)
+
+/-- 關鍵引理（不等式版）：簡單函數在 E 上 ≥ k，則 k·μ(E) ≤ Σ cᵢ·μ(Aᵢ ∩ E) -/
+theorem integOn_ge :
+    ∀ s : SimpleFn α, AllMeas S s → ∀ (E : Set α) (k : Rat), S.Meas E →
+      (∀ x, E x → k ≤ eval s x) → k * m.μ E ≤ integOn m E s unfolding integOn integ eval := by
+  intro s
+  induction s with
+  | nil =>
+      intro _ E k hE hk
+      show k * m.μ E ≤ 0
+      by_cases hne : ∃ x, E x
+      · obtain ⟨x, hx⟩ := hne
+        have hk0 : k ≤ 0 := hk x hx
+        have := Rat.mul_nonneg (show 0 ≤ -k by (first | ring | linarith)) (m.nonneg E hE)
+        rw [Rat.neg_mul] at this
+        (first | ring | linarith)
+      · rw [empty_of_not_exists hne, m.empty_zero]; (first | ring | linarith)
+  | cons p t ih =>
+      intro hs E k hE hk
+      obtain ⟨c, A⟩ := p
+      obtain ⟨hA, ht⟩ := allMeas_tail hs
+      have h1 := ih ht (inter E A) (k - c) (S.meas_inter hE hA) (fun x ⟨he, ha⟩ => by
+        have := hk x he
+        simp [eval, ind, ha] at this
+        (first | ring | linarith))
+      have h2 := ih ht (diff E A) k (S.meas_diff hE hA) (fun x ⟨he, ha⟩ => by
+        have := hk x he
+        simp [eval, ind, ha] at this
+        (first | ring | linarith))
+      show k * m.μ E ≤ c * m.μ (inter A E) + integOn m E t
+      rw [integOn_split m hE hA t ht, inter_comm_set, measure_split m hE hA]
+      (first | ring | linarith)
+
+theorem integOn_univ : ∀ s : SimpleFn α, integOn m univ s = integ m s unfolding integOn integ eval := by
+  intro s
+  induction s with
+  | nil => rfl
+  | cons p t ih =>
+      obtain ⟨c, A⟩ := p
+      have e : inter A univ = A := set_ext fun _ => ⟨fun h => h.1, fun h => ⟨h, trivial⟩⟩
+      simp only [integOn, integ, e, ih]
+
+/-! ### 線性 -/
+
+/-- 數乘 -/
+def smul (a : Rat) (s : SimpleFn α) : SimpleFn α := s.map fun p => (a * p.1, p.2)
+
+theorem eval_append (s t : SimpleFn α) (x : α) : eval (s ++ t) x = eval s x + eval t x := by
+  induction s with
+  | nil => simp [eval]; (first | ring | linarith)
+  | cons p s ih => obtain ⟨c, A⟩ := p; simp [eval, ih]; (first | ring | linarith)
+
+theorem integ_append (s t : SimpleFn α) : integ m (s ++ t) = integ m s + integ m t := by
+  induction s with
+  | nil => simp [integ]; (first | ring | linarith)
+  | cons p s ih => obtain ⟨c, A⟩ := p; simp [integ, ih]; (first | ring | linarith)
+
+theorem eval_smul (a : Rat) (s : SimpleFn α) (x : α) : eval (smul a s) x = a * eval s x := by
+  induction s with
+  | nil => simp [smul, eval] <;> (first | ring | linarith)
+  | cons p s ih =>
+      obtain ⟨c, A⟩ := p
+      simp only [smul, List.map, eval] at ih ⊢
+      rw [ih]; (first | ring | linarith)
+
+theorem integ_smul (a : Rat) (s : SimpleFn α) : integ m (smul a s) = a * integ m s := by
+  induction s with
+  | nil => simp [smul, integ] <;> (first | ring | linarith)
+  | cons p s ih =>
+      obtain ⟨c, A⟩ := p
+      simp only [smul, List.map, integ] at ih ⊢
+      rw [ih]; (first | ring | linarith)
+
+theorem allMeas_append {s t : SimpleFn α} (hs : AllMeas S s) (ht : AllMeas S t) :
+    AllMeas S (s ++ t) := by
+  intro p hp
+  rcases List.mem_append.mp hp with h | h
+  · exact hs p h
+  · exact ht p h
+
+theorem allMeas_smul {a : Rat} {s : SimpleFn α} (hs : AllMeas S s) : AllMeas S (smul a s) := by
+  intro p hp
+  simp only [smul, List.mem_map] at hp
+  obtain ⟨q, hq, rfl⟩ := hp
+  exact hs q hq
+
+/-! ### 與表示法無關、單調 -/
+
+/-- 兩個表示法給出同一函數，則積分相同 -/
+theorem integ_well_defined {s t : SimpleFn α} (hs : AllMeas S s) (ht : AllMeas S t)
+    (h : ∀ x, eval s x = eval t x) : integ m s = integ m t := by
+  let u := s ++ smul (-1) t
+  have hu : AllMeas S u := allMeas_append hs (allMeas_smul ht)
+  have h0 : ∀ x, univ x → eval u x = 0 := by
+    intro x _
+    show eval (s ++ smul (-1) t) x = 0
+    rw [eval_append, eval_smul, h x]; (first | ring | linarith)
+  have := integOn_const m u hu univ 0 S.meas_univ h0
+  rw [integOn_univ] at this
+  show integ m s = integ m t
+  have e : integ m u = integ m s + -1 * integ m t := by
+    show integ m (s ++ smul (-1) t) = _
+    rw [integ_append, integ_smul]
+  (first | ring | linarith)
+
+/-- 單調：處處 s ≤ t ⟹ ∫ s ≤ ∫ t -/
+theorem integ_mono {s t : SimpleFn α} (hs : AllMeas S s) (ht : AllMeas S t)
+    (h : ∀ x, eval s x ≤ eval t x) : integ m s ≤ integ m t := by
+  let u := t ++ smul (-1) s
+  have hu : AllMeas S u := allMeas_append ht (allMeas_smul hs)
+  have h0 : ∀ x, univ x → 0 ≤ eval u x := by
+    intro x _
+    show 0 ≤ eval (t ++ smul (-1) s) x
+    rw [eval_append, eval_smul]; have := h x; (first | ring | linarith)
+  have := integOn_ge m u hu univ 0 S.meas_univ h0
+  rw [integOn_univ] at this
+  have e : integ m u = integ m t + -1 * integ m s := by
+    show integ m (t ++ smul (-1) s) = _
+    rw [integ_append, integ_smul]
+  (first | ring | linarith)
+
+/-- 指示函數的積分就是測度 -/
+theorem integ_ind (A : Set α) : integ m [(1, A)] = m.μ A := by
+  simp [integ]; (first | ring | linarith)
+
+end Integral
+
+/-! ### 測試 -/
+
+example (x₀ : Nat) (A : Set Nat) :
+    (measureOfDaniell (Daniell.pointEval x₀) (SigmaAlg.powerset Nat)
+      (fun _ _ => pointEval_L x₀ _)).μ A = (dirac x₀).μ A := pointEval_is_dirac x₀ A
+
+/-- 同一函數 1_A 的兩種寫法：[(1,A)] 與 [(2,A), (−1,A)]，積分相同 -/
+example (A : Set Nat) :
+    integ (dirac 0) [(1, A)] = integ (dirac 0) [(2, A), (-1, A)] unfolding SigmaAlg.powerset :=
+  integ_well_defined (dirac 0) (fun _ _ => trivial) (fun _ _ => trivial)
+    (fun x => by simp [eval]; (first | ring | linarith))
+
+end MeasureBridge

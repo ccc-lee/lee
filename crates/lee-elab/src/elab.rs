@@ -43,6 +43,7 @@ pub fn err<T>(pos: Pos, msg: impl Into<String>) -> EResult<T> {
 }
 
 /// An argument: syntax still to elaborate, or a term already elaborated.
+#[derive(Clone)]
 pub enum AArg<'s> {
     Syn(&'s ast::Expr),
     Done(Expr, Expr),
@@ -65,6 +66,9 @@ pub struct StructRec {
 pub struct RecCtx {
     /// The recursive function as a local.
     pub frec: u64,
+    /// Its leading parameters from `variable`: Lean fixes them in
+    /// recursive calls (`f t` for `f m t`).
+    pub fixed_vars: Vec<Expr>,
     pub full: Name,
     pub short: String,
     pub lparams: Vec<Name>,
@@ -81,6 +85,15 @@ pub struct WfRec {
     pub mlam: Expr,
     pub nargs: usize,
     pub decreasing: Option<Vec<ast::Tactic>>,
+}
+
+pub struct PendingBy {
+    pub hole: Expr,
+    pub ty: Expr,
+    pub tacs: Vec<ast::Tactic>,
+    pub live: Vec<u64>,
+    pub scope: Vec<(String, Expr)>,
+    pub pos: Pos,
 }
 
 pub struct PendingInst {
@@ -117,6 +130,20 @@ pub struct Elab<'a> {
     pub allow_redundant: bool,
     /// `simp` discharges a rule's premises; `rw` makes them side goals.
     pub rw_discharge: bool,
+    /// `split`: the name of the split `if`'s instance in scope.
+    pub split_inst: Option<String>,
+    /// Definitions whose equations are in use (`simp [f]`, `rw [f]`).
+    pub eq_defs: Vec<Name>,
+    /// The rule being rewritten with is a `↔` used without `propext`: it
+    /// applies only to a whole goal or hypothesis (`Iff.mpr`, `Iff.mp`).
+    pub rw_iff: bool,
+    /// How many `check`/`elab` calls are in progress.
+    pub term_depth: usize,
+    /// `by` blocks inside a term whose goals still had holes: they run when
+    /// the outermost term is done, as in Lean.
+    pub pending_by: Vec<PendingBy>,
+    /// `synth` was called on a goal whose out-arguments are its own holes.
+    pub synth_out_fresh: bool,
     pub rw_side: Vec<crate::tactic::Goal>,
     /// The last `omega` problem's rows `d₀ + Σ dⱼ xⱼ ≤ 0`, for branching.
     pub omega_rows: Vec<Vec<i128>>,
@@ -126,6 +153,8 @@ pub struct Elab<'a> {
     pub wf_pending: Vec<(crate::tactic::Goal, Option<Vec<ast::Tactic>>, Pos)>,
     /// `omega`: the disequalities of the context.
     pub omega_nes: Vec<(Expr, Expr, Expr)>,
+    /// Disjunctions `omega` has already split (and how deep it is).
+    pub omega_split: Vec<u64>,
 }
 
 pub fn is_auto_bound_name(s: &str) -> bool {
@@ -283,11 +312,18 @@ impl<'a> Elab<'a> {
             tac_holes: None,
             allow_redundant: false,
             rw_discharge: false,
+            split_inst: None,
+            eq_defs: Vec::new(),
+            rw_iff: false,
+            term_depth: 0,
+            pending_by: Vec::new(),
+            synth_out_fresh: false,
             rw_side: Vec::new(),
             omega_rows: Vec::new(),
             omega_pinning: false,
             wf_pending: Vec::new(),
             omega_nes: Vec::new(),
+            omega_split: Vec::new(),
         }
     }
 
@@ -387,11 +423,53 @@ impl<'a> Elab<'a> {
 
     /// Elaborates `e` against `expected`; returns the term.
     pub fn check(&mut self, e: &ast::Expr, expected: &Expr) -> EResult<Expr> {
+        self.term_depth += 1;
+        let r = self.check_inner(e, expected);
+        self.term_depth -= 1;
+        self.term_done(r)
+    }
+
+    /// The end of a term: at the outermost one, the `by` blocks it put off.
+    fn term_done<T>(&mut self, r: EResult<T>) -> EResult<T> {
+        if self.term_depth > 0 || self.pending_by.is_empty() {
+            return r;
+        }
+        let pend = std::mem::take(&mut self.pending_by);
+        let r = r?;
+        for p in pend {
+            let saved = (self.m.live.clone(), self.scope.clone());
+            self.m.live = p.live.clone();
+            self.scope = p.scope.clone();
+            let ty = self.m.instantiate(&p.ty);
+            let mut goals = vec![crate::tactic::Goal {
+                hole: p.hole.clone(),
+                ty,
+                live: p.live,
+                scope: p.scope,
+            }];
+            let out = self.run_tacs(&p.tacs, &mut goals);
+            self.m.live = saved.0;
+            self.scope = saved.1;
+            out?;
+            if !goals.is_empty() {
+                return err(
+                    p.pos,
+                    format!("unsolved goals\n{}", self.show_goals(&goals)),
+                );
+            }
+        }
+        Ok(r)
+    }
+
+    fn check_inner(&mut self, e: &ast::Expr, expected: &Expr) -> EResult<Expr> {
         // Implicit lambdas: `fun x => ...` against `{α : Type} → ...`.
         let opts_out = matches!(
             &e.kind,
             ExprKind::Explicit(..) | ExprKind::Hole | ExprKind::NamedHole(_)
-        ) || matches!(&e.kind, ExprKind::Lam(bs, _) if bs.first().is_some_and(|b| b.kind != ast::BinderKind::Explicit));
+        ) || matches!(&e.kind, ExprKind::Lam(bs, _) if bs.first().is_some_and(|b| b.kind != ast::BinderKind::Explicit))
+            // `by intro x …` names the implicit binders itself (as in Lean,
+            // where a tactic block never gets implicit lambdas).
+            || matches!(&e.kind, ExprKind::By(ts) if ts.first().is_some_and(|t| matches!(t.kind, ast::TacticKind::Intro(_) | ast::TacticKind::Intros)));
         if !opts_out {
             let w = self.whnf(expected, e.pos)?;
             if let Kind::Pi(b, dom, body) = w.kind() {
@@ -446,6 +524,32 @@ impl<'a> Elab<'a> {
                 [t.clone(), inst],
             )));
         }
+        // `(n : R)` for `n : Nat` or `n : Int`: `NatCast.natCast n`,
+        // `IntCast.intCast n`, as in Lean.
+        let from = g.const_name().map(|n| n.to_string());
+        let cast = match from.as_deref() {
+            Some("Nat") => Some(("NatCast", "NatCast.natCast")),
+            Some("Int") => Some(("IntCast", "IntCast.intCast")),
+            _ => None,
+        };
+        if let Some((class, method)) = cast {
+            let rigid = matches!(w.head().kind(), Kind::Const(..) | Kind::FVar(..));
+            if self.st.env.get(class).is_some() && !is_flex(&w) && rigid {
+                let sort = self.infer(&w, pos)?;
+                let sort = self.whnf(&sort, pos)?;
+                if let Kind::Sort(lee_core::level::Level::Succ(u)) = sort.kind() {
+                    let u = (**u).clone();
+                    let goal = Expr::app(Expr::cnst(class.into(), vec![u.clone()]), want.clone());
+                    let live = self.m.live.clone();
+                    if let Some(inst) = self.synth(&goal, &live, 0, pos)? {
+                        return Ok(Some(Expr::apps(
+                            Expr::cnst(method.into(), vec![u]),
+                            [want.clone(), inst, t.clone()],
+                        )));
+                    }
+                }
+            }
+        }
         Ok(None)
     }
 
@@ -475,6 +579,13 @@ impl<'a> Elab<'a> {
 
     /// Elaborates `e`, using `expected` as a hint; returns the term and its type.
     pub fn elab(&mut self, e: &ast::Expr, expected: Option<&Expr>) -> EResult<(Expr, Expr)> {
+        self.term_depth += 1;
+        let r = self.elab_inner(e, expected);
+        self.term_depth -= 1;
+        self.term_done(r)
+    }
+
+    fn elab_inner(&mut self, e: &ast::Expr, expected: Option<&Expr>) -> EResult<(Expr, Expr)> {
         self.m.cur_pos = (e.pos.line, e.pos.col);
         let pos = e.pos;
         match &e.kind {
@@ -1121,6 +1232,13 @@ impl<'a> Elab<'a> {
             "::" => ("List.cons", false),
             "=" => ("Eq", false),
             "≠" => ("Ne", false),
+            // `a ∈ s` is `Membership.mem s a`, as in Lean.
+            "∈" => ("Membership.mem", true),
+            "∉" => {
+                let (m, _) = self.elab_binop("∈", a, b, None, pos)?;
+                let t = self.mk_app_const("Not", vec![], vec![m]);
+                return Ok((t, Expr::sort(Level::Zero)));
+            }
             "!=" => ("bne", false),
             "<<<" => ("ShiftLeft.shiftLeft", false),
             ">>>" => ("ShiftRight.shiftRight", false),
@@ -1505,6 +1623,48 @@ impl<'a> Elab<'a> {
         let pos = head.pos;
         let explicit = matches!(head.kind, ExprKind::Explicit(..));
         let (f, fty, selfarg, is_rec) = self.resolve_head(head, expected)?;
+        let mut fixed = match (&self.rec, is_rec && selfarg.is_none() && !explicit) {
+            (Some(r), true) => r.fixed_vars.clone(),
+            _ => Vec::new(),
+        };
+        // A `def` with `variable` parameters, called inside its own
+        // equations (`simp [f]`): those parameters as in scope.
+        if fixed.is_empty() && !is_rec && selfarg.is_none() && !explicit {
+            let c = f.const_name().filter(|c| self.eq_defs.contains(*c));
+            if let Some(vs) = c.and_then(|c| self.st.def_vars.get(c)).cloned() {
+                let xs: Vec<Expr> = vs.iter().filter_map(|v| self.lookup_local(v)).collect();
+                if xs.len() == vs.len() && !vs.iter().any(|v| v.starts_with('_')) {
+                    fixed = xs;
+                }
+            }
+        }
+        if !fixed.is_empty() {
+            // As Lean: the section variables fixed; else written out.
+            let mk = self.m.mark();
+            let f2 = Expr::apps(f.clone(), fixed);
+            let r = self.infer(&f2, pos).and_then(|fty2| {
+                self.apply_args(
+                    f2,
+                    fty2,
+                    args.clone().into(),
+                    named.clone(),
+                    None,
+                    expected,
+                    explicit,
+                    pos,
+                )
+            });
+            match r {
+                Ok((t, ty)) => {
+                    if is_rec {
+                        let t2 = self.rec_call(&t, pos)?;
+                        return Ok((t2, ty));
+                    }
+                    return Ok((t, ty));
+                }
+                Err(_) => self.m.rollback(mk),
+            }
+        }
         let (t, ty) =
             self.apply_args(f, fty, args.into(), named, selfarg, expected, explicit, pos)?;
         if is_rec {
@@ -1640,7 +1800,14 @@ impl<'a> Elab<'a> {
                     break;
                 }
                 self.m.new_mvar(dom.clone(), MOrigin::Natural)
-            } else if !explicit && b.info == BinderInfo::Instance {
+            } else if b.info == BinderInfo::Instance
+                && (!explicit
+                    || matches!(args.front(), Some(AArg::Syn(a)) if matches!(a.kind, ast::ExprKind::Hole)))
+            {
+                // `@f _` at an instance argument: the instance search fills it.
+                if explicit {
+                    args.pop_front();
+                }
                 let h = self.m.new_mvar(dom.clone(), MOrigin::Instance);
                 self.pending_inst.push(PendingInst {
                     hole: h.clone(),
@@ -1700,6 +1867,12 @@ impl<'a> Elab<'a> {
             };
             f = Expr::app(f, val.clone());
             fty = body.instantiate1(&val);
+            // As Lean's `instantiate`: a λ put at the head of an
+            // application is applied (`div := fun a b => …` makes the next
+            // field's type `a / a`, not `(fun a b => …) a a`).
+            if matches!(val.kind(), Kind::Lam(..)) {
+                fty = beta_lams(&fty);
+            }
         }
         if !named.is_empty() {
             return err(pos, format!("no argument named `{}`", named[0].0));
@@ -2178,7 +2351,35 @@ impl<'a> Elab<'a> {
                     progress = true;
                     continue;
                 }
-                let goal = self.m.instantiate(&p.ty);
+                let mut goal = self.m.instantiate(&p.ty);
+                if self.m.first_unassigned(&self.mask_outs(&goal)).is_some() {
+                    // A class's own instance parameters (`[Mul R]` in
+                    // `CommRing R`) left as holes: search for them first.
+                    let (_, args) = goal.unfold_apps();
+                    for a in args.iter().filter(|a| is_flex(a)) {
+                        let saved = std::mem::replace(&mut self.m.live, p.ctx.clone());
+                        let aty = self.infer(a, p.pos).map(|t| self.m.instantiate(&t));
+                        let fill = match aty {
+                            Ok(aty)
+                                if self.m.first_unassigned(&aty).is_none()
+                                    && aty
+                                        .head()
+                                        .const_name()
+                                        .is_some_and(|c| self.st.classes.contains(c)) =>
+                            {
+                                self.synth(&aty, &p.ctx, 0, p.pos)?
+                            }
+                            _ => None,
+                        };
+                        self.m.live = saved;
+                        if let Some(v) = fill {
+                            if self.defeq(a, &v, p.pos)? {
+                                progress = true;
+                            }
+                        }
+                    }
+                    goal = self.m.instantiate(&p.ty);
+                }
                 if self.m.first_unassigned(&self.mask_outs(&goal)).is_some() && !force {
                     self.pending_inst.push(p);
                     continue;
@@ -2329,9 +2530,11 @@ impl<'a> Elab<'a> {
         // Out-params: search with fresh holes there, then unify.
         if let Some(outs) = self.st.out_params.get(&class).cloned() {
             let (h, args) = goal.unfold_apps();
-            let fresh = outs
-                .iter()
-                .all(|i| args.get(*i).map(is_flex).unwrap_or(true));
+            // The out-arguments are searched with holes of their own (made
+            // here, so not again one level down), then unified: a value or
+            // a hole of the caller's (`?m Γ`) is not matched against the
+            // instance directly.
+            let fresh = std::mem::replace(&mut self.synth_out_fresh, false);
             if !fresh {
                 let mut args2 = args.clone();
                 for i in &outs {
@@ -2342,7 +2545,10 @@ impl<'a> Elab<'a> {
                 }
                 let goal2 = Expr::apps(h.clone(), args2);
                 let mk = self.m.mark();
-                return match self.synth(&goal2, ctx, depth, pos)? {
+                self.synth_out_fresh = true;
+                let r = self.synth(&goal2, ctx, depth, pos);
+                self.synth_out_fresh = false;
+                return match r? {
                     Some(v) => {
                         let g2 = self.m.instantiate(&goal2);
                         if self.defeq(&goal, &g2, pos)? {
@@ -2401,9 +2607,19 @@ impl<'a> Elab<'a> {
             self.m.rollback(mk);
         }
         let mut insts = self.st.instances.get(&class).cloned().unwrap_or_default();
+        insts.retain(|i| match self.st.inst_scoped.get(i) {
+            None => true,
+            Some(ns) => {
+                self.st.opens.iter().any(|o| o == ns)
+                    || self.st.ns == *ns
+                    || self.st.ns.starts_with(&format!("{ns}."))
+            }
+        });
         insts.reverse();
         // Higher priority first; among equals, the latest first.
         insts.sort_by_key(|i| std::cmp::Reverse(*self.st.inst_prio.get(i).unwrap_or(&1000)));
+        // Problems postponed before this search are not its own.
+        let postponed0 = self.m.postponed.len();
         for inst in insts.iter() {
             let mk = self.m.mark();
             let (mut t, mut ty) = self.const_term(inst, None, pos)?;
@@ -2416,8 +2632,8 @@ impl<'a> Elab<'a> {
                 t = Expr::app(t, h.clone());
                 ty = body.instantiate1(&h);
             }
-            if self.defeq(&ty, &goal, pos)? && self.same_goal(&goal) && self.m.postponed.is_empty()
-            {
+            let d1 = self.defeq_inst(&ty, &goal, &class, pos)?;
+            if d1 && self.same_goal(&goal) && self.m.postponed.len() <= postponed0 {
                 let mut ok = true;
                 for (h, d) in subgoals {
                     let d = self.m.instantiate(&d);
@@ -2443,18 +2659,41 @@ impl<'a> Elab<'a> {
 }
 
 impl<'a> Elab<'a> {
+    /// An instance's type against the goal: the out-params last, once the
+    /// other arguments have fixed them (`?a =?= ?n` alone would wait).
+    fn defeq_inst(&mut self, ty: &Expr, goal: &Expr, class: &Name, pos: Pos) -> EResult<bool> {
+        let Some(outs) = self.st.out_params.get(class).cloned() else {
+            return self.defeq(ty, goal, pos);
+        };
+        let (h1, a1) = ty.unfold_apps();
+        let (h2, a2) = goal.unfold_apps();
+        if a1.len() != a2.len() || !self.defeq(&h1, &h2, pos)? {
+            return self.defeq(ty, goal, pos);
+        }
+        for pass in [false, true] {
+            for i in 0..a1.len() {
+                if outs.contains(&i) == pass && !self.defeq(&a1[i], &a2[i], pos)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// The goal was not refined by the search, except in its out-params.
     fn same_goal(&self, goal: &Expr) -> bool {
         let g = self.m.instantiate(goal);
         self.mask_outs(&g) == self.mask_outs(goal)
     }
 
-    /// The goal with its out-param arguments replaced by `Prop`.
+    /// The goal with its out-param arguments replaced by `Prop` (and the
+    /// class's universe levels, which the out-params' types may fix, gone).
     pub fn mask_outs(&self, goal: &Expr) -> Expr {
         let (h, args) = goal.unfold_apps();
         let Some(outs) = h.const_name().and_then(|c| self.st.out_params.get(c)) else {
             return goal.clone();
         };
+        let h = Expr::cnst(h.const_name().unwrap().clone(), vec![]);
         let args: Vec<Expr> = args
             .iter()
             .enumerate()
@@ -2538,4 +2777,37 @@ pub fn string_lit(s: &str) -> Expr {
         );
     }
     Expr::app(Expr::cnst("String.mk".into(), vec![]), l)
+}
+
+/// Reduces every application whose head is a λ.
+pub fn beta_lams(e: &Expr) -> Expr {
+    if !has_lam_app(e) {
+        return e.clone();
+    }
+    match e.kind() {
+        Kind::App(..) => {
+            let (h, args) = e.unfold_apps();
+            let args: Vec<Expr> = args.iter().map(beta_lams).collect();
+            if matches!(h.kind(), Kind::Lam(..)) {
+                beta_lams(&crate::tactic::head_beta(&Expr::apps(h.clone(), args)))
+            } else {
+                Expr::apps(beta_lams(&h), args)
+            }
+        }
+        Kind::Lam(b, d, body) => Expr::lam(b.clone(), beta_lams(d), beta_lams(body)),
+        Kind::Pi(b, d, body) => Expr::pi(b.clone(), beta_lams(d), beta_lams(body)),
+        Kind::Let(n, t, v, body) => {
+            Expr::let_(n.clone(), beta_lams(t), beta_lams(v), beta_lams(body))
+        }
+        _ => e.clone(),
+    }
+}
+
+fn has_lam_app(e: &Expr) -> bool {
+    match e.kind() {
+        Kind::App(f, a) => matches!(f.kind(), Kind::Lam(..)) || has_lam_app(f) || has_lam_app(a),
+        Kind::Lam(_, d, b) | Kind::Pi(_, d, b) => has_lam_app(d) || has_lam_app(b),
+        Kind::Let(_, t, v, b) => has_lam_app(t) || has_lam_app(v) || has_lam_app(b),
+        _ => false,
+    }
 }

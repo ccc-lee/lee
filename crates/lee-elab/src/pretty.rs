@@ -177,6 +177,11 @@ impl<'m, 'e> Pretty<'m, 'e> {
             }
             match (n.as_str(), args.len()) {
                 ("OfNat.ofNat", 3) => return self.go(&args[1], prec),
+                ("Membership.mem", 5) => {
+                    let a = self.go(&args[4], 51);
+                    let b = self.go(&args[3], 51);
+                    return Self::paren(format!("{a} ∈ {b}"), prec, 50);
+                }
                 ("Not", 1) => return Self::paren(format!("¬{}", self.go(&args[0], 100)), prec, 40),
                 ("List.nil", 1) => return "[]".into(),
                 ("Exists", 2) => {

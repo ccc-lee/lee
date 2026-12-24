@@ -45,6 +45,8 @@ pub struct Parser {
     /// Macro expansions in progress (a bound stops a macro that expands to
     /// itself).
     expansions: usize,
+    /// Declarations that follow the one `decl` returned (`open X in d`).
+    pending: Vec<Decl>,
 }
 
 const CONT: &[&str] = &["then", "else"];
@@ -68,6 +70,8 @@ fn binop_info(t: &Tok) -> Option<(&'static str, u32, bool)> {
         "==" => ("==", 50, false),
         "!=" => ("!=", 50, false),
         "≠" => ("≠", 50, false),
+        "∈" => ("∈", 50, false),
+        "∉" => ("∉", 50, false),
         "<" => ("<", 50, false),
         ">" => (">", 50, false),
         "<=" | "≤" => ("≤", 50, false),
@@ -104,6 +108,7 @@ impl Parser {
             else_if_col: None,
             universes: Vec::new(),
             expansions: 0,
+            pending: Vec::new(),
             toks,
             i: 0,
             frames: vec![Frame {
@@ -708,8 +713,39 @@ impl Parser {
                     }
                 }
             }
+            // `∀ x ∈ s, p` is `∀ x, x ∈ s → p`; `∃ x < n, p` is
+            // `∃ x, x < n ∧ p` (also `∉ ≤ ≥ > ≠`).
+            let mut bound = None;
+            if let Tok::Sym(op) = self.peek().clone() {
+                if let Some((op, _, _)) = binop_info(&Tok::Sym(op)) {
+                    if matches!(op, "∈" | "∉" | "<" | "≤" | ">" | "≥" | "≠") {
+                        self.next();
+                        bound = Some((op, self.expr(51)?));
+                    }
+                }
+            }
             self.expect_sym(",")?;
-            let body = self.term()?;
+            let mut body = self.term()?;
+            if let Some((op, rhs)) = bound {
+                for b in bs.iter().rev() {
+                    let var = Expr {
+                        pos: b.pos,
+                        kind: ExprKind::Ident(b.name.clone(), None),
+                    };
+                    let hyp = Expr {
+                        pos,
+                        kind: ExprKind::BinOp(op, Box::new(var), Box::new(rhs.clone())),
+                    };
+                    body = Expr {
+                        pos,
+                        kind: if exists {
+                            ExprKind::BinOp("∧", Box::new(hyp), Box::new(body))
+                        } else {
+                            ExprKind::Arrow(Box::new(hyp), Box::new(body))
+                        },
+                    };
+                }
+            }
             return Ok(Some(Expr {
                 pos,
                 kind: if exists {
@@ -1652,11 +1688,80 @@ impl Parser {
     }
 
     fn tac_at(&mut self) -> PResult<Option<String>> {
-        if self.eat_kw("at") {
-            Ok(Some(self.ident()?))
-        } else {
-            Ok(None)
+        let mut locs = self.tac_ats()?;
+        if locs.len() > 1 {
+            return self.err("this tactic takes one location");
         }
+        Ok(locs.pop().unwrap_or(None))
+    }
+
+    /// `at h₁ h₂ ⊢`: the locations, `None` for the goal; no `at` is the goal.
+    fn tac_ats(&mut self) -> PResult<Vec<Option<String>>> {
+        if !self.eat_kw("at") {
+            return Ok(vec![None]);
+        }
+        if self.eat_sym("*") {
+            return Ok(vec![Some("*".into())]);
+        }
+        let mut locs = Vec::new();
+        loop {
+            if self.eat_sym("⊢") {
+                locs.push(None);
+            } else if let Tok::Ident(n) = self.peek().clone() {
+                if KEYWORDS.contains(&n.as_str()) {
+                    break;
+                }
+                self.next();
+                locs.push(Some(n));
+            } else {
+                break;
+            }
+        }
+        if locs.is_empty() {
+            return self.err("expected a hypothesis or `⊢` after `at`");
+        }
+        Ok(locs)
+    }
+
+    /// One tactic per location: in order; with `lenient`, each may fail
+    /// (as `simp at h ⊢` does where it makes no progress).
+    fn at_each(
+        &self,
+        locs: Vec<Option<String>>,
+        lenient: bool,
+        pos: Pos,
+        mut mk: impl FnMut(Option<String>) -> TacticKind,
+    ) -> TacticKind {
+        if locs.len() == 1 && locs[0].as_deref() == Some("*") {
+            return TacticKind::AtAll(
+                Box::new(Tactic {
+                    kind: mk(Some("*".into())),
+                    pos,
+                }),
+                Box::new(Tactic {
+                    kind: mk(None),
+                    pos,
+                }),
+            );
+        }
+        if locs.len() == 1 {
+            return mk(locs.into_iter().next().unwrap());
+        }
+        let ts = locs
+            .into_iter()
+            .map(|l| {
+                let t = Tactic { kind: mk(l), pos };
+                if lenient {
+                    Tactic {
+                        kind: TacticKind::Try(vec![t]),
+                        pos,
+                    }
+                } else {
+                    t
+                }
+            })
+            .collect();
+        TacticKind::Paren(ts)
     }
 
     fn rw_rules(&mut self) -> PResult<Vec<RwRule>> {
@@ -1760,12 +1865,144 @@ impl Parser {
         };
         self.next();
         match name.as_str() {
-            "intro" => k(TacticKind::Intro(self.tac_names())),
+            "intro" => {
+                // `intro x ⟨a, b⟩`: a pattern is a fresh name taken apart
+                // with `obtain`.
+                let mut seq = Vec::new();
+                let mut names = self.tac_names();
+                let mut n = 0;
+                while self.is_sym("⟨") {
+                    let p = self.rpat_atom()?;
+                    let tmp = format!("x✝{n}");
+                    n += 1;
+                    names.push(tmp.clone());
+                    seq.push(Tactic {
+                        kind: TacticKind::Intro(std::mem::take(&mut names)),
+                        pos,
+                    });
+                    seq.push(Tactic {
+                        kind: TacticKind::Obtain(
+                            p,
+                            Expr {
+                                pos,
+                                kind: ExprKind::Ident(tmp, None),
+                            },
+                        ),
+                        pos,
+                    });
+                    names = self.tac_names();
+                }
+                if seq.is_empty() {
+                    k(TacticKind::Intro(names))
+                } else {
+                    if !names.is_empty() {
+                        seq.push(Tactic {
+                            kind: TacticKind::Intro(names),
+                            pos,
+                        });
+                    }
+                    k(TacticKind::Paren(seq))
+                }
+            }
+            // `rintro x ⟨a, b⟩ (h | h)`: `intro` and `rcases` for each pattern.
+            "rintro" => {
+                let mut seq = Vec::new();
+                let mut n = 0;
+                while self.is_sym("⟨")
+                    || self.is_sym("(")
+                    || self.is_sym("_")
+                    || matches!(self.peek(), Tok::Ident(_))
+                {
+                    if let Tok::Ident(_) = self.peek() {
+                        let names = self.tac_names();
+                        if names.is_empty() {
+                            break;
+                        }
+                        seq.push(Tactic {
+                            kind: TacticKind::Intro(names),
+                            pos,
+                        });
+                        continue;
+                    }
+                    let p = self.rpat_atom()?;
+                    if let RPat::Name(x) = &p {
+                        seq.push(Tactic {
+                            kind: TacticKind::Intro(vec![x.clone()]),
+                            pos,
+                        });
+                        continue;
+                    }
+                    let tmp = format!("x✝r{n}");
+                    n += 1;
+                    seq.push(Tactic {
+                        kind: TacticKind::Intro(vec![tmp.clone()]),
+                        pos,
+                    });
+                    seq.push(Tactic {
+                        kind: TacticKind::Obtain(
+                            p,
+                            Expr {
+                                pos,
+                                kind: ExprKind::Ident(tmp, None),
+                            },
+                        ),
+                        pos,
+                    });
+                }
+                if seq.is_empty() {
+                    return self.err("`rintro` needs a pattern");
+                }
+                k(TacticKind::Paren(seq))
+            }
             "intros" => k(TacticKind::Intros),
             "exact" => k(TacticKind::Exact(self.term()?)),
             "run_tac" => k(TacticKind::RunTac(self.term()?)),
             "apply" => k(TacticKind::Apply(self.term()?)),
+            // `funext x y`: `apply funext; intro x`, for each name.
+            "funext" => {
+                let mut names = self.tac_names();
+                if names.is_empty() {
+                    names.push("x✝funext".into());
+                }
+                let mut seq = Vec::new();
+                for x in names {
+                    seq.push(Tactic {
+                        kind: TacticKind::Apply(Expr {
+                            pos,
+                            kind: ExprKind::Ident("funext".into(), None),
+                        }),
+                        pos,
+                    });
+                    seq.push(Tactic {
+                        kind: TacticKind::Intro(vec![x]),
+                        pos,
+                    });
+                }
+                k(TacticKind::Paren(seq))
+            }
             "refine" => k(TacticKind::Refine(self.term()?)),
+            // `let x : T := v`: `refine let x : T := v; ?_`, so that `x`
+            // keeps its value in the goal's context.
+            "let" => {
+                self.no_let_rec()?;
+                let name = self.ident()?;
+                let binders = self.binder_groups(true)?;
+                let ty = if self.eat_sym(":") {
+                    Some(Box::new(self.term()?))
+                } else {
+                    None
+                };
+                self.expect_sym(":=")?;
+                let val = self.term()?;
+                let hole = Expr {
+                    pos,
+                    kind: ExprKind::NamedHole("_".into()),
+                };
+                k(TacticKind::Refine(Expr {
+                    pos,
+                    kind: ExprKind::Let(name, binders, ty, Box::new(val), Box::new(hole)),
+                }))
+            }
             "rfl" => k(TacticKind::Rfl),
             "assumption" => k(TacticKind::Assumption),
             "cc" => k(TacticKind::Cc),
@@ -1777,6 +2014,21 @@ impl Parser {
             "right" => k(TacticKind::Right),
             "decide" => k(TacticKind::Decide),
             "omega" => k(TacticKind::Omega),
+            "linarith" => {
+                let mut extra = Vec::new();
+                if self.eat_sym("[") {
+                    if !self.is_sym("]") {
+                        loop {
+                            extra.push(self.term()?);
+                            if !self.eat_sym(",") {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect_sym("]")?;
+                }
+                k(TacticKind::Linarith(extra))
+            }
             "ring" => k(TacticKind::Ring),
             "skip" => k(TacticKind::Skip),
             "sat_decide" => k(TacticKind::SatDecide),
@@ -1794,6 +2046,21 @@ impl Parser {
                 k(TacticKind::Fail(msg))
             }
             "split" => k(TacticKind::Split),
+            "generalize" => {
+                let name = match (self.peek().clone(), self.peek_at(1).clone()) {
+                    (Tok::Ident(n), Tok::Sym(":")) => {
+                        self.next();
+                        self.next();
+                        Some(n)
+                    }
+                    _ => None,
+                };
+                let e = Box::new(self.expr(51)?);
+                self.expect_sym("=")?;
+                let x = self.ident()?;
+                let at: Vec<String> = self.tac_ats()?.into_iter().flatten().collect();
+                k(TacticKind::Generalize(name, *e, x, at))
+            }
             "by_cases" => {
                 // `by_cases h : p` or `by_cases p`
                 let name = match (self.peek().clone(), self.peek_at(1).clone()) {
@@ -1813,23 +2080,122 @@ impl Parser {
                 }
                 k(TacticKind::Exists(es))
             }
+            // `match x, h with | p, h' => tactics`: the term `match` with
+            // `by` blocks for arms (each arm sees its own `h'`).
+            "match" => {
+                let mut discrs = Vec::new();
+                loop {
+                    discrs.push(self.term()?);
+                    if !self.eat_sym(",") {
+                        break;
+                    }
+                }
+                self.expect_kw("with")?;
+                let mut arms = Vec::new();
+                while self.is_sym("|") {
+                    let apos = self.pos();
+                    self.next();
+                    let pats = self.no_layout_until_arrow()?;
+                    if !self.is_fatarrow() {
+                        return self.err(format!("expected `=>`, found {}", self.describe()));
+                    }
+                    self.next();
+                    let tacs = self.indented(apos.col + 1, |p| p.tactic_seq())?;
+                    arms.push(Arm {
+                        pats,
+                        rhs: Expr {
+                            pos: apos,
+                            kind: ExprKind::By(tacs),
+                        },
+                        pos: apos,
+                    });
+                }
+                if arms.is_empty() {
+                    return self.err("expected `|`");
+                }
+                k(TacticKind::Exact(Expr {
+                    pos,
+                    kind: ExprKind::Match(discrs, None, arms),
+                }))
+            }
             "cases" => {
+                // `cases h : e with …`: `generalize h : e = x✝`, then the
+                // cases of `x✝`; each case keeps `h : e = c …`.
+                let named = match (self.peek().clone(), self.peek_at(1).clone()) {
+                    (Tok::Ident(n), Tok::Sym(":")) if !KEYWORDS.contains(&n.as_str()) => {
+                        self.next();
+                        self.next();
+                        Some(n)
+                    }
+                    _ => None,
+                };
                 let e = self.term()?;
                 let alts = if self.eat_kw("with") {
                     self.tac_alts()?
                 } else {
                     vec![]
                 };
-                k(TacticKind::Cases(e, alts))
+                match named {
+                    None => k(TacticKind::Cases(e, alts)),
+                    Some(h) => {
+                        let x = "x✝cases".to_string();
+                        let var = Expr {
+                            pos,
+                            kind: ExprKind::Ident(x.clone(), None),
+                        };
+                        k(TacticKind::Paren(vec![
+                            Tactic {
+                                kind: TacticKind::Generalize(Some(h), e, x, vec![]),
+                                pos,
+                            },
+                            Tactic {
+                                kind: TacticKind::Cases(var, alts),
+                                pos,
+                            },
+                        ]))
+                    }
+                }
             }
             "induction" => {
                 let x = self.ident()?;
-                let alts = if self.eat_kw("with") {
+                // `generalizing a b`: `revert a b`, the induction, and
+                // `intro a b` first in each case, so that the hypotheses
+                // of induction hold for every `a`, `b`.
+                let mut gen = Vec::new();
+                if matches!(self.peek(), Tok::Ident(s) if s == "generalizing") {
+                    self.next();
+                    while let Tok::Ident(n) = self.peek().clone() {
+                        if KEYWORDS.contains(&n.as_str()) {
+                            break;
+                        }
+                        self.next();
+                        gen.push(n);
+                    }
+                    if gen.is_empty() {
+                        return self.err("expected names after `generalizing`");
+                    }
+                }
+                let mut alts = if self.eat_kw("with") {
                     self.tac_alts()?
                 } else {
                     vec![]
                 };
-                k(TacticKind::Induction(x, alts))
+                if gen.is_empty() {
+                    k(TacticKind::Induction(x, alts))
+                } else {
+                    let t = |kind| Tactic { kind, pos };
+                    for a in alts.iter_mut() {
+                        a.tacs.insert(0, t(TacticKind::Intro(gen.clone())));
+                    }
+                    let mut seq = vec![
+                        t(TacticKind::Revert(gen.clone())),
+                        t(TacticKind::Induction(x, alts.clone())),
+                    ];
+                    if alts.is_empty() {
+                        seq.push(t(TacticKind::AllGoals(vec![t(TacticKind::Intro(gen))])));
+                    }
+                    k(TacticKind::Paren(seq))
+                }
             }
             "rcases" => {
                 let e = self.term()?;
@@ -1843,10 +2209,25 @@ impl Parser {
                 let e = self.term()?;
                 k(TacticKind::Obtain(p, e))
             }
-            "rw" | "rewrite" => {
+            // `rwa [h] at h'`: `rw`, then `assumption`.
+            "rwa" => {
                 let rules = self.rw_rules()?;
                 let at = self.tac_at()?;
-                k(TacticKind::Rw(rules, at))
+                k(TacticKind::Paren(vec![
+                    Tactic {
+                        kind: TacticKind::Rw(rules, at),
+                        pos,
+                    },
+                    Tactic {
+                        kind: TacticKind::Assumption,
+                        pos,
+                    },
+                ]))
+            }
+            "rw" | "rewrite" => {
+                let rules = self.rw_rules()?;
+                let locs = self.tac_ats()?;
+                k(self.at_each(locs, false, pos, |at| TacticKind::Rw(rules.clone(), at)))
             }
             "simp" => {
                 let only = self.eat_kw("only");
@@ -1855,18 +2236,32 @@ impl Parser {
                 } else {
                     vec![]
                 };
-                let at = self.tac_at()?;
-                k(TacticKind::Simp { only, rules, at })
+                let locs = self.tac_ats()?;
+                k(self.at_each(locs, true, pos, |at| TacticKind::Simp {
+                    only,
+                    rules: rules.clone(),
+                    at,
+                }))
             }
             "unfold" => {
                 let names = self.tac_names();
                 if names.is_empty() {
                     return self.err("`unfold` needs a name");
                 }
-                let at = self.tac_at()?;
-                k(TacticKind::Unfold(names, at))
+                let locs = self.tac_ats()?;
+                if locs.len() > 1 {
+                    return self.err("this tactic takes one location");
+                }
+                k(self.at_each(locs, true, pos, |at| TacticKind::Unfold(names.clone(), at)))
             }
-            "have" => {
+            "have" | "haveI" => {
+                // `have ⟨a, b⟩ := e` is `obtain ⟨a, b⟩ := e`.
+                if self.is_sym("⟨") {
+                    let p = self.rpat()?;
+                    self.expect_sym(":=")?;
+                    let e = self.term()?;
+                    return k(TacticKind::Obtain(p, e));
+                }
                 let n = match self.peek().clone() {
                     Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
                         self.next();
@@ -2786,6 +3181,14 @@ impl Parser {
                         mods.private = true;
                     } else if p.eat_kw("protected") {
                         mods.protected = true;
+                    } else if matches!(p.peek(), Tok::Ident(w) if w == "scoped")
+                        && matches!(p.peek_at(1), Tok::Ident(w) if w == "instance")
+                    {
+                        // `scoped instance`: only while its namespace is open.
+                        p.next();
+                        mods.attrs.push("scoped".into());
+                    } else if p.eat_kw("noncomputable") {
+                        // Lee compiles only what `main` reaches: nothing to do.
                     } else {
                         break;
                     }
@@ -3067,7 +3470,10 @@ impl Parser {
                 if sym.is_empty()
                     || sym
                         .chars()
-                        .any(|c| c.is_alphanumeric() || c.is_whitespace())
+                        // Superscripts such as `⁻¹` are symbols.
+                        .any(|c| {
+                            c.is_alphanumeric() && !"⁰¹²³⁴⁵⁶⁷⁸⁹".contains(c) || c.is_whitespace()
+                        })
                 {
                     return self.err(format!("an operator is made of symbols, not `{sym}`"));
                 }
@@ -3106,7 +3512,10 @@ impl Parser {
                 if sym.is_empty()
                     || sym
                         .chars()
-                        .any(|c| c.is_alphanumeric() || c.is_whitespace())
+                        // Superscripts such as `⁻¹` are symbols.
+                        .any(|c| {
+                            c.is_alphanumeric() && !"⁰¹²³⁴⁵⁶⁷⁸⁹".contains(c) || c.is_whitespace()
+                        })
                 {
                     return self.err(format!("an operator is made of symbols, not `{sym}`"));
                 }
@@ -3319,10 +3728,30 @@ impl Parser {
             }
             "open" => {
                 let mut ns = Vec::new();
-                while let Tok::Ident(_) = self.peek() {
+                while matches!(self.peek(), Tok::Ident(s) if !KEYWORDS.contains(&s.as_str())) {
                     ns.push(self.ident()?);
                 }
-                Ok(Decl::Open(ns, pos))
+                // `open X (a b)`: only those names, as aliases (like `export`).
+                let d = if ns.len() == 1 && self.is_sym("(") {
+                    self.next();
+                    let mut names = Vec::new();
+                    while let Tok::Ident(_) = self.peek() {
+                        names.push(self.ident()?);
+                    }
+                    self.expect_sym(")")?;
+                    Decl::Export(ns.pop().unwrap(), names, pos)
+                } else {
+                    Decl::Open(ns, pos)
+                };
+                // `open X in d`: for the one declaration `d`, as a section.
+                if self.eat_kw("in") {
+                    let inner = self.decl()?;
+                    self.pending.push(d);
+                    self.pending.push(inner);
+                    self.pending.push(Decl::End(None, pos));
+                    return Ok(Decl::Section(None, pos));
+                }
+                Ok(d)
             }
             "export" => {
                 let ns = self.ident()?;
@@ -3476,8 +3905,9 @@ impl Parser {
             DefBody::Expr(self.term()?)
         } else if self.is_sym("|") {
             DefBody::Arms(self.arms()?)
-        } else if kind == DefKind::Instance && self.is_kw("where") {
-            // `instance : C α where f := …`: a structure instance.
+        } else if kind != DefKind::Opaque && self.is_kw("where") {
+            // `instance : C α where f := …` and `def x : S where f := …`:
+            // a structure instance.
             let wpos = self.pos();
             self.next();
             let mut fields = Vec::new();
@@ -3778,6 +4208,7 @@ pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
             return p.err("a declaration must start at the beginning of a line");
         }
         out.push(p.decl()?);
+        out.append(&mut p.pending);
         if !p.at_eof() && p.raw().pos.col != 1 {
             return p.err(format!(
                 "unexpected {} (a declaration's continuation lines must be indented; this line starts a new one?)",

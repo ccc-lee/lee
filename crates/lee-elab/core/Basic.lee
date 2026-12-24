@@ -222,3 +222,54 @@ theorem Or.imp {a b c d : Prop} (f : a → c) (g : b → d) (h : a ∨ b) : c �
 theorem And.symm {a b : Prop} (h : a ∧ b) : b ∧ a := ⟨h.2, h.1⟩
 
 theorem Ne.symm {α : Sort u} {a b : α} (h : a ≠ b) : b ≠ a := fun e => h (Eq.symm e)
+
+/-- A type with a zero: `0 : α` (as in Lean). -/
+class Zero (α : Type u) where
+  zero : α
+
+/-- A type with a one: `1 : α`. -/
+class One (α : Type u) where
+  one : α
+
+/-- The instance of `α` (as in Lean). -/
+abbrev inferInstance {α : Sort u} [i : α] : α := i
+/-- The instance of `α`, given explicitly, e.g. for a definition's unfolding. -/
+abbrev inferInstanceAs (α : Sort u) [i : α] : α := i
+
+/-- `a⁻¹`: the inverse (as in Lean). -/
+class Inv (α : Type u) where
+  inv : α → α
+
+postfix:max "⁻¹" => Inv.inv
+
+/-- `(n : R)` for a natural number `n` (as in Lean). -/
+class NatCast (R : Type u) where
+  natCast : Nat → R
+
+instance : NatCast Nat := ⟨fun n => n⟩
+
+instance {α : Type u} [Zero α] : OfNat α 0 := ⟨Zero.zero⟩
+instance {α : Type u} [One α] : OfNat α 1 := ⟨One.one⟩
+
+/-! ## `simp` lemmas for `True`, `False` and `=` (Lean's names) -/
+
+@[simp] theorem or_false (p : Prop) : (p ∨ False) ↔ p :=
+  ⟨fun h => h.elim id False.elim, Or.inl⟩
+@[simp] theorem false_or (p : Prop) : (False ∨ p) ↔ p :=
+  ⟨fun h => h.elim False.elim id, Or.inr⟩
+@[simp] theorem or_true (p : Prop) : (p ∨ True) ↔ True :=
+  ⟨fun _ => True.intro, fun _ => Or.inr True.intro⟩
+@[simp] theorem true_or (p : Prop) : (True ∨ p) ↔ True :=
+  ⟨fun _ => True.intro, fun _ => Or.inl True.intro⟩
+@[simp] theorem and_true (p : Prop) : (p ∧ True) ↔ p :=
+  ⟨fun h => h.1, fun h => ⟨h, True.intro⟩⟩
+@[simp] theorem true_and (p : Prop) : (True ∧ p) ↔ p :=
+  ⟨fun h => h.2, fun h => ⟨True.intro, h⟩⟩
+@[simp] theorem and_false (p : Prop) : (p ∧ False) ↔ False :=
+  ⟨fun h => h.2, False.elim⟩
+@[simp] theorem false_and (p : Prop) : (False ∧ p) ↔ False :=
+  ⟨fun h => h.1, False.elim⟩
+@[simp] theorem eq_self_iff_true {α : Sort u} (a : α) : (a = a) ↔ True :=
+  ⟨fun _ => True.intro, fun _ => rfl⟩
+@[simp] theorem not_false_iff : (¬False) ↔ True :=
+  ⟨fun _ => True.intro, fun _ h => h⟩

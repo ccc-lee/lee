@@ -1,0 +1,112 @@
+-- Features the minimath port needed (v1.3), part 2: membership, bounded
+-- quantifiers, `generalizing`, `generalize`, `cases h : e`, `open … in`,
+-- `at h ⊢`, `subst x`, equations for `simp [f]`, hypotheses as `simp`
+-- rules, classical `by_cases`, pattern `intro`, nested `rcases`
+-- alternatives, `noncomputable`, `Zero`/`One`, deferred `by` blocks.
+import Std.Arith
+
+namespace Port2
+
+inductive T where
+  | leaf : Nat → T
+  | node : T → T → T
+
+def flip : T → T
+  | .leaf n => .leaf n
+  | .node a b => .node (flip b) (flip a)
+
+-- `simp [flip]` rewrites with the equations of `flip`, so the hypotheses
+-- of induction (about `flip (flip a)`) still match.
+theorem flip_flip (t : T) : flip (flip t) = t := by
+  induction t with
+  | leaf n => simp [flip]
+  | node a b iha ihb => simp [flip, iha, ihb]
+
+def size : T → Nat
+  | .leaf _ => 1
+  | .node a b => size a + size b
+
+-- `cases h : e with`: each case keeps `h : e = c`.
+theorem size_pos (t : T) : 0 < size t := by
+  cases hs : size t with
+  | zero =>
+      cases t with
+      | leaf n => simp [size] at hs
+      | node a b =>
+          have ha := size_pos a
+          simp [size] at hs
+          omega
+  | succ k => omega
+
+end Port2
+
+open Port2 (T size) in
+theorem size_leaf (n : Nat) : size (T.leaf n) = 1 := by simp [size]
+
+-- Membership and bounded quantifiers.
+example : 2 ∈ [1, 2, 3] := by simp
+example (a b c : Nat) : c ∈ [a, b, c] := by simp
+example (x : Nat) (l : List Nat) (h : x ∈ l) : x ∈ 5 :: l := by simp [h]
+example (x : Nat) (l m : List Nat) (h : x ∈ m) : x ∈ l ++ m := by simp
+example (l : List Nat) (h : ∀ x ∈ l, x = 0) (y : Nat) (hy : y ∈ l) : y = 0 := h y hy
+example : ∃ x ∈ [1, 2], x = 2 := ⟨2, by simp, rfl⟩
+example (x : Nat) : x ∉ ([] : List Nat) := List.not_mem_nil x
+example (a : Nat) (l : List Nat) (h : a ∈ l) : ∃ s t, l = s ++ a :: t := List.append_of_mem h
+
+-- `induction … generalizing`: the hypothesis of induction is for every `Δ`.
+theorem sub_mem {Γ Δ : List Nat} {a : Nat} (h : a ∈ Γ) :
+    (∀ x ∈ Γ, x ∈ Δ) → a ∈ Δ := by
+  induction h generalizing Δ with
+  | head as => intro hs; exact hs _ (List.Mem.head _)
+  | tail b _ ih => intro hs; exact ih (fun x hx => hs x (List.Mem.tail _ hx))
+
+-- `generalize`, `subst x`, `at h ⊢`.
+example (l1 l2 : List Nat) (h : (l1 ++ l2).length = 3) : (l1 ++ l2).length + 1 = 4 := by
+  generalize hr : l1 ++ l2 = r at h
+  omega
+example (x y : Nat) (h : x = y) (p : y = 3) : x = 3 := by
+  subst x
+  exact p
+example (x : Nat) (h : x + 0 = 2) : x + 0 = 2 := by
+  simp [Nat.add_zero] at h ⊢
+  exact h
+
+-- Pattern `intro`, nested `rcases` alternatives.
+example (p q r : Prop) : p ∧ q → q := by
+  intro ⟨_, hq⟩
+  exact hq
+example (p q r : Prop) (h : p ∨ q ∨ r) : r ∨ q ∨ p := by
+  rcases h with h | h | h
+  · exact Or.inr (Or.inr h)
+  · exact Or.inr (Or.inl h)
+  · exact Or.inl h
+
+-- `Zero`, `One`, `noncomputable`.
+axiom F : Type
+axiom fz : F
+noncomputable instance : Zero F := ⟨fz⟩
+example : (0 : F) = fz := rfl
+
+-- A `by` inside a term runs after the rest of the term: here `Mem.head`
+-- fixes the element first.
+example (a b : Nat) : ∃ x, x ∈ [a, b] ∧ x = a := ⟨_, by simp, rfl⟩
+
+-- `apply f _ h`: the `_` becomes a goal.
+theorem need_two {n : Nat} (h1 : n = 1) (h2 : 0 = 0) : n + 0 = 1 := h1
+example (n : Nat) (h : n = 1) : n + 0 = 1 := by
+  apply need_two _ rfl
+  exact h
+
+-- `omega` proves any goal from contradictory hypotheses.
+example (n : Nat) (h : n < 0) : [1] = [2] := by omega
+
+-- `match` in tactic mode, `at *`, `#print axioms`.
+def Pos' (n : Nat) : Prop := 0 < n
+example (n : Nat) (h : Pos' n) (k : Nat) : Pos' (n + k) := by
+  unfold Pos' at *
+  omega
+example (n : Nat) (h : n = 0 ∨ n = 1) : n ≤ 1 := by
+  match n, h with
+  | _, .inl e => omega
+  | _, .inr e => omega
+#print axioms need_two

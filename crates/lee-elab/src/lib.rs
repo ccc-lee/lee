@@ -160,6 +160,14 @@ pub struct State {
     pub instances: HashMap<Name, Vec<Name>>,
     /// `instance (priority := n)`; absent means 1000.
     pub inst_prio: HashMap<Name, u32>,
+    /// `scoped instance`s and their namespaces: used only while it is open.
+    pub inst_scoped: HashMap<Name, String>,
+    /// How many leading binders of the declaration being elaborated came
+    /// from `variable`.
+    pub var_prefix: usize,
+    /// The `variable` parameters a `def` by arms begins with: in its
+    /// equations (as in Lean), a call may leave them out.
+    pub def_vars: HashMap<Name, Vec<String>>,
     /// Theorems marked `@[simp]`, used by the `simp` tactic.
     pub simp_lemmas: Vec<String>,
     /// Definitions a tactic unfolded in the current declaration.
@@ -171,6 +179,9 @@ pub struct State {
     pub cur_decl: std::cell::RefCell<String>,
     /// The parameters of each class marked `outParam`.
     pub out_params: HashMap<Name, Vec<usize>>,
+    /// The binders and arms of each `def` given by arms: `simp [f]` turns
+    /// them into its equations (`f pats = rhs`, each proved by `rfl`).
+    pub def_arms: HashMap<Name, (Vec<lee_syntax::ast::Binder>, Vec<lee_syntax::ast::Arm>)>,
     pub classes: HashSet<Name>,
     pub structs: HashMap<Name, StructInfo>,
     /// Groups of the environment before user code (the kernel prelude).
@@ -264,10 +275,21 @@ impl State {
                 return Some(d.name.clone());
             }
         }
-        self.aliases
-            .get(n)
-            .and_then(|f| self.env.get(f))
-            .map(|d| d.name.clone())
+        if let Some(d) = self.aliases.get(n).and_then(|f| self.env.get(f)) {
+            return Some(d.name.clone());
+        }
+        // `A.b` where `A` is an alias of `X.A`: `X.A.b` (`open X (Form)`
+        // then `Form.imp`).
+        let mut i = n.len();
+        while let Some(j) = n[..i].rfind('.') {
+            if let Some(f) = self.aliases.get(&n[..j]) {
+                if let Some(d) = self.env.get(&format!("{f}{}", &n[j..])) {
+                    return Some(d.name.clone());
+                }
+            }
+            i = j;
+        }
+        None
     }
 
     /// The namespace `n` names from here: `ns.n` or `n`, if any constant
@@ -317,12 +339,16 @@ impl Elaborator {
             opens: vec![],
             universes: vec![],
             instances: HashMap::new(),
+            inst_scoped: HashMap::new(),
+            var_prefix: 0,
+            def_vars: HashMap::new(),
             inst_prio: HashMap::new(),
             simp_lemmas: Vec::new(),
             tac_unfold: std::cell::RefCell::new(Vec::new()),
             tac_axioms: std::cell::RefCell::new(Vec::new()),
             cur_decl: std::cell::RefCell::new(String::new()),
             out_params: HashMap::new(),
+            def_arms: HashMap::new(),
             classes: HashSet::new(),
             structs: HashMap::new(),
             kernel_groups,

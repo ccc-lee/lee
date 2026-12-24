@@ -399,3 +399,76 @@ def filterM {m : Type → Type v} [Monad m] {α : Type} (p : α → m Bool) : Li
     _root_.pure (if keep then a :: rest else rest)
 
 end List
+
+/-- `a ∈ s`: the class behind `∈` (`Membership.mem s a`, as in Lean). -/
+class Membership (α : outParam (Type u)) (γ : Type v) where
+  mem : γ → α → Prop
+
+/-- `a` occurs in the list. -/
+inductive List.Mem {α : Type u} (a : α) : List α → Prop where
+  | head (as : List α) : List.Mem a (a :: as)
+  | tail (b : α) {as : List α} : List.Mem a as → List.Mem a (b :: as)
+
+instance {α : Type u} : Membership α (List α) := ⟨fun as a => List.Mem a as⟩
+
+namespace List
+
+theorem mem_cons_self {α : Type u} (a : α) (as : List α) : a ∈ a :: as := Mem.head as
+
+theorem mem_cons_of_mem {α : Type u} {a : α} (b : α) {as : List α} (h : a ∈ as) : a ∈ b :: as :=
+  Mem.tail b h
+
+theorem not_mem_nil {α : Type u} (a : α) : ¬(a ∈ ([] : List α)) := fun h => by cases h
+
+@[simp] theorem mem_nil_iff {α : Type u} (a : α) : a ∈ ([] : List α) ↔ False :=
+  ⟨not_mem_nil a, False.elim⟩
+
+@[simp] theorem mem_cons {α : Type u} {a b : α} {as : List α} : a ∈ b :: as ↔ a = b ∨ a ∈ as :=
+  ⟨fun h => match h with
+    | .head _ => Or.inl rfl
+    | .tail _ h => Or.inr h,
+   fun h => match h with
+    | Or.inl e => e ▸ Mem.head as
+    | Or.inr h => Mem.tail b h⟩
+
+theorem mem_append_left {α : Type u} {a : α} {as : List α} (bs : List α) (h : a ∈ as) : a ∈ as ++ bs
+    unfolding List.append := by
+  induction h with
+  | head as => exact Mem.head _
+  | tail b _ ih => exact Mem.tail b ih
+
+theorem mem_append_right {α : Type u} {a : α} (as : List α) {bs : List α} (h : a ∈ bs) : a ∈ as ++ bs
+    unfolding List.append := by
+  induction as with
+  | nil => exact h
+  | cons b as ih => exact Mem.tail b ih
+
+@[simp] theorem mem_append {α : Type u} {a : α} {as bs : List α} : a ∈ as ++ bs ↔ a ∈ as ∨ a ∈ bs
+    unfolding List.append := by
+  induction as with
+  | nil => exact ⟨Or.inr, fun h => h.elim (fun h => (not_mem_nil a h).elim) id⟩
+  | cons b as ih =>
+      exact ⟨fun h => match h with
+        | .head _ => Or.inl (Mem.head as)
+        | .tail _ h => (ih.mp h).elim (fun h => Or.inl (Mem.tail b h)) Or.inr,
+       fun h => h.elim (fun h => match h with
+          | .head _ => Mem.head _
+          | .tail _ h => Mem.tail b (ih.mpr (Or.inl h)))
+        (fun h => Mem.tail b (ih.mpr (Or.inr h)))⟩
+
+/-- An element splits its list: `l = s ++ a :: t`. -/
+theorem append_of_mem {α : Type u} {a : α} {l : List α} (h : a ∈ l) : ∃ s t, l = s ++ a :: t
+    unfolding List.append := by
+  induction h with
+  | head as => exact ⟨[], as, rfl⟩
+  | tail b _ ih =>
+      obtain ⟨s, t, e⟩ := ih
+      exact ⟨b :: s, t, by rw [e]⟩
+
+theorem mem_map_of_mem {α : Type u} {β : Type v} {f : α → β} {a : α} {as : List α} (h : a ∈ as) :
+    f a ∈ as.map f unfolding List.map := by
+  induction h with
+  | head as => exact Mem.head _
+  | tail b _ ih => exact Mem.tail (f b) ih
+
+end List

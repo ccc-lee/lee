@@ -1,0 +1,279 @@
+import Std.Classical
+
+namespace NaturalDeduction
+
+/-! 自然演繹：命題公式 -/
+
+inductive Form where
+  | atom : Nat → Form
+  | bot : Form
+  | imp : Form → Form → Form
+  | conj : Form → Form → Form
+  | disj : Form → Form → Form
+
+def Form.neg (φ : Form) : Form := Form.imp φ Form.bot
+
+abbrev Val := Nat → Prop
+
+def eval (v : Val) : Form → Prop
+  | Form.atom n => v n
+  | Form.bot => False
+  | Form.imp a b => eval v a → eval v b
+  | Form.conj a b => eval v a ∧ eval v b
+  | Form.disj a b => eval v a ∨ eval v b
+
+/-! 推導系統 -/
+
+inductive Derives : List Form → Form → Prop where
+  | hyp {Γ φ} : φ ∈ Γ → Derives Γ φ
+  | impI {Γ φ ψ} : Derives (φ :: Γ) ψ → Derives Γ (Form.imp φ ψ)
+  | impE {Γ φ ψ} : Derives Γ (Form.imp φ ψ) → Derives Γ φ → Derives Γ ψ
+  | andI {Γ φ ψ} : Derives Γ φ → Derives Γ ψ → Derives Γ (Form.conj φ ψ)
+  | andE1 {Γ φ ψ} : Derives Γ (Form.conj φ ψ) → Derives Γ φ
+  | andE2 {Γ φ ψ} : Derives Γ (Form.conj φ ψ) → Derives Γ ψ
+  | orI1 {Γ φ ψ} : Derives Γ φ → Derives Γ (Form.disj φ ψ)
+  | orI2 {Γ φ ψ} : Derives Γ ψ → Derives Γ (Form.disj φ ψ)
+  | orE {Γ φ ψ χ} : Derives Γ (Form.disj φ ψ) →
+      Derives (φ :: Γ) χ → Derives (ψ :: Γ) χ → Derives Γ χ
+  | botE {Γ φ} : Derives Γ Form.bot → Derives Γ φ
+  | raa {Γ φ} : Derives (Form.neg φ :: Γ) Form.bot → Derives Γ φ
+
+/-! 蘊含語意 -/
+
+abbrev Entails (Γ : List Form) (φ : Form) : Prop :=
+  ∀ v, (∀ ψ ∈ Γ, eval v ψ) → eval v φ
+
+/-! 可靠性 -/
+
+theorem soundness {Γ : List Form} {φ : Form} (h : Derives Γ φ) :
+    Entails Γ φ unfolding eval Form.neg := by
+  induction h with
+  | hyp hmem =>
+      intro v hΓ
+      exact hΓ _ hmem
+  | impI h ih =>
+      intro v hΓ hp
+      apply ih v
+      intro ψ hψ
+      simp only [List.mem_cons] at hψ
+      rcases hψ with hEq | hψ
+      · subst ψ
+        exact hp
+      · exact hΓ ψ hψ
+  | impE hImp hPrem ihImp ihPrem =>
+      intro v hΓ
+      exact (ihImp v hΓ) (ihPrem v hΓ)
+  | andI hLeft hRight ihLeft ihRight =>
+      intro v hΓ
+      exact ⟨ihLeft v hΓ, ihRight v hΓ⟩
+  | andE1 h ih =>
+      intro v hΓ
+      exact (ih v hΓ).1
+  | andE2 h ih =>
+      intro v hΓ
+      exact (ih v hΓ).2
+  | orI1 h ih =>
+      intro v hΓ
+      exact Or.inl (ih v hΓ)
+  | orI2 h ih =>
+      intro v hΓ
+      exact Or.inr (ih v hΓ)
+  | orE hDisj hLeft hRight ihDisj ihLeft ihRight =>
+      intro v hΓ
+      cases ihDisj v hΓ with
+      | inl hp =>
+          apply ihLeft v
+          intro ψ hψ
+          simp only [List.mem_cons] at hψ
+          rcases hψ with hEq | hψ
+          · subst ψ
+            exact hp
+          · exact hΓ ψ hψ
+      | inr hq =>
+          apply ihRight v
+          intro ψ hψ
+          simp only [List.mem_cons] at hψ
+          rcases hψ with hEq | hψ
+          · subst ψ
+            exact hq
+          · exact hΓ ψ hψ
+  | botE h ih =>
+      intro v hΓ
+      exact (ih v hΓ).elim
+  | raa hBot ih =>
+      intro v hΓ
+      apply Classical.byContradiction
+      intro hNot
+      have hbot : False := ih v (by
+        intro ψ hψ
+        simp only [List.mem_cons] at hψ
+        rcases hψ with hEq | hψ
+        · subst ψ
+          exact hNot
+        · exact hΓ ψ hψ)
+      exact hbot.elim
+
+/-! 弱化規則 -/
+
+theorem weakening {Γ : List Form} {φ : Form} (h : Derives Γ φ) :
+    (∀ ψ ∈ Γ, ψ ∈ Δ) → Derives Δ φ := by
+  induction h generalizing Δ with
+  | hyp hmem =>
+      intro hSub
+      exact Derives.hyp (hSub _ hmem)
+  | impI h ih =>
+      intro hSub
+      apply Derives.impI
+      apply ih
+      intro ψ hψ
+      simp only [List.mem_cons] at hψ
+      rcases hψ with hEq | hψ
+      · subst ψ
+        exact List.Mem.head _
+      · exact List.Mem.tail _ (hSub _ hψ)
+  | impE hImp hPrem ihImp ihPrem =>
+      intro hSub
+      exact Derives.impE (ihImp hSub) (ihPrem hSub)
+  | andI hLeft hRight ihLeft ihRight =>
+      intro hSub
+      exact Derives.andI (ihLeft hSub) (ihRight hSub)
+  | andE1 h ih =>
+      intro hSub
+      exact Derives.andE1 (ih hSub)
+  | andE2 h ih =>
+      intro hSub
+      exact Derives.andE2 (ih hSub)
+  | orI1 h ih =>
+      intro hSub
+      exact Derives.orI1 (ih hSub)
+  | orI2 h ih =>
+      intro hSub
+      exact Derives.orI2 (ih hSub)
+  | orE hDisj hLeft hRight ihDisj ihLeft ihRight =>
+      intro hSub
+      apply Derives.orE (ihDisj hSub)
+      · apply ihLeft
+        intro ψ hψ
+        simp only [List.mem_cons] at hψ
+        rcases hψ with hEq | hψ
+        · subst ψ
+          exact List.Mem.head _
+        · exact List.Mem.tail _ (hSub _ hψ)
+      · apply ihRight
+        intro ψ hψ
+        simp only [List.mem_cons] at hψ
+        rcases hψ with hEq | hψ
+        · subst ψ
+          exact List.Mem.head _
+        · exact List.Mem.tail _ (hSub _ hψ)
+  | botE h ih =>
+      intro hSub
+      exact Derives.botE (ih hSub)
+  | raa hBot ih =>
+      intro hSub
+      apply Derives.raa
+      apply ih
+      intro ψ hψ
+      simp only [List.mem_cons] at hψ
+      rcases hψ with hEq | hψ
+      · subst ψ
+        exact List.Mem.head _
+      · exact List.Mem.tail _ (hSub _ hψ)
+
+/-! 具體推導 -/
+
+theorem d_id (p : Form) : Derives [] (Form.imp p p) :=
+  Derives.impI (Derives.hyp (List.Mem.head _))
+
+theorem d_K (p q : Form) : Derives [] (Form.imp p (Form.imp q p)) :=
+  Derives.impI
+    (Derives.impI
+      (Derives.hyp (List.Mem.tail _ (List.Mem.head _))))
+
+theorem d_S (p q r : Form) :
+    Derives [] (Form.imp (Form.imp p (Form.imp q r))
+      (Form.imp (Form.imp p q) (Form.imp p r))) :=
+  Derives.impI
+    (Derives.impI
+      (Derives.impI
+        (Derives.impE
+          (Derives.impE
+            (Derives.hyp
+              (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))
+            (Derives.hyp (List.Mem.head _)))
+          (Derives.impE
+            (Derives.hyp (List.Mem.tail _ (List.Mem.head _)))
+            (Derives.hyp (List.Mem.head _))))))
+
+theorem d_and_comm (p q : Form) :
+    Derives [] (Form.imp (Form.conj p q) (Form.conj q p)) :=
+  Derives.impI
+    (Derives.andI
+      (Derives.andE2 (Derives.hyp (List.Mem.head _)))
+      (Derives.andE1 (Derives.hyp (List.Mem.head _))))
+
+theorem d_or_comm (p q : Form) :
+    Derives [] (Form.imp (Form.disj p q) (Form.disj q p)) :=
+  Derives.impI
+    (Derives.orE
+      (Derives.hyp (List.Mem.head _))
+      (Derives.orI2 (Derives.hyp (List.Mem.head _)))
+      (Derives.orI1 (Derives.hyp (List.Mem.head _))))
+
+theorem d_contra (p q : Form) :
+    Derives [] (Form.imp (Form.imp p q) (Form.imp (Form.neg q) (Form.neg p))) unfolding eval Form.neg :=
+  Derives.impI
+    (Derives.impI
+      (Derives.impI
+        (Derives.impE
+          (Derives.hyp (List.Mem.tail _ (List.Mem.head _)))
+          (Derives.impE
+            (Derives.hyp
+              (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))
+            (Derives.hyp (List.Mem.head _))))))
+
+theorem d_lem (p : Form) : Derives [] (Form.disj p (Form.neg p)) unfolding eval Form.neg :=
+  Derives.raa
+    (Derives.impE
+      (Derives.hyp (List.Mem.head _))
+      (Derives.orI1
+        (Derives.raa
+          (Derives.impE
+            (Derives.hyp (List.Mem.tail _ (List.Mem.head _)))
+            (Derives.orI2 (Derives.hyp (List.Mem.head _)))))))
+
+theorem d_dne (p : Form) :
+    Derives [] (Form.imp (Form.neg (Form.neg p)) p) unfolding eval Form.neg :=
+  Derives.impI
+    (Derives.raa
+      (Derives.impE
+        (Derives.hyp (List.Mem.tail _ (List.Mem.head _)))
+        (Derives.hyp (List.Mem.head _))))
+
+/-! 一致性 -/
+
+theorem consistency : ¬ Derives [] Form.bot unfolding eval Form.neg := by
+  intro h
+  have hEntails := soundness h
+  exact hEntails (fun _ => False) (by
+    intro ψ hψ
+    cases hψ)
+
+/-! ### 測試 -/
+
+example : Entails [] (Form.disj (Form.atom 0) (Form.neg (Form.atom 0))) :=
+  soundness (d_lem (Form.atom 0))
+
+example : Entails [] (Form.imp (Form.neg (Form.neg (Form.atom 0))) (Form.atom 0)) :=
+  soundness (d_dne (Form.atom 0))
+
+example : Derives [] (Form.imp (Form.atom 0) (Form.atom 0)) :=
+  d_id (Form.atom 0)
+
+example : Derives [] (Form.imp (Form.atom 0) (Form.imp (Form.atom 1) (Form.atom 0))) :=
+  d_K (Form.atom 0) (Form.atom 1)
+
+example : ¬ Derives [] Form.bot :=
+  consistency
+
+end NaturalDeduction
