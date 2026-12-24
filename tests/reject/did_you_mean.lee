@@ -1,0 +1,4 @@
+-- error: unknown identifier `cuont`
+-- error: help: did you mean `count`?
+-- error: 4 | def f (count : Nat) : Nat := cuont + 1
+def f (count : Nat) : Nat := cuont + 1

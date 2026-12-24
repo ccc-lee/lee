@@ -159,11 +159,67 @@ fn elaborate(o: &Opts) -> Result<lee_elab::Elaborator, ExitCode> {
             if o.json {
                 eprintln!("{}", d.to_json());
             } else {
-                eprintln!("{d}");
+                eprint!("{}", render(&d));
             }
             Err(ExitCode::from(1))
         }
     }
+}
+
+/// A diagnostic as `file:line:col: error: FIRST LINE`, the source line
+/// with the place underlined, then the rest of the message. In color when
+/// stderr is a terminal (and `NO_COLOR` is not set).
+fn render(d: &lee_elab::Diagnostic) -> String {
+    use std::io::IsTerminal;
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let paint = |code: &str, s: &str| {
+        if color {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    };
+    let mut lines = d.msg.lines();
+    let first = lines.next().unwrap_or("");
+    let mut out = format!(
+        "{}: {} {}\n",
+        paint("1", &format!("{}:{}:{}", d.file, d.pos.line, d.pos.col)),
+        paint("1;31", "error:"),
+        paint("1", first)
+    );
+    let src_line = std::fs::read_to_string(&d.file).ok().and_then(|src| {
+        src.lines()
+            .nth((d.pos.line as usize).checked_sub(1)?)
+            .map(String::from)
+    });
+    if let Some(text) = src_line {
+        let n = d.pos.line.to_string();
+        let pad = " ".repeat(n.len());
+        let chars: Vec<char> = text.chars().collect();
+        let col = (d.pos.col as usize).saturating_sub(1).min(chars.len());
+        // Underline the token there: up to a space or a bracket.
+        let len = chars[col..]
+            .iter()
+            .take_while(|c| !c.is_whitespace() && !"()[]{},".contains(**c))
+            .count()
+            .max(1);
+        let lead: String = chars[..col]
+            .iter()
+            .map(|c| if *c == '\t' { '\t' } else { ' ' })
+            .collect();
+        let bar = paint("1;34", "|");
+        out.push_str(&format!("{pad} {bar}\n"));
+        out.push_str(&format!("{} {bar} {text}\n", paint("1;34", &n)));
+        out.push_str(&format!(
+            "{pad} {bar} {lead}{}\n",
+            paint("1;31", &"^".repeat(len))
+        ));
+    }
+    for l in lines {
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
 }
 
 /// The erased program reachable from `main`.

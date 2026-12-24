@@ -152,7 +152,115 @@ fn postponable(e: &ast::Expr) -> bool {
     }
 }
 
+/// The edit distance between `a` and `b` (a swap of two neighbours is one
+/// edit), or `None` when over `max`.
+fn edit_distance(a: &str, b: &str, max: usize) -> Option<usize> {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > max {
+        return None;
+    }
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, x) in d[0].iter_mut().enumerate() {
+        *x = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (d[i - 1][j - 1] + cost)
+                .min(d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    (d[a.len()][b.len()] <= max).then_some(d[a.len()][b.len()])
+}
+
 impl<'a> Elab<'a> {
+    /// ` (did you mean `x`?)` for an unknown name: locals and global names
+    /// (by their last component, or in full) a few edits away.
+    fn did_you_mean(&self, n: &str) -> String {
+        let max = (n.chars().count() / 3).clamp(1, 3);
+        let mut best: Vec<(usize, usize, String)> = Vec::new();
+        let mut consider = |cand: &str, key: &str, rank: usize| {
+            if cand.contains('✝') || key == n {
+                return;
+            }
+            if let Some(d) = edit_distance(n, key, max) {
+                if !best.iter().any(|(_, _, c)| c == cand) {
+                    best.push((d, rank, cand.to_string()));
+                }
+            }
+        };
+        for (x, _) in self.scope.iter().rev() {
+            consider(x, x, 0);
+        }
+        for g in self.st.env.order() {
+            let g: &str = g;
+            let last = g.rsplit('.').next().unwrap_or(g);
+            // Not the generated ones (`match_1`, `rec`, `brecOn`, `_private`).
+            if last.starts_with('_')
+                || last.starts_with("match_")
+                || last == "rec"
+                || last == "brecOn"
+                || last == "below"
+                || last == "casesOn"
+                || last == "noConfusion"
+            {
+                continue;
+            }
+            consider(g, last, 1);
+            if g.contains('.') {
+                consider(g, g, 1);
+            }
+        }
+        Self::help(best)
+    }
+
+    /// ` (did you mean `NS.x`?)` for a missing `NS.f`: names in the
+    /// namespaces a few edits away from `f`.
+    fn did_you_mean_in(&self, nss: &[String], f: &str) -> String {
+        let max = (f.chars().count() / 3).clamp(1, 3);
+        let mut best: Vec<(usize, usize, String)> = Vec::new();
+        for g in self.st.env.order() {
+            let g: &str = g;
+            for ns in nss {
+                if let Some(last) = g
+                    .strip_prefix(ns.as_str())
+                    .and_then(|r| r.strip_prefix('.'))
+                {
+                    if last.contains('.') || last.starts_with('_') || last.starts_with("match_") {
+                        continue;
+                    }
+                    if let Some(d) = edit_distance(f, last, max) {
+                        best.push((d, 0, g.to_string()));
+                    }
+                }
+            }
+        }
+        Self::help(best)
+    }
+
+    fn help(mut best: Vec<(usize, usize, String)>) -> String {
+        best.sort_by(|a, b| (a.0, a.1, a.2.len(), &a.2).cmp(&(b.0, b.1, b.2.len(), &b.2)));
+        best.dedup_by(|a, b| a.2 == b.2);
+        let names: Vec<String> = best
+            .iter()
+            .take(3)
+            .map(|(_, _, c)| format!("`{c}`"))
+            .collect();
+        match names.len() {
+            0 => String::new(),
+            1 => format!("\nhelp: did you mean {}?", names[0]),
+            _ => format!("\nhelp: did you mean one of {}?", names.join(", ")),
+        }
+    }
+
     pub fn new(st: &'a State, unfold: Vec<Name>, pos: Pos) -> Self {
         Elab {
             m: Meta::new(&st.env, unfold),
@@ -1198,7 +1306,10 @@ impl<'a> Elab<'a> {
                         auto: Some(n.clone()),
                     });
                 }
-                err(pos, format!("unknown identifier `{n}`"))
+                err(
+                    pos,
+                    format!("unknown identifier `{n}`{}", self.did_you_mean(n)),
+                )
             }
             ExprKind::DotIdent(c) => {
                 let Some(exp) = expected else {
@@ -1332,11 +1443,16 @@ impl<'a> Elab<'a> {
                 let tyname = head
                     .map(|h| h.to_string())
                     .unwrap_or_else(|| self.show(&ty));
+                let mut nss = vec![tyname.clone()];
+                if let Some(c) = e.head().const_name() {
+                    nss.push(c.to_string());
+                }
                 return err(
                     pos,
                     format!(
-                        "no field or function `{f}` for `{}` of type `{tyname}`",
-                        self.show(&e)
+                        "no field or function `{f}` for `{}` of type `{tyname}`{}",
+                        self.show(&e),
+                        self.did_you_mean_in(&nss, f)
                     ),
                 );
             }
@@ -1349,9 +1465,18 @@ impl<'a> Elab<'a> {
             }
             if w.head().const_name() == ty.head().const_name() && w.head().const_name().is_some() {
                 let tyname = self.show(&ty);
+                let nss: Vec<String> = ty
+                    .head()
+                    .const_name()
+                    .map(|c| c.to_string())
+                    .into_iter()
+                    .collect();
                 return err(
                     pos,
-                    format!("no field or function `{f}` for type `{tyname}`"),
+                    format!(
+                        "no field or function `{f}` for type `{tyname}`{}",
+                        self.did_you_mean_in(&nss, f)
+                    ),
                 );
             }
             ty = w;
