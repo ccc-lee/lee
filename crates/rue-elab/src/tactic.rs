@@ -511,6 +511,7 @@ impl<'a> Elab<'a> {
             }
             TacticKind::RunTac(e) => self.tac_run(g, e, pos),
             TacticKind::SatDecide => self.tac_sat_decide(g, pos).map(|_| vec![]),
+            TacticKind::BoolDecide => self.tac_bool_decide(g, pos).map(|_| vec![]),
             TacticKind::Exact(e) => {
                 let ty = self.goal_ty(g);
                 let v = self.check(e, &ty)?;
@@ -1288,22 +1289,121 @@ impl<'a> Elab<'a> {
         if f.bvar_range() > 0 || f.has_fvar() || f.has_mvar() {
             return err(pos, "`sat_decide`: the formula must be closed");
         }
+        let v = self.sat_refute(&f, None, None, "sat_decide", pos)?;
+        self.close(g, &v, pos)
+    }
+
+    /// `bool_decide`: `∀ a, Sat.evalB a e = true`, or `∀ a, Sat.evalB a x =
+    /// Sat.evalB a y` (through `Sat.equiv_of`), with closed expressions: the
+    /// Tseitin CNF of `e` (`Sat.tseitin`) is refuted by a certificate and
+    /// `Sat.tautology` gives the goal.
+    fn tac_bool_decide(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        if self.st.env.get("Sat.tautology").is_none() {
+            return err(pos, "`bool_decide` needs `import Std.BitBlast`");
+        }
+        let ty = self.goal_ty(g);
+        let ty = self.whnf(&ty, pos)?;
+        let shape = || {
+            err(
+                pos,
+                "`bool_decide`: the goal is not `∀ a, Sat.evalB a e = true` or `∀ a, Sat.evalB a x = Sat.evalB a y`",
+            )
+        };
+        let Kind::Pi(_, _, body) = ty.kind() else {
+            return shape();
+        };
+        let (h, args) = body.unfold_apps();
+        if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 {
+            return shape();
+        }
+        let side = |e: &Expr| -> Option<Expr> {
+            let (eh, eargs) = e.unfold_apps();
+            (eh.const_name().map(|n| &**n) == Some("Sat.evalB") && eargs.len() == 2)
+                .then(|| eargs[1].clone())
+        };
+        let c = |n: &str| Expr::cnst(n.into(), vec![]);
+        let Some(x) = side(&args[1]) else {
+            return shape();
+        };
+        let rhs_true = args[2].bvar_range() == 0
+            && self.whnf(&args[2], pos)?.const_name().map(|n| &**n) == Some("Bool.true");
+        let (e, pair) = if rhs_true {
+            (x, None)
+        } else if let Some(y) = side(&args[2]) {
+            let e = Expr::app(
+                c("Sat.BExp.not"),
+                Expr::apps(c("Sat.BExp.xor"), [x.clone(), y.clone()]),
+            );
+            (e, Some((x, y)))
+        } else {
+            return shape();
+        };
+        if e.bvar_range() > 0 || e.has_fvar() || e.has_mvar() {
+            return err(pos, "`bool_decide`: the expression must be closed");
+        }
+        let Some(be) = self.read_logged(|s| s.read_bexp(&e)) else {
+            return err(pos, "`bool_decide`: could not evaluate the expression");
+        };
+        let clauses = tseitin(&be);
+        // `Sat.tseitin` joins clause lists with `++`: the kernel reduces it
+        // to the clauses above.
+        let app: Name = "List.append".into();
+        if !self.m.unfold.contains(&app) {
+            self.m.unfold.push(app.clone());
+        }
+        self.st.tac_unfold.borrow_mut().push(app);
+        let base = Expr::app(c("Sat.varBound"), e.clone());
+        let f = self.mk_app_const("Sat.tseitin", vec![], vec![base.clone(), e.clone()]);
+        let h = self.sat_refute(
+            &f,
+            Some(clauses),
+            Some(be.var_bound() as usize),
+            "bool_decide",
+            pos,
+        )?;
+        // `belowB base e = true`, evaluated by the kernel
+        let below = self.mk_app_const("Sat.belowB", vec![], vec![base.clone(), e.clone()]);
+        let below_ty = self.mk_app_const(
+            "Eq",
+            vec![Level::succ(Level::Zero)],
+            vec![c("Bool"), below.clone(), c("Bool.true")],
+        );
+        let inst = self.mk_app_const("Bool.decEq", vec![], vec![below, c("Bool.true")]);
+        let refl = self.mk_app_const(
+            "Eq.refl",
+            vec![Level::succ(Level::Zero)],
+            vec![c("Bool"), c("Bool.true")],
+        );
+        let hb = self.mk_app_const("of_decide_eq_true", vec![], vec![below_ty, inst, refl]);
+        let mut v = self.mk_app_const("Sat.tautology", vec![], vec![base, e, hb, h]);
+        if let Some((x, y)) = pair {
+            v = self.mk_app_const("Sat.equiv_of", vec![], vec![x, y, v]);
+        }
+        self.close(g, &v, pos)
+    }
+
+    /// A proof of `∀ a, Sat.evalF a f = false` for a closed formula `f`,
+    /// from a certificate the solver finds; `who` names the tactic in
+    /// messages.
+    fn sat_refute(
+        &mut self,
+        f: &Expr,
+        given: Option<Vec<Vec<i32>>>,
+        shown: Option<usize>,
+        who: &str,
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let f = f.clone();
         // Read the formula as data. The definitions this unfolds are added
         // to the declaration's `unfolding` (as `unfold` does), so that the
         // kernel can check that `F` reduces to the literal formula.
-        let saved = std::mem::replace(&mut self.m.unfold_all, true);
-        self.m.unfold_log.borrow_mut().clear();
-        let clauses = self.read_cnf(&f);
-        self.m.unfold_all = saved;
-        let used: Vec<Name> = std::mem::take(&mut *self.m.unfold_log.borrow_mut());
-        for n in used {
-            if !self.m.unfold.contains(&n) {
-                self.m.unfold.push(n.clone());
-            }
-            self.st.tac_unfold.borrow_mut().push(n);
-        }
+        let precomputed = given.is_some();
+        let clauses = match given {
+            Some(c) => Some(c),
+            None => self.read_logged(|s| s.read_cnf(&f)),
+        };
         let Some(clauses) = clauses else {
-            return err(pos, "`sat_decide`: could not evaluate the formula");
+            return err(pos, format!("`{who}`: could not evaluate the formula"));
         };
         let nvars = clauses
             .iter()
@@ -1317,22 +1417,22 @@ impl<'a> Elab<'a> {
                 let model: Vec<String> = m
                     .iter()
                     .enumerate()
+                    .take(shown.unwrap_or(usize::MAX))
                     .map(|(v, b)| format!("{v} ↦ {b}"))
                     .collect();
                 return err(
                     pos,
-                    format!(
-                        "`sat_decide`: the formula is satisfiable: {}",
-                        model.join(", ")
-                    ),
+                    format!("`{who}`: the formula is satisfiable: {}", model.join(", ")),
                 );
             }
-            crate::sat::Outcome::Unknown => return err(pos, "`sat_decide`: the solver gave up"),
+            crate::sat::Outcome::Unknown => {
+                return err(pos, format!("`{who}`: the solver gave up"))
+            }
         };
         let Some(cert) = crate::sat::hinted(&clauses, nvars, &cert) else {
             return err(
                 pos,
-                "`sat_decide`: internal error: a learned clause is not RUP",
+                format!("`{who}`: internal error: a learned clause is not RUP"),
             );
         };
         if std::env::var("RUE_SATDEBUG").is_ok() {
@@ -1416,20 +1516,79 @@ impl<'a> Elab<'a> {
         // `F` reduces to the literal formula: checked argument to argument
         // first, so the unifier does not unfold `evalF` around them.
         let t0 = std::time::Instant::now();
-        let same = self.defeq(&f, &f_lit, pos)?;
+        // With clauses computed here (`bool_decide`), the kernel alone checks
+        // that `f` reduces to them: the elaborator's reduction has no cache
+        // and is slow on shared subterms.
+        let same = precomputed || self.defeq(&f, &f_lit, pos)?;
         if std::env::var("RUE_SATDEBUG").is_ok() {
             eprintln!("sat_decide: F ≡ F' took {:?}", t0.elapsed());
         }
         if !same {
             return err(
                 pos,
-                "`sat_decide`: internal error: the formula did not reduce",
+                format!("`{who}`: internal error: the formula did not reduce"),
             );
         }
-        let v = self.mk_app_const("Sat.unsatH", vec![], vec![fuel, f.clone(), p, proof]);
-        // `∀ a, evalF a F' = false` for `∀ a, evalF a F = false`: `F`
-        // reduces to `F'`.
-        self.close(g, &v, pos)
+        // `∀ a, evalF a F = false`: the checked formula is `F'`, to which
+        // `F` reduces.
+        let h = self.mk_app_const("Sat.unsatH", vec![], vec![fuel, f_lit.clone(), p, proof]);
+        let list_lit = list_ty(clause_ty.clone());
+        let refl = self.mk_app_const(
+            "Eq.refl",
+            vec![Level::succ(Level::Zero)],
+            vec![list_lit, f_lit.clone()],
+        );
+        Ok(self.mk_app_const("Sat.unsat_of_eq", vec![], vec![f, f_lit, refl, h]))
+    }
+
+    /// Runs `read` with every definition unfolding; the definitions it
+    /// unfolds are added to the declaration's `unfolding` (as `unfold`
+    /// does), so that the kernel can redo the reduction.
+    fn read_logged<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.m.unfold_all, true);
+        self.m.unfold_log.borrow_mut().clear();
+        let r = read(self);
+        self.m.unfold_all = saved;
+        let used: Vec<Name> = std::mem::take(&mut *self.m.unfold_log.borrow_mut());
+        for n in used {
+            if !self.m.unfold.contains(&n) {
+                self.m.unfold.push(n.clone());
+            }
+            self.st.tac_unfold.borrow_mut().push(n);
+        }
+        r
+    }
+
+    /// A `Sat.BExp` term as data.
+    fn read_bexp(&mut self, e: &Expr) -> Option<BExp> {
+        let w = self.m.whnf(e).ok()?;
+        let (h, args) = w.unfold_apps();
+        let name = h.const_name()?.to_string();
+        let nat = |s: &mut Self, x: &Expr| -> Option<u64> {
+            let w = s.m.whnf(x).ok()?;
+            match w.kind() {
+                Kind::Nat(n) => n.to_u64(),
+                _ => None,
+            }
+        };
+        Some(match (name.as_str(), args.len()) {
+            ("Sat.BExp.var", 1) => BExp::Var(nat(self, &args[0])?),
+            ("Sat.BExp.const", 1) => {
+                let b = self.m.whnf(&args[0]).ok()?;
+                BExp::Const(b.const_name().map(|n| &**n) == Some("Bool.true"))
+            }
+            ("Sat.BExp.not", 1) => BExp::Not(Box::new(self.read_bexp(&args[0])?)),
+            ("Sat.BExp.and", 2) | ("Sat.BExp.or", 2) | ("Sat.BExp.xor", 2) => {
+                let x = Box::new(self.read_bexp(&args[0])?);
+                let y = Box::new(self.read_bexp(&args[1])?);
+                match name.as_str() {
+                    "Sat.BExp.and" => BExp::And(x, y),
+                    "Sat.BExp.or" => BExp::Or(x, y),
+                    _ => BExp::Xor(x, y),
+                }
+            }
+            _ => return None,
+        })
     }
 
     /// A formula `List (List Sat.Lit)` as clauses of signed literals.
@@ -4505,4 +4664,64 @@ impl<'a> Elab<'a> {
             }
         }
     }
+}
+
+/// `Sat.BExp` as data (`bool_decide`).
+pub enum BExp {
+    Var(u64),
+    Const(bool),
+    Not(Box<BExp>),
+    And(Box<BExp>, Box<BExp>),
+    Or(Box<BExp>, Box<BExp>),
+    Xor(Box<BExp>, Box<BExp>),
+}
+
+impl BExp {
+    /// `Sat.varBound`.
+    fn var_bound(&self) -> u64 {
+        match self {
+            BExp::Var(v) => v + 1,
+            BExp::Const(_) => 0,
+            BExp::Not(e) => e.var_bound(),
+            BExp::And(x, y) | BExp::Or(x, y) | BExp::Xor(x, y) => x.var_bound().max(y.var_bound()),
+        }
+    }
+}
+
+/// `Sat.enc`, literal for literal: (output literal, clauses, next variable).
+fn enc(e: &BExp, k: u64) -> (i32, Vec<Vec<i32>>, u64) {
+    let pos = |v: u64| v as i32 + 1;
+    match e {
+        BExp::Var(n) => (pos(*n), vec![], k),
+        BExp::Const(b) => (pos(k), vec![vec![if *b { pos(k) } else { -pos(k) }]], k + 1),
+        BExp::Not(e) => {
+            let (l, cs, n) = enc(e, k);
+            (-l, cs, n)
+        }
+        BExp::And(x, y) | BExp::Or(x, y) | BExp::Xor(x, y) => {
+            let (l1, mut cs, n1) = enc(x, k);
+            let (l2, cs2, n2) = enc(y, n1);
+            cs.extend(cs2);
+            let o = pos(n2);
+            let gate = match e {
+                BExp::And(..) => vec![vec![-o, l1], vec![-o, l2], vec![o, -l1, -l2]],
+                BExp::Or(..) => vec![vec![o, -l1], vec![o, -l2], vec![-o, l1, l2]],
+                _ => vec![
+                    vec![-o, l1, l2],
+                    vec![-o, -l1, -l2],
+                    vec![o, -l1, l2],
+                    vec![o, l1, -l2],
+                ],
+            };
+            cs.extend(gate);
+            (o, cs, n2 + 1)
+        }
+    }
+}
+
+/// `Sat.tseitin (Sat.varBound e) e` as clauses.
+fn tseitin(e: &BExp) -> Vec<Vec<i32>> {
+    let (l, mut cs, _) = enc(e, e.var_bound());
+    cs.push(vec![-l]);
+    cs
 }

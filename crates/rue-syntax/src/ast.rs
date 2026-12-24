@@ -445,6 +445,9 @@ pub enum TacticKind {
     Skip,
     /// `sat_decide`: `∀ a, Sat.evalF a F = false` by a certificate.
     SatDecide,
+    /// `bool_decide`: `∀ a, Sat.evalB a e = true` (or `evalB a x = evalB a y`)
+    /// by Tseitin encoding and a certificate.
+    BoolDecide,
     /// `fail "why"`: always fails with the message.
     Fail(String),
     /// `split`: cases on the first `if` in the goal

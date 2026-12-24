@@ -1,0 +1,40 @@
+-- `bool_decide`: Boolean expressions by Tseitin encoding (`Std.BitBlast`,
+-- proved correct) and a solver certificate checked by the kernel.
+import Std.BitBlast
+
+open Sat
+
+@[reducible] def v (n : Nat) : BExp := .var n
+
+theorem and_comm_b : ∀ a, evalB a (.and (v 0) (v 1)) = evalB a (.and (v 1) (v 0)) := by
+  bool_decide
+
+theorem de_morgan :
+    ∀ a, evalB a (.not (.and (v 0) (v 1))) = evalB a (.or (.not (v 0)) (.not (v 1))) := by
+  bool_decide
+
+theorem excluded_middle : ∀ a, evalB a (.or (v 3) (.not (v 3))) = true := by
+  bool_decide
+
+-- A full adder: the carry as a majority, and as `x y + (x ⊕ y) c`.
+@[reducible] def maj (x y c : BExp) : BExp := .or (.and x y) (.or (.and x c) (.and y c))
+@[reducible] def carry (x y c : BExp) : BExp := .or (.and x y) (.and (.xor x y) c)
+
+theorem carry_maj : ∀ a, evalB a (carry (v 0) (v 1) (v 2)) = evalB a (maj (v 0) (v 1) (v 2)) := by
+  bool_decide
+
+-- Ripple-carry addition of two 4-bit numbers (bits `x i = v i`,
+-- `y i = v (4 + i)`): bit `i` of the sum, with each carry written two ways.
+@[reducible] def carryR : Nat → BExp
+  | 0 => .const false
+  | i + 1 => carry (v i) (v (4 + i)) (carryR i)
+@[reducible] def carryM : Nat → BExp
+  | 0 => .const false
+  | i + 1 => maj (v i) (v (4 + i)) (carryM i)
+
+@[reducible] def sumBit (cr : Nat → BExp) (i : Nat) : BExp := .xor (.xor (v i) (v (4 + i))) (cr i)
+
+-- x + y = y + x, bit 2, through the carries
+theorem add_comm_bit2 :
+    ∀ a, evalB a (sumBit carryR 2) = evalB a (.xor (.xor (v 6) (v 2)) (carryM 2)) := by
+  bool_decide

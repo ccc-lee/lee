@@ -474,4 +474,11 @@ theorem unsatH (k : Nat) (f : List (List Lit)) (p : List (Prod (List Lit) (List 
     (h : checkH k f p = true) : ∀ a : Nat → Bool, evalF a f = false :=
   fun a => checkH_sound k a p f h
 
+/-- Moves a refutation to a formula that reduces to the refuted one: the
+kernel then compares the two formulas directly. -/
+theorem unsat_of_eq (f g : List (List Lit)) (e : f = g) (h : ∀ a : Nat → Bool, evalF a g = false) :
+    ∀ a : Nat → Bool, evalF a f = false := by
+  rw [e]
+  exact h
+
 end Sat

@@ -1,0 +1,7 @@
+-- error: `bool_decide`: the formula is satisfiable
+import Std.BitBlast
+
+open Sat
+
+theorem or_and : ∀ a, evalB a (.or (.var 0) (.var 1)) = evalB a (.and (.var 0) (.var 1)) := by
+  bool_decide

@@ -1,0 +1,391 @@
+-- Boolean expressions to CNF (Tseitin), proved correct, for `bv_decide`.
+--
+-- `enc e k` gives a literal for `e`, clauses, and the next free variable;
+-- variables from `k` on are auxiliary (one per gate). `Sat.BExp.tautology`:
+-- if the clauses and the negated output literal have no model, `e` is true
+-- under every assignment of its inputs.
+
+import Std.Sat
+
+namespace Sat
+
+inductive BExp where
+  | var (n : Nat)
+  | const (b : Bool)
+  | not (e : BExp)
+  | and (x y : BExp)
+  | or (x y : BExp)
+  | xor (x y : BExp)
+
+@[reducible] def evalB (a : Nat → Bool) : BExp → Bool
+  | .var n => a n
+  | .const b => b
+  | .not e => not (evalB a e)
+  | .and x y => and (evalB a x) (evalB a y)
+  | .or x y => or (evalB a x) (evalB a y)
+  | .xor x y => bxor (evalB a x) (evalB a y)
+
+/-- Every input variable is below `n`. -/
+@[reducible] def belowB (n : Nat) : BExp → Bool
+  | .var v => Nat.ble (v + 1) n
+  | .const _ => true
+  | .not e => belowB n e
+  | .and x y => and (belowB n x) (belowB n y)
+  | .or x y => and (belowB n x) (belowB n y)
+  | .xor x y => and (belowB n x) (belowB n y)
+
+structure Enc where
+  lit : Lit
+  cs : List (List Lit)
+  next : Nat
+
+@[reducible] def posL (v : Nat) : Lit := ⟨v, true⟩
+
+/-- `o ↔ x ∧ y`, `o ↔ x ∨ y`, `o ↔ x ⊕ y` as clauses. -/
+@[reducible] def andCs (o x y : Lit) : List (List Lit) :=
+  [[Lit.neg o, x], [Lit.neg o, y], [o, Lit.neg x, Lit.neg y]]
+@[reducible] def orCs (o x y : Lit) : List (List Lit) :=
+  [[o, Lit.neg x], [o, Lit.neg y], [Lit.neg o, x, y]]
+@[reducible] def xorCs (o x y : Lit) : List (List Lit) :=
+  [[Lit.neg o, x, y], [Lit.neg o, Lit.neg x, Lit.neg y], [o, Lit.neg x, y], [o, x, Lit.neg y]]
+
+@[reducible] def bin (cs : Lit → Lit → Lit → List (List Lit)) (r1 r2 : Enc) : Enc :=
+  ⟨posL r2.next, r1.cs ++ (r2.cs ++ cs (posL r2.next) r1.lit r2.lit), r2.next + 1⟩
+
+@[reducible] def negE (r : Enc) : Enc := ⟨Lit.neg r.lit, r.cs, r.next⟩
+
+@[reducible] def enc : BExp → Nat → Enc
+  | .var n, k => ⟨posL n, [], k⟩
+  | .const b, k => ⟨posL k, [[⟨k, b⟩]], k + 1⟩
+  | .not e, k => negE (enc e k)
+  | .and x y, k => bin andCs (enc x k) (enc y (enc x k).next)
+  | .or x y, k => bin orCs (enc x k) (enc y (enc x k).next)
+  | .xor x y, k => bin xorCs (enc x k) (enc y (enc x k).next)
+
+/-- Every variable in the clauses is below `n`. -/
+@[reducible] def litsBelow (n : Nat) : List Lit → Bool
+  | [] => true
+  | l :: c => and (Nat.ble (l.var + 1) n) (litsBelow n c)
+
+@[reducible] def allBelow (n : Nat) : List (List Lit) → Bool
+  | [] => true
+  | c :: f => and (litsBelow n c) (allBelow n f)
+
+-- ---- correctness ---------------------------------------------------------
+
+@[reducible] def upd (b : Nat → Bool) (v : Nat) (x : Bool) : Nat → Bool :=
+  fun w => cond (Nat.beq w v) x (b w)
+
+/-- An assignment that also gives each gate of `e` (from `k`) its value. -/
+def ext (a : Nat → Bool) : BExp → Nat → (Nat → Bool) → (Nat → Bool)
+  | .var _, _, b => b
+  | .const c, k, b => upd b k c
+  | .not e, k, b => ext a e k b
+  | .and x y, k, b =>
+    upd (ext a y (enc x k).next (ext a x k b)) (enc y (enc x k).next).next
+      (and (evalB a x) (evalB a y))
+  | .or x y, k, b =>
+    upd (ext a y (enc x k).next (ext a x k b)) (enc y (enc x k).next).next
+      (or (evalB a x) (evalB a y))
+  | .xor x y, k, b =>
+    upd (ext a y (enc x k).next (ext a x k b)) (enc y (enc x k).next).next
+      (bxor (evalB a x) (evalB a y))
+
+theorem evalF_append (b : Nat → Bool) :
+    (f g : List (List Lit)) → evalF b (f ++ g) = and (evalF b f) (evalF b g)
+    unfolding List.append
+  | [], _ => rfl
+  | c :: f, g => by
+    show and (evalC b c) (evalF b (f ++ g)) = and (and (evalC b c) (evalF b f)) (evalF b g)
+    rw [evalF_append b f g]
+    cases evalC b c <;> rfl
+
+theorem allBelow_append (n : Nat) :
+    (f g : List (List Lit)) → allBelow n (f ++ g) = and (allBelow n f) (allBelow n g)
+    unfolding List.append
+  | [], _ => rfl
+  | c :: f, g => by
+    show and (litsBelow n c) (allBelow n (f ++ g)) =
+      and (and (litsBelow n c) (allBelow n f)) (allBelow n g)
+    rw [allBelow_append n f g]
+    cases litsBelow n c <;> rfl
+
+theorem and_intro {a b : Bool} (ha : a = true) (hb : b = true) : and a b = true := by
+  rw [ha, hb]
+
+theorem lit_agree (b c : Nat → Bool) (n : Nat) (h : ∀ v, v < n → b v = c v) (l : Lit)
+    (hl : l.var < n) : Lit.eval b l = Lit.eval c l := by
+  show not (bxor (b l.var) l.pos) = not (bxor (c l.var) l.pos)
+  rw [h l.var hl]
+
+theorem clause_agree (b c : Nat → Bool) (n : Nat) (h : ∀ v, v < n → b v = c v) :
+    (cl : List Lit) → litsBelow n cl = true → evalC b cl = evalC c cl
+  | [], _ => rfl
+  | l :: cl, e => by
+    have h1 : l.var < n := and_true_left e
+    show or (Lit.eval b l) (evalC b cl) = or (Lit.eval c l) (evalC c cl)
+    rw [lit_agree b c n h l h1, clause_agree b c n h cl (and_true_right e)]
+
+theorem cnf_agree (b c : Nat → Bool) (n : Nat) (h : ∀ v, v < n → b v = c v) :
+    (f : List (List Lit)) → allBelow n f = true → evalF b f = evalF c f
+  | [], _ => rfl
+  | cl :: f, e => by
+    show and (evalC b cl) (evalF b f) = and (evalC c cl) (evalF c f)
+    rw [clause_agree b c n h cl (and_true_left e), cnf_agree b c n h f (and_true_right e)]
+
+theorem lits_mono (n m : Nat) (hm : n ≤ m) :
+    (cl : List Lit) → litsBelow n cl = true → litsBelow m cl = true
+  | [], _ => rfl
+  | l :: cl, e => by
+    have h1 : l.var < n := and_true_left e
+    have h2 : l.var < m := by omega
+    exact and_intro h2 (lits_mono n m hm cl (and_true_right e))
+
+theorem all_mono (n m : Nat) (hm : n ≤ m) :
+    (f : List (List Lit)) → allBelow n f = true → allBelow m f = true
+  | [], _ => rfl
+  | cl :: f, e => and_intro (lits_mono n m hm cl (and_true_left e)) (all_mono n m hm f (and_true_right e))
+
+theorem upd_same (b : Nat → Bool) (v : Nat) (x : Bool) : upd b v x v = x := by
+  have e : Nat.beq v v = true := Nat.beq_refl v
+  show cond (Nat.beq v v) x (b v) = x
+  rw [e]
+
+theorem upd_other (b : Nat → Bool) (v w : Nat) (x : Bool) (hw : w < v) : upd b v x w = b w := by
+  have e : Nat.beq w v = false := by
+    by_cases h : Nat.beq w v = true
+    · have t : w = v := Nat.eq_of_beq_eq_true w v h
+      exfalso
+      omega
+    · exact false_of_ne_true h
+  show cond (Nat.beq w v) x (b w) = b w
+  rw [e]
+
+theorem and_gate (b : Nat → Bool) (o x y : Lit)
+    (ho : Lit.eval b o = and (Lit.eval b x) (Lit.eval b y)) : evalF b (andCs o x y) = true := by
+  show and (or (Lit.eval b (Lit.neg o)) (or (Lit.eval b x) false))
+    (and (or (Lit.eval b (Lit.neg o)) (or (Lit.eval b y) false))
+      (and (or (Lit.eval b o) (or (Lit.eval b (Lit.neg x)) (or (Lit.eval b (Lit.neg y)) false)))
+        true)) = true
+  rw [eval_neg b o, eval_neg b x, eval_neg b y, ho]
+  cases Lit.eval b x <;> cases Lit.eval b y <;> rfl
+
+theorem or_gate (b : Nat → Bool) (o x y : Lit)
+    (ho : Lit.eval b o = or (Lit.eval b x) (Lit.eval b y)) : evalF b (orCs o x y) = true := by
+  show and (or (Lit.eval b o) (or (Lit.eval b (Lit.neg x)) false))
+    (and (or (Lit.eval b o) (or (Lit.eval b (Lit.neg y)) false))
+      (and (or (Lit.eval b (Lit.neg o)) (or (Lit.eval b x) (or (Lit.eval b y) false)))
+        true)) = true
+  rw [eval_neg b o, eval_neg b x, eval_neg b y, ho]
+  cases Lit.eval b x <;> cases Lit.eval b y <;> rfl
+
+theorem xor_gate (b : Nat → Bool) (o x y : Lit)
+    (ho : Lit.eval b o = bxor (Lit.eval b x) (Lit.eval b y)) : evalF b (xorCs o x y) = true := by
+  show and (or (Lit.eval b (Lit.neg o)) (or (Lit.eval b x) (or (Lit.eval b y) false)))
+    (and (or (Lit.eval b (Lit.neg o)) (or (Lit.eval b (Lit.neg x)) (or (Lit.eval b (Lit.neg y)) false)))
+      (and (or (Lit.eval b o) (or (Lit.eval b (Lit.neg x)) (or (Lit.eval b y) false)))
+        (and (or (Lit.eval b o) (or (Lit.eval b x) (or (Lit.eval b (Lit.neg y)) false)))
+          true))) = true
+  rw [eval_neg b o, eval_neg b x, eval_neg b y, ho]
+  cases Lit.eval b x <;> cases Lit.eval b y <;> rfl
+
+theorem andCs_below (n : Nat) (o x y : Lit) (ho : o.var < n) (hx : x.var < n) (hy : y.var < n) :
+    allBelow n (andCs o x y) = true := by
+  have ho' : Nat.ble (o.var + 1) n = true := ho
+  have hx' : Nat.ble (x.var + 1) n = true := hx
+  have hy' : Nat.ble (y.var + 1) n = true := hy
+  show and (and (Nat.ble (o.var + 1) n) (and (Nat.ble (x.var + 1) n) true))
+    (and (and (Nat.ble (o.var + 1) n) (and (Nat.ble (y.var + 1) n) true))
+      (and (and (Nat.ble (o.var + 1) n) (and (Nat.ble (x.var + 1) n)
+        (and (Nat.ble (y.var + 1) n) true))) true)) = true
+  rw [ho', hx', hy']
+
+theorem orCs_below (n : Nat) (o x y : Lit) (ho : o.var < n) (hx : x.var < n) (hy : y.var < n) :
+    allBelow n (orCs o x y) = true := by
+  have ho' : Nat.ble (o.var + 1) n = true := ho
+  have hx' : Nat.ble (x.var + 1) n = true := hx
+  have hy' : Nat.ble (y.var + 1) n = true := hy
+  show and (and (Nat.ble (o.var + 1) n) (and (Nat.ble (x.var + 1) n) true))
+    (and (and (Nat.ble (o.var + 1) n) (and (Nat.ble (y.var + 1) n) true))
+      (and (and (Nat.ble (o.var + 1) n) (and (Nat.ble (x.var + 1) n)
+        (and (Nat.ble (y.var + 1) n) true))) true)) = true
+  rw [ho', hx', hy']
+
+theorem xorCs_below (n : Nat) (o x y : Lit) (ho : o.var < n) (hx : x.var < n) (hy : y.var < n) :
+    allBelow n (xorCs o x y) = true := by
+  have ho' : Nat.ble (o.var + 1) n = true := ho
+  have hx' : Nat.ble (x.var + 1) n = true := hx
+  have hy' : Nat.ble (y.var + 1) n = true := hy
+  have c : and (Nat.ble (o.var + 1) n) (and (Nat.ble (x.var + 1) n)
+      (and (Nat.ble (y.var + 1) n) true)) = true := by rw [ho', hx', hy']
+  exact and_intro c (and_intro c (and_intro c (and_intro c rfl)))
+
+/-- One gate over the encodings `r1` of `x` (assignment `b1`) and `r2` of
+`y` (assignment `b2`, from `r1.next`). -/
+theorem bin_ok (cs : Lit → Lit → Lit → List (List Lit)) (g : Bool → Bool → Bool)
+    (gate : ∀ (b : Nat → Bool) (o x y : Lit), Lit.eval b o = g (Lit.eval b x) (Lit.eval b y) → evalF b (cs o x y) = true)
+    (gb : ∀ (n : Nat) (o x y : Lit), o.var < n → x.var < n → y.var < n → allBelow n (cs o x y) = true)
+    (k : Nat) (r1 r2 : Enc) (b b1 b2 : Nat → Bool) (v1 v2 : Bool)
+    (a1 : ∀ v, v < k → b1 v = b v) (l1 : Lit.eval b1 r1.lit = v1) (c1 : evalF b1 r1.cs = true)
+    (w1 : r1.lit.var < r1.next) (n1 : k ≤ r1.next) (s1 : allBelow r1.next r1.cs = true)
+    (a2 : ∀ v, v < r1.next → b2 v = b1 v) (l2 : Lit.eval b2 r2.lit = v2)
+    (c2 : evalF b2 r2.cs = true) (w2 : r2.lit.var < r2.next) (n2 : r1.next ≤ r2.next)
+    (s2 : allBelow r2.next r2.cs = true) :
+    (∀ v, v < k → upd b2 r2.next (g v1 v2) v = b v) ∧
+    Lit.eval (upd b2 r2.next (g v1 v2)) (bin cs r1 r2).lit = g v1 v2 ∧
+    evalF (upd b2 r2.next (g v1 v2)) (bin cs r1 r2).cs = true ∧
+    (bin cs r1 r2).lit.var < (bin cs r1 r2).next ∧ k ≤ (bin cs r1 r2).next ∧
+    allBelow (bin cs r1 r2).next (bin cs r1 r2).cs = true := by
+  have t1 : ∀ v, v < r1.next → upd b2 r2.next (g v1 v2) v = b1 v := by
+    intro v hv
+    rw [upd_other b2 r2.next v (g v1 v2) (by omega), a2 v hv]
+  have t2 : ∀ v, v < r2.next → upd b2 r2.next (g v1 v2) v = b2 v := by
+    intro v hv
+    exact upd_other b2 r2.next v (g v1 v2) hv
+  have out : Lit.eval (upd b2 r2.next (g v1 v2)) (posL r2.next) = g v1 v2 := by
+    show not (bxor (upd b2 r2.next (g v1 v2) r2.next) true) = g v1 v2
+    rw [upd_same]
+    cases g v1 v2 <;> rfl
+  have e1 : Lit.eval (upd b2 r2.next (g v1 v2)) r1.lit = v1 := by
+    rw [lit_agree _ b1 r1.next t1 r1.lit w1, l1]
+  have e2 : Lit.eval (upd b2 r2.next (g v1 v2)) r2.lit = v2 := by
+    rw [lit_agree _ b2 r2.next t2 r2.lit w2, l2]
+  refine ⟨?_, out, ?_, ?_, ?_, ?_⟩
+  · intro v hv
+    rw [t1 v (by omega), a1 v hv]
+  · show evalF (upd b2 r2.next (g v1 v2)) (r1.cs ++ (r2.cs ++ cs (posL r2.next) r1.lit r2.lit)) = true
+    rw [evalF_append, evalF_append, cnf_agree _ b1 r1.next t1 r1.cs s1, c1,
+      cnf_agree _ b2 r2.next t2 r2.cs s2, c2]
+    have gt : evalF (upd b2 r2.next (g v1 v2)) (cs (posL r2.next) r1.lit r2.lit) = true := by
+      apply gate
+      rw [out, e1, e2]
+    rw [gt]
+  · show r2.next < r2.next + 1
+    omega
+  · show k ≤ r2.next + 1
+    omega
+  · show allBelow (r2.next + 1) (r1.cs ++ (r2.cs ++ cs (posL r2.next) r1.lit r2.lit)) = true
+    rw [allBelow_append, allBelow_append,
+      all_mono r1.next (r2.next + 1) (by omega) r1.cs s1,
+      all_mono r2.next (r2.next + 1) (by omega) r2.cs s2,
+      gb (r2.next + 1) (posL r2.next) r1.lit r2.lit (by show r2.next < r2.next + 1; omega)
+        (by omega) (by omega)]
+
+/-- The encoding is right: `ext` extends an assignment agreeing with `a` on
+the inputs so that every clause holds and the output literal has the value
+of `e`. -/
+theorem enc_ok (a : Nat → Bool) (base : Nat) :
+    (e : BExp) → (k : Nat) → (b : Nat → Bool) → belowB base e = true → base ≤ k →
+    (∀ v, v < base → b v = a v) →
+    (∀ v, v < k → ext a e k b v = b v) ∧ Lit.eval (ext a e k b) (enc e k).lit = evalB a e ∧
+    evalF (ext a e k b) (enc e k).cs = true ∧ (enc e k).lit.var < (enc e k).next ∧
+    k ≤ (enc e k).next ∧ allBelow (enc e k).next (enc e k).cs = true
+    unfolding ext
+  | .var n, k, b, hb, hk, ha => by
+    have hn : n < base := hb
+    refine ⟨fun _ _ => rfl, ?_, rfl, ?_, Nat.le_refl k, rfl⟩
+    · show not (bxor (b n) true) = a n
+      rw [ha n hn]
+      cases a n <;> rfl
+    · show n < k
+      omega
+  | .const c, k, b, _, _, _ => by
+    refine ⟨fun v hv => upd_other b k v c hv, ?_, ?_, ?_, ?_, ?_⟩
+    · show not (bxor (upd b k c k) true) = c
+      rw [upd_same]
+      cases c <;> rfl
+    · show and (or (not (bxor (upd b k c k) c)) false) true = true
+      rw [upd_same]
+      cases c <;> rfl
+    · show k < k + 1
+      omega
+    · show k ≤ k + 1
+      omega
+    · have h : k < k + 1 := by omega
+      exact and_intro (and_intro h rfl) rfl
+  | .not e, k, b, hb, hk, ha => by
+    have ih := enc_ok a base e k b hb hk ha
+    obtain ⟨p1, p2, p3, p4, p5, p6⟩ := ih
+    refine ⟨p1, ?_, p3, p4, p5, p6⟩
+    show Lit.eval (ext a e k b) (Lit.neg (enc e k).lit) = not (evalB a e)
+    rw [eval_neg, p2]
+  | .and x y, k, b, hb, hk, ha => by
+    have ih1 := enc_ok a base x k b (and_true_left hb) hk ha
+    obtain ⟨a1, l1, c1, w1, n1, s1⟩ := ih1
+    have ha1 : ∀ v, v < base → ext a x k b v = a v := by
+      intro v hv
+      rw [a1 v (by omega)]
+      exact ha v hv
+    have ih2 := enc_ok a base y (enc x k).next (ext a x k b) (and_true_right hb) (by omega) ha1
+    obtain ⟨a2, l2, c2, w2, n2, s2⟩ := ih2
+    exact bin_ok andCs and and_gate andCs_below k (enc x k) (enc y (enc x k).next) b
+      (ext a x k b) (ext a y (enc x k).next (ext a x k b)) (evalB a x) (evalB a y)
+      a1 l1 c1 w1 n1 s1 a2 l2 c2 w2 n2 s2
+  | .or x y, k, b, hb, hk, ha => by
+    have ih1 := enc_ok a base x k b (and_true_left hb) hk ha
+    obtain ⟨a1, l1, c1, w1, n1, s1⟩ := ih1
+    have ha1 : ∀ v, v < base → ext a x k b v = a v := by
+      intro v hv
+      rw [a1 v (by omega)]
+      exact ha v hv
+    have ih2 := enc_ok a base y (enc x k).next (ext a x k b) (and_true_right hb) (by omega) ha1
+    obtain ⟨a2, l2, c2, w2, n2, s2⟩ := ih2
+    exact bin_ok orCs or or_gate orCs_below k (enc x k) (enc y (enc x k).next) b
+      (ext a x k b) (ext a y (enc x k).next (ext a x k b)) (evalB a x) (evalB a y)
+      a1 l1 c1 w1 n1 s1 a2 l2 c2 w2 n2 s2
+  | .xor x y, k, b, hb, hk, ha => by
+    have ih1 := enc_ok a base x k b (and_true_left hb) hk ha
+    obtain ⟨a1, l1, c1, w1, n1, s1⟩ := ih1
+    have ha1 : ∀ v, v < base → ext a x k b v = a v := by
+      intro v hv
+      rw [a1 v (by omega)]
+      exact ha v hv
+    have ih2 := enc_ok a base y (enc x k).next (ext a x k b) (and_true_right hb) (by omega) ha1
+    obtain ⟨a2, l2, c2, w2, n2, s2⟩ := ih2
+    exact bin_ok xorCs bxor xor_gate xorCs_below k (enc x k) (enc y (enc x k).next) b
+      (ext a x k b) (ext a y (enc x k).next (ext a x k b)) (evalB a x) (evalB a y)
+      a1 l1 c1 w1 n1 s1 a2 l2 c2 w2 n2 s2
+
+/-- The CNF whose refutation proves `e`: its gates, and `e` false. -/
+@[reducible] def tseitin (base : Nat) (e : BExp) : List (List Lit) :=
+  (enc e base).cs ++ [[Lit.neg (enc e base).lit]]
+
+/-- `e` holds under every assignment when its Tseitin CNF (gates numbered
+from `base`, above every input) has no model. -/
+theorem tautology (base : Nat) (e : BExp) (hb : belowB base e = true)
+    (h : ∀ b : Nat → Bool, evalF b (tseitin base e) = false) : ∀ a, evalB a e = true := by
+  intro a
+  by_cases he : evalB a e = true
+  · exact he
+  · exfalso
+    have ok := enc_ok a base e base a hb (Nat.le_refl base) (fun _ _ => rfl)
+    obtain ⟨_, l, c, _, _, _⟩ := ok
+    have t : evalF (ext a e base a) (tseitin base e) = false := h (ext a e base a)
+    have hf : evalB a e = false := false_of_ne_true he
+    have nl : Lit.eval (ext a e base a) (Lit.neg (enc e base).lit) = true := by
+      rw [eval_neg, l, hf]
+    have whole : evalF (ext a e base a) (tseitin base e) = true := by
+      show evalF (ext a e base a) ((enc e base).cs ++ [[Lit.neg (enc e base).lit]]) = true
+      rw [evalF_append, c]
+      show and (or (Lit.eval (ext a e base a) (Lit.neg (enc e base).lit)) false) true = true
+      rw [nl]
+    rw [whole] at t
+    exact Bool.true_ne_false t
+
+@[reducible] def maxN (a b : Nat) : Nat := cond (Nat.ble a b) b a
+
+/-- One more than the largest input variable. -/
+@[reducible] def varBound : BExp → Nat
+  | .var v => v + 1
+  | .const _ => 0
+  | .not e => varBound e
+  | .and x y => maxN (varBound x) (varBound y)
+  | .or x y => maxN (varBound x) (varBound y)
+  | .xor x y => maxN (varBound x) (varBound y)
+
+/-- Two expressions agree everywhere when `¬(x ⊕ y)` is a tautology. -/
+theorem equiv_of (x y : BExp) (h : ∀ a, evalB a (.not (.xor x y)) = true) :
+    ∀ a, evalB a x = evalB a y :=
+  fun a => eq_of_xnor (h a)
+
+end Sat
