@@ -173,6 +173,21 @@ def conj (g : Goal) : String :=
   | some p => "exact " ++ p
   | none => "fail \"conj: some conjunct is not a hypothesis\""
 
+/-- Joins the texts with `sep`. -/
+def joinWith (sep : String) : List String → String
+  | [] => ""
+  | [a] => a
+  | a :: as => a ++ sep ++ joinWith sep as
+
+/-- `apply` each hypothesis in turn, newest first, until one fits and its
+premises close by `assumption`: unification is the built-in `apply`'s. -/
+def applyHyps (g : Goal) : String :=
+  match g.hyps with
+  | [] => "fail \"applyHyps: no hypotheses\""
+  | hs =>
+    "first | " ++ joinWith " | "
+      (hs.reverse.map (fun h => "(apply " ++ h.name ++ " <;> assumption)"))
+
 end Meta
 
 /-- `fin_cases h` with `h : x < k` (`k` a numeral): one goal per value of

@@ -57,3 +57,19 @@ theorem clamp_lt (x : Nat) : clamp x < 10 := by
   split_if h
   · assumption
   · decide
+
+-- Unification through the built-in tactics a program returns: `apply`.
+theorem chain (p q r : Prop) (f : p → q → r) (hp : p) (hq : q) : r := by
+  run_tac Meta.applyHyps
+theorem inst (P : Nat → Prop) (h : ∀ n, P n) : P 7 := by
+  run_tac Meta.applyHyps
+
+-- Type inference by continuation: the program returns `have`, and the next
+-- `run_tac` reads the new hypothesis's type.
+theorem cont (a b : Nat) (h : a = b) : b = a := by
+  run_tac (fun _ => "have hs := Eq.symm h; run_tac Meta.assumption'")
+
+-- Several goals: `all_goals` runs the program on each.
+theorem both (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
+  constructor
+  all_goals run_tac Meta.assumption'
