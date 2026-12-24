@@ -1,0 +1,16 @@
+-- doc/syntax.md example 12 (v1.0)
+def add (a b : Nat) : Nat := a + b
+theorem add_zero' (n : Nat) : add n 0 = n unfolding add := rfl
+abbrev N := Nat
+example : (2 : N) = 2 := rfl
+opaque seed : Nat
+partial def grow (n : Nat) : Nat := if n > 100 then n else grow (n * 2)
+def id'.{u} {α : Sort u} (a : α) : α := a
+
+structure P where
+  x : Nat
+  y : Nat
+
+instance : Add P where
+  add p q := ⟨p.x + q.x, p.y + q.y⟩
+instance (priority := low) pInh : Inhabited P := ⟨⟨0, 0⟩⟩

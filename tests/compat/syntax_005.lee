@@ -1,0 +1,7 @@
+-- doc/syntax.md example 5 (v1.0)
+@[simp]
+theorem one_eq : 1 = 1 := rfl
+
+def long (a b : Nat) : Nat :=
+  a +
+  b

@@ -1,0 +1,7 @@
+-- doc/syntax.md example 2 (v1.0)
+def x₁ : Nat := 1
+def x' : Nat := 2
+def ok? : Bool := true
+def get! : Nat := 3
+def «two words» : Nat := 4
+def 數量 : Nat := x₁ + x' + get! + «two words»

@@ -1,0 +1,7 @@
+-- doc/syntax.md example 4 (v1.0)
+def name : String := "Lee"
+def greet : String := s!"hello, {name}! {1 + 2} {String.length \"ab\"} \{braces}"
+def tab : Char := '\t'
+def lines : String := "a\nb\\c \"q\""
+def esc : String := "\x41\u{3b1}\u{1F600}"
+def bigA : Char := '\x41'

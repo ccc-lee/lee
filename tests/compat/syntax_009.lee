@@ -1,0 +1,12 @@
+-- doc/syntax.md example 9 (v1.0)
+def sign (n : Nat) : Nat :=
+  if n == 0 then 0
+  else if n == 1 then
+    1
+  else
+    2
+
+def g (n : Nat) : Nat :=
+  if n == 0
+  then 1
+  else 2

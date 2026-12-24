@@ -1,0 +1,16 @@
+-- doc/syntax.md example 20 (v1.0)
+import Std.Arith
+
+universe u
+namespace Geo
+def unit : Nat := 1
+end Geo
+
+section S
+variable (n : Nat)
+def addN (m : Nat) : Nat := n + m
+end S
+
+open Geo
+export Geo (unit)
+def total : Nat := unit + addN 1 2

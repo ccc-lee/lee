@@ -1,0 +1,8 @@
+-- doc/syntax.md example 29 (v1.0)
+def f1 := fun (x : Nat) => x + 1
+def f2 : Nat → Nat → Nat := λ x y => x * y
+def f2' := fun x y : Nat => x * y
+def f3 : Nat × Nat → Nat := fun (a, b) => a + b
+def f4 : Nat × Nat → Nat := fun ⟨a, b⟩ => a * b
+def f5 : Nat → Bool := fun | 0 => true | _ => false
+def f6 := fun {α : Type} (a : α) => a

@@ -1,0 +1,8 @@
+-- doc/syntax.md example 42 (v1.0)
+def size (n : Nat) : IO Unit := do
+  if n > 2 then
+    IO.println "big"
+  else if n > 1 then
+    IO.println "mid"
+  else
+    IO.println "small"

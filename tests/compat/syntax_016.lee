@@ -1,0 +1,3 @@
+-- doc/syntax.md example 16 (v1.0)
+axiom Secret : Prop
+axiom secret_holds : Secret

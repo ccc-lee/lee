@@ -1,0 +1,8 @@
+-- doc/syntax.md example 1 (v1.0)
+/-! 模組說明 -/
+
+/-- `two` 的說明 -/
+def two : Nat := 2 -- 行尾註解
+
+/- 外層 /- 內層 -/ 仍在外層註解中 -/
+def three : Nat := two + 1

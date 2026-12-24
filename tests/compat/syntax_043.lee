@@ -1,0 +1,3 @@
+-- doc/syntax.md example 43 (v1.0)
+theorem t1 (p q : Prop) (hp : p) (hq : q) : p ∧ q := by constructor <;> assumption
+theorem t2 (p : Prop) (hp : p) : p := by skip; exact hp

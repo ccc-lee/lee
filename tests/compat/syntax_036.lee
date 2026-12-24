@@ -1,0 +1,24 @@
+-- doc/syntax.md example 36 (v1.0)
+def f : List Nat → Nat
+  | [] => 0
+  | [x] => x
+  | x :: y :: _ => x + y
+
+def g : Nat → String
+  | 0 => "zero"
+  | n + 1 => s!"succ {n}"
+
+def h : String → Char → Nat
+  | "a", 'b' => 1
+  | _, _ => 0
+
+def dup : List Nat → List Nat
+  | l@(x :: _) => x :: l
+  | [] => []
+
+def opt : Option (Nat × Nat) → Nat
+  | some (a, b) => a + b
+  | .none => 0
+
+def anon : Nat × Nat → Unit → Nat
+  | ⟨a, b⟩, () => a * b

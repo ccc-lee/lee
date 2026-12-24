@@ -1,0 +1,16 @@
+-- doc/syntax.md example 38 (v1.0)
+def get : IO Nat := pure 5
+
+def main : IO Unit := do
+  let x := 1
+  let mut y : Nat := 2
+  y := y + x
+  let z ← get
+  w ← get
+  let (a, b) := (x, y)
+  let ⟨c, _⟩ ← pure (z, w)
+  IO.println s!"{a + b + c}"
+  IO.println (toString (← get))
+  let p := (← get, ← get)
+  IO.println (toString p.1); IO.println "done"
+  return

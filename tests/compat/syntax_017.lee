@@ -1,0 +1,12 @@
+-- doc/syntax.md example 17 (v1.0)
+inductive Color where
+  | red | green | blue
+  deriving BEq, Repr
+
+inductive Dir where
+  | up | down
+deriving Repr
+
+inductive Vec (α : Type) : Nat → Type
+  | nil : Vec α 0
+  | cons {n : Nat} (a : α) (v : Vec α n) : Vec α (n + 1)

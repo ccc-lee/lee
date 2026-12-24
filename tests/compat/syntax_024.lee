@@ -1,0 +1,5 @@
+-- doc/syntax.md example 24 (v1.0)
+def keep {α : Type} [Inhabited α] (0 n : Nat) (x : α) : α := x
+def lin (1 x : Nat) : Nat := x
+def imp {α} (a : α) : α := a
+def useInst [inst : Inhabited Nat] : Nat := @Inhabited.default Nat inst

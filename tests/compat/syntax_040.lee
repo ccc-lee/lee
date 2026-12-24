@@ -1,0 +1,11 @@
+-- doc/syntax.md example 40 (v1.0)
+def main : IO Unit := do
+  let n : Nat ← pure 3
+  match n with
+  | 0 => IO.println "zero"
+  | _ =>
+    IO.println "many"
+    IO.println "!"
+  match ← pure (some 1) with
+  | some k => IO.println (toString k)
+  | none => pure ()

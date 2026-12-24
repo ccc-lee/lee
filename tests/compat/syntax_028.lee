@@ -1,0 +1,6 @@
+-- doc/syntax.md example 28 (v1.0)
+def p : Nat × Nat := (1, 2)
+def s : Nat := p.1 + p.2
+def len : Nat := [1, 2, 3].length
+def o : Option Nat := .some 1
+def l : Nat := [1, 2] |>.map (· + 1) |>.length

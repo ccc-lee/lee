@@ -1,0 +1,5 @@
+-- doc/syntax.md example 7 (v1.0)
+def f (n : Nat) : Nat :=
+  let a := n
+    + 1
+  let b := a * 2; b + a

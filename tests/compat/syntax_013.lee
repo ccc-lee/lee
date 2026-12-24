@@ -1,0 +1,13 @@
+-- doc/syntax.md example 13 (v1.0)
+def clampHi (hi x : Nat) : Nat
+    ensures result ≤ hi :=
+  if x ≤ hi then x else hi
+  ensures_by
+    unfold clampHi
+    split
+    · assumption
+    · exact Nat.le_refl hi
+
+def half (n : Nat) : Nat
+  requires n % 2 = 0
+  := n / 2

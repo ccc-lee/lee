@@ -1,0 +1,5 @@
+-- doc/syntax.md example 33 (v1.0)
+def inc : Nat → Nat := (· + 1)
+def add : Nat → Nat → Nat := (· + ·)
+def fst3 : List (Nat × Nat) → List Nat := List.map (·.1)
+def neg : Bool → Bool := (! ·)

@@ -1,0 +1,8 @@
+-- doc/syntax.md example 19 (v1.0)
+mutual
+  inductive Tree where
+    | node : Forest → Tree
+  inductive Forest where
+    | nil : Forest
+    | cons : Tree → Forest → Forest
+end

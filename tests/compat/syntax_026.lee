@@ -1,0 +1,7 @@
+-- doc/syntax.md example 26 (v1.0)
+universe u v
+def F (α : Sort (max u v)) (β : Type u) : Sort (imax u v) := PUnit
+def G : Type 1 := Type
+def H := List.{0} Nat
+universe w₁
+def I (α : Type w₁) (β : Type (v + 1)) (γ : Type _) := α × β × γ

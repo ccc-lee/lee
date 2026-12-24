@@ -1,0 +1,14 @@
+-- doc/syntax.md example 18 (v1.0)
+structure Point where
+  x y : Nat
+  z : Nat := 0
+  deriving Repr
+
+structure Point3 extends Point where
+  mk3 ::
+  w : Nat
+
+class Shape (α : Type) where
+  area : α → Nat
+  name : String := "shape"
+  scaled (k : Nat) (a : α) : Nat := k * area a

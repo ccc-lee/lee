@@ -1,0 +1,7 @@
+-- doc/syntax.md example 34 (v1.0)
+def xs : List Nat := [1, 2, 3]
+def none' : List Nat := []
+def arr : Array Nat := #[1, 2]
+def tup : Nat × String × Bool := (1, "a", true)
+def u : Unit := ()
+def cons : List Nat := 0 :: xs ++ [4]

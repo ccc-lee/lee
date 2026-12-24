@@ -1,0 +1,7 @@
+-- doc/syntax.md example 15 (v1.0)
+def f (n : Nat) : Nat := g n + h n
+where
+  g (k : Nat) : Nat := k + 1
+  h : Nat → Nat
+    | 0 => 0
+    | _ => 1

@@ -1,0 +1,4 @@
+-- doc/syntax.md example 23 (v1.0)
+def n : Nat := 3
+#check n + 1
+#eval n * 2

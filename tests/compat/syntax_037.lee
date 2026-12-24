@@ -1,0 +1,10 @@
+-- doc/syntax.md example 37 (v1.0)
+def both (x y : Nat) : Nat :=
+  match x, y with
+  | 0, _ => 0
+  | _, m => m
+
+def isZero (n : Nat) : Bool :=
+  match n with
+  | 0 => true
+  | _ => false

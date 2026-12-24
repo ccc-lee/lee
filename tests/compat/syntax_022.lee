@@ -1,0 +1,8 @@
+-- doc/syntax.md example 22 (v1.0)
+macro "dbl" x:term : term => `($x + $x)
+macro "total" xs:term,* : term => `(List.foldl (· + ·) 0 [$xs])
+macro "triv" : tactic => `(tactic| first | rfl | decide)
+
+def six : Nat := dbl 3
+def sum3 : Nat := total 1, 2, 3
+theorem small : 2 + 2 = 4 := by triv

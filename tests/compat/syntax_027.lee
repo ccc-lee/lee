@@ -1,0 +1,6 @@
+-- doc/syntax.md example 27 (v1.0)
+def k {α : Type} (x : α) : α := x
+def a : Nat := k (α := Nat) 3
+def b : Nat := @k Nat 4
+def c : List Nat := [1, 2, 3].map fun x => x + 1
+def d : Option Nat := Option.map (· + 1) .none

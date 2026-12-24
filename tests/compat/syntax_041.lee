@@ -1,0 +1,15 @@
+-- doc/syntax.md example 41 (v1.0)
+def classify (n : Nat) : IO Unit := do
+  if n > 2 then
+    IO.println "big"
+  else
+    IO.println "small"
+  if n == 0 then IO.println "zero" else IO.println "nonzero"
+  if n == 1 then
+    IO.println "one"
+  IO.println "end"
+
+def f (n : Nat) : IO Nat := do
+  if n == 0 then
+    return 1
+  return if n == 1 then 10 else 20

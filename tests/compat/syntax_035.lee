@@ -1,0 +1,4 @@
+-- doc/syntax.md example 35 (v1.0)
+theorem pos (a b : Nat) (h : a = b) (p : a > 0) : b > 0 := h ▸ p
+def l1 : Nat := List.length <| [1, 2].map (· * 2)
+def l2 : Nat := [1, 2, 3] |> List.length

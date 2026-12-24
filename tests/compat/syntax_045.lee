@@ -1,0 +1,8 @@
+-- doc/syntax.md example 45 (v1.0)
+theorem prec1 : (2 ^ 3 ^ 2 : Nat) = 512 := by decide
+theorem prec2 : (10 - 3 - 2 : Nat) = 5 := by decide
+theorem prec3 : (1 :: [2] ++ [3] : List Nat) = (1 :: [2]) ++ [3] := rfl
+theorem prec4 : (true && false || true) = true := by decide
+theorem prec5 : (1 + 2 * 3 : Nat) = 7 := by decide
+def prec6 : Nat → Nat := (· + 1) ∘ (· * 2)
+def prec7 (c : Bool) : Nat := 1 + if c then 1 else 2

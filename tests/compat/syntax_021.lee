@@ -1,0 +1,12 @@
+-- doc/syntax.md example 21 (v1.0)
+def twice (n : Nat) : Nat := 2 * n
+def bump (n : Nat) : Nat := n + 1
+infixl:65 " ⊕ " => Nat.add
+infixr:75 " ⊗ " => Nat.mul
+prefix:max "♯" => twice
+postfix:max "⁺" => bump
+notation:65 a " ⊞ " b => a * 10 + b
+
+def r1 : Nat := 1 ⊕ 2 ⊗ 3
+def r2 : Nat := ♯3 + 2⁺
+def r3 : Nat := 1 ⊞ 2

@@ -1,0 +1,61 @@
+-- doc/syntax.md example 44 (v1.0)
+theorem t1 (p q : Prop) : p ∧ q → q ∧ p := by
+  intro h
+  obtain ⟨hp, hq⟩ := h
+  exact ⟨hq, hp⟩
+
+theorem t2 (p q : Prop) (h : p ∨ q) : q ∨ p := by
+  cases h with
+  | inl hp => right; exact hp
+  | inr hq => left; exact hq
+
+theorem t3 (n : Nat) : n + 0 = n := by
+  induction n with
+  | zero => rfl
+  | succ k ih => rfl
+
+theorem t4 (a b c : Nat) (h1 : a = b) (h2 : b = c) : a = c := by
+  calc a = b := h1
+    _ = c := h2
+
+theorem t5 (a b : Nat) (h : a = b) (h2 : b = 3) : a = 3 := by
+  rw [h2] at h
+  exact h
+
+theorem t6 (p : Prop) (hp : p) : p ∧ p := by
+  refine ⟨?_, ?_⟩
+  all_goals exact hp
+
+theorem t7 (p q : Prop) (h : p ∧ q) : q := by
+  rcases h with ⟨_, hq⟩
+  exact hq
+
+theorem t8 (n : Nat) (h : n = 1) : n = 1 := by
+  by_cases hn : n = 1
+  · exact hn
+  · exact h
+
+theorem t9 (p q : Prop) (hp : p) (hpq : p → q) : q := by
+  have hq : q := hpq hp
+  have h2 := hq
+  show q
+  first | rfl | exact h2
+
+theorem t10 (a : Nat) (f : Nat → Nat) (h : ∀ x, f x = x) : f a = a := by
+  specialize h a
+  try rfl
+  exact h
+
+theorem t11 (a b : Nat) (h : a = b) : b = a := by
+  subst h
+  next => rfl
+
+theorem t12 : ∃ n : Nat, n = 2 := by
+  exists 2
+
+theorem t13 (a b : Nat) (h : a = b) : b = a := by
+  simp only [h]
+
+theorem t14 (p : Prop) (h : False) : p := by
+  exfalso
+  (skip; contradiction)

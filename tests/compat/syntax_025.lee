@@ -1,0 +1,6 @@
+-- doc/syntax.md example 25 (v1.0)
+def T1 : Type := Nat → Nat → Nat
+def T2 : Type := (n : Nat) → {m : Nat} → n + m = m + n → Nat
+theorem all : ∀ x y : Nat, x + y = x + y := fun _ _ => rfl
+theorem some' : ∃ x, x = 1 := ⟨1, rfl⟩
+theorem mixed : ∀ (n : Nat) {m : Nat}, n + m = n + m := fun _ => rfl
