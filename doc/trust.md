@@ -15,19 +15,19 @@
 | 「`by` 區塊證明了目標」 | 只有 kernel：tactic（`tactic.rs`）產生一般的證明項，與手寫的項一樣交給 kernel 檢查；tactic 寫錯只會讓證明被拒絕。`unfold` 會把定義加到宣告的 `unfolding` 清單，`--show` 會列出 | M8 |
 | 「`smt` 證明了目標」 | **z3**（外部 SMT 求解器）：`smt` 把目標與能翻譯的假設送給 z3，z3 回答 `unsat` 時，目標連同它用到的區域變數成為公理 `<定理>.smt_<k>`，在定理之前宣告。所以 z3 的每個宣稱都是具名公理：`lee-check` 預設拒絕公理（`--allow-axioms` 才接受），並列出它們；翻譯（`tactic.rs` 的 `smt_prop`／`smt_nat`）不必被信任，因為公理寫的是 Lee 的目標本身，信任的是「z3 對這個目標的判斷」 | v0.107 |
 | 「次數 $0$ 的參數在執行期不需要」 | `usage.rs`；但 VM 與後端的抹除只依型別判斷（型別、證明），不依次數，所以違反次數不會產生錯誤的值 | M7 |
-| 「`leec run` 的結果符合證明」 | 見下方〈執行〉 | M3 完成 |
+| 「`lee run` 的結果符合證明」 | 見下方〈執行〉 | M3 完成 |
 | 「執行檔符合證明」 | 後端、C 編譯器、硬體 | 尚未實作 |
 | 「電路符合證明」 | `Std.Rtl` 的 `Circuit.verilog`（Lee 寫的 SystemVerilog 印表機，未經證明；`tests/hw/` 以 Icarus Verilog 逐週期比對它的輸出與 `Circuit.run`）、Verilog 模擬器或合成工具、FPGA 工具鏈 | M11 開始 |
 
 ## 執行
 
-`leec run` 執行的不是 kernel 檢查過的項，而是下列信任元件的產物：
+`lee run` 執行的不是 kernel 檢查過的項，而是下列信任元件的產物：
 
 - **runtime 版本**：遞迴定義在 kernel 裡是 `brecOn` 展開（well-founded 遞迴則是 `WellFounded.fix`，終止證明由 kernel 檢查），VM 執行的是 elaborator 另外產生、遞迴呼叫直接指向自己的版本。兩者由同一段原始碼產生，但沒有人檢查它們相等。`partial def` 與 `opaque` 在 kernel 裡的值是 `Inhabited.default`，只有 runtime 版本才有真正的內容。
 - **`@[extern "prim"]`**：VM 用 Rust 寫的 primitive 取代定義（`bytecode.rs` 的 `Prim::lookup`、`vm.rs` 的 `prim`）。primitive 必須符合定義；`Nat.decEq` 是一例。kernel 內建的 `Nat` 運算也走這條路，與 kernel 的 `bignum.rs` 共用同一份實作。
 - **有 Lee 定義的 `extern`**：`Array` 的 `ofList`、`empty`、`size`、`get!`、`getD`、`get?`、`set!`、`push`、`pop`，`Nat` 的 `land`、`lor`、`xor`、`shiftLeft`、`shiftRight`，以及 `String` 的 `append`、`length`、`push`、`beq`、`get?`、`take`、`drop`、`extract`、`isPrefixOf`、`toList`、`ofList`、`singleton`、`hash`：kernel 看到的是 `lib/core` 裡的 Lee 定義，VM 執行的是 primitive。兩者必須一致；`String` 的 primitive 由 `tests/run/strings.lee` 與 Lee 定義比對。
 - **C 函數（`@[extern_c "sym"]`）**：執行時呼叫 C 函數 `sym`，證明看到的是 Lee 的定義本體；兩者一致**完全由使用者擔保**，C 程式碼不受任何檢查（可以有副作用、可以當掉、可以寫壞記憶體）。Lee 這邊只擔保轉換：數字參數與結果在 C 層是 `uint64_t`，elaborator 產生的包裝把 `UInt8`…`UInt64`、`Bool`、`Ptr` 轉成 `Nat`，結果再依型別寬度取模；`String` 以 NUL 結尾的複本傳入，回傳的 `const char *` 立刻複製（C 端的字串含 NUL 會被截斷）。`Ptr` 只是位址：用錯（重複 `free`、越界）是 C 的未定義行為，Lee 不檢查。結果型別為 `IO T` 的函數在動作執行時呼叫；其他的被當成純函數，VM 與原生執行檔都可能省略或重複呼叫，所以有副作用的 C 函數必須宣告成 `IO`（`ffi.rs` 用 `dlsym` 找符號；原生後端產生 `lee_ffi_<sym>` 包裝）。`@[export_c "sym"]` 反過來產生 C 可呼叫的 `uint64_t sym(uint64_t…)`，只在原生執行檔中存在；結果型別可以是數字的 `IO`，每次 C 呼叫時以 unit 世界執行一次（與 `main` 相同的執行方式），所以它的效果發生在 C 呼叫的當下。
-- **`Std.Raw`（裸記憶體）**：`Raw.alloc`／`free`／`load64`／`store64`／`load8`／`store8` 是 primitive（VM 的 `vm.rs` 的 `raw`，原生執行檔的 `runtime/lee.c` 的 `lee_Raw_*`），位址是位元組位址（對齊的 64 位元與位元組存取是單一的 `volatile` 讀寫，所以也能存取記憶體對映的裝置暫存器，見 `lib/Os/Virt.lee`），除了拒絕位址 0 之外**完全不檢查**：錯的位址是未定義行為，與 C 相同。它們是 `IO` 動作，Lee 裡沒有模型，所以沒有定理談到它們；指標程式的證明經由模型（`Std.Sep`）與下一條的直譯器。它們標為 `@[unsafe]`：使用它們的定義必須也是 `@[unsafe]`，或標 `@[trusted]` 由作者擔保；`leec report FILE` 列出檔案的公理、`@[trusted]`／`@[unsafe]` 定義、primitive 與 C 函數，是檢查信任範圍的起點
+- **`Std.Raw`（裸記憶體）**：`Raw.alloc`／`free`／`load64`／`store64`／`load8`／`store8` 是 primitive（VM 的 `vm.rs` 的 `raw`，原生執行檔的 `runtime/lee.c` 的 `lee_Raw_*`），位址是位元組位址（對齊的 64 位元與位元組存取是單一的 `volatile` 讀寫，所以也能存取記憶體對映的裝置暫存器，見 `lib/Os/Virt.lee`），除了拒絕位址 0 之外**完全不檢查**：錯的位址是未定義行為，與 C 相同。它們是 `IO` 動作，Lee 裡沒有模型，所以沒有定理談到它們；指標程式的證明經由模型（`Std.Sep`）與下一條的直譯器。它們標為 `@[unsafe]`：使用它們的定義必須也是 `@[unsafe]`，或標 `@[trusted]` 由作者擔保；`lee report FILE` 列出檔案的公理、`@[trusted]`／`@[unsafe]` 定義、primitive 與 C 函數，是檢查信任範圍的起點
 - **`Std.SepRun` 的直譯器**（`Sep.run`）：在真實記憶體上執行 `Std.Sep` 的指令，位址 `a` 是位元組位址 `8 * a` 的字組。證明（`Sep.rev_spec` 等）談的是 `Exec` 語意；`Sep.run` 在程式擁有的格子上與 `Exec` 一致（包括 `alloc` 給出清為 0 的新格子、`while`／`ite` 以 0 為假）是**信任**的，沒有證明，記憶體操作本身是 `Std.Raw`（`Sep.rawMem`）或使用者的 C 函數。燃料用完時回傳 `none`，不會給出錯的結果
 - **`Op::Move`**：變數在一條路徑上最後一次使用時，VM 把值移出 slot 而不複製，讓只被參照一次的陣列能原地更新。這只改變共享，不改變值；錯誤的移動會讓程式讀到 `Erased` 而當掉，不會產生錯誤的值。
 - **`deriving`**：遞迴型別的 `BEq`、`Repr`、`Hashable` 產生為 `partial def`，kernel 只看到 `Inhabited.default`，證明無法展開它們。
@@ -37,7 +37,7 @@
 - **bytecode 編譯器與 VM**（`bytecode.rs`、`vm.rs`）。
 - `IO α` 在 kernel 裡是不透明定義 `Unit → α`；證明看不到 IO 動作的效果。
 
-`leec build` 產生的執行檔另外信任：
+`lee build` 產生的執行檔另外信任：
 
 - **匯出**（`export.rs`）：把 erasure 的結果寫成 `.ir` 文字（[ir.md](ir.md)）。它與 VM 共用 `global_ir`，所以兩者執行同一份抹除結果。
 - **Lee 後端**（`compiler/back/Back.lee`，由 VM 執行）：A-normal form、lambda lifting、引用計數插入、C 程式碼產生。引用計數錯誤會造成記憶體洩漏或 use-after-free，不是錯誤的值，但 use-after-free 可能讀到任何東西。
@@ -52,4 +52,4 @@ M14 用經過驗證的後端取代這一節的大部分內容。
 2. **`lee-check` 只依賴 `lee-core`**：它的 `Cargo.toml` 不得加入其他相依套件。
 3. **`lee-core` 不使用外部 crate。**
 4. **快取**（實作後適用）：以內容雜湊為 key；先寫暫存檔再 rename；正式驗證用空的快取目錄或 `--no-cache`。
-5. **公理**：只能由專案以名稱開啟，並出現在 `leec report --json` 與 `lee-check --show` 的輸出中。唯一的例外是 `Quot.sound`（標準的商型別公理）：`lee-check` 預設接受它，`--show` 仍會列出。`propext` 與 `Classical.choice` 在 `lib/Std/Classical.lee`，要 `import Std.Classical` 才有，`lee-check` 需要 `--allow-axioms propext,Classical.choice`。
+5. **公理**：只能由專案以名稱開啟，並出現在 `lee report --json` 與 `lee-check --show` 的輸出中。唯一的例外是 `Quot.sound`（標準的商型別公理）：`lee-check` 預設接受它，`--show` 仍會列出。`propext` 與 `Classical.choice` 在 `lib/Std/Classical.lee`，要 `import Std.Classical` 才有，`lee-check` 需要 `--allow-axioms propext,Classical.choice`。

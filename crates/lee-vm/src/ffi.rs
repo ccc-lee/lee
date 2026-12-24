@@ -7,7 +7,7 @@
 //! primitive's name `ffi:CODES:sym` gives the signature: a code per
 //! argument (`n` number, `s` string), `>`, the result's code (`n`, `s`, or
 //! `u` for none), and `!` when the call is an `IO` action. Symbols are looked up with `dlsym` in the running program
-//! and in the shared libraries given to `leec run --ffi LIB` (or listed in
+//! and in the shared libraries given to `lee run --ffi LIB` (or listed in
 //! `LEE_FFI_LIBS`, separated by `:`).
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -196,7 +196,7 @@ fn resolve(i: u32) -> Result<usize, String> {
     let p = unsafe { dlsym(dlopen(std::ptr::null(), RTLD_NOW), c.as_ptr()) };
     if p.is_null() {
         return Err(format!(
-            "ffi: no C function `{sym}` (give its library with `leec run --ffi LIB`)"
+            "ffi: no C function `{sym}` (give its library with `lee run --ffi LIB`)"
         ));
     }
     t.ptrs[i as usize] = Some(p as usize);

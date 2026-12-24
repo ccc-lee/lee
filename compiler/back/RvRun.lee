@@ -1,6 +1,6 @@
 -- Runs an erased program's `result` on the RISC-V model:
 --
---   leec build -o rvrun compiler/back/RvRun.lee && ./rvrun IN.ir
+--   lee build -o rvrun compiler/back/RvRun.lee && ./rvrun IN.ir
 --
 -- reads the .ir (doc/ir.md), translates its definitions to the core of
 -- Models.Ir (functions curried, `erased` as 0, the primitives Nat.add,

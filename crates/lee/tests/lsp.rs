@@ -1,4 +1,4 @@
-//! `leec lsp`: a session that opens a file with an error, fixes it, saves
+//! `lee lsp`: a session that opens a file with an error, fixes it, saves
 //! and shuts down.
 
 use std::io::{BufRead, BufReader, Write};
@@ -35,7 +35,7 @@ fn lsp_session() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a b.lee");
     let uri = format!("file://{}", file.display().to_string().replace(' ', "%20"));
-    let mut p = Command::new(env!("CARGO_BIN_EXE_leec"))
+    let mut p = Command::new(env!("CARGO_BIN_EXE_lee"))
         .arg("lsp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

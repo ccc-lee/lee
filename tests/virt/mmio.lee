@@ -1,4 +1,4 @@
--- Bare metal on QEMU `virt` (crates/leec/tests/cross.rs boots it): Lee
+-- Bare metal on QEMU `virt` (crates/lee/tests/cross.rs boots it): Lee
 -- code drives the UART and reads the CLINT timer through memory-mapped
 -- registers (`Os.Virt`, on `Std.Raw`), next to the C library's output,
 -- and uses a buffer from `Raw.alloc` as a ring of words.

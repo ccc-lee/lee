@@ -9,7 +9,7 @@ bench/run.sh
 
 ## Results
 
-Apple M-series, `leec build` (cc -O2) against `rustc -O`, user time in seconds,
+Apple M-series, `lee build` (cc -O2) against `rustc -O`, user time in seconds,
 2026-12-24 (v0.114, with the IR optimizer; before it in parentheses):
 
 | Program | Lee | Rust | Ratio |

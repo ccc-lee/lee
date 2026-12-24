@@ -1,19 +1,29 @@
-//! `leec`: the Lee compiler driver.
+//! `lee`: the Lee command: projects, checking, running, building.
 
 mod lsp;
+mod project;
 
 use std::io::Write;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: leec <command> [options] FILE...
+usage: lee <command> [options] [FILE]
+
+Without FILE, check, run, build, dump and report work on the project
+around the current directory (its lee.toml): its main file, and for build
+the executable build/NAME.
+
+projects:
+  new NAME                   create the project NAME in a new directory
+  init [NAME]                create a project in the current directory
 
 commands:
   check [--json] FILE        elaborate and kernel-check a file
   dump --core [--all] FILE   print the checked declarations as .core text
                              (--all: with the Lee prelude, for lee-check)
   dump --ir FILE             print the erased program reachable from `main`
-  run FILE                   check and run a file on the VM
+  run FILE [ARGS...]         check and run a file on the VM; in a project,
+                             `lee run -- ARGS...`
   build [-o OUT] FILE        compile a file to an executable: the Lee backend
                              (compiler/back) turns `dump --ir` into C, then cc
   build --target riscv64 FILE  cross-compile for bare RISC-V 64 with
@@ -31,6 +41,7 @@ commands:
                              @[unsafe] definitions, primitives, C functions
   lsp                        a language server on stdin/stdout: diagnostics
                              when a file is opened or saved
+  help                       print this help
   version                    print the version
 
 exit codes: 0 ok, 1 the file has errors, 2 usage or unreadable file";
@@ -47,6 +58,8 @@ struct Opts {
     ffi: Vec<String>,
     /// `--target riscv64`: build for bare RISC-V 64 (newlib).
     target: Option<String>,
+    /// Without a file: the project's executable, the default of `-o`.
+    project_out: Option<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -60,6 +73,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         files: vec![],
         ffi: vec![],
         target: None,
+        project_out: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -84,6 +98,21 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             s => o.files.push(s.to_string()),
         }
     }
+    if o.files.is_empty() {
+        match project::find() {
+            Some(Ok(p)) => {
+                o.files.push(p.main_file());
+                o.project_out = Some(p.out());
+            }
+            Some(Err(e)) => return Err(e),
+            None => {
+                return Err(format!(
+                    "expected a file, or a project ({} here or above; see `lee new`)",
+                    project::MANIFEST
+                ))
+            }
+        }
+    }
     if o.files.len() != 1 {
         return Err("expected one file".into());
     }
@@ -96,7 +125,7 @@ fn elaborate(o: &Opts) -> Result<lee_elab::Elaborator, ExitCode> {
     let src = match std::fs::read_to_string(file) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("leec: cannot read {file}: {e}");
+            eprintln!("lee: cannot read {file}: {e}");
             return Err(ExitCode::from(2));
         }
     };
@@ -139,14 +168,14 @@ fn dump_ir(el: &lee_elab::Elaborator) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("leec dump --ir: {e}");
+            eprintln!("lee dump --ir: {e}");
             ExitCode::from(1)
         }
     }
 }
 
 /// The directory with `runtime/` and `compiler/`: `LEE_HOME`, else the
-/// first ancestor of the `leec` executable that has them.
+/// first ancestor of the `lee` executable that has them.
 fn lee_home() -> Option<std::path::PathBuf> {
     if let Ok(h) = std::env::var("LEE_HOME") {
         return Some(h.into());
@@ -162,7 +191,7 @@ fn mtime(p: &std::path::Path) -> Option<std::time::SystemTime> {
 }
 
 /// The native backend, `target/lee-back` under the Lee home: built with the
-/// VM-hosted backend when missing or older than its sources or `leec`.
+/// VM-hosted backend when missing or older than its sources or `lee`.
 fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode> {
     let exe = home.join("target/lee-back");
     let src = home.join("compiler/back/Back.lee");
@@ -194,13 +223,14 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
         files: vec![src.to_string_lossy().into_owned()],
         ffi: vec![],
         target: None,
+        project_out: None,
     };
     let c = build_with(&o, home, None);
     if c != ExitCode::SUCCESS {
         return Err(c);
     }
     if let Err(e) = std::fs::rename(&tmp, &exe) {
-        eprintln!("leec build: cannot install {}: {e}", exe.display());
+        eprintln!("lee build: cannot install {}: {e}", exe.display());
         return Err(ExitCode::from(2));
     }
     for ext in ["ir", "c"] {
@@ -209,12 +239,12 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
     Ok(exe)
 }
 
-/// `leec build`: the IR goes to `OUT.ir`, the backend writes `OUT.c`, and
+/// `lee build`: the IR goes to `OUT.ir`, the backend writes `OUT.c`, and
 /// cc links it with the runtime. The backend is the native `lee-back`
 /// unless `LEE_VM_BACKEND` is set.
 fn build(o: &Opts) -> ExitCode {
     let Some(home) = lee_home() else {
-        eprintln!("leec build: cannot find the Lee runtime; set LEE_HOME");
+        eprintln!("lee build: cannot find the Lee runtime; set LEE_HOME");
         return ExitCode::from(2);
     };
     let back = if std::env::var("LEE_VM_BACKEND").is_ok() {
@@ -237,7 +267,13 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
     let out = o
         .out
         .clone()
+        .or_else(|| o.project_out.clone())
         .unwrap_or_else(|| file.with_extension("").to_string_lossy().into_owned());
+    if let Some(dir) = std::path::Path::new(&out).parent() {
+        if !dir.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+    }
     let (ir_path, c_path) = (format!("{out}.ir"), format!("{out}.c"));
     let defs: std::collections::HashMap<_, _> = el
         .st
@@ -262,12 +298,12 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
             t
         }
         Err(e) => {
-            eprintln!("leec build: {e}");
+            eprintln!("lee build: {e}");
             return ExitCode::from(1);
         }
     };
     if let Err(e) = std::fs::write(&ir_path, ir) {
-        eprintln!("leec build: cannot write {ir_path}: {e}");
+        eprintln!("lee build: cannot write {ir_path}: {e}");
         return ExitCode::from(2);
     }
     let ok = match back {
@@ -286,6 +322,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
                 out: None,
                 ffi: vec![],
                 target: None,
+                project_out: None,
                 files: vec![home
                     .join("compiler/back/Back.lee")
                     .to_string_lossy()
@@ -295,7 +332,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         }
     };
     if !ok {
-        eprintln!("leec build: the backend failed on {ir_path}");
+        eprintln!("lee build: the backend failed on {ir_path}");
         return ExitCode::from(1);
     }
     let rt = home.join("runtime");
@@ -343,11 +380,11 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
     match status {
         Ok(s) if s.success() => ExitCode::SUCCESS,
         Ok(_) => {
-            eprintln!("leec build: {cc} failed on {c_path}");
+            eprintln!("lee build: {cc} failed on {c_path}");
             ExitCode::from(1)
         }
         Err(e) => {
-            eprintln!("leec build: cannot run {cc}: {e}");
+            eprintln!("lee build: cannot run {cc}: {e}");
             ExitCode::from(2)
         }
     }
@@ -391,7 +428,7 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
     match ffi_libs(o) {
         Ok(libs) => lee_vm::ffi::add_libs(&libs),
         Err(e) => {
-            eprintln!("leec run: {e}");
+            eprintln!("lee run: {e}");
             return ExitCode::from(2);
         }
     }
@@ -473,10 +510,54 @@ fn real_main() -> ExitCode {
     };
     match cmd.as_str() {
         "version" | "--version" => {
-            println!("leec {}", env!("CARGO_PKG_VERSION"));
+            println!("lee {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         "lsp" => lsp::serve(),
+        "new" => {
+            let [_, name] = &args[..] else {
+                eprintln!("usage: lee new NAME");
+                return ExitCode::from(2);
+            };
+            let dir = std::path::Path::new(name);
+            if dir.exists() {
+                eprintln!("lee new: {name} already exists (use `lee init` inside it)");
+                return ExitCode::from(2);
+            }
+            match project::create(dir, name) {
+                Ok(()) => {
+                    println!("created project `{name}`: cd {name} && lee run");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("lee new: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "init" => {
+            let name = match &args[1..] {
+                [] => std::env::current_dir()
+                    .ok()
+                    .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_default(),
+                [n] => n.clone(),
+                _ => {
+                    eprintln!("usage: lee init [NAME]");
+                    return ExitCode::from(2);
+                }
+            };
+            match project::create(std::path::Path::new("."), &name) {
+                Ok(()) => {
+                    println!("created project `{name}`: lee run");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("lee init: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         "help" | "-h" | "--help" => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -485,12 +566,12 @@ fn real_main() -> ExitCode {
             let o = match parse_opts(&args[1..]) {
                 Ok(o) => o,
                 Err(e) => {
-                    eprintln!("leec {cmd}: {e}\n{USAGE}");
+                    eprintln!("lee {cmd}: {e} (see `lee help`)");
                     return ExitCode::from(2);
                 }
             };
             if cmd == "dump" && o.core == o.ir {
-                eprintln!("leec dump: say what to dump: --core or --ir");
+                eprintln!("lee dump: say what to dump: --core or --ir");
                 return ExitCode::from(2);
             }
             let el = match elaborate(&o) {
@@ -513,26 +594,30 @@ fn real_main() -> ExitCode {
             let rest = &args[1..];
             // The file is the first argument that is neither an option nor
             // an option's value.
-            let mut split = rest.len();
+            // `--` ends the options when there is no file (a project).
+            let (mut split, mut args_from) = (rest.len(), rest.len());
             let mut i = 0;
             while i < rest.len() {
-                if rest[i] == "-o" || rest[i] == "--ffi" {
+                if rest[i] == "--" {
+                    (split, args_from) = (i, i + 1);
+                    break;
+                } else if rest[i] == "-o" || rest[i] == "--ffi" {
                     i += 2;
                 } else if rest[i].starts_with('-') {
                     i += 1;
                 } else {
-                    split = i + 1;
+                    (split, args_from) = (i + 1, i + 1);
                     break;
                 }
             }
             let o = match parse_opts(&rest[..split]) {
                 Ok(o) => o,
                 Err(e) => {
-                    eprintln!("leec run: {e}\n{USAGE}");
+                    eprintln!("lee run: {e} (see `lee help`)");
                     return ExitCode::from(2);
                 }
             };
-            let prog_args: Vec<String> = rest[split..].to_vec();
+            let prog_args: Vec<String> = rest[args_from.min(rest.len())..].to_vec();
             // Deep recursion in erasure and in freeing long lists needs room.
             let h = std::thread::Builder::new()
                 .stack_size(1 << 30)
@@ -544,7 +629,7 @@ fn real_main() -> ExitCode {
             let o = match parse_opts(&args[1..]) {
                 Ok(o) => o,
                 Err(e) => {
-                    eprintln!("leec build: {e}\n{USAGE}");
+                    eprintln!("lee build: {e} (see `lee help`)");
                     return ExitCode::from(2);
                 }
             };
@@ -558,7 +643,7 @@ fn real_main() -> ExitCode {
             let o = match parse_opts(&args[1..]) {
                 Ok(o) => o,
                 Err(e) => {
-                    eprintln!("leec {cmd}: {e}\n{USAGE}");
+                    eprintln!("lee {cmd}: {e} (see `lee help`)");
                     return ExitCode::from(2);
                 }
             };
@@ -592,7 +677,7 @@ fn real_main() -> ExitCode {
             ExitCode::SUCCESS
         }
         other => {
-            eprintln!("leec: unknown command `{other}`\n{USAGE}");
+            eprintln!("lee: unknown command `{other}` (see `lee help`)");
             ExitCode::from(2)
         }
     }

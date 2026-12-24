@@ -59,11 +59,11 @@ def model(words, out, pc=0):
         f.write(("  let m := Machine.run 2000 (Machine.boot (loadAt prog 0 ⟨%d, fun _ => 0, fun _ => 0⟩))\n") % pc)
         f.write("  IO.println (String.intercalate \" \" ((List.range 32).map (fun r => toString (m.cpu.reg r))))\n")
     env = dict(os.environ, LEE_PATH=os.path.join(ROOT, "lib"))
-    leec = os.environ.get("LEEC") or os.path.join(ROOT, "target", "debug", "leec")
-    r = subprocess.run([leec, "run", src],
+    lee = os.environ.get("LEE_BIN") or os.path.join(ROOT, "target", "debug", "lee")
+    r = subprocess.run([lee, "run", src],
                        capture_output=True, text=True, env=env, timeout=600)
     if r.returncode != 0:
-        sys.exit("leec failed:\n" + r.stdout + r.stderr)
+        sys.exit("lee failed:\n" + r.stdout + r.stderr)
     return [int(x) for x in r.stdout.split()]
 
 

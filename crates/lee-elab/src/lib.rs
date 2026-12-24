@@ -33,34 +33,13 @@ pub const PRELUDE: &str = include_str!("prelude.lee");
 
 /// `lib/core`, loaded after the prelude in every file, in this order.
 pub const CORE: &[(&str, &str)] = &[
-    (
-        "lib/core/Basic.lee",
-        include_str!("../../../lib/core/Basic.lee"),
-    ),
-    (
-        "lib/core/Nat.lee",
-        include_str!("../../../lib/core/Nat.lee"),
-    ),
-    (
-        "lib/core/List.lee",
-        include_str!("../../../lib/core/List.lee"),
-    ),
-    (
-        "lib/core/Char.lee",
-        include_str!("../../../lib/core/Char.lee"),
-    ),
-    (
-        "lib/core/String.lee",
-        include_str!("../../../lib/core/String.lee"),
-    ),
-    (
-        "lib/core/Array.lee",
-        include_str!("../../../lib/core/Array.lee"),
-    ),
-    (
-        "lib/core/UInt.lee",
-        include_str!("../../../lib/core/UInt.lee"),
-    ),
+    ("lib/core/Basic.lee", include_str!("../core/Basic.lee")),
+    ("lib/core/Nat.lee", include_str!("../core/Nat.lee")),
+    ("lib/core/List.lee", include_str!("../core/List.lee")),
+    ("lib/core/Char.lee", include_str!("../core/Char.lee")),
+    ("lib/core/String.lee", include_str!("../core/String.lee")),
+    ("lib/core/Array.lee", include_str!("../core/Array.lee")),
+    ("lib/core/UInt.lee", include_str!("../core/UInt.lee")),
 ];
 
 #[derive(Debug, Clone)]
@@ -231,7 +210,7 @@ pub struct State {
     /// Two-pass elaboration of `partial def` groups: 1 adds the kernel
     /// declarations only, 2 elaborates the runtime bodies only.
     pub phase: u8,
-    /// `#eval e`, in order, for `leec run`.
+    /// `#eval e`, in order, for `lee run`.
     pub evals: Vec<EvalCmd>,
     pub file: String,
     /// Where each kernel declaration comes from: the file and the position

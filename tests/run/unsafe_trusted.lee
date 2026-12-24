@@ -1,6 +1,6 @@
 -- sem: Std.Raw's memory operations are not in Sem.lee's IR semantics
 -- `@[unsafe]` propagates to the definitions that use it; a `@[trusted]`
--- definition stops it (it vouches for its own uses, and `leec report`
+-- definition stops it (it vouches for its own uses, and `lee report`
 -- lists it), so `main` needs no mark. Theorems may mention anything.
 import Std.Raw
 

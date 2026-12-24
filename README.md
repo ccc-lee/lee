@@ -58,15 +58,30 @@ theorem counter_spec : ∀ t, (counter (pure true)).at t = Bits.ofNat t := by
 
 ```sh
 cargo build
-target/debug/leec check FILE.lee          # 型別檢查
-target/debug/leec run FILE.lee            # 在 VM 上執行
-target/debug/leec run --ffi x.c FILE.lee  # 連同 C 程式（@[extern_c]）執行
-target/debug/leec build -o OUT FILE.lee   # 編譯成原生執行檔（需要 cc）
+target/debug/lee check FILE.lee          # 型別檢查
+target/debug/lee run FILE.lee            # 在 VM 上執行
+target/debug/lee run --ffi x.c FILE.lee  # 連同 C 程式（@[extern_c]）執行
+target/debug/lee build -o OUT FILE.lee   # 編譯成原生執行檔（需要 cc）
 target/debug/lee-check FILE.core          # 只用 kernel 重新檢查
 target/debug/lee-lean import Init.Prelude Nat.le_trans -o x.core   # Lean 宣告 → .core
 ```
 
-`leec build` 把抹除後的程式（`leec dump --ir`）交給用 Lee 寫的後端 [`compiler/back`](compiler/back/Back.lee)，後端在 VM 上執行並產生 C，再與 [`runtime/lee.c`](runtime/lee.c) 一起編譯。
+專案（像 git、cargo 一樣的子指令）：
+
+```sh
+lee new hello        # 建立 hello/：lee.toml、src/Main.lee、.gitignore
+cd hello
+lee run              # 不給檔案時，用目前目錄（或上層）lee.toml 的主程式
+lee run -- a b       # 傳參數給程式
+lee check            # 型別檢查整個專案（從主程式 import 到的模組）
+lee build            # 編譯成 build/hello
+lee init             # 在目前的目錄建立專案
+lee help             # 所有指令
+```
+
+`src/Main.lee` 的 `import Util.Math` 會找 `src/Util/Math.lee`。
+
+`lee build` 把抹除後的程式（`lee dump --ir`）交給用 Lee 寫的後端 [`compiler/back`](compiler/back/Back.lee)，後端在 VM 上執行並產生 C，再與 [`runtime/lee.c`](runtime/lee.c) 一起編譯。
 
 ## 架構
 

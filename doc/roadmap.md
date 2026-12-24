@@ -131,7 +131,7 @@ flowchart LR
   subgraph C["階段 C：Lee 前端"]
     FRONT["compiler/front（Lee 原始碼）"]
   end
-  FRONT -->|"Rust 前端 + lee-back"| NF["原生的完整 leec"]
+  FRONT -->|"Rust 前端 + lee-back"| NF["原生的完整 lee"]
   NF -->|"編譯自己兩次"| FIX["不動點"]
 ```
 
@@ -354,7 +354,7 @@ $$
 
 - 所有 Rust crate 在 release profile 一律設 `overflow-checks = true`；kernel 中的計數器用 `u64` 或 checked 運算。（AnTT 有兩個 ⊥ 漏洞來自 32 位元計數器溢位。）
 - 快取以內容雜湊為 key，並記錄所依賴的一切；寫入時先寫暫存檔再 rename；提供 `--no-cache`。正式驗證一律使用空的快取目錄。（AnTT 31 次錯誤接受中有 21 次來自快取。）
-- `leec report --json` 列出這次執行信任了哪些東西：快取、公理、hole、原生擴充。
+- `lee report --json` 列出這次執行信任了哪些東西：快取、公理、hole、原生擴充。
 - 找到的 soundness 漏洞記錄在 `doc/soundness.md`，每一條都要有編號、原因與修正方式。
 
 ## 10. 專案目錄規劃
@@ -368,7 +368,7 @@ lee/
 │   ├── lee-check/        # 獨立檢查器（只依賴 lee-core）
 │   ├── lee-elab/         # 名稱解析、elaborator、unification、match 編譯
 │   ├── lee-vm/           # erasure、bytecode、VM
-│   └── leec/             # 命令列驅動程式
+│   └── lee/             # 命令列驅動程式
 ├── compiler/             # 用 Lee 寫的編譯器
 │   ├── back/             # 單態化、λ_RC、Perceus、C 後端、硬體後端
 │   └── front/            # parser、elaborator（階段 C）
@@ -398,6 +398,8 @@ Rust 程式碼寫成**容易翻譯成 Lee** 的風格：以 `enum` + `match` + �
 
 ## 11. 里程碑
 
+**v0.129 起的順序（2026-12-24 調整）**：先完成工具鏈 MT，讓 `lee` 用起來像 `cargo`、`uv`：一個指令安裝、建立專案、加相依套件、測試、格式化、發佈；之後再回到語言與驗證（M9–M14、Capstone）。
+
 ```mermaid
 flowchart LR
   M0[M0 骨架] --> M1[M1 Kernel] --> M2[M2 前端] --> M3[M3 VM] --> M4[M4 標準庫]
@@ -413,6 +415,8 @@ flowchart LR
   M12 --> CAP
   CAP --> M14[M14 驗證後端]
   M7 --> M13[M13 AI]
+  M5 --> MT[MT 工具鏈]
+  MT --> M9
   M14 --> V1[v1.0]
   M13 --> V1
   V1 --> M6[M6 Lee 寫的 tactic]
@@ -433,7 +437,7 @@ flowchart LR
 
 ### 接下來的版本
 
-每版一個 commit，完成時把 `Cargo.toml` 的版本號改成該版（`leec version` 會印出來）。先做簡單、只需要 Lee 函式庫的部分；順序可以隨時調整。
+每版一個 commit，完成時把 `Cargo.toml` 的版本號改成該版（`lee version` 會印出來）。先做簡單、只需要 Lee 函式庫的部分；順序可以隨時調整。
 
 | 版本 | 內容 | 里程碑 |
 |---|---|---|
@@ -463,7 +467,7 @@ flowchart LR
 | v0.28 ✅ | `Std.Sep` 的配置與釋放：`alloc`（非決定地挑一個空的非零位址）與 `free`，frame 性質延伸到這兩個指令；`alloc_rule`、`free_rule`，例子證明配置、寫、讀、釋放後堆積為空 | M8 |
 | v0.29 ✅ | 平台的使用者模式：`mstatus.MPP`，`mret` 回到使用者模式；使用者模式下 `ecall`（cause 8）、CSR 指令與 `mret`（2）、裝置存取（5／7）都陷入機器模式；小核心讓使用者程式以系統呼叫印字 | M10 `models/platform` |
 | v0.30 ✅ | 使用者自訂的中序運算子：`infixl`／`infixr`／`infix`（優先順序、符號、函數），在宣告的檔案與匯入它的檔案中都能用；`Std.Sep` 以 `⋆` 表示 `star`。模組快取經量測後取消（見 M2） | M2 前端 |
-| v0.31 ✅ | `leec lsp`：語言伺服器，開檔與存檔時檢查並回報第一個錯誤（JSON-RPC 與 JSON 自己寫，不加外部依賴） | M9 工具 |
+| v0.31 ✅ | `lee lsp`：語言伺服器，開檔與存檔時檢查並回報第一個錯誤（JSON-RPC 與 JSON 自己寫，不加外部依賴） | M9 工具 |
 | v0.32 ✅ | LSP 回報檔案中所有的錯誤：失敗的宣告跳過，其餘照樣檢查（`Elaborator::elab_file_all`） | M9 工具 |
 | v0.33 ✅ | LSP hover：游標所在的名稱顯示全名與型別（`Elaborator::describe`） | M9 工具 |
 | v0.34 ✅ | LSP 跳到定義：elaborator 記錄每個 kernel 宣告來自哪個檔案的哪個宣告（`State.decl_pos`），包括匯入的模組與核心函式庫 | M9 工具 |
@@ -519,8 +523,8 @@ flowchart LR
 | v0.84 ✅ | RV64 模型與 Spike 比對：同一支程式（I、M、A、字運算、載入儲存、跳躍）在兩邊寫到的 31 個暫存器全部相同 | M10 作業系統 |
 | v0.85 ✅ | 監督者模式與 Sv39 分頁的 Spike 比對（`smode.S`：建頁表、`sret` 到使用者、`ecall` 回 handler），並以 `cargo test` 的 `spike_agrees` 自動執行 | M10 作業系統 |
 | v0.86 ✅ | 在 QEMU `virt` 開機：機器模式程式經 UART 印字、接三次 CLINT 計時器中斷與一次 `ecall` trap，經 test 裝置關機；`cargo test` 的 `qemu_boots` 自動執行 | M10 作業系統 |
-| v0.87 ✅ | RISC-V 64 交叉編譯：`leec build --target riscv64` 以 `riscv64-unknown-elf-gcc`（newlib）編出 RISC-V 執行檔，在 `spike pk` 上執行；`cargo test` 的 `riscv64_programs_run` 比對輸出 | M7 系統程式 |
-| v0.88 ✅ | Lee 程式在 QEMU `virt` 上裸機執行：`leec build --target riscv64-virt`（自己的啟動程式、newlib 的系統呼叫走 UART 與 test 裝置），不經 `pk` | M7 系統程式 |
+| v0.87 ✅ | RISC-V 64 交叉編譯：`lee build --target riscv64` 以 `riscv64-unknown-elf-gcc`（newlib）編出 RISC-V 執行檔，在 `spike pk` 上執行；`cargo test` 的 `riscv64_programs_run` 比對輸出 | M7 系統程式 |
+| v0.88 ✅ | Lee 程式在 QEMU `virt` 上裸機執行：`lee build --target riscv64-virt`（自己的啟動程式、newlib 的系統呼叫走 UART 與 test 裝置），不經 `pk` | M7 系統程式 |
 | v0.89 ✅ | `notation:65 a " ⊞ " b => body`：以運算元的式子定義的中序運算子，運算元代入本體、不被捕捉 | M8 Meta |
 | v0.90 ✅ | `cc`：等式假設的同餘閉包，證明以 `congr`、`Eq.trans`、`Eq.symm` 重建，交給核心檢查 | M8 自動化 |
 | v0.91 ✅ | `omega` 處理平移後的餘數：`(r + 4) % 4 = r % 4`、`(r+1) % 4 = (r+3) % 4` 的矛盾在 `r` 無界時也能證明 | M8 自動化 |
@@ -532,7 +536,7 @@ flowchart LR
 | v0.97 ✅ | `split_if` 也處理 `if h : c`（`dite`，以 `dif_pos`／`dif_neg` 改寫）；`split.lee` 的四個證明都能用 Lee 版完成 | M6 擴充 |
 | v0.98 ✅ | Meta API 的組合：統一與型別推導經由程式回傳的內建 tactic（`apply`、`have … ; run_tac k`），多目標用 `all_goals run_tac`；`Meta.applyHyps` | M6 擴充 |
 | v0.99 ✅ | `run_tac` 的程式在 VM 上執行（`lee-elab` 依賴 `lee-vm`），程式含 local 或 VM 無法執行時才退回 whnf | M6 擴充 |
-| v0.100 ✅ | 深層求值不再讓 `leec` 崩潰：`whnf` 巢狀超過 20000 層時回報錯誤；所有命令都在 1 GiB 堆疊的執行緒中執行 | 穩健性 |
+| v0.100 ✅ | 深層求值不再讓 `lee` 崩潰：`whnf` 巢狀超過 20000 層時回報錯誤；所有命令都在 1 GiB 堆疊的執行緒中執行 | 穩健性 |
 | v0.101 ✅ | `lib/Std/Sat.lee`：RUP 證書檢查器以 Lee 寫成並證明正確（`Sat.unsat`），`decide` 求值；`bv_decide` 不再需要外部的 LRAT 求解器 | M8 自動化 |
 | v0.102 ✅ | `sat_decide`：Rust 端的 CDCL 求解器（`lee-elab/src/sat.rs`）產生附提示的 RUP 證書，kernel 以 `Sat.checkH` 檢查；`check` 的堆疊預留降為 256 MiB | M8 自動化 |
 | v0.103 ✅ | kernel 的 whnf 快取（不含自由變數的項，上限 50000 項）：`sat_decide` 快約 2.5 倍，PHP(6,5) 也能證明 | M8 自動化 |
@@ -543,7 +547,7 @@ flowchart LR
 | v0.108 ✅ | `Std.Raw`：裸指標的 primitive（VM 與原生 runtime），`Sep.rawMem` 讓分離邏輯證明的程式直接在機器記憶體上執行 | M9 系統程式 |
 | v0.109 ✅ | `do` 記法：巢狀動作 `(← e)`（提到敘述之前，由內而外、由左而右），`match`／`if` 敘述之後可以接其他敘述（`match` 的 motive 不再讓結果型別的洞依賴 discriminant：elaborator 的 pruning） | 語言完整度 |
 | v0.110 ✅ | `Std.Nn`：定點數的全連接層前向／反向傳播與梯度下降，2-4-1 ReLU 網路學會 XOR | M13 AI |
-| v0.111 ✅ | `@[unsafe]` 的傳染與 `@[trusted]`，`leec report` 列出檔案信任的公理、unsafe／trusted 定義、primitive 與 C 函數 | M9 系統程式 |
+| v0.111 ✅ | `@[unsafe]` 的傳染與 `@[trusted]`，`lee report` 列出檔案信任的公理、unsafe／trusted 定義、primitive 與 C 函數 | M9 系統程式 |
 | v0.112 ✅ | `Models.Plic`：多來源、優先權與門檻的 PLIC 模型，證明 claim 選出優先權最高（同優先權取編號最小）的可服務來源 | M10 平台模型 |
 | v0.113 ✅ | Lean 匯入：Array、Fin、Option 整批匯入的回歸測試，`lee-lean` 的大堆疊與 `LEE_LEAN_TRACE`；找出 kernel 缺原生位元運算的問題 | M8 Lean 匯入 |
 | v0.114 ✅ | IR 最佳化：instance 方法內聯、已知建構子的 `case`、高階遞迴函數對已知函數引數的特化；mapfold 快 30%、quicksort 快 21% | M9 效能 |
@@ -560,11 +564,12 @@ flowchart LR
 | v0.125 ✅ | M12 起步：CPU 的加法、減法、無號比較對 ISA 已證明；elaborator：只是提到自己名字的定義不再編成遞迴、大偏移量的 Nat 運算不再逐步展開 | M12 |
 | v0.126 ✅ | CPU 的有號比較對 ISA 已證明；kernel 對大偏移量的比較、除法、取餘不再逐步展開 | M12 |
 | v0.127 ✅ | CPU 的 xor／or／and 對 ISA 已證明；`Std.NatBits`：`Nat` 位元運算逐位元的定理 | M12 |
+| v0.128 ✅ | 指令改名為 `lee`（`leec` → `lee`），像 git／cargo 一樣的子指令：`lee new`／`lee init` 建立專案（`lee.toml`、`src/Main.lee`），不給檔案的 `lee run`／`check`／`build` 用專案的主程式；crate 可以發佈到 crates.io（版本寫在 `[workspace.dependencies]`，`lib/core` 移進 `lee-elab`，原處留 symlink） | 工具 |
 
 ### M0：專案骨架
 
 - [x] Cargo workspace 與各 crate 空殼；所有 profile 設 `overflow-checks = true`
-- [x] `leec` CLI：`check`、`run`、`build`、`dump --core/--ir`、`report --json`（M0 只有介面）
+- [x] `lee` CLI：`check`、`run`、`build`、`dump --core/--ir`、`report --json`（M0 只有介面）
 - [x] 測試框架：`tests/accept/`、`tests/reject/`（`-- error:`）、`tests/run/`（`-- expect:`）、`tests/core/{accept,reject}/`
 - [x] `doc/trust.md`、`doc/soundness.md`、`AGENTS.md`、`skills/lee/SKILL.md`
 - [x] CI：`cargo test`、`clippy`、`fmt --check`
@@ -594,12 +599,12 @@ flowchart LR
 - [x] `match` → `casesOn` 決策樹；結構遞迴 → `brecOn`／`below`（逐一嘗試每個參數）；`partial def`、`opaque`（kernel 只看到 `Inhabited.default`）；另存一份遞迴呼叫未翻譯的 runtime 版本給 M3
 - [x] 定義預設不展開；`unfolding`、`abbrev`、`@[reducible]`
 - [x] `structure`（預設值、投影、匿名建構子 `⟨…⟩`、`{ x := … }`）、`class`／`instance`（確定性的實例搜尋）、數字字面量走 `OfNat`（預設 `Nat`）
-- [x] Hole（`?name`）顯示目標；`leec check --json` 輸出 JSON 診斷；`leec dump --core [--all]` 輸出可交給 `lee-check` 的 `.core`
+- [x] Hole（`?name`）顯示目標；`lee check --json` 輸出 JSON 診斷；`lee dump --core [--all]` 輸出可交給 `lee-check` 的 `.core`
 - [x] 開發速度（v0.21）：`LEE_TIMINGS=MS` 印出花 `MS` 毫秒以上的宣告（含 import 的模組）；golden、`ir_semantics`、`hw` 測試在所有核心上平行執行（約 4.6 核同時工作）；`omega` 對 `x % k` 改用線性事實 `x % k + k * (x / k) = x`（`Nat.mod_add_div_mul`），不再對減法拆分，`Std.Hw.mod256_succ` 從 6.8 秒降到 3 秒，`import Std.Hdl` 從約 21 秒降到 10 秒
-- [x] 開發建置最佳化（v0.27）：`[profile.dev]` 設 `opt-level = 1`，debug-assertions 與 `overflow-checks` 仍開著。`leec check` 一個 `import Std.Hdl` 的檔案從 18 秒降到 3 秒（release 是 3.5 秒中 kernel 占 1.7 秒），乾淨建置約 15 秒；完整 `cargo test` 從 v0.21 的約 12 分鐘降到 3 分 20 秒（golden 683 → 175 秒）。原訂 v0.27 的模組快取因此延後：kernel 重檢無法省，快取最多省下 elaboration 的一半時間，卻要把整個 elaborator 狀態序列化，風險與收益不成比例。v0.30 量測後取消：逐一檢查所有 `tests/accept` 與 `tests/run` 檔案合計約 70 秒（最慢的 `uart_tx` 11 秒），golden 的 175 秒大多花在執行程式（RISC-V 模型、yosys、`Sem.lee`），快取幫不上
+- [x] 開發建置最佳化（v0.27）：`[profile.dev]` 設 `opt-level = 1`，debug-assertions 與 `overflow-checks` 仍開著。`lee check` 一個 `import Std.Hdl` 的檔案從 18 秒降到 3 秒（release 是 3.5 秒中 kernel 占 1.7 秒），乾淨建置約 15 秒；完整 `cargo test` 從 v0.21 的約 12 分鐘降到 3 分 20 秒（golden 683 → 175 秒）。原訂 v0.27 的模組快取因此延後：kernel 重檢無法省，快取最多省下 elaboration 的一半時間，卻要把整個 elaborator 狀態序列化，風險與收益不成比例。v0.30 量測後取消：逐一檢查所有 `tests/accept` 與 `tests/run` 檔案合計約 70 秒（最慢的 `uart_tx` 11 秒），golden 的 175 秒大多花在執行程式（RISC-V 模型、yosys、`Sem.lee`），快取幫不上
 - 延後：模組、`import`、`pub`、字串、`do`、`extends`、`deriving`、`variable`、互遞迴定義（M4）；index 的 unification 與 tactic（M8）；平行 elaboration（目前是循序的，同一輸入兩次 `.core` 逐位元相同由測試檢查）
 
-**驗收**：`Vec`、`List.map` 的定律與 `Nat.add_assoc` 都能用 `.lee` 寫出並通過 kernel（`tests/accept/`），且 `leec dump --core --all` 的輸出通過 `lee-check`；錯誤範例在 `tests/reject/`。✅
+**驗收**：`Vec`、`List.map` 的定律與 `Nat.add_assoc` 都能用 `.lee` 寫出並通過 kernel（`tests/accept/`），且 `lee dump --core --all` 的輸出通過 `lee-check`；錯誤範例在 `tests/reject/`。✅
 
 ### M3：VM
 
@@ -607,7 +612,7 @@ flowchart LR
 - [x] Bytecode 編譯器與 VM：closure、部分套用、尾呼叫、多餘參數；`Nat` 以 `u64` 為快速路徑，溢位時改用大數
 - [x] 基本 IO primitive：`IO.print(ln)`、`IO.getLine`、`IO.getArgs`、`IO.readFile`、`IO.writeFile`、`panic`；`@[extern "prim"]` 把定義換成 primitive
 - [x] `@[macro_inline]`：`cond`、`ite`、`dite`、`and`、`or` 的分支延後求值
-- [x] `leec run foo.lee [args…]`：依序執行 `#eval`，再執行 `main : IO Unit`
+- [x] `lee run foo.lee [args…]`：依序執行 `#eval`，再執行 `main : IO Unit`
 - [x] 為了寫得出程式而提前做的前端功能：字串與字元字面量（`String`、`Char` 是一般的 structure）、`s!"…{x}…"`、`ToString`、`Monad`、`do`（`let`、`←`、`if`、`match`、最後的 `return`）、`else if` 串接、第 1 欄的 `where`
 - 延後到 M4：`let mut`、`for`、提前 `return`、互遞迴的 `partial def`（目前 `where` 的輔助函式不能回頭呼叫主函式）；VM 的效能（目前 debug build 每秒約 35 萬次呼叫，M5 前要量測並最佳化）
 
@@ -629,11 +634,11 @@ flowchart LR
 
 - [x] Nested inductive（kernel 把它翻成互遞迴型別再檢查，如 Lean；`T.rec_k` 是輔助型別的遞迴子；結構遞迴仍不支援 nested，用 `partial def`）
 - [x] 原生字串：kernel 仍看到 `⟨List Char⟩`，VM 存 UTF-8；`append`、`push` 在不共享時原地進行（`tests/run/strings.lee` 逐一與 `.data` 上的計算比對）
-- [x] `.ir` 文字格式：`leec dump --ir`（[ir.md](ir.md)）；字串字面值抹除成單一節點
-- [x] C 後端與 `runtime/`：`compiler/back/Back.lee`（Lee 寫的，由 VM 執行）把 `.ir` 轉成 C；`leec build` 串起匯出、後端與 `cc`。值是 tagged word（小自然數、無欄位的建構子）或帶引用計數的物件；大數、字串、陣列在 `runtime/lee.c`。golden 測試要求每個 `tests/run` 程式的原生輸出與 VM 相同
+- [x] `.ir` 文字格式：`lee dump --ir`（[ir.md](ir.md)）；字串字面值抹除成單一節點
+- [x] C 後端與 `runtime/`：`compiler/back/Back.lee`（Lee 寫的，由 VM 執行）把 `.ir` 轉成 C；`lee build` 串起匯出、後端與 `cc`。值是 tagged word（小自然數、無欄位的建構子）或帶引用計數的物件；大數、字串、陣列在 `runtime/lee.c`。golden 測試要求每個 `tests/run` 程式的原生輸出與 VM 相同
 - [x] 引用計數插入：參數與 let 變數各擁有一個參考；最後一次使用移交所有權，其他使用先 `inc`；變數一死就 `dec`；`case` 借用被比對的值。unique 的字串與陣列原地更新
 - [x] Instance 的 method 投影在後端解析成直接呼叫（`Add.add _ instAddNat` → `Nat.add`）；runtime 的小數字運算、`tag`、`proj`、`inc`/`dec` 內聯；小物件用依大小分類的 free list（`-DLEE_PLAIN_MALLOC` 關掉，給記憶體檢查器用）
-- [x] 用 VM 執行後端，編譯後端自己，得到原生 `lee-back`（S1）：`leec build` 第一次使用時建出 `target/lee-back` 並快取；原生後端編譯自己得到相同的 C（`backend_fixed_point` 測試）。`leaks` 與 Guard Malloc 下沒有洩漏或 use-after-free（這台機器的 ASan 連空程式都無法初始化，見下）
+- [x] 用 VM 執行後端，編譯後端自己，得到原生 `lee-back`（S1）：`lee build` 第一次使用時建出 `target/lee-back` 並快取；原生後端編譯自己得到相同的 C（`backend_fixed_point` 測試）。`leaks` 與 Guard Malloc 下沒有洩漏或 use-after-free（這台機器的 ASan 連空程式都無法初始化，見下）
 
 **驗收**：`bench/` 有 binary tree、JSON、quicksort、map/fold 的 Lee 與 Rust 版本，結果相同；`leaks` 與 Guard Malloc 下沒有洩漏或 use-after-free（這台機器的 ASan 無法啟動）。✅
 
@@ -737,19 +742,37 @@ flowchart LR
   - [x] 更大的匯入（v0.113）：`Init.Data.Array.Basic`（新增 7981）、`Init.Data.Fin.Basic`（5675）、`Init.Data.Option.Lemmas`（10274）整批匯入，拒絕的只有預期的種類與已知的兩個（`crates/lee-lean/tests/olean.rs::import_array_fin_option`）。`lee-lean` 改在 512 MiB 堆疊的執行緒中執行（`Lean.Data.Json.Basic` 的深層項原本會讓它堆疊溢位），`LEE_LEAN_TRACE=1` 逐一印出正在檢查的宣告
   - [x] kernel 原生計算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight`（v0.117）：定義移到 kernel 的 `prelude.core`（`Nat.bitwiseRec f a b` 以 `a + b + 1` 為燃料逐位元計算；位移是乘、除以 `2 ^ b`），`tc.rs` 的 `nat_binop`（elaborator 也用它）在字面量上以 `bignum.rs` 原生計算，`tests.rs` 比對兩者；`rfl`／`decide` 證明大數的位元事實立即完成（`tests/run/bitwise_kernel.lee`）。Lean 匯入時這五個與 `Nat.div` 一樣比對定義，不同就以 `Lean.Builtin.` 改名，所以 Lean 自己的定義與證明照舊；`Lean.Data.Json.Basic` 的 `trailingZeros_lowWord_eq_mod` 談的是 Lean 的 `Nat.land`，仍然要逐步展開，另外處理
   - [ ] Lee kernel 尚缺而 Lean 有的其他功能（nested／mutual inductive 的完整支援等）依匯入的需要補上
-- [x] LSP 第一步（v0.31）：`leec lsp` 在 stdin/stdout 上說 LSP。開檔（`didOpen`）與存檔（`didSave`）時以新的 elaborator 檢查整個檔案（在 1 GB 堆疊的執行緒中，panic 也回報成診斷），把第一個錯誤以 `publishDiagnostics` 送出，檔案通過時送空清單；`didChange` 只記下文字（大檔案每次按鍵都檢查太慢）；`shutdown`／`exit` 照規範，不支援的 request 回 `-32601`。JSON 與 URI 解碼自己寫，`leec` 仍不需外部套件。`crates/leec/tests/lsp.rs` 跑完整的一次對話
-- [x] 一個檔案回報多個錯誤（v0.32）：`decls::elab_source_all` 在宣告失敗時記下錯誤、跳過它、繼續下一個宣告（之後用到它的宣告也會失敗）；LSP 用它，`leec check` 仍在第一個錯誤停下
+- [x] LSP 第一步（v0.31）：`lee lsp` 在 stdin/stdout 上說 LSP。開檔（`didOpen`）與存檔（`didSave`）時以新的 elaborator 檢查整個檔案（在 1 GB 堆疊的執行緒中，panic 也回報成診斷），把第一個錯誤以 `publishDiagnostics` 送出，檔案通過時送空清單；`didChange` 只記下文字（大檔案每次按鍵都檢查太慢）；`shutdown`／`exit` 照規範，不支援的 request 回 `-32601`。JSON 與 URI 解碼自己寫，`lee` 仍不需外部套件。`crates/lee/tests/lsp.rs` 跑完整的一次對話
+- [x] 一個檔案回報多個錯誤（v0.32）：`decls::elab_source_all` 在宣告失敗時記下錯誤、跳過它、繼續下一個宣告（之後用到它的宣告也會失敗）；LSP 用它，`lee check` 仍在第一個錯誤停下
 - [x] LSP hover（v0.33）：取游標所在的名稱（含點與下標），以目前文字重新 elaborate 後由 `Elaborator::describe` 解析成全名、印出型別；帶點的名稱（`h.symm`、`xs.map`）找不到時逐次去掉前面的部分再試。只認得全域名稱，區域變數與證明目標還沒有
 - [x] LSP 跳到定義（v0.34）：`elab_decl_at` 比較宣告前後的 kernel 宣告群組，把新加入的名稱（含建構子、recursor 等輔助宣告）記到 `State.decl_pos`：檔案與來源宣告的位置；`Elaborator::locate` 解析名稱後查表。kernel 內建的 prelude（如 `Nat.add`）沒有來源位置
 - [x] 證明中的目標（v0.40）：LSP 開啟 `Elaborator::record_goals` 後，`run_tac` 在每個 tactic 執行前記下目標（只記最上層檔案，不記匯入的模組；一般編譯不記錄）；hover 在某一行時顯示該行第一個 tactic 之前的目標，游標下若有名稱也一併顯示其型別
 - [x] 證明中區域變數的型別（v0.43）：hover 在沒有 tactic 的行上的名稱時，從記錄的目標（該行之前最近的 tactic，或下一個 tactic，例如 `intro` 之後）找出 `名稱 : 型別`；找不到才當作全域名稱
-- [x] `def` 本體中區域變數的型別（v0.59）：記錄目標時，`push_scope_local` 也記下每個由項綁定的區域變數（行、名稱、型別，`State.local_log`）；`local_at` 在證明的目標中找不到時，取該行或之前最近的同名綁定。`crates/leec/tests/lsp.rs` 測 `fun` 與 `let` 的變數
+- [x] `def` 本體中區域變數的型別（v0.59）：記錄目標時，`push_scope_local` 也記下每個由項綁定的區域變數（行、名稱、型別，`State.local_log`）；`local_at` 在證明的目標中找不到時，取該行或之前最近的同名綁定。`crates/lee/tests/lsp.rs` 測 `fun` 與 `let` 的變數
 - [x] tactic 之後的目標（v0.60）：`run_tac` 在 tactic 成功後把目標記到 `State.after_log`；hover 在 tactic 那一行時，先列執行前的目標，再以 `after:` 列該行最後一個 tactic 執行後的目標
 - [x] SMT（z3）作為選用的 oracle（v0.107）：`smt` 把命題連接詞、`Nat` 的 `=`／`≤`／`<`（`+`、`*`、截斷的 `-`、除以常數的 `/`／`%`）與 `Bool` 譯成 SMT-LIB，其他的項當作原子（`Nat` 原子加上 `≥ 0`）；z3 回答 `unsat` 時，目標連同它用到的區域變數成為公理 `<定理>.smt_<k>`，在定理之前宣告，`lee-check` 預設拒絕並列出這些公理（`doc/trust.md`）。測試以 `-- needs: z3` 標記，沒有 z3 時略過。`tests/accept/smt.lee`（非線性、`%`、`Bool`、截斷減法、未解釋的項）、`tests/reject/smt_false.lee`
 
 **驗收**：用 `bv_decide` 證明 32 位元加法器電路等於 `Bits.add`；用分離邏輯證明一個以裸指標實作的鏈結串列。
 
 **驗收完成（v0.106）**：`tests/accept/bv_decide.lee` 的 `add2_32`（另一種進位寫法的 32 位元加法器等於 `Bits.add`，v0.105）；`tests/ffi/sep_list.lee`：`Std.SepRun` 的 `Sep.run` 把 `Std.Sep` 的指令在真實記憶體上執行（位址 `a` 是位元組位址 `8 * a` 的字組，讀寫經 `@[extern_c]` 的 C 函數），以 C 的 `calloc` 建出 `[值, 下一個]` 格子的串列，執行 `Sep.rev_spec` 以分離邏輯證明的同一個 `Sep.rev`，VM 與原生執行檔都印出反轉後的串列。直譯器與 `Exec` 一致是信任的（`doc/trust.md`）
+
+### MT：工具鏈（優先）
+
+目標：`lee` 像 `cargo`、`uv` 一樣好用。一個執行檔、不需要 repo；一個指令做一件事；快；錯誤訊息清楚。
+
+- [x] 一個指令、git 式子指令（v0.128）：`lee new`／`init`／`run`／`check`／`build`／`dump`／`report`／`lsp`／`help`／`version`；`lee.toml` 專案，不給檔案時用專案的主程式，`build` 輸出 `build/NAME`；crate 可發佈到 crates.io
+- [ ] T1 獨立安裝：`cargo install lee` 之後不需要 repo。標準函式庫（`lib/`）、後端（`compiler/`）、runtime（`runtime/`）嵌入執行檔，第一次用到時展開到 `~/.lee/toolchains/<版本>/`；`LEE_HOME`／`LEE_PATH` 只用來覆寫。`lee env` 印出用到的路徑
+- [ ] T2 模組快取：檢查過的模組存成 `.core`（鍵是原始碼與所有相依模組的雜湊），`import` 時讀快取、只讓 kernel 重新檢查，不再重新 elaborate；`lee clean` 清除。信任不變：快取的項一樣經過 kernel
+- [ ] T3 `lee test`：專案的 `tests/*.lee`（以及 `src/` 中的 `#eval`、`theorem`）逐檔檢查並執行，以 `-- expect:` 註解比對輸出（golden 測試的機制給使用者用），平行執行、失敗時印差異；`lee test NAME` 篩選
+- [ ] T4 相依套件：`lee.toml` 的 `[dependencies]`（`path`、`git` 加 `rev`／`tag`），`lee.lock` 鎖定版本，`lee add`／`remove`／`update`／`tree`；git 相依快取在 `~/.lee/git/`；相依套件的模組以套件名稱為前綴匯入
+- [ ] T5 錯誤訊息：像 rustc 一樣印出原始碼片段與底線，`lee check` 的輸出有顏色（終端機時）；常見錯誤附上建議
+- [ ] T6 `lee fmt`：格式化（縮排、運算子空白、行寬），`--check` 給 CI 用
+- [ ] T7 `lee doc`：從 doc comment 產生 HTML（定義、定理與型別），`--open`
+- [ ] T8 編輯器：VS Code 擴充套件（語法高亮、啟動 `lee lsp`）；LSP 加上 hover 型別、跳到定義、補全
+- [ ] T9 發佈與安裝：預先編好的執行檔（GitHub Releases，macOS／Linux），`curl … | sh` 安裝腳本，`lee self update`
+- [ ] T10 套件登錄：`lee publish` 發佈 Lee 套件、`lee search`（先用 git 倉庫當索引）
+
+**驗收**：在沒有 repo 的機器上，`cargo install lee`（或安裝腳本）之後，`lee new demo && cd demo && lee add <git 套件> && lee test && lee build` 都能用；第二次 `lee check` 因為快取而明顯變快。
 
 ### M9：系統程式
 
@@ -759,18 +782,18 @@ flowchart LR
 
 - [ ] Freestanding 模式、`#[no_alloc]` 子集、自訂 allocator
 - [x] 裸指標（v0.108）：`lib/Std/Raw.lee` 的 `Raw.alloc`／`free`／`load64`／`store64`／`load8`／`store8` 是 VM（`vm.rs` 的 `raw`，unsafe Rust 與 libc 的 `calloc`／`free`）與原生 runtime（`lee_Raw_*`）的 primitive，位址是位元組位址的 `Nat`，只拒絕位址 0。`Std.SepRun` 加上 `Sep.rawMem`：分離邏輯證明的程式不必寫 C 就能在機器記憶體上執行。`tests/run/raw_list.lee`（VM 與原生都印出反轉後的串列；超過 64 位元的值取模 $2^{64}$ 存入）
-- [x] `unsafe` 標記（v0.111）：`@[unsafe]` 會傳染，使用它的定義（定理除外）必須也標 `@[unsafe]`，或標 `@[trusted]` 擔保自己的使用對所有呼叫者都安全；`Std.Raw` 的操作都是 `@[unsafe]`。`leec report [--json] FILE` 列出檔案在 kernel 之外信任的東西：公理（含 `smt` 產生的）、`@[trusted]`、`@[unsafe]`、primitive、C 函數
+- [x] `unsafe` 標記（v0.111）：`@[unsafe]` 會傳染，使用它的定義（定理除外）必須也標 `@[unsafe]`，或標 `@[trusted]` 擔保自己的使用對所有呼叫者都安全；`Std.Raw` 的操作都是 `@[unsafe]`。`lee report [--json] FILE` 列出檔案在 kernel 之外信任的東西：公理（含 `smt` 產生的）、`@[trusted]`、`@[unsafe]`、primitive、C 函數
 - [ ] `volatile`、inline assembly、`repr(C)`、section、linker script
-- [x] C FFI（雙向），沿用 ruolean 的作法（`@[extern]` 加上把 C 實作包成共享程式庫載入）：`@[extern_c "sym"] def f (a : UInt32) … : UInt64 := 本體`，證明用本體，執行呼叫 C（使用者擔保兩者一致，列在 [trust.md](trust.md)）。參數與結果限 `UInt8`…`UInt64`、`Bool`，C 層一律是 `uint64_t`，Lee 產生的包裝負責轉換與依寬度取模，所以接受較窄無號型別的 C 函數也能正確呼叫。VM 以 `dlopen`／`dlsym` 呼叫（`lee-vm/src/ffi.rs`，不加外部依賴），`leec run --ffi x.c` 會先把 `.c` 編成共享程式庫；原生後端產生 `lee_ffi_<sym>` 包裝，`leec build --ffi x.c` 把 C 檔交給 cc。`@[export_c "sym"]` 產生 C 可呼叫的 `uint64_t sym(uint64_t…)`（只在原生執行檔）。測試 `tests/ffi/`（`golden.rs::ffi`，VM 與原生都比對輸出；`callback.lee` 是 Lee → C → Lee），`tests/reject/ffi_types.lee`。順帶修正：非字面值的 `String.mk cs` 在原生執行檔裡是建構子而非字串，`splitOn`、`trim`、`map` 會 panic；erasure 改成呼叫 `String.ofList`（`tests/run/string_mk.lee`）
+- [x] C FFI（雙向），沿用 ruolean 的作法（`@[extern]` 加上把 C 實作包成共享程式庫載入）：`@[extern_c "sym"] def f (a : UInt32) … : UInt64 := 本體`，證明用本體，執行呼叫 C（使用者擔保兩者一致，列在 [trust.md](trust.md)）。參數與結果限 `UInt8`…`UInt64`、`Bool`，C 層一律是 `uint64_t`，Lee 產生的包裝負責轉換與依寬度取模，所以接受較窄無號型別的 C 函數也能正確呼叫。VM 以 `dlopen`／`dlsym` 呼叫（`lee-vm/src/ffi.rs`，不加外部依賴），`lee run --ffi x.c` 會先把 `.c` 編成共享程式庫；原生後端產生 `lee_ffi_<sym>` 包裝，`lee build --ffi x.c` 把 C 檔交給 cc。`@[export_c "sym"]` 產生 C 可呼叫的 `uint64_t sym(uint64_t…)`（只在原生執行檔）。測試 `tests/ffi/`（`golden.rs::ffi`，VM 與原生都比對輸出；`callback.lee` 是 Lee → C → Lee），`tests/reject/ffi_types.lee`。順帶修正：非字面值的 `String.mk cs` 在原生執行檔裡是建構子而非字串，`splitOn`、`trim`、`map` 會 panic；erasure 改成呼叫 `String.ofList`（`tests/run/string_mk.lee`）
 - [x] FFI 的字串、不透明指標與有副作用的 C 函數（v0.10）：`@[extern_c]` 的參數與結果可以是 `String`（C 端是 NUL 結尾的 `const char *`，兩個方向都複製）與 `Ptr`（`lib/core/UInt.lee` 的不透明位址，`Ptr.null`、`isNull`）；結果型別為 `IO T`（`T` 也可以是 `Unit`）時，呼叫是副作用，在動作執行時才發生，可以沒有參數。primitive 名稱改為 `ffi:CODES:sym`（每個參數一個 `n`／`s`，`>`，結果的 `n`／`s`／`u`，`IO` 加 `!`）。VM 在有副作用的呼叫前後清空 Lee 與 C 的輸出緩衝，輸出順序正確。`tests/ffi/effects.lee`（字串、計數器、C 的輸出、`calloc`／`free` 的記憶體）、`tests/reject/ffi_unit.lee`
 - [ ] FFI 的結構參數；effect 追蹤 `Alloc` / `Unsafe`（`Ptr` 的使用目前完全由使用者負責）
-- [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式（`lower.rs`、`jit.rs`），讓 `leec run` 與後端的不動點測試不必經 C 編譯器。放在 `lee-vm` 之外的 crate，`lee-core`、`lee-check` 仍無外部依賴。不用於 kernel 歸約（否則要擴大信任基礎）
+- [ ] JIT：沿用 ruolean 把 λ_RC IR 降到 Cranelift 的程式（`lower.rs`、`jit.rs`），讓 `lee run` 與後端的不動點測試不必經 C 編譯器。放在 `lee-vm` 之外的 crate，`lee-core`、`lee-check` 仍無外部依賴。不用於 kernel 歸約（否則要擴大信任基礎）
 - [x] `requires` / `ensures` 合約語法（v0.7）：`def f xs : T requires h : P ensures Q := 本體`，`Q` 裡的 `result` 是 `f xs`；elaborator 產生定理 `f.spec xs (h : P) : Q₁ ∧ Q₂ …`，證明寫在本體後的 `ensures_by tactics`（定理可以展開 `f`），沒寫時預設展開 `f` 後對每個 `ensures` 試 `rfl`、`decide`、`omega`、`simp`。前置條件不在呼叫端檢查：它們是 `f.spec` 的前提（像 Dafny 的 `requires` 但不強制呼叫者）。`tests/accept/contracts.lee`、`tests/reject/contract_false.lee`
 - [x] `.ir` 的形式語意（v0.11）：`compiler/back/Sem.lee` 是用 Lee 寫的大步語意求值器（值：自然數、字串、陣列、建構子、閉包、部分套用的 primitive；`case` 對 `Nat`、`String`、`Array` 的看法與 VM 相同），每個 primitive 由證明看到的程式庫定義計算（`String.extract`、`Nat.land`、`Array.setAux`…）。解析器拆到 `compiler/back/Ir.lee`，後端與求值器共用。golden 測試 `ir_semantics` 要求每個有 `main` 的 `tests/run` 程式，Sem.lee 印出的與 VM 相同（19 個程式），所以 VM 的 primitive 也與它們的規格比對過
 - [x] `.ir` 核心的模型語意（v0.17，`lib/Models/Ir.lee`）：`Ir`（變數、全域定義、自然數、`lam`、`app`、`let`、建構子、`case`、primitive）與 `Val`（自然數、建構子、閉包）。`evalN fuel g env e` 對燃料遞迴所以是全函式；`evalN_mono` 證明多給燃料結果不變，所以「某個燃料算出 `v`」的關係 `Eval` 是決定性的（`eval_det`）。`tests/accept/ir_model.lee` 在模型裡跑一個遞迴的全域定義並證明結果唯一。選燃料而不選歸納關係：同一個定義既能 `rfl` 計算，也能拿來證明
 - [ ] 證明 `Sem.lee` 的求值在核心子集上與 `Models.Ir` 一致（定理 ② 的起點）
-- [x] RISC-V 64 交叉編譯（v0.87）：`leec build --target riscv64`（編譯器 `riscv64-unknown-elf-gcc`，可用 `LEE_TARGET_CC` 換掉；後端本身仍以主機的 `cc` 建置）；newlib 沒有執行緒，執行時期以 `LEE_NO_THREADS` 在主堆疊上執行 `main`，不連結 `-lpthread`。`crates/leec/tests/cross.rs` 把 `tests/run` 的五支程式（含 RV64 模型本身）交叉編譯後在 `spike pk` 上執行，比對 `-- expect:` 行
-- [x] QEMU 裸機執行（v0.88）：`runtime/virt/`：`crt.S`（機器模式、設堆疊、開 FPU、清 `.bss`、`gp`，呼叫 `main` 後 `exit`）、`sys.c`（`_write` 到 16550 UART、`_sbrk` 在程式與堆疊之間、`_exit` 寫 test 裝置）、`link.ld`（`0x80000000` 起 512 MiB）。`leec build --target riscv64-virt` 以 `-nostdlib` 連結 newlib 的 `libc`、`libm`、`libgcc`。`cross.rs` 的 `riscv64_programs_boot_on_qemu` 把同樣五支程式在 QEMU 上開機執行（60 秒逾時）
+- [x] RISC-V 64 交叉編譯（v0.87）：`lee build --target riscv64`（編譯器 `riscv64-unknown-elf-gcc`，可用 `LEE_TARGET_CC` 換掉；後端本身仍以主機的 `cc` 建置）；newlib 沒有執行緒，執行時期以 `LEE_NO_THREADS` 在主堆疊上執行 `main`，不連結 `-lpthread`。`crates/lee/tests/cross.rs` 把 `tests/run` 的五支程式（含 RV64 模型本身）交叉編譯後在 `spike pk` 上執行，比對 `-- expect:` 行
+- [x] QEMU 裸機執行（v0.88）：`runtime/virt/`：`crt.S`（機器模式、設堆疊、開 FPU、清 `.bss`、`gp`，呼叫 `main` 後 `exit`）、`sys.c`（`_write` 到 16550 UART、`_sbrk` 在程式與堆疊之間、`_exit` 寫 test 裝置）、`link.ld`（`0x80000000` 起 512 MiB）。`lee build --target riscv64-virt` 以 `-nostdlib` 連結 newlib 的 `libc`、`libm`、`libgcc`。`cross.rs` 的 `riscv64_programs_boot_on_qemu` 把同樣五支程式在 QEMU 上開機執行（60 秒逾時）
 
 ### M10：驗證作業系統（`examples/os`）
 
@@ -795,7 +818,7 @@ flowchart LR
 - [x] 一般指令（v0.82）：`Instr.plain`、`exec_plain`、`execute_plain_mem`、`step_plain`、`step_plain_mem`；至此每一種步（一般、載入、儲存、原子、`sc`、CSR、trap）都有對應的引理
 - [x] 每一步的隔離（v0.83）：`SafeWrites P m`（目前的位址空間沒有可寫映射到 `P` 的頁）；`OptAgree`、`optCase`（把 match 包成函式，讓引理保留等式）、`ok_cond`／`ok_opt`／`ok_some`／`ok_mem`／`ok_trap`；`exec_ok` 對每一種指令證明，`step_ok`、`step_agree`；`run_isolated`：`Good` 在每步保持、且 `Good` 蘊含 `SafeWrites` 時，整段執行不改 `P` 的頁
 - [x] 與 Spike 比對（v0.84）：`tests/spike/compare.py` 以 `riscv64-unknown-elf-gcc` 組譯、以 `spike --log-commits` 取得每個暫存器最後寫入的值，再產生一支 Lee 程式在模型上跑同樣的指令字，逐一比對；`tests/spike/alu.S` 的 31 個暫存器全部相同（故意拿掉位址暫存器的修正時，比對會報出差異）
-- [x] 監督者模式與分頁的比對（v0.85）：`tests/spike/smode.S`，18 個暫存器（含 `scause`、`sepc`、`stval`、`sstatus`）全部相同；`compare.py` 支援 `# entry:`；`crates/leec/tests/spike.rs` 在有 Spike 與 GCC 時於 `cargo test` 中比對
+- [x] 監督者模式與分頁的比對（v0.85）：`tests/spike/smode.S`，18 個暫存器（含 `scause`、`sepc`、`stval`、`sstatus`）全部相同；`compare.py` 支援 `# entry:`；`crates/lee/tests/spike.rs` 在有 Spike 與 GCC 時於 `cargo test` 中比對
 - [ ] RV64：具體核心（切換 `satp` 的排程器）滿足 `Good`；M 模式、外部中斷
 - [x] `models/platform` 第一步（v0.20，`lib/Models/Platform.lee`）：在 `Models.RiscV` 外加記憶體對映裝置。`sw` 寫到 `uartAddr`（0x10000000，同 QEMU `virt`）就從 UART 送出低位元組，`lw` 讀 `mtimeAddr`（CLINT 的 `mtime`）得到已執行的步數，其餘指令照 `RiscV.step`。引理 `device_uart`（寫 UART 送出位元組並前進）、`step_isa`（不碰裝置的指令與 ISA 相同）。`tests/run/kernel.lee`：小核心以 `Compiler.Rv` 的組譯器組成，兩個工作各印三次字母並呼叫 `yield`（在自己的堆疊存返回位址與計數器、堆疊指標存進工作表、換另一個工作），輸出 `ABABAB`，再以計時器確認時間前進
 - [x] trap 與計時器中斷（v0.23，`Models.Platform`）：機器模式 CSR（`mstatus` 的 MIE／MPIE、`mie` 的 MTIE、`mtvec`、`mscratch`、`mepc`、`mcause`）與 CLINT 的 `mtimecmp`（MMIO）。`RiscV.decode` 不認得的字由平台處理：`csrrw`／`csrrs`／`csrrc` 與立即數版本、`mret`。每一步先看計時器中斷是否到期且開啟（`pending`），是就 trap：`mepc` 存 pc、關中斷、跳到 `mtvec`（`step_pending`；`step_isa` 多了「沒有待處理的中斷」的前提）。`tests/run/preempt.lee`：兩個從不讓出的工作，各印自己的字母與計數，計時器中斷的 handler 經 `mscratch` 騰出 `t0`，把暫存器與 `mepc` 存進工作的 context、換工作、設下一個期限、`mret`；輸出顯示中斷落在字母與數字之間，而兩個計數都連續。`Rv.assemble` 改為輸出機器字，`Rv.Asm.raw` 放 `Instr` 沒有的指令
@@ -803,11 +826,11 @@ flowchart LR
 - [x] UART 接收與外部中斷（v0.39）：`Machine.inp` 是 UART 已收到的位元組；`lw` 讀 `uartAddr` 取出一個（定理 `device_uart_read`），讀 LSR（`uartLsrAddr`）得到資料就緒與傳送端空的位元；簡化的 PLIC 只有 hart 0 機器模式的 claim／complete 暫存器（`plicClaimAddr`，UART 是來源 10）。`mie.MEIE` 開啟外部中斷，有輸入時以 cause 0x8000000B 陷入，優先於計時器。`Platform.bootWith prog input`。`tests/run/uart_irq.lee`：核心在迴圈中空轉，每個位元組觸發一次中斷，handler claim、讀取、以大寫回顯、complete
 - [x] 多個中斷來源與優先權（v0.112，`lib/Models/Plic.lee`）：一個 context 的 PLIC，來源 1..n 各有優先權、pending、enable，context 有門檻；`claim` 給出可服務的來源中優先權最高者（相同時取編號小的），清掉它的 pending 並標為服務中，`complete` 解除。定理 `best_eligible`、`best_max`（每個可服務來源的優先權不超過答案的）、`best_first`（同優先權取最小編號）、`best_none`、`claim_fst`、`claim_served`、`claim_other`、`complete_served`。`tests/run/plic.lee`
 - [ ] `models/platform`：virtio；把 `Models.Plic` 接到 `Models.Platform` 的裝置
-- [x] 在 QEMU `virt` 開機（v0.86，`tests/qemu/boot.S`）：`-bios none` 從 `0x80000000` 以機器模式開始，16550 UART（`0x10000000`）印字，`mtvec` 的 trap 處理同時處理 CLINT 計時器中斷（`mtimecmp` = `mtime` + 週期，`mie.MTIE`、`mstatus.MIE`）與同步 trap（印 `mcause`，`mepc` + 4），三次中斷後 `ecall`，最後寫 `0x5555` 到 test 裝置（`0x100000`）關機。`crates/leec/tests/qemu.rs` 在有 QEMU 與 GCC 時組譯、開機、比對 `# expect:` 行
+- [x] 在 QEMU `virt` 開機（v0.86，`tests/qemu/boot.S`）：`-bios none` 從 `0x80000000` 以機器模式開始，16550 UART（`0x10000000`）印字，`mtvec` 的 trap 處理同時處理 CLINT 計時器中斷（`mtimecmp` = `mtime` + 週期，`mie.MTIE`、`mstatus.MIE`）與同步 trap（印 `mcause`，`mepc` + 4），三次中斷後 `ecall`，最後寫 `0x5555` 到 test 裝置（`0x100000`）關機。`crates/lee/tests/qemu.rs` 在有 QEMU 與 GCC 時組譯、開機、比對 `# expect:` 行
 - [ ] 在 QEMU 上執行 Lee 編譯出的程式（RISC-V 64 後端）與 RV64 的監督者模式核心
 - [x] Sv32 分頁（v0.50，RV32 版的 Sv39，在 `Models.Platform`）：`satp`（0x180，bit 31 開啟分頁，低 22 位元是根頁表的頁號）與 `mtval`（0x343）；user 模式且分頁開啟時 `pagedStep` 先轉換 pc 再取指，load／store／`lr`／`sc`／AMO 的位址也經 `translate`（兩層，第一層可以是 4 MiB 的 superpage；葉節點要有 U 位元與對應的 R／W／X）。轉換失敗以 cause 12（取指）、13（load）、15（store、AMO）陷入，`mtval` 是虛擬位址；轉換到裝置位址仍是 access fault。A／D 位元不模擬，跨頁的存取只轉換第一個位元組。定理 `step_fetch_fault`。`tests/run/paging.lee`：核心建頁表、開分頁、以虛擬位址進入使用者程式，使用者程式讀寫自己的資料頁，再碰未映射的頁（13）或寫自己的程式碼頁（15）
 - [x] 行程（v0.51，`tests/run/processes.lee`）：兩個行程執行同一段使用者程式、同一個虛擬位址，各有自己的頁表，資料頁 0x401000 對應到不同的實體頁；`ecall`（a7 = 1）是印字元的系統呼叫；計時器中斷時核心把暫存器存進行程的 context、換 `satp` 與暫存器、重設 `mtimecmp`、`mret`。兩個行程的計數器在同一虛擬位址卻互不干擾
-- [x] Lee 寫的裝置驅動在 QEMU 上執行（v0.121，`lib/Os/Virt.lee`）：16550 UART 的輸出（輪詢 LSR 的傳送端空位元）與 CLINT 的 `mtime`，經 `Std.Raw` 存取記憶體對映的暫存器；runtime 的 `Raw` 對齊存取改為單一的 `volatile` 讀寫（CLINT 不接受逐位元組讀取 `mtime`），裸機的 `IO.println` 之後 `fflush`，讓 C 函式庫與 Lee 驅動的輸出依序出現。`tests/virt/mmio.lee` 只在裸機執行，`crates/leec/tests/cross.rs` 在 QEMU 上開機比對輸出
+- [x] Lee 寫的裝置驅動在 QEMU 上執行（v0.121，`lib/Os/Virt.lee`）：16550 UART 的輸出（輪詢 LSR 的傳送端空位元）與 CLINT 的 `mtime`，經 `Std.Raw` 存取記憶體對映的暫存器；runtime 的 `Raw` 對齊存取改為單一的 `volatile` 讀寫（CLINT 不接受逐位元組讀取 `mtime`），裸機的 `IO.println` 之後 `fflush`，讓 C 函式庫與 Lee 驅動的輸出依序出現。`tests/virt/mmio.lee` 只在裸機執行，`crates/lee/tests/cross.rs` 在 QEMU 上開機比對輸出
 - [x] trap 進入 Lee 的處理函數（v0.122）：`runtime/virt/trap.S` 是機器模式的 trap 入口（存呼叫者保存的暫存器、呼叫 `lee_virt_trap`、`mret`），`sys.c` 的 `lee_virt_timer` 設定 `mtvec` 與 CLINT 的 `mtimecmp`，只在 `wfi` 的前後開啟中斷，所以處理函數不會打斷其他 Lee 程式碼（runtime 不可重入）；每次計時器中斷呼叫程式以 `@[export_c "lee_on_timer"]` 匯出的 Lee 函數，它的結果是到下一次中斷的延遲（0 停止）。`Os.Virt.runTimer`／`tickLog`；`tests/virt/timer.lee` 在 QEMU 上收到 5 次中斷，延遲由 Lee 函數算出
 - [x] 使用者模式的工作與 Lee 的排程策略（v0.123）：機制在 C 與組合語言（`runtime/virt/sys.c` 的 `lee_virt_spawn`／`lee_virt_run_user`，`trap.S` 的 `lee_user_trap_entry` 以 `mscratch` 換到核心的 trap 堆疊、存全部暫存器、恢復核心的 `gp`／`tp`；`ecall` a7 = 1 輸出位元組、2 結束；計時器搶占；錯誤殺掉工作並記下 cause；PMP 開放記憶體給使用者模式），策略是 Lee：每次搶占與結束時呼叫程式以 `@[export_c "lee_schedule"]` 匯出的函數。`lib/Os/Sched.lee` 的輪轉策略 `Sched.next` 有定理 `next_alive`（選出的工作一定還活著）。`tests/virt/tasks.lee`：三個以 `Compiler.Rv` 組譯的使用者工作輪流執行、被搶占，第四個執行非法指令被殺（cause 2）
 - [x] 系統呼叫由 Lee 決定（v0.124）：`@[export_c]` 的結果可以是數字的 `IO`（C 呼叫時執行）；核心把每個 `ecall` 交給程式匯出的 `lee_syscall(task, num, arg) : IO UInt64`，它自己做輸出並回傳動作（繼續並設定 a0、結束、讓出、殺掉）。`lib/Os/Syscall.lee`：策略 `decide`（1 輸出、2 結束、3 getpid、4 讓出、其他殺掉）、編碼 `Action.code`；`decode_code` 證明 C 端的解碼（`decode` 是 `sys.c` 的 `switch` 的模型）得回原動作，`exit_only` 證明只有 2 號呼叫正常結束工作。`tests/virt/syscalls.lee`：三個工作以 getpid 與讓出輪流印出 `ABCABCABC`，未知呼叫的工作被殺；`tests/ffi/callback.lee` 在主機上測試 `IO` 的匯出
@@ -884,7 +907,7 @@ flowchart LR
 把端到端定理中的假設 ② 和 ④ 換成證明（學 Rattle 的 verified backend）：
 
 - [x] RISC-V 後端的第一版（v0.19，`lib/Compiler/Rv.lee`）：把 `Models.Ir` 的核心（變數、全域定義、`lam`、`app`、`let`、建構子、`case`、`add`/`sub`/`mul`/`beq`）編成 RV32I。自然數 `n` 存成 `2n+1`（`case` 用最低位分辨數字與指標，零是 `1`、`succ` 的欄位是 `w-2`），建構子是堆積上的 `[2 tag+1, arity, 欄位…]`，閉包是 `[程式位址, 捕捉的值…]`（閉包轉換時計算自由變數），變數都在 frame pointer 下方的堆疊槽；`mul` 是迴圈。帶標籤的組合語言 `Asm` 由兩趟組譯解析，分支一律寫成反向分支加 `jal`，所以沒有距離限制。`tests/run/rv.lee`：遞迴、串列、閉包、柯里化、`fib`、`map` 七個程式在 `Models.RiscV` 上的結果與 `evalN` 相同。`Models.RiscV` 的記憶體是閉包鏈，每次取指都走過所有寫入，所以測試程式要小（`fib 10` 要 6 分鐘；v0.22 改成 trie 之後 17 秒）
-- [x] 真正的 `.ir` 走 RISC-V 後端（v0.25，`compiler/back/RvRun.lee`）：讀 `leec dump --ir` 的輸出，把定義翻成 `Models.Ir` 的核心（多參數函數柯里化、`erased` 當 0、`Nat.add`／`sub`／`mul`／`beq`／`decEq` 包成小函數；用到字串或其他 primitive 的定義成為會停住的項），以 `Compiler.Rv` 編譯，在 `Models.RiscV` 上執行 `result` 並印出。golden 測試 `rv_backend`：`tests/run` 中有 `-- rv:` 的程式，RISC-V 上的結果與 VM 印的相同（`tests/run/rv_ir.lee`：串列、`map`、`foldl`、structure、`Option`、閉包、`==` 與 type class，經過核心函式庫）。`Rv.lee` 對 `Models.Ir` 的名稱一律寫全名，避免與 `compiler/back/Ir.lee` 的 `Ir` 衝突
+- [x] 真正的 `.ir` 走 RISC-V 後端（v0.25，`compiler/back/RvRun.lee`）：讀 `lee dump --ir` 的輸出，把定義翻成 `Models.Ir` 的核心（多參數函數柯里化、`erased` 當 0、`Nat.add`／`sub`／`mul`／`beq`／`decEq` 包成小函數；用到字串或其他 primitive 的定義成為會停住的項），以 `Compiler.Rv` 編譯，在 `Models.RiscV` 上執行 `result` 並印出。golden 測試 `rv_backend`：`tests/run` 中有 `-- rv:` 的程式，RISC-V 上的結果與 VM 印的相同（`tests/run/rv_ir.lee`：串列、`map`、`foldl`、structure、`Option`、閉包、`==` 與 type class，經過核心函式庫）。`Rv.lee` 對 `Models.Ir` 的名稱一律寫全名，避免與 `compiler/back/Ir.lee` 的 `Ir` 衝突
 - [ ] 證明定理 ②：`Compiler.Rv` 保持 `Models.Ir` 的語意（可以先證一個簡單、不做最佳化的後端，像 Rattle 的 bootstrap backend）
 - [ ] 硬體後端：`.rtl` → Verilog 的子集語意，證明定理 ④（參考 Kôika）
 - [ ] HLS 排程保持語意

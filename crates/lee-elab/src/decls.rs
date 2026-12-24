@@ -1491,7 +1491,7 @@ fn elab_def_main(
 
 /// `@[unsafe]` propagates: a definition (not a theorem) that uses an unsafe
 /// one must be `@[unsafe]` itself, or `@[trusted]` (it vouches that its
-/// uses are correct, and `leec trust` lists it).
+/// uses are correct, and `lee trust` lists it).
 fn unsafe_check(
     st: &mut State,
     fname: &Name,

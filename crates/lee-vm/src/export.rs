@@ -1,4 +1,4 @@
-//! `leec dump --ir`: the erased program as text, for the Lee backend.
+//! `lee dump --ir`: the erased program as text, for the Lee backend.
 //!
 //! ```text
 //! file  ::= item*

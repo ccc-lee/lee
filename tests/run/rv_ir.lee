@@ -1,4 +1,4 @@
--- A program from Lee source through the RISC-V backend: `leec dump --ir`,
+-- A program from Lee source through the RISC-V backend: `lee dump --ir`,
 -- then compiler/back/RvRun.lee translates it to the core of Models.Ir,
 -- compiles it with Compiler.Rv and runs `result` on Models.RiscV. The
 -- golden test `rv_backend` checks it prints what the VM prints.

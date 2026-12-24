@@ -1,18 +1,18 @@
 //! Golden tests over `tests/`.
 //!
-//! - `tests/accept/**/*.lee`: `leec check` must succeed.
-//! - `tests/reject/**/*.lee`: `leec check` must exit 1, and stderr must contain
+//! - `tests/accept/**/*.lee`: `lee check` must succeed.
+//! - `tests/reject/**/*.lee`: `lee check` must exit 1, and stderr must contain
 //!   the text of every `-- error: TEXT` line.
-//! - `tests/run/**/*.lee`: `leec run` must succeed, and stdout must equal the
+//! - `tests/run/**/*.lee`: `lee run` must succeed, and stdout must equal the
 //!   `-- expect: TEXT` lines, one per output line. When the file has a
-//!   `main`, `leec dump --ir` must succeed and print balanced s-expressions,
-//!   and the executable from `leec build` must print what `leec run --no-eval`
+//!   `main`, `lee dump --ir` must succeed and print balanced s-expressions,
+//!   and the executable from `lee build` must print what `lee run --no-eval`
 //!   prints (skipped when there is no `cc`). `Sem.lee` must print the same
 //!   too, unless a `-- sem: REASON` line says why not (it is a slow
 //!   interpreter). With a `-- rv: …` line, the program's `result` compiled
 //!   to RISC-V (`compiler/back/RvRun.lee`) must print the same too.
 //!
-//! - `tests/hw/**/*.lee`: `leec run` prints SystemVerilog (a module and a
+//! - `tests/hw/**/*.lee`: `lee run` prints SystemVerilog (a module and a
 //!   testbench), a line `// ---`, then Lee's simulation, one line per cycle;
 //!   Icarus Verilog's run of the testbench must print the same lines
 //!   (skipped when there is no `iverilog`), and Yosys must synthesize the
@@ -77,13 +77,13 @@ fn par(files: &[PathBuf], job: impl Fn(&Path) -> Vec<String> + Sync) -> Vec<Stri
     results.into_inner().unwrap().concat()
 }
 
-fn leec(args: &[&str], file: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_leec"))
+fn lee(args: &[&str], file: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_lee"))
         .args(args)
         .arg(file)
         .current_dir(root().join(".."))
         .output()
-        .expect("spawn leec")
+        .expect("spawn lee")
 }
 
 fn has_cc() -> bool {
@@ -96,7 +96,7 @@ fn native(f: &Path) -> Option<String> {
     let dir = std::env::temp_dir().join(format!("lee-golden-{}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
     let exe = dir.join(f.file_stem()?);
-    let b = Command::new(env!("CARGO_BIN_EXE_leec"))
+    let b = Command::new(env!("CARGO_BIN_EXE_lee"))
         .args(["build", "-o"])
         .arg(&exe)
         .arg(f)
@@ -104,12 +104,12 @@ fn native(f: &Path) -> Option<String> {
         .ok()?;
     if !b.status.success() {
         return Some(format!(
-            "{}: leec build failed\n{}",
+            "{}: lee build failed\n{}",
             f.display(),
             String::from_utf8_lossy(&b.stderr)
         ));
     }
-    let vm = leec(&["run", "--no-eval"], f);
+    let vm = lee(&["run", "--no-eval"], f);
     let run = Command::new(&exe)
         .current_dir(root().join(".."))
         .output()
@@ -176,7 +176,7 @@ fn golden() {
         if missing_tool(f) {
             return vec![];
         }
-        let o = leec(&["check"], f);
+        let o = lee(&["check"], f);
         if o.status.success() {
             return vec![];
         }
@@ -195,7 +195,7 @@ fn golden() {
             return failures;
         }
         let src = std::fs::read_to_string(f).unwrap();
-        let o = leec(&["check"], f);
+        let o = lee(&["check"], f);
         let err = String::from_utf8_lossy(&o.stderr);
         if o.status.code() != Some(1) {
             failures.push(format!(
@@ -217,14 +217,14 @@ fn golden() {
     failures.extend(par(&run, |f| {
         let mut failures = Vec::new();
         let src = std::fs::read_to_string(f).unwrap();
-        let o = leec(&["run"], f);
+        let o = lee(&["run"], f);
         let out = String::from_utf8_lossy(&o.stdout);
         let want: String = directives(&src, "expect")
             .iter()
             .map(|l| format!("{l}\n"))
             .collect();
         if src.contains("def main") {
-            let ir = leec(&["dump", "--ir"], f);
+            let ir = lee(&["dump", "--ir"], f);
             let text = String::from_utf8_lossy(&ir.stdout);
             if !ir.status.success() || !balanced(&text) {
                 failures.push(format!(
@@ -273,12 +273,12 @@ fn ir_semantics() {
     let dir = std::env::temp_dir().join(format!("lee-sem-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("sem");
-    let b = Command::new(env!("CARGO_BIN_EXE_leec"))
+    let b = Command::new(env!("CARGO_BIN_EXE_lee"))
         .args(["build", "-o"])
         .arg(&exe)
         .arg(root().join("../compiler/back/Sem.lee"))
         .output()
-        .expect("spawn leec");
+        .expect("spawn lee");
     assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
     let run: Vec<PathBuf> = files("run")
         .into_iter()
@@ -289,11 +289,11 @@ fn ir_semantics() {
         .collect();
     let count = run.len();
     let failures = par(&run, |f| {
-        let ir = leec(&["dump", "--ir"], f);
+        let ir = lee(&["dump", "--ir"], f);
         let stem = f.file_stem().unwrap().to_string_lossy().to_string();
         let path = dir.join(format!("{stem}.ir"));
         std::fs::write(&path, &ir.stdout).unwrap();
-        let vm = leec(&["run", "--no-eval"], f);
+        let vm = lee(&["run", "--no-eval"], f);
         let sem = Command::new(&exe).arg(&path).output().expect("spawn sem");
         if sem.stdout == vm.stdout {
             return vec![];
@@ -327,12 +327,12 @@ fn rv_backend() {
     let dir = std::env::temp_dir().join(format!("lee-rv-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("rvrun");
-    let b = Command::new(env!("CARGO_BIN_EXE_leec"))
+    let b = Command::new(env!("CARGO_BIN_EXE_lee"))
         .args(["build", "-o"])
         .arg(&exe)
         .arg(root().join("../compiler/back/RvRun.lee"))
         .output()
-        .expect("spawn leec");
+        .expect("spawn lee");
     assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
     let run: Vec<PathBuf> = files("run")
         .into_iter()
@@ -340,11 +340,11 @@ fn rv_backend() {
         .collect();
     let count = run.len();
     let failures = par(&run, |f| {
-        let ir = leec(&["dump", "--ir"], f);
+        let ir = lee(&["dump", "--ir"], f);
         let stem = f.file_stem().unwrap().to_string_lossy().to_string();
         let path = dir.join(format!("{stem}.ir"));
         std::fs::write(&path, &ir.stdout).unwrap();
-        let vm = leec(&["run", "--no-eval"], f);
+        let vm = lee(&["run", "--no-eval"], f);
         let rv = Command::new(&exe).arg(&path).output().expect("spawn rvrun");
         if rv.stdout == vm.stdout {
             return vec![];
@@ -378,13 +378,13 @@ fn backend_fixed_point() {
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("lee-back");
     let back = root().join("../compiler/back/Back.lee");
-    let b = Command::new(env!("CARGO_BIN_EXE_leec"))
+    let b = Command::new(env!("CARGO_BIN_EXE_lee"))
         .env("LEE_VM_BACKEND", "1")
         .args(["build", "-o"])
         .arg(&exe)
         .arg(&back)
         .output()
-        .expect("spawn leec");
+        .expect("spawn lee");
     assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
     let again = dir.join("again.c");
     let s = Command::new(&exe)
@@ -449,11 +449,11 @@ fn hw() {
     let hw = files("hw");
     failures.extend(par(&hw, |f| {
         let mut failures = Vec::new();
-        let out = leec(&["run", "--no-eval"], f);
+        let out = lee(&["run", "--no-eval"], f);
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         if !out.status.success() {
             failures.push(format!(
-                "{}: leec run failed\n{}",
+                "{}: lee run failed\n{}",
                 f.display(),
                 String::from_utf8_lossy(&out.stderr)
             ));
@@ -535,7 +535,7 @@ fn lean() {
     for f in files("lean") {
         let src = std::fs::read_to_string(&f).unwrap();
         let wants = directives(&src, "error");
-        let o = leec(&["check"], &f);
+        let o = lee(&["check"], &f);
         let err = String::from_utf8_lossy(&o.stderr);
         let want_code = if wants.is_empty() { 0 } else { 1 };
         if o.status.code() != Some(want_code) {
@@ -555,7 +555,7 @@ fn lean() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `tests/ffi/X.lee` with its C code `X.c` (`leec --ffi X.c`): run on the
+/// `tests/ffi/X.lee` with its C code `X.c` (`lee --ffi X.c`): run on the
 /// VM (unless the file says `-- native-only`) and built natively, each
 /// printing the `-- expect:` lines. Skipped without a C compiler.
 #[test]
@@ -576,7 +576,7 @@ fn ffi() {
         let c = f.with_extension("c");
         let c = c.to_string_lossy().to_string();
         if !src.lines().any(|l| l.trim() == "-- native-only") {
-            let o = leec(&["run", "--ffi", &c], &f);
+            let o = lee(&["run", "--ffi", &c], &f);
             let got = String::from_utf8_lossy(&o.stdout);
             if !o.status.success() || got != want {
                 failures.push(format!(
@@ -588,7 +588,7 @@ fn ffi() {
         }
         let exe = tmp.join(f.file_stem().unwrap());
         let exe_s = exe.to_string_lossy().to_string();
-        let o = leec(&["build", "--ffi", &c, "-o", &exe_s], &f);
+        let o = lee(&["build", "--ffi", &c, "-o", &exe_s], &f);
         if !o.status.success() {
             failures.push(format!(
                 "{} (build): {}",
@@ -607,10 +607,10 @@ fn ffi() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `leec report` lists what a file takes on trust.
+/// `lee report` lists what a file takes on trust.
 #[test]
 fn trust_report() {
-    let r = leec(
+    let r = lee(
         &["report", "--json"],
         &root().join("run/unsafe_trusted.lee"),
     );

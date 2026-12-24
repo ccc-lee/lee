@@ -1,6 +1,6 @@
 /-! Device drivers for QEMU `virt`, in Lee: the 16550 UART and the CLINT
 timer, programmed through memory-mapped registers with `Std.Raw`. Only
-meaningful in a program built with `leec build --target riscv64-virt`
+meaningful in a program built with `lee build --target riscv64-virt`
 (bare metal, machine mode, where these addresses are the devices); on a
 host they are wild addresses. The functions are `@[trusted]`: their
 addresses are right for that machine (the same constants as

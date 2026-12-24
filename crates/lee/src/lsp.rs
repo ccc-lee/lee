@@ -1,4 +1,4 @@
-//! `leec lsp`: a language server on stdin/stdout.
+//! `lee lsp`: a language server on stdin/stdout.
 //!
 //! It checks a file when it is opened and when it is saved, and publishes
 //! its errors as diagnostics (an empty list when the file checks): a
@@ -6,7 +6,7 @@
 //! Hovering over a name shows its type, and on a tactic's line the goals
 //! before it; go-to-definition finds where it is
 //! declared. Edits are only recorded: checking a large file on every keystroke would
-//! be too slow. JSON is parsed here, by hand, to keep `leec` free of
+//! be too slow. JSON is parsed here, by hand, to keep `lee` free of
 //! external dependencies.
 
 use std::collections::HashMap;
@@ -368,7 +368,7 @@ fn diagnostics(uri: &str, text: &str) -> Json {
                     ]),
                 ),
                 ("severity".into(), Json::Num(1.0)),
-                ("source".into(), Json::Str("leec".into())),
+                ("source".into(), Json::Str("lee".into())),
                 ("message".into(), Json::Str(msg)),
             ])
         })
@@ -433,7 +433,7 @@ pub fn serve() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(e) => {
-            eprintln!("leec lsp: {e}");
+            eprintln!("lee lsp: {e}");
             ExitCode::from(1)
         }
     }
@@ -445,7 +445,7 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
     let mut shut = false;
     while let Some(body) = receive(r)? {
         let Some(msg) = parse(&body) else {
-            eprintln!("leec lsp: a message that is not JSON");
+            eprintln!("lee lsp: a message that is not JSON");
             continue;
         };
         let method = msg.get("method").and_then(Json::str).unwrap_or("");
@@ -473,7 +473,7 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                     ("definitionProvider".into(), Json::Bool(true)),
                 ]);
                 let info = Json::Obj(vec![
-                    ("name".into(), Json::Str("leec".into())),
+                    ("name".into(), Json::Str("lee".into())),
                     (
                         "version".into(),
                         Json::Str(env!("CARGO_PKG_VERSION").into()),

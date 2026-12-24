@@ -1,4 +1,4 @@
-//! Cross-compiles some `tests/run` programs with `leec build --target
+//! Cross-compiles some `tests/run` programs with `lee build --target
 //! riscv64`, runs them under Spike's proxy kernel (`spike pk`) and checks
 //! their `-- expect:` lines; then builds them with `--target riscv64-virt`
 //! and boots them bare metal on QEMU `virt`. Skipped when the tools are
@@ -45,13 +45,13 @@ fn riscv64_programs_run() {
     for name in PROGRAMS {
         let src = root.join(format!("tests/run/{name}.lee"));
         let out = tmp.join(name);
-        let built = Command::new(env!("CARGO_BIN_EXE_leec"))
+        let built = Command::new(env!("CARGO_BIN_EXE_lee"))
             .args(["build", "--target", "riscv64", "-o"])
             .arg(&out)
             .arg(&src)
             .env("LEE_PATH", root.join("lib"))
             .output()
-            .expect("run leec");
+            .expect("run lee");
         if !built.status.success() {
             failed.push(format!(
                 "{name}: build failed: {}",
@@ -157,13 +157,13 @@ fn riscv64_programs_boot_on_qemu() {
     for src in &srcs {
         let name = src.file_stem().unwrap().to_string_lossy().into_owned();
         let out = tmp.join(&name);
-        let built = Command::new(env!("CARGO_BIN_EXE_leec"))
+        let built = Command::new(env!("CARGO_BIN_EXE_lee"))
             .args(["build", "--target", "riscv64-virt", "-o"])
             .arg(&out)
             .arg(src)
             .env("LEE_PATH", root.join("lib"))
             .output()
-            .expect("run leec");
+            .expect("run lee");
         if !built.status.success() {
             failed.push(format!(
                 "{name}: build failed: {}",

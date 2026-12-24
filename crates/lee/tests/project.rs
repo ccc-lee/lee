@@ -1,0 +1,91 @@
+//! `lee new`, then `lee check`, `lee run` and `lee build` without a file,
+//! inside the project (from a subdirectory too), with a module of the
+//! project imported by the main file.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn lee(dir: &Path, args: &[&str]) -> Output {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    Command::new(env!("CARGO_BIN_EXE_lee"))
+        .args(args)
+        .current_dir(dir)
+        .env("LEE_PATH", root.join("lib"))
+        .env("LEE_HOME", &root)
+        .output()
+        .expect("run lee")
+}
+
+fn ok(o: &Output) -> String {
+    assert!(
+        o.status.success(),
+        "lee failed:\n{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("lee-project-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn new_check_run_build() {
+    let tmp = scratch("new");
+    ok(&lee(&tmp, &["new", "hello"]));
+    let p = tmp.join("hello");
+    assert!(p.join("lee.toml").is_file() && p.join("src/Main.lee").is_file());
+    assert_eq!(ok(&lee(&p, &["run"])), "Hello from hello!\n");
+    // A second module, imported from the main file.
+    std::fs::create_dir_all(p.join("src/Util")).unwrap();
+    std::fs::write(
+        p.join("src/Util/Math.lee"),
+        "def twice (n : Nat) : Nat := 2 * n\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("src/Main.lee"),
+        "import Util.Math\n\ndef main : IO Unit := do\n  let args ← IO.getArgs\n  \
+         IO.println s!\"{twice 21} {args}\"\n",
+    )
+    .unwrap();
+    assert!(ok(&lee(&p, &["check"])).starts_with("ok:"));
+    assert_eq!(
+        ok(&lee(&p.join("src"), &["run", "--", "a", "b"])),
+        "42 [a, b]\n"
+    );
+    // `build` needs a C compiler.
+    if Command::new("cc").arg("--version").output().is_ok() {
+        ok(&lee(&p, &["build"]));
+        let out = Command::new(p.join("build/hello"))
+            .arg("x")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "42 [x]\n");
+    }
+    // Errors: an existing directory, a bad name, no project.
+    assert!(!lee(&tmp, &["new", "hello"]).status.success());
+    assert!(!lee(&tmp, &["new", "9lives"]).status.success());
+    let none = lee(&tmp, &["run"]);
+    assert_eq!(none.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("lee.toml"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn init_here() {
+    let tmp = scratch("init").join("proj-init");
+    std::fs::create_dir_all(&tmp).unwrap();
+    ok(&lee(&tmp, &["init"]));
+    assert!(std::fs::read_to_string(tmp.join("lee.toml"))
+        .unwrap()
+        .contains("name = \"proj-init\""));
+    assert_eq!(ok(&lee(&tmp, &["run"])), "Hello from proj-init!\n");
+    // Not twice.
+    assert!(!lee(&tmp, &["init"]).status.success());
+    let _ = std::fs::remove_dir_all(tmp.parent().unwrap());
+}

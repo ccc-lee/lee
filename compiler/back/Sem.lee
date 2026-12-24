@@ -1,7 +1,7 @@
 -- The meaning of the erased program (doc/ir.md), as a big-step evaluator
 -- written in Lee: what the VM and the native backend must agree with.
 --
---   leec run compiler/back/Sem.lee IN.ir
+--   lee run compiler/back/Sem.lee IN.ir
 --
 -- runs `main` and prints what it prints. Each primitive is computed by the
 -- library definition that proofs see (`String.extract`, `Nat.land`, …), so
@@ -321,4 +321,4 @@ def main : IO Unit := do
     match r.2 with
     | some m => IO.println ("error: " ++ m)
     | none => pure ()
-  | _ => IO.println "usage: leec run compiler/back/Sem.lee IN.ir"
+  | _ => IO.println "usage: lee run compiler/back/Sem.lee IN.ir"

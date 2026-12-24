@@ -31,7 +31,7 @@ fn spike_agrees() {
     let out = Command::new("python3")
         .arg(dir.join("compare.py"))
         .args(&progs)
-        .env("LEEC", env!("CARGO_BIN_EXE_leec"))
+        .env("LEE_BIN", env!("CARGO_BIN_EXE_lee"))
         .output()
         .expect("run compare.py");
     let text = format!(

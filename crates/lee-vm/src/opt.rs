@@ -1,4 +1,4 @@
-//! IR optimizations for the native backend (`leec dump --ir`):
+//! IR optimizations for the native backend (`lee dump --ir`):
 //!
 //! - inlining of small non-recursive globals (class methods are projections
 //!   of instance records, instances are constructors), with beta reduction

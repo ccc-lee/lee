@@ -1,7 +1,7 @@
--- The Lee backend: reads the erased program that `leec dump --ir` prints
+-- The Lee backend: reads the erased program that `lee dump --ir` prints
 -- (doc/ir.md) and writes C for runtime/lee.c.
 --
---   leec run compiler/back/Back.lee IN.ir OUT.c
+--   lee run compiler/back/Back.lee IN.ir OUT.c
 --
 -- Stages: parse the s-expressions; normalize each definition to A-normal
 -- form, lifting lambdas to C functions; insert reference counting; print C.
