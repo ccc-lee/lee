@@ -21,3 +21,4 @@ Rules:
 - Overflow checks stay on in every profile.
 - Every soundness bug goes into [doc/soundness.md](doc/soundness.md) with a regression test in `tests/core/reject/` or `tests/reject/`.
 - Commit messages: `<area>: <what changed>`.
+- Syntax: before v1.0 it may change freely (fix what needs fixing early). From v1.0 on, a change that breaks existing programs needs a new major version (v2.0, v3.0, …); v1.x only adds.

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "lee"
-version = "0.135.0"
+version = "0.136.0"
 dependencies = [
  "lee-core",
  "lee-elab",
@@ -14,18 +14,18 @@ dependencies = [
 
 [[package]]
 name = "lee-check"
-version = "0.135.0"
+version = "0.136.0"
 dependencies = [
  "lee-core",
 ]
 
 [[package]]
 name = "lee-core"
-version = "0.135.0"
+version = "0.136.0"
 
 [[package]]
 name = "lee-elab"
-version = "0.135.0"
+version = "0.136.0"
 dependencies = [
  "lee-core",
  "lee-lean",
@@ -35,18 +35,18 @@ dependencies = [
 
 [[package]]
 name = "lee-lean"
-version = "0.135.0"
+version = "0.136.0"
 dependencies = [
  "lee-core",
 ]
 
 [[package]]
 name = "lee-syntax"
-version = "0.135.0"
+version = "0.136.0"
 
 [[package]]
 name = "lee-vm"
-version = "0.135.0"
+version = "0.136.0"
 dependencies = [
  "lee-core",
 ]

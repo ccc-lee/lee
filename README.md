@@ -65,6 +65,10 @@ cargo install lee
 
 不需要 repo：標準函式庫、後端與 C runtime 都嵌入在執行檔裡，第一次執行時展開到 `~/.lee/`。`lee env` 印出 `lee` 用到的路徑。`lee build` 需要 C 編譯器（`cc`）。
 
+## 編輯器
+
+VS Code：[`editors/vscode`](https://github.com/ccc2027/lee/blob/main/editors/vscode/README.md)（語法高亮；錯誤、hover 顯示型別與證明目標、跳到定義、補全）。其他編輯器：把 `lee lsp` 設為 `.lee` 檔的 language server。
+
 ## 使用
 
 ```sh

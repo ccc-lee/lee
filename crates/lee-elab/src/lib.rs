@@ -383,6 +383,77 @@ impl Elaborator {
         }
     }
 
+    /// Completions for `prefix` (a name being typed, maybe dotted): names
+    /// in the environment that start with it, in full or by their last
+    /// component, as (text to insert, kind word, type). At most `max`.
+    pub fn complete(&self, prefix: &str, max: usize) -> Vec<(String, &'static str, String)> {
+        let generated = |n: &str| {
+            let last = n.rsplit('.').next().unwrap_or(n);
+            last.starts_with('_')
+                || last.starts_with("match_")
+                || n.contains("._")
+                || n.contains('✝')
+                || [
+                    "rec",
+                    "recOn",
+                    "casesOn",
+                    "brecOn",
+                    "below",
+                    "ibelow",
+                    "binductionOn",
+                    "noConfusion",
+                    "noConfusionType",
+                ]
+                .contains(&last)
+        };
+        // `xs.ma` where `xs` is not a namespace: complete `ma` alone.
+        let (ns, rest) = match prefix.rsplit_once('.') {
+            Some((a, b)) => (Some(a), b),
+            None => (None, prefix),
+        };
+        let ns_full = ns.and_then(|a| self.st.resolve_namespace(a).or(Some(a.to_string())));
+        let mut hits: Vec<(u8, String, String)> = Vec::new();
+        for n in self.st.env.order() {
+            let n: &str = n;
+            if generated(n) {
+                continue;
+            }
+            let (rank, insert) = match &ns_full {
+                Some(nsf) => match n
+                    .strip_prefix(nsf.as_str())
+                    .and_then(|r| r.strip_prefix('.'))
+                {
+                    Some(r) if r.starts_with(rest) && !r.contains('.') => {
+                        (0, format!("{}.{r}", ns.unwrap_or("")))
+                    }
+                    _ => continue,
+                },
+                None => {
+                    let last = n.rsplit('.').next().unwrap_or(n);
+                    if n.starts_with(rest) {
+                        (if n.contains('.') { 1 } else { 0 }, n.to_string())
+                    } else if last.starts_with(rest) {
+                        (2, n.to_string())
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            hits.push((rank, insert, n.to_string()));
+        }
+        hits.sort_by(|a, b| (a.0, a.1.len(), &a.1).cmp(&(b.0, b.1.len(), &b.1)));
+        hits.dedup_by(|a, b| a.1 == b.1);
+        let m = meta::Meta::new(&self.st.env, vec![]);
+        hits.into_iter()
+            .take(max)
+            .filter_map(|(_, insert, n)| {
+                let d = self.st.env.get(&n)?;
+                let ty = pretty::Pretty::new(&m, &self.st.env).show(&d.ty);
+                Some((insert, d.kind_word(), ty))
+            })
+            .collect()
+    }
+
     /// Record the goals before each tactic (see `goals_at`).
     pub fn record_goals(&mut self) {
         *self.st.goal_log.borrow_mut() = Some(Vec::new());

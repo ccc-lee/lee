@@ -1,0 +1,77 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Lee",
+  "scopeName": "source.lee",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#attributes" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#tactics" },
+    { "include": "#numbers" },
+    { "include": "#types" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.block.documentation.lee", "begin": "/-[-!]", "end": "-/", "patterns": [{ "include": "#nested" }] },
+        { "name": "comment.block.lee", "begin": "/-", "end": "-/", "patterns": [{ "include": "#nested" }] },
+        { "name": "comment.line.double-dash.lee", "match": "--.*$" }
+      ]
+    },
+    "nested": { "begin": "/-", "end": "-/", "patterns": [{ "include": "#nested" }] },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.lee",
+          "begin": "(s!)?\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.lee", "match": "\\\\." },
+            { "name": "meta.interpolation.lee", "begin": "\\{", "end": "\\}", "patterns": [{ "include": "$self" }] }
+          ]
+        },
+        { "name": "string.quoted.single.lee", "match": "'(\\\\.|[^'\\\\])'" }
+      ]
+    },
+    "attributes": { "name": "meta.attribute.lee", "match": "@\\[[^\\]]*\\]" },
+    "declarations": {
+      "match": "\\b(def|theorem|lemma|abbrev|inductive|structure|class|instance|axiom|opaque|example|macro|syntax|notation)\\s+([\\p{L}_][\\p{L}\\p{N}_'!?.₀-₉]*)?",
+      "captures": {
+        "1": { "name": "keyword.other.declaration.lee" },
+        "2": { "name": "entity.name.function.lee" }
+      }
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.other.lee",
+          "match": "\\b(where|deriving|extends|namespace|section|end|open|import|export|variable|universe|mutual|partial|unsafe|private|protected|noncomputable|termination_by|decreasing_by|requires|ensures|ensures_by|unfolding|infix|infixl|infixr|prefix|postfix)\\b"
+        },
+        {
+          "name": "keyword.control.lee",
+          "match": "\\b(match|with|fun|λ|let|have|show|from|if|then|else|do|return|for|in|by|calc|at|forall|exists)\\b|[∀∃λ]"
+        },
+        { "name": "keyword.other.command.lee", "match": "#(eval|check|print|reduce)\\b" }
+      ]
+    },
+    "tactics": {
+      "name": "support.function.tactic.lee",
+      "match": "\\b(intro|intros|exact|apply|refine|rfl|simp|simp_all|rw|omega|decide|cases|induction|constructor|unfold|contradiction|exfalso|trivial|assumption|by_cases|left|right|use|obtain|sorry|smt|bv_decide|funext|congr|subst|specialize|generalize|exists|calc|first|repeat|try|all_goals|any_goals|case|next)\\b"
+    },
+    "numbers": {
+      "name": "constant.numeric.lee",
+      "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9]+)?)\\b"
+    },
+    "types": {
+      "name": "support.type.lee",
+      "match": "\\b(Type|Sort|Prop|Nat|Int|Bool|String|Char|Unit|List|Array|Option|IO|UInt8|UInt16|UInt32|UInt64|Float|Bits|True|False)\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.lee",
+      "match": ":=|=>|->|<-|[→←↔∧∨¬≠≤≥×∘⟨⟩▸]|::|\\+\\+|&&|\\|\\||==|!="
+    }
+  }
+}

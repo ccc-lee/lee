@@ -1,0 +1,39 @@
+{
+  "name": "lee",
+  "displayName": "Lee",
+  "description": "Lee language support: highlighting, and diagnostics, hover, go to definition and completion from `lee lsp`",
+  "version": "0.1.0",
+  "publisher": "ccc2027",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/ccc2027/lee" },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "lee",
+        "aliases": ["Lee", "lee"],
+        "extensions": [".lee"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "lee", "scopeName": "source.lee", "path": "./syntaxes/lee.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "Lee",
+      "properties": {
+        "lee.path": {
+          "type": "string",
+          "default": "lee",
+          "description": "The `lee` command (installed with `cargo install lee`)."
+        }
+      }
+    }
+  },
+  "dependencies": { "vscode-languageclient": "^9.0.1" },
+  "devDependencies": { "@vscode/vsce": "^3.2.0" },
+  "scripts": { "package": "vsce package" }
+}

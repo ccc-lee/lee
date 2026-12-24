@@ -190,6 +190,20 @@ fn lsp_session() {
     let m = read_msg(&mut r);
     assert!(m.contains(r#""id":2"#) && m.contains("-32601"), "{m}");
 
+    // Completion: `List.rev` (column 20 to 28 of the second document)
+    // offers `List.reverse`, replacing the whole dotted prefix.
+    let comp = format!(
+        r#"{{"jsonrpc":"2.0","id":20,"method":"textDocument/completion","params":{{"textDocument":{{"uri":"{uri}2"}},"position":{{"line":0,"character":28}}}}}}"#
+    );
+    w.write_all(frame(&comp).as_bytes()).unwrap();
+    let m = read_msg(&mut r);
+    assert!(
+        m.contains(r#""id":20"#)
+            && m.contains(r#""label":"List.reverse""#)
+            && m.contains(r#""character":20"#),
+        "{m}"
+    );
+
     w.write_all(frame(r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#).as_bytes())
         .unwrap();
     let m = read_msg(&mut r);

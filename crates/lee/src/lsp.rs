@@ -259,6 +259,56 @@ fn check(path: &str, text: &str) -> Vec<(u32, u32, String)> {
 }
 
 /// The name at a position (`line`, `ch` in UTF-16 units, from 0).
+/// Keywords offered by completion.
+const KEYWORDS: [&str; 24] = [
+    "def",
+    "theorem",
+    "abbrev",
+    "inductive",
+    "structure",
+    "class",
+    "instance",
+    "namespace",
+    "section",
+    "open",
+    "import",
+    "variable",
+    "match",
+    "with",
+    "fun",
+    "let",
+    "have",
+    "show",
+    "if",
+    "then",
+    "else",
+    "do",
+    "where",
+    "deriving",
+];
+
+/// The name being typed at the cursor (UTF-16 `ch` on `line`), up to the
+/// cursor, and the UTF-16 column where it starts.
+fn prefix_at(text: &str, line: usize, ch: usize) -> (String, usize) {
+    let Some(l) = text.lines().nth(line) else {
+        return (String::new(), ch);
+    };
+    let cs: Vec<char> = l.chars().collect();
+    let (mut u, mut i) = (0, 0);
+    while i < cs.len() && u + cs[i].len_utf16() <= ch {
+        u += cs[i].len_utf16();
+        i += 1;
+    }
+    let name = |c: char| c.is_alphanumeric() || "_.'!?".contains(c) || ('₀'..='₉').contains(&c);
+    let mut a = i;
+    let mut start = u;
+    while a > 0 && name(cs[a - 1]) {
+        a -= 1;
+        start -= cs[a].len_utf16();
+    }
+    (cs[a..i].iter().collect(), start)
+}
+
 fn word_at(text: &str, line: usize, ch: usize) -> Option<String> {
     let l = text.lines().nth(line)?;
     let cs: Vec<char> = l.chars().collect();
@@ -471,6 +521,13 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                     ),
                     ("hoverProvider".into(), Json::Bool(true)),
                     ("definitionProvider".into(), Json::Bool(true)),
+                    (
+                        "completionProvider".into(),
+                        Json::Obj(vec![(
+                            "triggerCharacters".into(),
+                            Json::Arr(vec![Json::Str(".".into())]),
+                        )]),
+                    ),
                 ]);
                 let info = Json::Obj(vec![
                     ("name".into(), Json::Str("lee".into())),
@@ -575,6 +632,86 @@ fn serve_io(r: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
                     None => Json::Null,
                 };
                 send(out, &response(id.unwrap_or(&Json::Null), result))?;
+            }
+            "textDocument/completion" => {
+                let pos = |k: &str| match params.path(&["position", k]) {
+                    Some(Json::Num(n)) => *n as usize,
+                    _ => 0,
+                };
+                let (line, ch) = (pos("line"), pos("character"));
+                let items = uri.as_ref().and_then(|u| {
+                    let text = docs.get(u)?;
+                    let (prefix, start) = prefix_at(text, line, ch);
+                    // Elaborate without the line being typed, which may not
+                    // parse yet.
+                    let without: String = text
+                        .lines()
+                        .enumerate()
+                        .map(|(i, l)| if i == line { "" } else { l })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let p = prefix.clone();
+                    let found = with_elaborated(&uri_path(u), &without, move |el| {
+                        Some(el.complete(&p, 100))
+                    })?;
+                    let range = Json::Obj(vec![
+                        (
+                            "start".into(),
+                            Json::Obj(vec![
+                                ("line".into(), Json::Num(line as f64)),
+                                ("character".into(), Json::Num(start as f64)),
+                            ]),
+                        ),
+                        (
+                            "end".into(),
+                            Json::Obj(vec![
+                                ("line".into(), Json::Num(line as f64)),
+                                ("character".into(), Json::Num(ch as f64)),
+                            ]),
+                        ),
+                    ]);
+                    let mut items: Vec<Json> = found
+                        .into_iter()
+                        .map(|(insert, kind, ty)| {
+                            // LSP kinds: 3 function, 7 class, 4 constructor, 21 constant.
+                            let k = match kind {
+                                "inductive" => 7.0,
+                                "constructor" => 4.0,
+                                "theorem" | "axiom" => 21.0,
+                                _ => 3.0,
+                            };
+                            Json::Obj(vec![
+                                ("label".into(), Json::Str(insert.clone())),
+                                ("kind".into(), Json::Num(k)),
+                                ("detail".into(), Json::Str(format!("{kind} : {ty}"))),
+                                ("filterText".into(), Json::Str(insert.clone())),
+                                (
+                                    "textEdit".into(),
+                                    Json::Obj(vec![
+                                        ("range".into(), range.clone()),
+                                        ("newText".into(), Json::Str(insert)),
+                                    ]),
+                                ),
+                            ])
+                        })
+                        .collect();
+                    for kw in KEYWORDS {
+                        if !prefix.is_empty() && kw.starts_with(prefix.as_str()) {
+                            items.push(Json::Obj(vec![
+                                ("label".into(), Json::Str(kw.to_string())),
+                                ("kind".into(), Json::Num(14.0)),
+                            ]));
+                        }
+                    }
+                    Some(items)
+                });
+                send(
+                    out,
+                    &response(
+                        id.unwrap_or(&Json::Null),
+                        Json::Arr(items.unwrap_or_default()),
+                    ),
+                )?;
             }
             "textDocument/definition" => {
                 let pos = |k: &str| match params.path(&["position", k]) {
