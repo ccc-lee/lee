@@ -1,0 +1,89 @@
+/-!
+Pseudo-random numbers: PCG32 (O'Neill), seedable and reproducible.
+`import Std.Random`. Not for cryptography.
+
+```
+let g := Random.Pcg.seed 42
+let (x, g) := g.next          -- a UInt32
+let (d, g) := g.range 1 7     -- a die roll in [1, 7)
+let (xs, _) := g.shuffle [1, 2, 3, 4, 5]
+```
+-/
+
+namespace Random
+
+/-- The PCG32 state: a 64-bit LCG with an output permutation. -/
+structure Pcg where
+  state : UInt64
+  inc : UInt64
+
+namespace Pcg
+
+instance : Inhabited Pcg := ⟨⟨0, 1⟩⟩
+
+def mult : UInt64 := 6364136223846793005
+
+/-- The 32 output bits of the current state. -/
+def output (s : UInt64) : UInt32 :=
+  let xorshifted := (((s >>> 18) ^^^ s) >>> 27).toNat % 4294967296
+  let rot := (s >>> 59).toNat
+  let x := xorshifted
+  ((x >>> rot) ||| (x <<< ((32 - rot) % 32)) % 4294967296).toUInt32
+
+/-- The generator for a seed and a stream number (different streams are
+independent sequences). -/
+def seedStream (seed stream : Nat) : Pcg :=
+  let inc := (stream * 2 + 1).toUInt64
+  let s0 : UInt64 := 0
+  let s1 := s0 * mult + inc
+  let s2 := s1 + seed.toUInt64
+  ⟨s2 * mult + inc, inc⟩
+
+def seed (s : Nat) : Pcg := seedStream s 54
+
+/-- A 32-bit number and the next generator. -/
+def next (g : Pcg) : UInt32 × Pcg :=
+  (output g.state, ⟨g.state * mult + g.inc, g.inc⟩)
+
+/-- A number in `[0, n)` (unbiased; `n > 0`). -/
+partial def below (g : Pcg) (n : Nat) : Nat × Pcg :=
+  if n ≤ 1 then (0, g) else
+  let limit := 4294967296 - 4294967296 % n
+  let (x, g') := g.next
+  if x.toNat < limit then (x.toNat % n, g') else below g' n
+
+/-- A number in `[lo, hi)`. -/
+def range (g : Pcg) (lo hi : Nat) : Nat × Pcg :=
+  let (x, g') := g.below (hi - lo)
+  (lo + x, g')
+
+/-- A `Float` in `[0, 1)`. -/
+def float (g : Pcg) : Float × Pcg :=
+  let (x, g') := g.next
+  (x.toNat.toFloat / 4294967296.0, g')
+
+/-- A random boolean. -/
+def bool (g : Pcg) : Bool × Pcg :=
+  let (x, g') := g.next
+  (x.toNat % 2 == 1, g')
+
+/-- The list in a random order (Fisher–Yates). -/
+def shuffle {α : Type} [Inhabited α] (g : Pcg) (xs : List α) : List α × Pcg :=
+  let a := Array.ofList xs
+  let (a, g) := (List.range a.size).reverse.foldl (fun (acc : Array α × Pcg) i =>
+    let (a, g) := acc
+    let (j, g) := g.below (i + 1)
+    let x := a.get! i
+    let y := a.get! j
+    ((a.set! i y).set! j x, g)) (a, g)
+  (a.toList, g)
+
+/-- `n` numbers in `[lo, hi)`. -/
+def many (g : Pcg) (n lo hi : Nat) : List Nat × Pcg :=
+  (List.range n).foldl (fun (acc : List Nat × Pcg) _ =>
+    let (xs, g) := acc
+    let (x, g) := g.range lo hi
+    (xs ++ [x], g)) ([], g)
+
+end Pcg
+end Random

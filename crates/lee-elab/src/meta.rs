@@ -122,6 +122,14 @@ impl<'e> Meta<'e> {
         }
     }
 
+    pub fn fuel_left(&self) -> u64 {
+        self.fuel
+    }
+
+    pub fn set_fuel(&mut self, fuel: u64) {
+        self.fuel = fuel;
+    }
+
     fn tick(&mut self) -> MResult<()> {
         if self.fuel == 0 {
             return Err("the elaborator's step limit was met (deterministic timeout)".into());

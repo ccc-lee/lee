@@ -916,6 +916,44 @@ impl Machine {
                     } + if link { 8 } else { 0 },
                 )
             }
+            Prim::FsReadBytes | Prim::FsWriteBytes => {
+                let path = self.str_arg(base, 0)?;
+                let r: std::io::Result<Value> = if p == Prim::FsReadBytes {
+                    std::fs::read(&path).map(|b| {
+                        Value::Array(Rc::new(
+                            b.into_iter().map(|x| Value::Nat(x as u64)).collect(),
+                        ))
+                    })
+                } else {
+                    let a = self.array_arg(base, 1)?;
+                    let mut bytes = Vec::with_capacity(a.len());
+                    for v in a.iter() {
+                        match v {
+                            Value::Nat(n) => bytes.push(*n as u8),
+                            _ => return Err("fsWriteBytes: expected a byte".into()),
+                        }
+                    }
+                    std::fs::write(&path, bytes).map(|_| Value::Tag(0))
+                };
+                match r {
+                    Ok(v) => {
+                        self.io_err = (0, String::new());
+                        v
+                    }
+                    Err(e) => {
+                        let mut text = e.to_string();
+                        if let Some(i) = text.find(" (os error") {
+                            text.truncate(i);
+                        }
+                        self.io_err = (io_code(&e), text);
+                        if p == Prim::FsReadBytes {
+                            Value::Array(Rc::new(Vec::new()))
+                        } else {
+                            Value::Tag(0)
+                        }
+                    }
+                }
+            }
             Prim::FsRead
             | Prim::FsWrite
             | Prim::FsAppend

@@ -63,6 +63,11 @@ def ofExcept {ε α : Type} [ToString ε] [Inhabited α] (r : Except ε α) : IO
     exit 1
     return default
 
+@[extern "IO.fsReadBytes"]
+opaque fsReadBytes (path : String) : IO (Array UInt8)
+@[extern "IO.fsWriteBytes"]
+opaque fsWriteBytes (path : String) (b : Array UInt8) : IO Unit
+
 namespace FS
 
 /-- The result of the primitive that just ran: `v`, or its error. -/
@@ -77,6 +82,16 @@ def result {α : Type} (op path : String) (v : α) : IO (Except Error α) := do
 def readFile (path : String) : IO (Except Error String) := do
   let s ← fsRead path
   result "read" path s
+
+/-- The whole file, as bytes. -/
+def readBinFile (path : String) : IO (Except Error (Array UInt8)) := do
+  let b ← fsReadBytes path
+  result "read" path b
+
+/-- Replaces the file's contents with bytes (creating it). -/
+def writeBinFile (path : String) (b : Array UInt8) : IO (Except Error Unit) := do
+  fsWriteBytes path b
+  result "write" path ()
 
 /-- Replaces the file's contents (creating it). -/
 def writeFile (path contents : String) : IO (Except Error Unit) := do

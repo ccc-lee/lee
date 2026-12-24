@@ -127,6 +127,8 @@ rv lee_IO_exit(rv code, rv w);
 rv lee_IO_errno(rv w);
 rv lee_IO_errmsg(rv w);
 rv lee_IO_fsRead(rv path, rv w);
+rv lee_IO_fsReadBytes(rv path, rv w);
+rv lee_IO_fsWriteBytes(rv path, rv b, rv w);
 rv lee_IO_fsWrite(rv path, rv s, rv w);
 rv lee_IO_fsAppend(rv path, rv s, rv w);
 rv lee_IO_fsRemoveFile(rv path, rv w);

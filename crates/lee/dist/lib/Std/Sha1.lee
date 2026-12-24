@@ -1,0 +1,45 @@
+/-!
+SHA-1 (FIPS 180-4). `import Std.Sha1`. Broken for security; for git
+object names and old protocols.
+
+```
+Hex.encode (Sha1.hash (Utf8.encode "abc"))   -- "a9993e364706816aba3e25717850c26c9cd0d89d"
+```
+-/
+
+import Std.Sha256
+
+namespace Sha1
+
+def rotl (x : UInt32) (n : UInt32) : UInt32 := (x <<< n) ||| (x >>> (32 - n))
+
+def schedule (b : Array UInt8) (off : Nat) : Array UInt32 :=
+  let w0 := (Array.range 16).map (fun i => Sha256.word b (off + 4 * i))
+  (List.range 64).foldl (fun w j =>
+    let i := j + 16
+    w.push (rotl (w.getD (i - 3) 0 ^^^ w.getD (i - 8) 0 ^^^ w.getD (i - 14) 0 ^^^ w.getD (i - 16) 0) 1)) w0
+
+def block (w : Array UInt32) (s : Array UInt32) : Array UInt32 :=
+  let r := (List.range 80).foldl (fun (v : UInt32 × UInt32 × UInt32 × UInt32 × UInt32) i =>
+    let (a, b, c, d, e) := v
+    let (f, k) :=
+      if i < 20 then ((b &&& c) ||| (Sha256.not32 b &&& d), (0x5A827999 : UInt32))
+      else if i < 40 then (b ^^^ c ^^^ d, (0x6ED9EBA1 : UInt32))
+      else if i < 60 then ((b &&& c) ||| (b &&& d) ||| (c &&& d), (0x8F1BBCDC : UInt32))
+      else (b ^^^ c ^^^ d, (0xCA62C1D6 : UInt32))
+    (rotl a 5 + f + e + k + w.getD i 0, a, rotl b 30, c, d))
+    (s.getD 0 0, s.getD 1 0, s.getD 2 0, s.getD 3 0, s.getD 4 0)
+  let (a, b, c, d, e) := r
+  Array.ofList [s.getD 0 0 + a, s.getD 1 0 + b, s.getD 2 0 + c, s.getD 3 0 + d, s.getD 4 0 + e]
+
+/-- The 20-byte digest of the bytes. -/
+def hash (msg : Array UInt8) : Array UInt8 :=
+  let p := Sha256.pad msg
+  let st := (List.range (p.size / 64)).foldl (fun s blk => block (schedule p (64 * blk)) s)
+    (Array.ofList [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0])
+  st.foldl (fun out x =>
+    let n := x.toNat
+    ((out.push (n / 16777216 % 256).toUInt8).push (n / 65536 % 256).toUInt8
+      |>.push (n / 256 % 256).toUInt8).push (n % 256).toUInt8) Array.empty
+
+end Sha1

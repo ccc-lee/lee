@@ -763,7 +763,14 @@ impl<'a> Elab<'a> {
                 if at.is_none() && literal_eq {
                     self.enter(&cur);
                     let mk = self.m.mark();
-                    if self.tac_rfl(&cur, pos).is_ok() {
+                    // A cheap `rfl` (Lean tries it at reducible
+                    // transparency): give up rather than compute.
+                    let saved = self.m.fuel_left();
+                    self.m.set_fuel(saved.min(RW_RFL_BUDGET));
+                    let ok = self.tac_rfl(&cur, pos).is_ok();
+                    let used = saved.min(RW_RFL_BUDGET) - self.m.fuel_left();
+                    self.m.set_fuel(saved - used);
+                    if ok {
                         return Ok(side);
                     }
                     self.m.rollback(mk);
@@ -3548,7 +3555,16 @@ impl<'a> Elab<'a> {
                 };
                 if same_head && targs.len() == pargs.len() {
                     let mk = self.m.mark();
-                    if self.defeq(&t, pat, pos)? {
+                    // Cheap matching (Lean's keyed matching is at instance
+                    // transparency): a candidate that needs much
+                    // computation does not match.
+                    let saved = self.m.fuel_left();
+                    let b = saved.min(RW_MATCH_BUDGET);
+                    self.m.set_fuel(b);
+                    let r = self.defeq(&t, pat, pos);
+                    let used = b - self.m.fuel_left();
+                    self.m.set_fuel(saved - used);
+                    if let Ok(true) = r {
                         return Ok(Some(t));
                     }
                     self.m.rollback(mk);
@@ -7053,6 +7069,12 @@ fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> (Expr, Vec<i128>)
     p[i + 1] = 1;
     (Expr::app(c("Omega.Term.var"), lit(i as u64)), p)
 }
+
+/// The steps the `rfl` after `rw` may take.
+const RW_RFL_BUDGET: u64 = 200_000;
+
+/// The steps `rw` may spend matching its pattern against one subterm.
+const RW_MATCH_BUDGET: u64 = 200_000;
 
 fn gcd(a: i128, b: i128) -> i128 {
     let (mut a, mut b) = (a.abs(), b.abs());

@@ -1,0 +1,41 @@
+/-!
+CRC-32 (IEEE 802.3, as used by zip, gzip and PNG). `import Std.Crc32`.
+
+```
+Crc32.ofBytes (Array.ofList [0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39])
+-- 0xCBF43926
+```
+
+`Crc32.update` continues a checksum over more bytes, so data can be
+checked in pieces.
+-/
+
+namespace Crc32
+
+/-- One bit of the reflected polynomial division. -/
+def step (c : UInt32) : UInt32 :=
+  if c &&& 1 == 1 then 0xEDB88320 ^^^ (c >>> 1) else c >>> 1
+
+/-- The table entry for byte value `n`. -/
+def entry (n : Nat) : UInt32 :=
+  let c := n.toUInt32
+  step (step (step (step (step (step (step (step c)))))))
+
+/-- The 256 entries, computed once. -/
+def table : Array UInt32 := (Array.range 256).map entry
+
+/-- Feed one byte. -/
+def addByte (c : UInt32) (b : UInt8) : UInt32 :=
+  table.getD ((c ^^^ b.toNat.toUInt32) &&& 0xFF).toNat 0 ^^^ (c >>> 8)
+
+/-- Continue the checksum `crc` (of earlier bytes) over `bs`. -/
+def update (crc : UInt32) (bs : Array UInt8) : UInt32 :=
+  bs.foldl addByte (crc ^^^ 0xFFFFFFFF) ^^^ 0xFFFFFFFF
+
+/-- The CRC-32 of the bytes. -/
+def ofBytes (bs : Array UInt8) : UInt32 := update 0 bs
+
+/-- The CRC-32 of a list of bytes. -/
+def ofList (bs : List UInt8) : UInt32 := ofBytes (Array.ofList bs)
+
+end Crc32

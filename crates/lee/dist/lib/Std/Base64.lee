@@ -1,0 +1,296 @@
+/-!
+Base64 (RFC 4648, standard alphabet with `=` padding). `import Std.Base64`.
+
+```
+Base64.encode (Bytes.ofString "Man")   -- "TWFu"
+Base64.decode "TWE="                   -- some (bytes of "Ma")
+```
+
+`decode_encode`: decoding what `encode` wrote gives the bytes back.
+-/
+
+import Std.Arith
+import Std.List
+
+namespace Base64
+
+/-- The character for the 6-bit value `n < 64`. -/
+def char (n : Nat) : Char :=
+  if n < 26 then Char.ofNat (65 + n)
+  else if n < 52 then Char.ofNat (71 + n)
+  else if n < 62 then Char.ofNat (n - 4)
+  else if n = 62 then Char.ofNat 43
+  else Char.ofNat 47
+
+/-- The 6-bit value of the character with code `c`. -/
+def valNat? (c : Nat) : Option Nat :=
+  if 65 ≤ c ∧ c ≤ 90 then some (c - 65)
+  else if 97 ≤ c ∧ c ≤ 122 then some (c - 71)
+  else if 48 ≤ c ∧ c ≤ 57 then some (c + 4)
+  else if c = 43 then some 62
+  else if c = 47 then some 63
+  else none
+
+def val? (c : Char) : Option Nat := valNat? c.toNat
+
+def pad : Char := Char.ofNat 61
+
+/-- Three bytes (the last ones may be missing: `k` of them are real). -/
+def quad (n k : Nat) : List Char :=
+  [char (n / 262144 % 64), char (n / 4096 % 64),
+   if k ≥ 2 then char (n / 64 % 64) else pad,
+   if k ≥ 3 then char (n % 64) else pad]
+
+def encodeList : List UInt8 → List Char
+  | [] => []
+  | [a] => quad (a.toNat * 65536) 1
+  | [a, b] => quad (a.toNat * 65536 + b.toNat * 256) 2
+  | a :: b :: c :: rest => quad (a.toNat * 65536 + b.toNat * 256 + c.toNat) 3 ++ encodeList rest
+
+def decodeList : List Char → Option (List UInt8)
+  | [] => some []
+  | c0 :: c1 :: c2 :: c3 :: rest =>
+    match val? c0, val? c1 with
+    | some x0, some x1 =>
+      if c2.toNat == 61 && c3.toNat == 61 && rest.isEmpty then
+        some [((x0 * 262144 + x1 * 4096) / 65536).toUInt8]
+      else
+        match val? c2 with
+        | none => none
+        | some x2 =>
+          if c3.toNat == 61 && rest.isEmpty then
+            let n := x0 * 262144 + x1 * 4096 + x2 * 64
+            some [(n / 65536).toUInt8, (n / 256 % 256).toUInt8]
+          else
+            match val? c3, decodeList rest with
+            | some x3, some r =>
+              let n := x0 * 262144 + x1 * 4096 + x2 * 64 + x3
+              some ((n / 65536).toUInt8 :: (n / 256 % 256).toUInt8 :: (n % 256).toUInt8 :: r)
+            | _, _ => none
+    | _, _ => none
+  | _ => none
+
+/-- The bytes in Base64. -/
+def encode (b : Array UInt8) : String := ⟨encodeList b.toList⟩
+
+/-- The bytes a Base64 string stands for (padding required); `none` if it
+is not Base64. -/
+def decode (s : String) : Option (Array UInt8) := (decodeList s.data).map Array.ofList
+
+theorem toNat_ofNat (k : Nat) : (Char.ofNat k).toNat = k unfolding Char.ofNat Char.toNat := rfl
+
+/-- The code of `char n`. -/
+def code (n : Nat) : Nat :=
+  if n < 26 then 65 + n
+  else if n < 52 then 71 + n
+  else if n < 62 then n - 4
+  else if n = 62 then 43
+  else 47
+
+theorem char_eq (n : Nat) : char n = Char.ofNat (code n) := by
+  unfold char code
+  by_cases h1 : n < 26
+  · rw [if_pos h1, if_pos h1]
+  · rw [if_neg h1, if_neg h1]
+    by_cases h2 : n < 52
+    · rw [if_pos h2, if_pos h2]
+    · rw [if_neg h2, if_neg h2]
+      by_cases h3 : n < 62
+      · rw [if_pos h3, if_pos h3]
+      · rw [if_neg h3, if_neg h3]
+        by_cases h4 : n = 62
+        · rw [if_pos h4, if_pos h4]
+        · rw [if_neg h4, if_neg h4]
+
+theorem valNat_code (n : Nat) (h : n < 64) : valNat? (code n) = some n := by
+  unfold code
+  by_cases h1 : n < 26
+  · rw [if_pos h1]; unfold valNat?
+    rw [if_pos (show 65 ≤ 65 + n ∧ 65 + n ≤ 90 by omega), show 65 + n - 65 = n by omega]
+  · rw [if_neg h1]
+    by_cases h2 : n < 52
+    · rw [if_pos h2]; unfold valNat?
+      rw [if_neg (show ¬(65 ≤ 71 + n ∧ 71 + n ≤ 90) by omega),
+        if_pos (show 97 ≤ 71 + n ∧ 71 + n ≤ 122 by omega), show 71 + n - 71 = n by omega]
+    · rw [if_neg h2]
+      by_cases h3 : n < 62
+      · rw [if_pos h3]; unfold valNat?
+        rw [if_neg (show ¬(65 ≤ n - 4 ∧ n - 4 ≤ 90) by omega),
+          if_neg (show ¬(97 ≤ n - 4 ∧ n - 4 ≤ 122) by omega),
+          if_pos (show 48 ≤ n - 4 ∧ n - 4 ≤ 57 by omega), show n - 4 + 4 = n by omega]
+      · rw [if_neg h3]
+        by_cases h4 : n = 62
+        · rw [if_pos h4, h4]
+        · rw [if_neg h4]
+          have h5 : n = 63 := by omega
+          rw [h5]
+
+theorem val_char (n : Nat) (h : n < 64) : val? (char n) = some n := by
+  rw [char_eq]; unfold val?; rw [toNat_ofNat, valNat_code n h]
+
+theorem val_char_mod (x : Nat) : val? (char (x % 64)) = some (x % 64) :=
+  val_char (x % 64) (by omega)
+
+theorem code_ne (n : Nat) : code n ≠ 61 := by
+  unfold code
+  by_cases h1 : n < 26
+  · rw [if_pos h1]; omega
+  · rw [if_neg h1]
+    by_cases h2 : n < 52
+    · rw [if_pos h2]; omega
+    · rw [if_neg h2]
+      by_cases h3 : n < 62
+      · rw [if_pos h3]; omega
+      · rw [if_neg h3]
+        by_cases h4 : n = 62
+        · rw [if_pos h4]; omega
+        · rw [if_neg h4]; omega
+
+theorem char_ne_pad (n : Nat) : ((char n).toNat == 61) = false := by
+  rw [char_eq, toNat_ofNat]
+  exact Nat.beq_eq_false_of_ne (code_ne n)
+
+theorem pad_eq_pad : (pad.toNat == 61) = true unfolding pad := by
+  rw [toNat_ofNat]
+
+theorem toUInt8_val (b : UInt8) (h : b.toNat < 256) : b.toNat.toUInt8 = b
+    unfolding Nat.toUInt8 UInt8.ofNat UInt8.toNat := by
+  cases b with
+  | mk v =>
+    have h' : v < 256 := h
+    show UInt8.mk (v % 256) = UInt8.mk v
+    rw [Nat.mod_eq_of_lt v 256 h']
+
+theorem div_div_64 (n k : Nat) (hk : 1 ≤ k) : n / k / 64 = n / (k * 64) := by
+  have a1 := Nat.div_mul_le n k hk
+  have a2 := Nat.lt_div_mul_add n k hk
+  have b1 := Nat.div_mul_le (n / k) 64 (by omega)
+  have b2 := Nat.lt_div_mul_add (n / k) 64 (by omega)
+  have c1 : k * 64 * (n / k / 64) ≤ k * (n / k) := by
+    rw [Nat.mul_assoc]; exact Nat.mul_le_mul_left k b1
+  have c2 : k * (n / k) + k ≤ k * 64 * (n / k / 64) + k * 64 := by
+    have : n / k + 1 ≤ 64 * (n / k / 64) + 64 := by omega
+    have := Nat.mul_le_mul_left k this
+    rw [Nat.mul_add, Nat.mul_one, Nat.mul_add] at this
+    rw [Nat.mul_assoc]
+    omega
+  exact (Nat.div_unique n (k * 64) (n / k / 64) (by omega) (by omega) (by omega)).symm ▸ rfl
+
+/-- One step: the next 6 bits on top of the remainder below them. -/
+theorem mod_step (n k : Nat) (hk : 1 ≤ k) : n / k % 64 * k + n % k = n % (k * 64) := by
+  have e1 := Nat.mod_add_div_mul n k hk
+  have e2 := Nat.mod_add_div_mul (n / k) 64 (by omega)
+  have e3 := Nat.mod_add_div_mul n (k * 64) (by omega)
+  have d := div_div_64 n k hk
+  rw [d] at e2
+  have m : k * (64 * (n / (k * 64))) = k * 64 * (n / (k * 64)) := (Nat.mul_assoc k 64 _).symm
+  have f : k * (n / k % 64 + 64 * (n / (k * 64))) = k * (n / k) := by rw [e2]
+  rw [Nat.mul_add, m] at f
+  have g : n / k % 64 * k = k * (n / k % 64) := Nat.mul_comm _ _
+  omega
+
+theorem r3 (n : Nat) (h : n < 16777216) :
+    n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64 + n % 64 = n := by
+  have a1 : n / 64 % 64 * 64 + n % 64 = n % 4096 := mod_step n 64 (by omega)
+  have a2 : n / 4096 % 64 * 4096 + n % 4096 = n % 262144 := mod_step n 4096 (by omega)
+  have a3 : n / 262144 % 64 * 262144 + n % 262144 = n % 16777216 := mod_step n 262144 (by omega)
+  have a4 : n % 16777216 = n := Nat.mod_eq_of_lt n 16777216 h
+  rw [Nat.add_assoc, Nat.add_assoc, a1, a2, a3, a4]
+
+theorem r2 (n : Nat) (h : n < 16777216) (h0 : n % 64 = 0) :
+    n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64 = n := by
+  have e := r3 n h
+  rw [h0, Nat.add_zero] at e
+  exact e
+
+theorem mod_zero_of_eq (n m q : Nat) (hm : 1 ≤ m) (h : n = m * q) : n % m = 0 := by
+  rw [h]; exact Nat.mul_mod_self q m hm
+
+theorem mod256 (q r : Nat) (hr : r < 256) : (q * 256 + r) % 256 = r := by
+  rw [Nat.mul_comm, Nat.mod_add_mul_left r q 256 (by omega), Nat.mod_eq_of_lt r 256 hr]
+
+theorem sum_zero (x y : Nat) (h : x + y = 0) : x = 0 ∧ y = 0 := ⟨by omega, by omega⟩
+
+theorem r1 (n : Nat) (h : n < 16777216) (h0 : n % 4096 = 0) :
+    n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 = n := by
+  have e := r3 n h
+  have a1 : n / 64 % 64 * 64 + n % 64 = n % 4096 := mod_step n 64 (by omega)
+  rw [h0] at a1
+  obtain ⟨z1, z2⟩ := sum_zero _ _ a1
+  rw [z1, z2, Nat.add_zero, Nat.add_zero] at e
+  exact e
+
+theorem decode_encode1 (a : UInt8) (ha : a.toNat < 256) :
+    decodeList (encodeList [a]) = some [a] unfolding List.isEmpty := by
+    rw [encodeList]
+    unfold quad
+    rw [decodeList, val_char_mod, val_char_mod]
+    have e : (a.toNat * 65536 / 262144 % 64 * 262144 + a.toNat * 65536 / 4096 % 64 * 4096) / 65536
+        = a.toNat := by
+      rw [r1 (a.toNat * 65536) (by omega) (mod_zero_of_eq _ 4096 (a.toNat * 16) (by omega) (by omega))]
+      omega
+    rw [if_neg (show ¬(2 ≤ 1) by omega), if_neg (show ¬(3 ≤ 1) by omega), pad_eq_pad]
+    have f : some [((a.toNat * 65536 / 262144 % 64 * 262144 + a.toNat * 65536 / 4096 % 64 * 4096)
+        / 65536).toUInt8] = some [a] := by rw [e, toUInt8_val a ha]
+    exact f
+
+theorem decode_encode2 (a b : UInt8) (ha : a.toNat < 256) (hb : b.toNat < 256) :
+    decodeList (encodeList [a, b]) = some [a, b] unfolding List.isEmpty := by
+    rw [encodeList]
+    unfold quad
+    rw [decodeList, val_char_mod, val_char_mod]
+    rw [if_pos (show 2 ≤ 2 by omega), if_neg (show ¬(3 ≤ 2) by omega)]
+    rw [char_ne_pad, val_char_mod, pad_eq_pad]
+    let n := a.toNat * 65536 + b.toNat * 256
+    have hn : n = a.toNat * 65536 + b.toNat * 256 := rfl
+    have e0 : n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64 = n :=
+      r2 n (by omega) (mod_zero_of_eq _ 64 (a.toNat * 1024 + b.toNat * 4) (by omega) (by omega))
+    have e1 : (n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64) / 65536
+        = a.toNat := by rw [e0]; omega
+    have e2 : (n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64) / 256 % 256
+        = b.toNat := by
+      rw [e0]
+      have d : n / 256 = a.toNat * 256 + b.toNat := by omega
+      rw [d, mod256 _ _ hb]
+    have f : some [((n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64) / 65536).toUInt8,
+        ((n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64) / 256 % 256).toUInt8]
+        = some [a, b] := by rw [e1, e2, toUInt8_val a ha, toUInt8_val b hb]
+    exact f
+
+/-- Decoding the encoding gives the bytes back (bytes are below 256). -/
+theorem decode_encode : (bs : List UInt8) → (∀ b ∈ bs, b.toNat < 256) →
+    decodeList (encodeList bs) = some bs unfolding List.isEmpty
+  | [], _ => by rw [encodeList, decodeList]
+  | [a], h => decode_encode1 a (h a (List.Mem.head _))
+  | [a, b], h => decode_encode2 a b (h a (List.Mem.head _)) (h b (List.Mem.tail _ (List.Mem.head _)))
+  | a :: b :: c :: rest, h => by
+    have ha : a.toNat < 256 := h a (List.Mem.head _)
+    have hb : b.toNat < 256 := h b (List.Mem.tail _ (List.Mem.head _))
+    have hc : c.toNat < 256 := h c (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _)))
+    have hr : ∀ x ∈ rest, x.toNat < 256 :=
+      fun x hx => h x (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ hx)))
+    rw [encodeList]
+    unfold quad
+    rw [if_pos (show 2 ≤ 3 by omega), if_pos (show 3 ≤ 3 by omega)]
+    rw [List.cons_append, List.cons_append, List.cons_append, List.cons_append, List.nil_append]
+    rw [decodeList, val_char_mod, val_char_mod, char_ne_pad, val_char_mod, char_ne_pad,
+      val_char_mod, decode_encode rest hr]
+    let n := a.toNat * 65536 + b.toNat * 256 + c.toNat
+    have hn : n = a.toNat * 65536 + b.toNat * 256 + c.toNat := rfl
+    have e : n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64 + n % 64 = n :=
+      r3 n (by omega)
+    have e1 : n / 65536 = a.toNat := by omega
+    have e2 : n / 256 % 256 = b.toNat := by
+      have d : n / 256 = a.toNat * 256 + b.toNat := by omega
+      rw [d, mod256 _ _ hb]
+    have e3 : n % 256 = c.toNat := by
+      have d : n = (a.toNat * 256 + b.toNat) * 256 + c.toNat := by omega
+      rw [d, mod256 _ _ hc]
+    have f : some (((n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64 + n % 64) / 65536).toUInt8
+        :: ((n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64 + n % 64) / 256 % 256).toUInt8
+        :: ((n / 262144 % 64 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64 + n % 64) % 256).toUInt8
+        :: rest) = some (a :: b :: c :: rest) := by
+      rw [e, e1, e2, e3, toUInt8_val a ha, toUInt8_val b hb, toUInt8_val c hc]
+    exact f
+
+end Base64

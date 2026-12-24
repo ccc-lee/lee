@@ -1,0 +1,94 @@
+/-!
+Hexadecimal encoding of bytes. `import Std.Hex`.
+
+```
+Hex.encode (Array.ofList [0xde, 0xad, 0xbe, 0xef])   -- "deadbeef"
+Hex.decode "DEADbeef"                                -- some #[222, 173, 190, 239]
+```
+
+`decode_encode`: decoding what `encode` wrote gives the bytes back.
+-/
+
+import Std.Arith
+
+namespace Hex
+
+/-- The lowercase hex digit of `n < 16`. -/
+def digit (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+
+/-- The value of the hex digit with code `n`. -/
+def valNat? (n : Nat) : Option Nat :=
+  if 48 ≤ n ∧ n ≤ 57 then some (n - 48)
+  else if 97 ≤ n ∧ n ≤ 102 then some (n - 87)
+  else if 65 ≤ n ∧ n ≤ 70 then some (n - 55)
+  else none
+
+/-- The value of a hex digit (either case). -/
+def val? (c : Char) : Option Nat := valNat? c.toNat
+
+def encodeList : List UInt8 → List Char
+  | [] => []
+  | b :: bs => digit (b.toNat / 16) :: digit (b.toNat % 16) :: encodeList bs
+
+def decodeList : List Char → Option (List UInt8)
+  | [] => some []
+  | [_] => none
+  | a :: b :: cs =>
+    match val? a, val? b, decodeList cs with
+    | some x, some y, some r => some ((x * 16 + y).toUInt8 :: r)
+    | _, _, _ => none
+
+/-- The bytes as lowercase hex, two digits each. -/
+def encode (b : Array UInt8) : String := ⟨encodeList b.toList⟩
+
+/-- The bytes a hex string stands for; `none` if a character is not a hex
+digit or the length is odd. -/
+def decode (s : String) : Option (Array UInt8) := (decodeList s.data).map Array.ofList
+
+
+theorem toNat_ofNat (k : Nat) : (Char.ofNat k).toNat = k unfolding Char.ofNat Char.toNat := rfl
+
+theorem val_digit (n : Nat) (h : n < 16) : val? (digit n) = some n := by
+  by_cases h1 : n < 10
+  · have e : digit n = Char.ofNat (48 + n) := by unfold digit; rw [if_pos h1]
+    rw [e]
+    unfold val?
+    rw [toNat_ofNat]
+    unfold valNat?
+    rw [if_pos (show 48 ≤ 48 + n ∧ 48 + n ≤ 57 by omega), show 48 + n - 48 = n by omega]
+  · have e : digit n = Char.ofNat (87 + n) := by unfold digit; rw [if_neg h1]
+    rw [e]
+    unfold val?
+    rw [toNat_ofNat]
+    unfold valNat?
+    rw [if_neg (show ¬(48 ≤ 87 + n ∧ 87 + n ≤ 57) by omega),
+      if_pos (show 97 ≤ 87 + n ∧ 87 + n ≤ 102 by omega), show 87 + n - 87 = n by omega]
+
+theorem toUInt8_val (b : UInt8) (h : b.toNat < 256) : b.toNat.toUInt8 = b
+    unfolding Nat.toUInt8 UInt8.ofNat UInt8.toNat := by
+  cases b with
+  | mk v =>
+    have h' : v < 256 := h
+    show UInt8.mk (v % 256) = UInt8.mk v
+    rw [Nat.mod_eq_of_lt v 256 h']
+
+theorem byte_split (b : UInt8) (h : b.toNat < 256) :
+    (b.toNat / 16 * 16 + b.toNat % 16).toUInt8 = b := by
+  have e : b.toNat / 16 * 16 + b.toNat % 16 = b.toNat := by omega
+  rw [e]
+  exact toUInt8_val b h
+
+/-- Decoding the encoding gives the bytes back (bytes are below 256). -/
+theorem decode_encode (bs : List UInt8) (h : ∀ b ∈ bs, b.toNat < 256) :
+    decodeList (encodeList bs) = some bs := by
+  induction bs with
+  | nil => rw [encodeList, decodeList]
+  | cons b bs ih =>
+    have hb : b.toNat < 256 := h b (List.Mem.head _)
+    have ht : ∀ c ∈ bs, c.toNat < 256 := fun c hc => h c (List.Mem.tail _ hc)
+    have h1 : b.toNat / 16 < 16 := by omega
+    have h2 : b.toNat % 16 < 16 := by omega
+    rw [encodeList, decodeList, val_digit _ h1, val_digit _ h2, ih ht]
+    exact congrArg (fun x => some (x :: bs)) (byte_split b hb)
+
+end Hex

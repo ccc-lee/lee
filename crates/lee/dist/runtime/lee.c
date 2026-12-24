@@ -1320,6 +1320,58 @@ rv lee_IO_fsRead(rv path, rv w) {
     return r;
 }
 
+rv lee_IO_fsReadBytes(rv path, rv w) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    FILE *f = fopen(p, "rb");
+    free(p);
+    arr_t *a = mk_arr(4096);
+    if (!f) {
+        io_fail(errno, NULL);
+        return (rv)a;
+    }
+    unsigned char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+        if (a->size + n > a->cap) {
+            while (a->size + n > a->cap) a->cap *= 2;
+            a->a = xrealloc(a->a, a->cap * sizeof(rv));
+        }
+        for (size_t i = 0; i < n; i++) a->a[a->size++] = LEE_NAT(buf[i]);
+    }
+    int bad = ferror(f) ? errno : 0;
+    fclose(f);
+    if (bad) io_fail(bad, NULL); else io_ok();
+    return (rv)a;
+}
+
+rv lee_IO_fsWriteBytes(rv path, rv b, rv w) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    arr_t *a = as_arr(b);
+    FILE *f = fopen(p, "wb");
+    free(p);
+    if (!f) {
+        io_fail(errno, NULL);
+        lee_dec(b);
+        return LEE_UNIT;
+    }
+    unsigned char buf[65536];
+    size_t k = 0;
+    int bad = 0;
+    for (size_t i = 0; i < a->size && !bad; i++) {
+        buf[k++] = (unsigned char)(a->a[i] >> 2);
+        if (k == sizeof buf) { if (fwrite(buf, 1, k, f) != k) bad = errno; k = 0; }
+    }
+    if (!bad && k && fwrite(buf, 1, k, f) != k) bad = errno;
+    if (fclose(f) != 0 && !bad) bad = errno;
+    lee_dec(b);
+    if (bad) io_fail(bad, NULL); else io_ok();
+    return LEE_UNIT;
+}
+
 static rv fs_put(rv path, rv s, rv w, const char *mode) {
     lee_dec(w);
     char *p = c_path(path);
@@ -1423,6 +1475,8 @@ static rv fs_none(rv w) {
     return LEE_UNIT;
 }
 rv lee_IO_fsRead(rv path, rv w) { lee_dec(path); fs_none(w); return mk_str("", 0); }
+rv lee_IO_fsReadBytes(rv path, rv w) { lee_dec(path); fs_none(w); return (rv)mk_arr(0); }
+rv lee_IO_fsWriteBytes(rv path, rv b, rv w) { lee_dec(path); lee_dec(b); fs_none(w); return LEE_UNIT; }
 rv lee_IO_fsWrite(rv path, rv s, rv w) { lee_dec(path); lee_dec(s); return fs_none(w); }
 rv lee_IO_fsAppend(rv path, rv s, rv w) { lee_dec(path); lee_dec(s); return fs_none(w); }
 rv lee_IO_fsRemoveFile(rv path, rv w) { lee_dec(path); return fs_none(w); }

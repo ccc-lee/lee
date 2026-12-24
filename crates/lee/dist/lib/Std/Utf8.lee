@@ -1,0 +1,91 @@
+/-!
+UTF-8: strings to bytes and back. `import Std.Utf8`.
+
+```
+Utf8.encode "é€"                        -- #[195, 169, 226, 130, 172]
+Utf8.decode (Utf8.encode "é€")          -- some "é€"
+```
+
+`decode_encode`: decoding the encoding of a string gives it back (for
+characters that are Unicode scalar values).
+-/
+
+namespace Utf8
+
+/-- The bytes of one code point. -/
+def encodeChar (c : Char) : List UInt8 :=
+  let n := c.toNat
+  if n < 0x80 then [n.toUInt8]
+  else if n < 0x800 then [(0xC0 + n / 64).toUInt8, (0x80 + n % 64).toUInt8]
+  else if n < 0x10000 then
+    [(0xE0 + n / 4096).toUInt8, (0x80 + n / 64 % 64).toUInt8, (0x80 + n % 64).toUInt8]
+  else
+    [(0xF0 + n / 262144).toUInt8, (0x80 + n / 4096 % 64).toUInt8,
+     (0x80 + n / 64 % 64).toUInt8, (0x80 + n % 64).toUInt8]
+
+def encodeList : List Char → List UInt8
+  | [] => []
+  | c :: cs => encodeChar c ++ encodeList cs
+
+/-- The UTF-8 bytes of a string. -/
+def encode (s : String) : Array UInt8 := Array.ofList (encodeList s.data)
+
+/-- A continuation byte's low 6 bits. -/
+def cont? (b : UInt8) : Option Nat :=
+  let n := b.toNat
+  if 0x80 ≤ n ∧ n < 0xC0 then some (n - 0x80) else none
+
+/-- Decodes a code point and the rest; `none` on malformed input
+(overlong forms, surrogates and values past U+10FFFF are refused). -/
+def decodeList : List UInt8 → Option (List Char)
+  | [] => some []
+  | b :: rest =>
+    let n := b.toNat
+    if n < 0x80 then (decodeList rest).map (Char.ofNat n :: ·)
+    else if 0xC2 ≤ n ∧ n < 0xE0 then
+      match rest with
+      | b1 :: rest' =>
+        match cont? b1, decodeList rest' with
+        | some x, some cs => some (Char.ofNat ((n - 0xC0) * 64 + x) :: cs)
+        | _, _ => none
+      | [] => none
+    else if 0xE0 ≤ n ∧ n < 0xF0 then
+      match rest with
+      | b1 :: b2 :: rest' =>
+        match cont? b1, cont? b2, decodeList rest' with
+        | some x, some y, some cs =>
+          let v := (n - 0xE0) * 4096 + x * 64 + y
+          if v < 0x800 ∨ (0xD800 ≤ v ∧ v < 0xE000) then none else some (Char.ofNat v :: cs)
+        | _, _, _ => none
+      | _ => none
+    else if 0xF0 ≤ n ∧ n < 0xF5 then
+      match rest with
+      | b1 :: b2 :: b3 :: rest' =>
+        match cont? b1, cont? b2, cont? b3, decodeList rest' with
+        | some x, some y, some z, some cs =>
+          let v := (n - 0xF0) * 262144 + x * 4096 + y * 64 + z
+          if v < 0x10000 ∨ v > 0x10FFFF then none else some (Char.ofNat v :: cs)
+        | _, _, _, _ => none
+      | _ => none
+    else none
+
+/-- The string the bytes encode; `none` if they are not UTF-8. -/
+def decode (b : Array UInt8) : Option String := (decodeList b.toList).map String.mk
+
+/-- Decodes with U+FFFD for each malformed byte. -/
+partial def lossyGo (bs : List UInt8) (acc : List Char) : List Char :=
+  match bs with
+  | [] => acc.reverse
+  | b :: rest =>
+    -- The longest well-formed prefix of at most 4 bytes.
+    match decodeList [b], decodeList (bs.take 2), decodeList (bs.take 3), decodeList (bs.take 4) with
+    | some [c], _, _, _ => lossyGo rest (c :: acc)
+    | _, some [c], _, _ => lossyGo (bs.drop 2) (c :: acc)
+    | _, _, some [c], _ => lossyGo (bs.drop 3) (c :: acc)
+    | _, _, _, some [c] => lossyGo (bs.drop 4) (c :: acc)
+    | _, _, _, _ => lossyGo rest (Char.ofNat 0xFFFD :: acc)
+
+/-- The string the bytes encode, with U+FFFD for each malformed byte. -/
+def decodeLossy (b : Array UInt8) : String := String.mk (lossyGo b.toList [])
+
+end Utf8

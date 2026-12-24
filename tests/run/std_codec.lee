@@ -1,0 +1,37 @@
+-- v1.4: encodings, hashes and random numbers.
+import Std.Hex
+import Std.Base64
+import Std.Utf8
+import Std.Crc32
+import Std.Sha256
+import Std.Sha1
+import Std.Md5
+import Std.Random
+
+def main : IO Unit := do
+  let abc := Utf8.encode "abc"
+  IO.println (Hex.encode (Array.ofList [0xde, 0xad, 0xbe, 0xef]))
+  IO.println (toString ((Hex.decode "DEADbeef").map (fun b => b.toList.map UInt8.toNat)))
+  IO.println (Base64.encode (Utf8.encode "Many hands make light work."))
+  IO.println (toString ((Base64.decode "TWE=").bind Utf8.decode))
+  IO.println (toString ((Utf8.encode "aé€😀").toList.map UInt8.toNat))
+  IO.println (toString (Utf8.decode (Array.ofList [0xC0, 0x80])))
+  IO.println (toString (Crc32.ofBytes (Utf8.encode "123456789")).toNat)
+  IO.println (Hex.encode (Sha256.hash abc))
+  IO.println (Hex.encode (Sha1.hash abc))
+  IO.println (Hex.encode (Md5.hash abc))
+  let (a, g) := (Random.Pcg.seedStream 42 54).next
+  let (b, _) := g.next
+  IO.println s!"{a.toNat} {b.toNat}"
+
+-- expect: deadbeef
+-- expect: (some [222, 173, 190, 239])
+-- expect: TWFueSBoYW5kcyBtYWtlIGxpZ2h0IHdvcmsu
+-- expect: (some Ma)
+-- expect: [97, 195, 169, 226, 130, 172, 240, 159, 152, 128]
+-- expect: none
+-- expect: 3421780262
+-- expect: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+-- expect: a9993e364706816aba3e25717850c26c9cd0d89d
+-- expect: 900150983cd24fb0d6963f7d28e17f72
+-- expect: 2707161783 2068313097
