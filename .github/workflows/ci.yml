@@ -11,3 +11,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+  bench:
+    # Records Lee's times against Rust's (bench/README.md); never fails CI.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: command -v /usr/bin/time || sudo apt-get install -y time
+      - run: bench/run.sh | tee bench.txt
+      - run: cat bench.txt >> "$GITHUB_STEP_SUMMARY"

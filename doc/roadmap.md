@@ -598,6 +598,7 @@ flowchart LR
 | v0.146 ✅ | 語法凍結前的修正與規格：`doc/syntax.md`（詞法、縮排規則、文法、優先序表、與 Lean 的差異；45 個範例由 `syntax_doc` 測試逐一檢查）；`tests/compat/`（`compat` 測試）。語法：`!` 的優先序 40、`do` 多行 `else if`、`Type u₁`／`Type (u+1)`／`Type _`、`deriving` 在第 1 欄、`fun x : T`、`0o`、`\xHH`／`\u{…}`／`\{`、`>>=`、`let rec` 的明確錯誤。函式庫：`Char`／`String` 的順序、`#eval` 用 `Repr`、`List.mergeSort` 與 `Array.qsort` 改為真正的合併排序（原本是插入排序）、`IO.FS.removeAll` 不再跟隨符號連結刪除目標內容（`IO.FS.isSymlink`）、`Json.parse` 拒絕過大的指數、`repr` 跳脫控制字元、`"".lines` 是 `[]`；核心與常用 `Std` 模組的 API 說明。`tests/run/syntax_v1.lee`、`tests/run/orders.lee`、`tests/reject/let_rec.lee` 等 | 語法凍結 |
 | v1.0 ✅ | **v1.0.0**：MT 工具鏈、MS 標準函式庫、MF 語法凍結都完成。語法以 [syntax.md](syntax.md) 為準，`tests/compat/` 的 71 個檔案（含語法文件的 45 個範例）從此凍結：v1.x 只增加，不破壞。之後依 [roadmap1.x.md](roadmap1.x.md) 進行 | v1.0 |
 | v1.1.0 ✅ | 效能第一步（[roadmap1.x.md](roadmap1.x.md) v1.1）：8 位元組物件標頭、`-flto`、單一欄位型別 unboxed（`Char` 不再配置）、建構子就地拆開、單方法類別的 instance 換成方法、十進位字面值快速路徑。bintree 0.24→0.15 秒、json 0.28→0.14、floats 3.1→0.96（`bench/README.md`） | v1.1.0 |
+| v1.1.1 ✅ | 效能：建構子不存證明與型別欄位（`Decidable` 是標籤）、IR 的 case of case 與 `let` 外提、Float 位元的快速配置、`bench/` 進 CI。quicksort 0.34→0.24 秒、floats 0.96→0.27。試過 TRMC（未採用：mapfold 變慢一倍，見 roadmap1.x.md） | v1.1.1 |
 
 ### M0：專案骨架
 

@@ -10,15 +10,23 @@ bench/run.sh
 ## Results
 
 Apple M-series, `lee build` (cc -O2 -flto) against `rustc -O`, user time in
-seconds, 2026-12-25 (v1.1.0; v1.0 in parentheses):
+seconds, 2026-12-25 (v1.1.1; v1.0 in parentheses). CI runs `bench/run.sh`
+on every push and puts the times in the job summary.
 
 | Program | Lee | Rust | Ratio |
 |---|---|---|---|
 | bintree: build and sum ten trees of depth 20 | 0.15 (0.24) | 0.56 | 0.3× |
-| json: parse 2.5 MB of JSON and sum it | 0.14 (0.28) | 0.05 | 3× |
-| quicksort: functional quicksort of 300 000 numbers | 0.34 (0.39) | 0.08 | 4× |
-| mapfold: map, filter, fold over a million numbers, ten times | 0.31 (0.39) | 0.02 | 15× |
-| floats: a million square roots and Newton iterations | 0.96 (3.1) | 0.01 | 100× |
+| json: parse 2.5 MB of JSON and sum it | 0.14 (0.28) | 0.03 | 5× |
+| quicksort: functional quicksort of 300 000 numbers | 0.24 (0.39) | 0.05 | 5× |
+| mapfold: map, filter, fold over a million numbers, ten times | 0.31 (0.39) | 0.01 | 30× |
+| floats: a million square roots and Newton iterations | 0.27 (3.1) | 0.01 | 30× |
+
+v1.1.1: constructor fields that are proofs or types are not stored
+(`Decidable` is a tag, so a comparison no longer allocates; a structure with
+one data field and proofs is unboxed), case of case and `let` floating in the
+IR optimizer, a partial application bound by `let` and applied once becomes
+one call, and a Float's bits (a two-limb number) come straight from the
+object allocator.
 
 v1.1.0: an 8-byte object header (was 16), `-flto` so that allocation and
 reference counting inline into the program, unboxed single-field types

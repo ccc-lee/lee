@@ -463,6 +463,14 @@ static int to_u64(rv v, uint64_t *out) {
 
 static rv from_u128(unsigned __int128 x) {
     if (x <= LEE_SMALL_MAX) return LEE_NAT((uint64_t)x);
+    if (x >> 64 == 0) {
+        /* Two limbs, straight from the object allocator: a Float's bits. */
+        big_t *b = alloc_obj(sizeof(big_t) + 2 * sizeof(uint32_t), LEE_BIG, 0);
+        b->len = 2;
+        b->d[0] = (uint32_t)x;
+        b->d[1] = (uint32_t)(x >> 32);
+        return (rv)b;
+    }
     bn r = bn_new(4);
     for (int i = 0; i < 4; i++) r.d[i] = (uint32_t)(x >> (32 * i));
     return bn_rv(r);
@@ -659,7 +667,7 @@ rv lee_Nat_decEq(rv a, rv b) {
     int c = nat_cmp(a, b);
     lee_dec(a);
     lee_dec(b);
-    return ctor1(c == 0, LEE_UNIT);
+    return LEE_TAG(c == 0); /* `Decidable` without its proof */
 }
 
 rv lee_Nat_succ(rv a) {

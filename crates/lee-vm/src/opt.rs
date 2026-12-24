@@ -122,6 +122,21 @@ fn free_vars(ir: &Ir, bound: &mut Vec<Var>, out: &mut Vec<Var>) {
     }
 }
 
+/// How many times `v` occurs in `ir`.
+fn var_count(ir: &Ir, v: Var) -> usize {
+    match ir {
+        Ir::Var(w) => usize::from(*w == v),
+        Ir::Lam(_, b) => var_count(b, v),
+        Ir::App(f, a) => var_count(f, v) + a.iter().map(|x| var_count(x, v)).sum::<usize>(),
+        Ir::Let(_, x, b) => var_count(x, v) + var_count(b, v),
+        Ir::Ctor(_, fs) => fs.iter().map(|x| var_count(x, v)).sum(),
+        Ir::Case(s, arms) => {
+            var_count(s, v) + arms.iter().map(|(_, b)| var_count(b, v)).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
 fn is_atom(ir: &Ir) -> bool {
     matches!(
         ir,
@@ -247,6 +262,19 @@ impl Opt {
             Ir::Lam(ps, b) => Ir::Lam(ps.clone(), Box::new(self.simp(b, depth))),
             Ir::Let(v, x, b) => {
                 let x = self.simp(x, depth);
+                // `let v := (let w := a; e); b` = `let w := a; let v := e; b`
+                if let Ir::Let(w, a, e) = &x {
+                    let inner = Ir::Let(*v, e.clone(), b.clone());
+                    return self.simp(&Ir::Let(*w, a.clone(), Box::new(inner)), depth + 1);
+                }
+                // `let v := e; case v of …` with `v` used nowhere else.
+                if let Ir::Case(sv, arms) = &**b {
+                    if matches!(&**sv, Ir::Var(w) if w == v)
+                        && arms.iter().all(|(_, a)| var_count(a, *v) == 0)
+                    {
+                        return self.simp(&Ir::Case(Box::new(x), arms.clone()), depth + 1);
+                    }
+                }
                 // An atom is substituted: `let x := inst; x a` (a method of a
                 // one-method class, whose instance is the method itself).
                 if is_atom(&x) || matches!(&x, Ir::Ctor(_, fs) if fs.is_empty()) {
@@ -256,6 +284,27 @@ impl Opt {
                     return self.simp(&b, depth + 1);
                 }
                 let b = self.simp(b, depth);
+                // `let f := g a; f b` with `f` used once and `g a` a partial
+                // application (no effect to reorder): `g a b`.
+                if let (Ir::App(g, a0), Ir::App(h, a1)) = (&x, &b) {
+                    if matches!(&**h, Ir::Var(w) if w == v)
+                        && matches!(&**g, Ir::Global(n) if matches!(self.defs.get(n),
+                            Some(Ir::Lam(ps, _)) if a0.len() < ps.len()))
+                        && a0.iter().all(is_atom)
+                        && a1.iter().all(|a| var_count(a, *v) == 0)
+                    {
+                        let mut all = a0.clone();
+                        all.extend(a1.iter().cloned());
+                        return self.app((**g).clone(), all, depth + 1);
+                    }
+                }
+                if let Ir::Case(sv, arms) = &b {
+                    if matches!(&**sv, Ir::Var(w) if w == v)
+                        && arms.iter().all(|(_, a)| var_count(a, *v) == 0)
+                    {
+                        return Ir::Case(Box::new(x), arms.clone());
+                    }
+                }
                 Ir::Let(*v, Box::new(x), Box::new(b))
             }
             // A global that is another global's alias (`instAddNat := Nat.add`).
@@ -272,6 +321,35 @@ impl Opt {
             Ir::Ctor(t, fs) => Ir::Ctor(*t, fs.iter().map(|x| self.simp(x, depth)).collect()),
             Ir::Case(s, arms) => {
                 let s = self.simp(s, depth);
+                // `case (let v := x; e) of …` = `let v := x; case e of …`
+                if let Ir::Let(v, x, e) = &s {
+                    let c = Ir::Case(e.clone(), arms.clone());
+                    return self.simp(&Ir::Let(*v, x.clone(), Box::new(c)), depth + 1);
+                }
+                // Case of case: when every inner arm ends in a known
+                // constructor, the outer case moves into the inner arms and
+                // each picks its arm. An outer arm used twice must be small.
+                if let Ir::Case(s2, arms2) = &s {
+                    let tags: Option<Vec<u32>> = arms2
+                        .iter()
+                        .map(|(_, b)| self.known_ctor(b).map(|k| k.0))
+                        .collect();
+                    if let Some(tags) = tags {
+                        let mut seen = HashSet::new();
+                        let dup = tags.iter().any(|t| !seen.insert(*t));
+                        if !dup || arms.iter().all(|(_, b)| size(b) <= INLINE_SIZE) {
+                            let arms2: Vec<(Vec<Var>, Ir)> = arms2
+                                .iter()
+                                .map(|(fs, b)| {
+                                    let outer = Ir::Case(Box::new(b.clone()), arms.clone());
+                                    let outer = self.rename(&outer, &mut HashMap::new());
+                                    (fs.clone(), outer)
+                                })
+                                .collect();
+                            return self.simp(&Ir::Case(s2.clone(), arms2), depth + 1);
+                        }
+                    }
+                }
                 if let Some((t, fs)) = self.known_ctor(&s) {
                     if let Some((vs, b)) = arms.get(t as usize) {
                         if vs.len() == fs.len() {
@@ -281,10 +359,16 @@ impl Opt {
                         }
                     }
                 }
-                let arms = arms
+                let arms: Vec<(Vec<Var>, Ir)> = arms
                     .iter()
                     .map(|(fs, b)| (fs.clone(), self.simp(b, depth)))
                     .collect();
+                // `case b of | false => false | true => true` is `b`.
+                if arms.iter().enumerate().all(|(i, (fs, b))| {
+                    fs.is_empty() && matches!(b, Ir::Ctor(t, f) if *t as usize == i && f.is_empty())
+                }) {
+                    return s;
+                }
                 Ir::Case(Box::new(s), arms)
             }
             Ir::App(f, args) => {
@@ -301,6 +385,11 @@ impl Opt {
             Ir::Lam(ps, b) if args.len() >= ps.len() => {
                 let (ps, b) = (ps.clone(), (**b).clone());
                 return self.beta(&ps, &b, args, depth);
+            }
+            // `(let v := x; e) a` = `let v := x; e a` (the binders are unique).
+            Ir::Let(v, x, e) if args.iter().all(|a| var_count(a, *v) == 0) => {
+                let body = Ir::App(e.clone(), args);
+                return self.simp(&Ir::Let(*v, x.clone(), Box::new(body)), depth + 1);
             }
             Ir::App(g, a0) => {
                 // `(f a) b` = `f a b`

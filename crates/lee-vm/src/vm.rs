@@ -569,7 +569,7 @@ impl Machine {
                 Prim::NatMod => Some(Value::Nat(if b == 0 { a } else { a % b })),
                 Prim::NatBeq => Some(Value::bool(a == b)),
                 Prim::NatBle => Some(Value::bool(a <= b)),
-                Prim::NatDecEq => Some(Value::ctor((a == b) as u32, vec![Value::Erased])),
+                Prim::NatDecEq => Some(Value::Tag((a == b) as u32)),
                 Prim::NatLand => Some(Value::Nat(a & b)),
                 Prim::NatLor => Some(Value::Nat(a | b)),
                 Prim::NatXor => Some(Value::Nat(a ^ b)),
@@ -598,10 +598,8 @@ impl Machine {
             },
             Prim::NatBeq => Value::bool(self.nat_arg(base, 0)? == self.nat_arg(base, 1)?),
             Prim::NatBle => Value::bool(self.nat_arg(base, 0)? <= self.nat_arg(base, 1)?),
-            Prim::NatDecEq => Value::ctor(
-                (self.nat_arg(base, 0)? == self.nat_arg(base, 1)?) as u32,
-                vec![Value::Erased],
-            ),
+            // `Decidable`'s proof field is dropped (erase.rs): a tag.
+            Prim::NatDecEq => Value::Tag((self.nat_arg(base, 0)? == self.nat_arg(base, 1)?) as u32),
             Prim::NatSucc => match self.stack[base] {
                 Value::Nat(a) if a < u64::MAX => Value::Nat(a + 1),
                 _ => Value::nat(self.nat_arg(base, 0)?.add(&BigNat::from_u64(1))),

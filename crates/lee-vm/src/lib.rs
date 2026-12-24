@@ -262,6 +262,23 @@ fn show_ctor(
         };
         tf
     };
+    // Dropped fields (proofs, types) print as `_`.
+    let fields: Vec<Value> = match ctors.get(tag as usize) {
+        Some(c) => {
+            let mut it = fields.into_iter();
+            crate::erase::relevant_fields(env, c)
+                .iter()
+                .map(|keep| {
+                    if *keep {
+                        it.next().unwrap_or(Value::Erased)
+                    } else {
+                        Value::Erased
+                    }
+                })
+                .collect()
+        }
+        None => fields,
+    };
     let Some(cname) = ctors.get(tag as usize) else {
         return "?".into();
     };

@@ -30,11 +30,73 @@ pub enum Ir {
 
 pub type EResult<T> = Result<T, String>;
 
-/// A type whose values are their one field at run time: a non-recursive
-/// inductive type with one constructor of one field and no indices
-/// (`Char`, `UInt8`…`UInt64`, `Float`, newtypes). Its constructor is the
-/// identity and a `case` on it a `let`. `String` and `Array` have their own
-/// run-time form.
+/// Which fields of a constructor exist at run time: not types, type
+/// formers or proofs (`Decidable.isTrue h` is a tag, `Fin.mk v h` is `v`).
+pub fn relevant_fields(env: &Environment, ctor: &str) -> Vec<bool> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<(usize, Name), Vec<bool>>> =
+            Default::default();
+    }
+    let key = (env as *const Environment as usize, Name::from(ctor));
+    if let Some(m) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return m;
+    }
+    let Some(decl) = env.get(ctor) else {
+        return vec![];
+    };
+    let DeclKind::Ctor {
+        nparams, nfields, ..
+    } = decl.kind
+    else {
+        return vec![];
+    };
+    let mut tc = TypeChecker::new(env, decl.lparams.clone(), vec![]);
+    tc.set_fuel(u64::MAX / 2);
+    let mut ty = decl.ty.clone();
+    let mut mask = Vec::new();
+    for i in 0..nparams + nfields {
+        let Ok(t) = tc.whnf(&ty) else {
+            return vec![true; nfields];
+        };
+        let Kind::Pi(b, d, body) = t.kind() else {
+            return vec![true; nfields];
+        };
+        if i >= nparams {
+            let irrelevant = type_like(&mut tc, d) || tc.is_prop(d).unwrap_or(false);
+            mask.push(!irrelevant);
+        }
+        let fv = tc.push_local(b.clone(), d.clone(), None);
+        ty = body.instantiate1(&fv);
+    }
+    CACHE.with(|c| c.borrow_mut().insert(key, mask.clone()));
+    mask
+}
+
+fn type_like(tc: &mut TypeChecker, ty: &Expr) -> bool {
+    let Ok(mut t) = tc.whnf(ty) else {
+        return false;
+    };
+    loop {
+        match t.kind() {
+            Kind::Sort(_) => return true,
+            Kind::Pi(b, d, body) => {
+                let fv = tc.push_local(b.clone(), d.clone(), None);
+                let next = body.instantiate1(&fv);
+                match tc.whnf(&next) {
+                    Ok(n) => t = n,
+                    Err(_) => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// A type whose values are their one relevant field at run time: a
+/// non-recursive inductive type with one constructor, one relevant field
+/// and no indices (`Char`, `UInt8`…`UInt64`, `Float`, `Fin n`, `Subtype`,
+/// newtypes). Its constructor is the identity and a `case` on it a `let`.
+/// `String` and `Array` have their own run-time form.
 pub fn unboxed(env: &Environment, ind: &str) -> bool {
     if matches!(ind, "String" | "Array") {
         return false;
@@ -45,12 +107,46 @@ pub fn unboxed(env: &Environment, ind: &str) -> bool {
             ctors,
             is_rec: false,
             ..
-        }) if ctors.len() == 1 => matches!(
-            env.get(&ctors[0]).map(|d| &d.kind),
-            Some(DeclKind::Ctor { nfields: 1, .. })
-        ),
+        }) if ctors.len() == 1 => {
+            relevant_fields(env, &ctors[0])
+                .iter()
+                .filter(|r| **r)
+                .count()
+                == 1
+        }
         _ => false,
     }
+}
+
+/// Binds the variables of dropped fields to `Erased` where `body` uses them.
+fn bind_erased(ids: &[Var], mask: &[bool], body: Ir) -> Ir {
+    let mut b = body;
+    for (id, keep) in ids.iter().zip(mask) {
+        if !keep && mentions(&b, *id) {
+            b = Ir::Let(*id, Box::new(Ir::Erased), Box::new(b));
+        }
+    }
+    b
+}
+
+fn mentions(ir: &Ir, v: Var) -> bool {
+    match ir {
+        Ir::Var(w) => *w == v,
+        Ir::Lam(_, b) => mentions(b, v),
+        Ir::App(f, a) => mentions(f, v) || a.iter().any(|x| mentions(x, v)),
+        Ir::Let(_, x, b) => mentions(x, v) || mentions(b, v),
+        Ir::Ctor(_, fs) => fs.iter().any(|x| mentions(x, v)),
+        Ir::Case(s, arms) => mentions(s, v) || arms.iter().any(|(_, b)| mentions(b, v)),
+        _ => false,
+    }
+}
+
+fn keep_relevant<T>(xs: Vec<T>, mask: &[bool]) -> Vec<T> {
+    xs.into_iter()
+        .zip(mask.iter().chain(std::iter::repeat(&true)))
+        .filter(|(_, k)| **k)
+        .map(|(x, _)| x)
+        .collect()
 }
 
 pub struct Eraser<'a> {
@@ -274,8 +370,9 @@ impl<'a> Eraser<'a> {
                 if &**c == "Nat.succ" {
                     return Ok(Ir::App(Box::new(Ir::Global(c.clone())), fields));
                 }
+                let mask = relevant_fields(self.env, c);
+                let mut fields = keep_relevant(fields, &mask);
                 if unboxed(self.env, induct) {
-                    let mut fields = fields;
                     return Ok(fields.pop().unwrap());
                 }
                 Ok(Ir::Ctor(*idx as u32, fields))
@@ -332,8 +429,9 @@ impl<'a> Eraser<'a> {
             };
             let minor = &args[nparams + 2 + nindices + k];
             let (ids, body) = self.open(minor, nf, true)?;
-            let b = self.erase(&body)?;
-            arms.push((ids, b));
+            let mask = relevant_fields(self.env, ctor);
+            let b = bind_erased(&ids, &mask, self.erase(&body)?);
+            arms.push((keep_relevant(ids, &mask), b));
         }
         let case = if unbox {
             let (mut ids, body) = arms.pop().unwrap();
@@ -374,9 +472,15 @@ impl<'a> Eraser<'a> {
         for rule in rules.iter() {
             let fields: Vec<Var> = (0..rule.nfields).map(|_| self.fresh()).collect();
             let rhs = self.erase(&rule.rhs)?;
+            let mask = relevant_fields(self.env, &rule.ctor);
             let mut a: Vec<Ir> = params[..nleading].iter().map(|v| Ir::Var(*v)).collect();
-            a.extend(fields.iter().map(|v| Ir::Var(*v)));
-            arms.push((fields, Ir::App(Box::new(rhs), a)));
+            a.extend(
+                fields
+                    .iter()
+                    .zip(mask.iter().chain(std::iter::repeat(&true)))
+                    .map(|(v, keep)| if *keep { Ir::Var(*v) } else { Ir::Erased }),
+            );
+            arms.push((keep_relevant(fields, &mask), Ir::App(Box::new(rhs), a)));
         }
         let body = match all.first() {
             Some(ind) if unboxed(self.env, ind) && arms.len() == 1 => {

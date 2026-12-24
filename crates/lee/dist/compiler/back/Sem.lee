@@ -116,7 +116,7 @@ def runPrim (p : String) (args : List Val) : E Val :=
   | "Nat.pow", [a, b] => natPrim p (fun x y => .nat (x ^ y)) a b
   | "Nat.beq", [a, b] => natPrim p (fun x y => boolV (x == y)) a b
   | "Nat.ble", [a, b] => natPrim p (fun x y => boolV (Nat.ble x y)) a b
-  | "Nat.decEq", [a, b] => natPrim p (fun x y => .ctor (if x == y then 1 else 0) [.erased]) a b
+  | "Nat.decEq", [a, b] => natPrim p (fun x y => .ctor (if x == y then 1 else 0) []) a b
   | "Nat.land", [a, b] => natPrim p (fun x y => .nat (Nat.land x y)) a b
   | "Nat.lor", [a, b] => natPrim p (fun x y => .nat (Nat.lor x y)) a b
   | "Nat.xor", [a, b] => natPrim p (fun x y => .nat (Nat.xor x y)) a b
