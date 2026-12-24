@@ -22,3 +22,9 @@ theorem pick (p q : Prop) (hp : p) (hq : q) : q := by
 def byDecide (_ : Meta.Goal) : String := "decide"
 theorem two_plus (n : Nat) (h : n = n) : 2 + 2 = 4 := by
   run_tac byDecide
+
+-- a tactic that builds the proof term, printing types with `Meta.Expr.toTerm`
+theorem conj3 (x y : Nat) (h1 : x < y) (h2 : y = 3) (h3 : True) : (x < y ∧ y = 3) ∧ True := by
+  run_tac Meta.conj
+theorem conj_fun (f : Nat → Nat) (h : ∀ n, f n = n) (h2 : 1 = 1) : (∀ n, f n = n) ∧ 1 = 1 := by
+  run_tac Meta.conj

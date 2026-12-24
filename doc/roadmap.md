@@ -527,6 +527,7 @@ flowchart LR
 | v0.92 ✅ | `omega` 的等式消去：多條等式以整數係數組合，消去係數為 ±1 的變數，直到 gcd 不整除常數（`x = 3 * y` 與 `x % 3 = 1` 矛盾） | M8 自動化 |
 | v0.93 ✅ | `omega` 把被不等式釘在單一值的變數變成等式再消去：`a = 2 * b → a % 2 = 0`、`a = 6 * b + 4 → a % 3 = 1` | M8 自動化 |
 | v0.94 ✅ | Meta API 第一步：`run_tac f` 以 Rue 程式（`Meta.Goal → String`）產生 tactic；`fin_cases` 完全用 Rue 寫成（M6 驗收） | M6 擴充 |
+| v0.95 ✅ | Meta API：`Meta.Expr.toTerm` 把項印回原始碼，Rue tactic 可以組出證明項（`Meta.conj`） | M6 擴充 |
 
 ### M0：專案骨架
 
@@ -620,7 +621,8 @@ flowchart LR
 工作：
 
 - [x] Meta API 第一步（v0.94）：`lib/Std/Meta.rue` 的 `Meta.Expr`、`Meta.Hyp`、`Meta.Goal`；`run_tac f` 把目標（local context 與 target）反射成 `Meta.Goal`，在所有定義都可展開的模式下以 elaborator 的 whnf 求值 `f goal`，把得到的字串解析成 tactic 再執行，證明仍由 kernel 檢查，程式錯了只會失敗。新 tactic `fail "訊息"`；巨集本體中的字串 `"$h"` 換成 `ident` 參數的名稱。`fin_cases h`（`h : x < k`）與 `Meta.assumption'` 都是 Rue 寫的。`tests/accept/meta_tactic.rue`、`tests/reject/meta_*.rue`
-- [ ] Meta API 其餘部分：建立與統一項（以 `Meta.Expr` 回傳證明項而不只是文字）、多個目標的程式（讀取與操作目標串列）、以 VM 而非 whnf 執行較重的程式
+- [x] 建立證明項（v0.95）：`Meta.Expr.toTerm` 把 `Meta.Expr` 印成可 elaborate 的原始碼（應用寫成一條 `(@f a b)`，所有引數都明確；數字 `(3 : Nat)`；束縛變數依名稱），Rue 程式組出證明項後回傳 `exact …`；`Meta.natText`（`toString` 在 whnf 求值下得到空字串）。`Meta.conj` 為每個合取項找假設，組出 `And.intro` 證明項
+- [ ] Meta API 其餘部分：在 Rue 中呼叫統一與型別推導、多個目標的程式（讀取與操作目標串列）、以 VM 而非 whnf 執行較重的程式
 - [x] 中序運算子（v0.30）：`infixl:65 " ⊕ " => f`、`infixr`、`infix`。符號必須由非字母數字的字元組成；比內建符號長時優先（`<+>` 不會被切成 `<`）。parser 在詞法分析前先掃描檔案裡的運算子宣告，`elab_source` 先處理 `import` 再詞法分析整個檔案，所以匯入的運算子也認得；登記的是解析後的全名，在沒有 `open` 該 namespace 的檔案中也能用。像 Lean 的 notation 一樣是全域的。`tests/accept/notation.rue`，`tests/reject/notation_*.rue`
 - [x] 前序運算子（v0.41）：`prefix:N "sym" => f`，運算元以優先順序 `N` 解析；`prefix:max` 的運算元是一個引數（`♯3 + 1` 是 `(♯3) + 1`）。與中序運算子共用登記表
 - [x] 括號內的 `if`（v0.35）：括號、方括號等以 `no_layout` 解析的地方，`if` 的 `then`／`else` 不再要求比 `if` 更右邊；括號已經界定範圍，巢狀的 `else` 照文法歸給最近的 `if`。do 區塊與一般縮排下的規則不變。`tests/accept/if_layout.rue`
