@@ -1,0 +1,43 @@
+-- The PLIC model (`Models.Plic`): sources 1..5, priorities 1, 3, 3, 0, 2;
+-- source 4 has priority 0 (never interrupts) and source 5 is disabled at
+-- first. Claims come in priority order, ties to the lower number; a
+-- source in service is not claimed again until it is completed.
+import Models.Plic
+open Plic
+
+def prios (i : Nat) : Nat := [0, 1, 3, 3, 0, 2].getD i 0
+
+def p0 : Plic := ⟨5, prios, fun _ => false, fun i => i != 5, fun _ => false, 0⟩
+
+/-- Claims until there is nothing left, completing each claim at once
+when `done` is true. -/
+def drain (done : Bool) : Nat → Plic → List Nat × Plic
+  | 0, p => ([], p)
+  | f + 1, p =>
+    let (i, q) := claim p
+    if i == 0 then ([], q)
+    else
+      let (is, r) := drain done f (if done then complete q i else q)
+      (i :: is, r)
+
+def raiseAll (p : Plic) (l : List Nat) : Plic := l.foldl raise p
+
+def main : IO Unit := do
+  let p := raiseAll p0 [1, 2, 3, 4, 5]
+  IO.println s!"irq: {irq p0} {irq p}"
+  let (order, q) := drain false 10 p
+  IO.println s!"claims: {order}"
+  -- 2 is still in service: raising it again does not interrupt
+  let q := raise q 2
+  IO.println s!"in service: {(drain false 10 q).1}"
+  let q := complete q 2
+  IO.println s!"after complete: {(drain false 10 q).1}"
+  -- enable 5 and raise the threshold to 1: only priorities above 1
+  let r := raiseAll { p with enabled := fun _ => true, threshold := 1 } []
+  IO.println s!"threshold 1: {(drain true 10 r).1}"
+
+-- expect: irq: false true
+-- expect: claims: [2, 3, 1]
+-- expect: in service: []
+-- expect: after complete: [2]
+-- expect: threshold 1: [2, 3, 5]

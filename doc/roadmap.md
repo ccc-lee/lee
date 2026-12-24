@@ -544,6 +544,7 @@ flowchart LR
 | v0.109 ✅ | `do` 記法：巢狀動作 `(← e)`（提到敘述之前，由內而外、由左而右），`match`／`if` 敘述之後可以接其他敘述（`match` 的 motive 不再讓結果型別的洞依賴 discriminant：elaborator 的 pruning） | 語言完整度 |
 | v0.110 ✅ | `Std.Nn`：定點數的全連接層前向／反向傳播與梯度下降，2-4-1 ReLU 網路學會 XOR | M13 AI |
 | v0.111 ✅ | `@[unsafe]` 的傳染與 `@[trusted]`，`ruec report` 列出檔案信任的公理、unsafe／trusted 定義、primitive 與 C 函數 | M9 系統程式 |
+| v0.112 ✅ | `Models.Plic`：多來源、優先權與門檻的 PLIC 模型，證明 claim 選出優先權最高（同優先權取編號最小）的可服務來源 | M10 平台模型 |
 
 ### M0：專案骨架
 
@@ -779,7 +780,8 @@ flowchart LR
 - [x] trap 與計時器中斷（v0.23，`Models.Platform`）：機器模式 CSR（`mstatus` 的 MIE／MPIE、`mie` 的 MTIE、`mtvec`、`mscratch`、`mepc`、`mcause`）與 CLINT 的 `mtimecmp`（MMIO）。`RiscV.decode` 不認得的字由平台處理：`csrrw`／`csrrs`／`csrrc` 與立即數版本、`mret`。每一步先看計時器中斷是否到期且開啟（`pending`），是就 trap：`mepc` 存 pc、關中斷、跳到 `mtvec`（`step_pending`；`step_isa` 多了「沒有待處理的中斷」的前提）。`tests/run/preempt.rue`：兩個從不讓出的工作，各印自己的字母與計數，計時器中斷的 handler 經 `mscratch` 騰出 `t0`，把暫存器與 `mepc` 存進工作的 context、換工作、設下一個期限、`mret`；輸出顯示中斷落在字母與數字之間，而兩個計數都連續。`Rv.assemble` 改為輸出機器字，`Rv.Asm.raw` 放 `Instr` 沒有的指令
 - [x] 使用者模式（v0.29）：`Csr` 加上目前模式 `user` 與 `mstatus.MPP`（`mppUser`，讀寫第 11、12 位元）。trap 一律以 `trapWith m cause` 進入：`mepc` 存 pc、`MPP` 存目前模式、關中斷、切到機器模式；`mret` 回到 `MPP` 的模式並把 `MPP` 設成使用者。使用者模式下 `ecall` 陷入（cause 8，定理 `step_ecall_user`），CSR 指令與 `mret` 是非法指令（2），裝置存取是 access fault（load 5、store 7），機器模式的中斷一律開啟；機器模式的 `ecall` 仍是平台的關機。`tests/run/usermode.rue`：核心經 `mret` 進入使用者程式，使用者以系統呼叫印 `Hi`，試著寫 `mtvec` 與直接寫 UART 都被擋下（印出 `!2!7`），最後以 exit 系統呼叫結束
 - [x] UART 接收與外部中斷（v0.39）：`Machine.inp` 是 UART 已收到的位元組；`lw` 讀 `uartAddr` 取出一個（定理 `device_uart_read`），讀 LSR（`uartLsrAddr`）得到資料就緒與傳送端空的位元；簡化的 PLIC 只有 hart 0 機器模式的 claim／complete 暫存器（`plicClaimAddr`，UART 是來源 10）。`mie.MEIE` 開啟外部中斷，有輸入時以 cause 0x8000000B 陷入，優先於計時器。`Platform.bootWith prog input`。`tests/run/uart_irq.rue`：核心在迴圈中空轉，每個位元組觸發一次中斷，handler claim、讀取、以大寫回顯、complete
-- [ ] `models/platform`：virtio、多個中斷來源與優先權
+- [x] 多個中斷來源與優先權（v0.112，`lib/Models/Plic.rue`）：一個 context 的 PLIC，來源 1..n 各有優先權、pending、enable，context 有門檻；`claim` 給出可服務的來源中優先權最高者（相同時取編號小的），清掉它的 pending 並標為服務中，`complete` 解除。定理 `best_eligible`、`best_max`（每個可服務來源的優先權不超過答案的）、`best_first`（同優先權取最小編號）、`best_none`、`claim_fst`、`claim_served`、`claim_other`、`complete_served`。`tests/run/plic.rue`
+- [ ] `models/platform`：virtio；把 `Models.Plic` 接到 `Models.Platform` 的裝置
 - [x] 在 QEMU `virt` 開機（v0.86，`tests/qemu/boot.S`）：`-bios none` 從 `0x80000000` 以機器模式開始，16550 UART（`0x10000000`）印字，`mtvec` 的 trap 處理同時處理 CLINT 計時器中斷（`mtimecmp` = `mtime` + 週期，`mie.MTIE`、`mstatus.MIE`）與同步 trap（印 `mcause`，`mepc` + 4），三次中斷後 `ecall`，最後寫 `0x5555` 到 test 裝置（`0x100000`）關機。`crates/ruec/tests/qemu.rs` 在有 QEMU 與 GCC 時組譯、開機、比對 `# expect:` 行
 - [ ] 在 QEMU 上執行 Rue 編譯出的程式（RISC-V 64 後端）與 RV64 的監督者模式核心
 - [x] Sv32 分頁（v0.50，RV32 版的 Sv39，在 `Models.Platform`）：`satp`（0x180，bit 31 開啟分頁，低 22 位元是根頁表的頁號）與 `mtval`（0x343）；user 模式且分頁開啟時 `pagedStep` 先轉換 pc 再取指，load／store／`lr`／`sc`／AMO 的位址也經 `translate`（兩層，第一層可以是 4 MiB 的 superpage；葉節點要有 U 位元與對應的 R／W／X）。轉換失敗以 cause 12（取指）、13（load）、15（store、AMO）陷入，`mtval` 是虛擬位址；轉換到裝置位址仍是 access fault。A／D 位元不模擬，跨頁的存取只轉換第一個位元組。定理 `step_fetch_fault`。`tests/run/paging.rue`：核心建頁表、開分頁、以虛擬位址進入使用者程式，使用者程式讀寫自己的資料頁，再碰未映射的頁（13）或寫自己的程式碼頁（15）

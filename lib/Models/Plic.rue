@@ -1,0 +1,231 @@
+-- A platform-level interrupt controller (PLIC) with many sources and
+-- priorities, for one context (a hart in one mode), as in the RISC-V PLIC
+-- specification: source `i` (1 ≤ i ≤ n) has a priority, a pending bit
+-- and an enable bit; the context has a threshold. A source is eligible
+-- when it is pending, enabled, not being served, and its priority is
+-- above the threshold. A claim returns the eligible source of highest
+-- priority (the lowest-numbered among equals) or 0, clears its pending
+-- bit and marks it in service until it is completed.
+import Std.Arith
+
+namespace Plic
+
+structure Plic where
+  n : Nat
+  prio : Nat → Nat
+  pending : Nat → Bool
+  enabled : Nat → Bool
+  served : Nat → Bool
+  threshold : Nat
+
+def eligible (p : Plic) (i : Nat) : Bool :=
+  p.pending i && p.enabled i && !p.served i && Nat.ble (p.threshold + 1) (p.prio i)
+
+/-- Better than the current best `b` (0: none yet). -/
+def beats (p : Plic) (i b : Nat) : Bool :=
+  eligible p i && (b == 0 || Nat.ble (p.prio b + 1) (p.prio i))
+
+/-- The best eligible source among `1..k`, or 0. -/
+def best (p : Plic) : Nat → Nat
+  | 0 => 0
+  | k + 1 => if beats p (k + 1) (best p k) then k + 1 else best p k
+
+/-- The interrupt line to the hart. -/
+def irq (p : Plic) : Bool := best p p.n != 0
+
+def upd (f : Nat → Bool) (i : Nat) (v : Bool) : Nat → Bool :=
+  fun j => if j == i then v else f j
+
+/-- A device raises source `i`. -/
+def raise (p : Plic) (i : Nat) : Plic := { p with pending := upd p.pending i true }
+
+/-- The claim register: the source to serve (0 if none) and the PLIC after. -/
+def claim (p : Plic) : Nat × Plic :=
+  let i := best p p.n
+  if i == 0 then (0, p)
+  else (i, { p with pending := upd p.pending i false, served := upd p.served i true })
+
+/-- The complete register: source `i` may interrupt again. -/
+def complete (p : Plic) (i : Nat) : Plic := { p with served := upd p.served i false }
+
+/-! ## Booleans -/
+
+theorem and_left (a b : Bool) (h : (a && b) = true) : a = true := by
+  cases a
+  · exact absurd h Bool.false_ne_true
+  · rfl
+
+theorem and_right (a b : Bool) (h : (a && b) = true) : b = true := by
+  cases a
+  · exact absurd h Bool.false_ne_true
+  · exact h
+
+theorem or_cases (a b : Bool) (h : (a || b) = true) : a = true ∨ b = true := by
+  cases a
+  · exact Or.inr h
+  · exact Or.inl rfl
+
+theorem or_false_left (a b : Bool) (h : (a || b) = false) : a = false := by
+  cases a
+  · rfl
+  · exact absurd h Bool.true_ne_false
+
+theorem or_false_right (a b : Bool) (h : (a || b) = false) : b = false := by
+  cases a
+  · exact h
+  · exact absurd h Bool.true_ne_false
+
+theorem false_of_not_true (a : Bool) (h : ¬ a = true) : a = false := by
+  cases a
+  · rfl
+  · exact absurd rfl h
+
+theorem lt_of_ble_false (a b : Nat) (h : Nat.ble a b = false) : b < a := by
+  by_cases hc : b < a
+  · exact hc
+  · have h2 : a ≤ b := by omega
+    have h3 : Nat.ble a b = true := h2
+    rw [h] at h3
+    exact absurd h3 Bool.false_ne_true
+
+/-! ## The claim picks the best source -/
+
+theorem best_zero (p : Plic) : best p 0 = 0 unfolding best := rfl
+
+theorem best_take (p : Plic) (k : Nat) (h : beats p (k + 1) (best p k) = true) :
+    best p (k + 1) = k + 1 unfolding best := by
+  show cond (beats p (k + 1) (best p k)) (k + 1) (best p k) = k + 1
+  rw [h]
+
+theorem best_keep (p : Plic) (k : Nat) (h : beats p (k + 1) (best p k) = false) :
+    best p (k + 1) = best p k unfolding best := by
+  show cond (beats p (k + 1) (best p k)) (k + 1) (best p k) = best p k
+  rw [h]
+
+theorem best_le (p : Plic) (k : Nat) : best p k ≤ k := by
+  induction k with
+  | zero => rw [best_zero]; omega
+  | succ k ih =>
+    by_cases h : beats p (k + 1) (best p k) = true
+    · rw [best_take p k h]; omega
+    · rw [best_keep p k (false_of_not_true _ h)]; omega
+
+/-- A nonzero answer is an eligible source. -/
+theorem best_eligible (p : Plic) (k : Nat) : best p k ≠ 0 → eligible p (best p k) = true := by
+  induction k with
+  | zero => rw [best_zero]; intro h; exact absurd rfl h
+  | succ k ih =>
+    by_cases h : beats p (k + 1) (best p k) = true
+    · rw [best_take p k h]
+      intro _
+      unfold beats at h
+      exact and_left _ _ h
+    · rw [best_keep p k (false_of_not_true _ h)]; exact ih
+
+/-- Every eligible source in `1..k` has a priority at most the answer's,
+and the answer is not 0. -/
+theorem best_max (p : Plic) (i : Nat) (hi : eligible p i = true) (h1 : 1 ≤ i) (k : Nat) :
+    i ≤ k → best p k ≠ 0 ∧ p.prio i ≤ p.prio (best p k) := by
+  induction k with
+  | zero => intro h; omega
+  | succ k ih =>
+    intro hk
+    by_cases h : beats p (k + 1) (best p k) = true
+    · rw [best_take p k h]
+      refine ⟨by omega, ?_⟩
+      by_cases he : i = k + 1
+      · rw [he]; omega
+      · have ih2 := ih (by omega)
+        unfold beats at h
+        have hb := and_right _ _ h
+        cases or_cases _ _ hb with
+        | inl hz => exact absurd (Nat.eq_of_beq_eq_true _ _ hz) ih2.1
+        | inr hl =>
+          have hl2 : p.prio (best p k) + 1 ≤ p.prio (k + 1) := hl
+          omega
+    · have hf := false_of_not_true _ h
+      rw [best_keep p k hf]
+      by_cases he : i = k + 1
+      · unfold beats at hf
+        rw [← he, hi] at hf
+        have hz := Nat.ne_of_beq_eq_false (or_false_left _ _ hf)
+        have hl := lt_of_ble_false _ _ (or_false_right _ _ hf)
+        exact ⟨hz, by omega⟩
+      · exact ih (by omega)
+
+/-- Nothing to claim: no source in `1..k` is eligible. -/
+theorem best_none (p : Plic) (k i : Nat) (h : best p k = 0) (h1 : 1 ≤ i) (hk : i ≤ k) :
+    eligible p i = false := by
+  by_cases he : eligible p i = true
+  · exact absurd h (best_max p i he h1 k hk).1
+  · exact false_of_not_true _ he
+
+/-- Among sources of the best priority, the answer is the lowest-numbered. -/
+theorem best_first (p : Plic) (i : Nat) (hi : eligible p i = true) (h1 : 1 ≤ i) (k : Nat) :
+    i ≤ k → p.prio i = p.prio (best p k) → best p k ≤ i := by
+  induction k with
+  | zero => intro h; omega
+  | succ k ih =>
+    intro hk hp
+    by_cases h : beats p (k + 1) (best p k) = true
+    · rw [best_take p k h] at hp
+      rw [best_take p k h]
+      by_cases he : i = k + 1
+      · omega
+      · have m := best_max p i hi h1 k (by omega)
+        unfold beats at h
+        cases or_cases _ _ (and_right _ _ h) with
+        | inl hz => exact absurd (Nat.eq_of_beq_eq_true _ _ hz) m.1
+        | inr hl =>
+          have hl2 : p.prio (best p k) + 1 ≤ p.prio (k + 1) := hl
+          omega
+    · have hf := false_of_not_true _ h
+      rw [best_keep p k hf] at hp
+      rw [best_keep p k hf]
+      by_cases he : i = k + 1
+      · have := best_le p k
+        omega
+      · exact ih (by omega) hp
+
+/-! ## Claim and complete -/
+
+theorem upd_same (f : Nat → Bool) (i : Nat) (v : Bool) : upd f i v i = v unfolding upd := by
+  show cond (i == i) v (f i) = v
+  rw [Nat.beq_refl i]
+
+theorem upd_other (f : Nat → Bool) (i j : Nat) (v : Bool) (h : j ≠ i) : upd f i v j = f j
+    unfolding upd := by
+  show cond (j == i) v (f j) = f j
+  rw [Nat.beq_eq_false_of_ne h]
+
+/-- The claim register reads the best source (0 when none). -/
+theorem claim_fst (p : Plic) : (claim p).1 = best p p.n unfolding claim := by
+  show (cond (best p p.n == 0) (0, p) _).1 = best p p.n
+  by_cases h : (best p p.n == 0) = true
+  · rw [h]; exact (Nat.eq_of_beq_eq_true _ _ h).symm
+  · rw [false_of_not_true _ h]
+
+/-- A claim marks the claimed source in service and no longer pending. -/
+theorem claim_served (p : Plic) (h : best p p.n ≠ 0) :
+    (claim p).2.served (best p p.n) = true ∧ (claim p).2.pending (best p p.n) = false
+    unfolding claim := by
+  show (cond (best p p.n == 0) (0, p) _).2.served (best p p.n) = true ∧
+    (cond (best p p.n == 0) (0, p) _).2.pending (best p p.n) = false
+  rw [Nat.beq_eq_false_of_ne h]
+  exact ⟨upd_same _ _ _, upd_same _ _ _⟩
+
+/-- A claim changes no other source. -/
+theorem claim_other (p : Plic) (j : Nat) (h : j ≠ best p p.n) :
+    (claim p).2.served j = p.served j ∧ (claim p).2.pending j = p.pending j unfolding claim := by
+  show (cond (best p p.n == 0) (0, p) _).2.served j = p.served j ∧
+    (cond (best p p.n == 0) (0, p) _).2.pending j = p.pending j
+  by_cases hz : (best p p.n == 0) = true
+  · rw [hz]; exact ⟨rfl, rfl⟩
+  · rw [false_of_not_true _ hz]
+    exact ⟨upd_other _ _ _ _ h, upd_other _ _ _ _ h⟩
+
+/-- After `complete i`, source `i` is no longer in service. -/
+theorem complete_served (p : Plic) (i : Nat) : (complete p i).served i = false unfolding complete :=
+  upd_same _ _ _
+
+end Plic
