@@ -283,6 +283,12 @@ impl Machine {
         }
     }
 
+    fn u64_arg(&self, base: usize, i: usize) -> RResult<u64> {
+        self.nat_arg(base, i)?
+            .to_u64()
+            .ok_or_else(|| "runtime error: an address does not fit in 64 bits".to_string())
+    }
+
     fn nat_arg(&self, base: usize, i: usize) -> RResult<BigNat> {
         self.stack[base + i]
             .to_big()
@@ -554,6 +560,17 @@ impl Machine {
                     .map_err(|e| format!("runtime error: cannot write {path}: {e}"))?;
                 Value::Tag(0)
             }
+            Prim::RawAlloc | Prim::RawFree | Prim::RawLoad64 | Prim::RawLoad8 => {
+                let a = self.u64_arg(base, 0)?;
+                raw(p, a, 0)?
+            }
+            Prim::RawStore64 | Prim::RawStore8 => {
+                let a = self.u64_arg(base, 0)?;
+                let v = self.nat_arg(base, 1)?;
+                // the value modulo 2^64 (or 2^8)
+                let low = v.and(&BigNat::from_u64(u64::MAX)).to_u64().unwrap_or(0);
+                raw(p, a, low)?
+            }
             Prim::Panic => return Err(format!("panic: {}", self.str_arg(base, 2)?)),
             Prim::Ffi(i) => {
                 let sig = crate::ffi::sig(i);
@@ -590,6 +607,43 @@ impl Machine {
                     crate::ffi::Ret::Unit => Value::Tag(0),
                 }
             }
+        })
+    }
+}
+
+extern "C" {
+    fn calloc(n: usize, size: usize) -> *mut std::ffi::c_void;
+    fn free(p: *mut std::ffi::c_void);
+}
+
+/// `Std.Raw`'s operations: unchecked, like C. An address of 0 is refused
+/// rather than dereferenced; other bad addresses are undefined behaviour,
+/// as the declarations say.
+fn raw(p: Prim, a: u64, v: u64) -> RResult<Value> {
+    let at = a as usize as *mut u8;
+    let null = || Err("runtime error: Raw: address 0".to_string());
+    // SAFETY: none in general; `Std.Raw` is the unsafe subset and the
+    // program vouches for its addresses (`doc/trust.md`).
+    unsafe {
+        Ok(match p {
+            Prim::RawAlloc => Value::Nat(calloc(a.max(1) as usize, 1) as usize as u64),
+            Prim::RawFree => {
+                if a != 0 {
+                    free(at as *mut std::ffi::c_void);
+                }
+                Value::Tag(0)
+            }
+            Prim::RawLoad64 if a != 0 => Value::Nat((at as *const u64).read_unaligned()),
+            Prim::RawLoad8 if a != 0 => Value::Nat(*at as u64),
+            Prim::RawStore64 if a != 0 => {
+                (at as *mut u64).write_unaligned(v);
+                Value::Tag(0)
+            }
+            Prim::RawStore8 if a != 0 => {
+                *at = v as u8;
+                Value::Tag(0)
+            }
+            _ => return null(),
         })
     }
 }

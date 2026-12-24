@@ -55,6 +55,13 @@ pub enum Prim {
     GetArgs,
     ReadFile,
     WriteFile,
+    /// `Std.Raw`: memory at byte addresses, unchecked.
+    RawAlloc,
+    RawFree,
+    RawLoad64,
+    RawStore64,
+    RawLoad8,
+    RawStore8,
     Panic,
     /// A C function (`@[extern_c]`): its index in `ffi`'s table and arity.
     Ffi(u32),
@@ -120,6 +127,12 @@ impl Prim {
             "IO.getArgs" => (Prim::GetArgs, 1),
             "IO.readFile" => (Prim::ReadFile, 2),
             "IO.writeFile" => (Prim::WriteFile, 3),
+            "Raw.alloc" => (Prim::RawAlloc, 2),
+            "Raw.free" => (Prim::RawFree, 2),
+            "Raw.load64" => (Prim::RawLoad64, 2),
+            "Raw.store64" => (Prim::RawStore64, 3),
+            "Raw.load8" => (Prim::RawLoad8, 2),
+            "Raw.store8" => (Prim::RawStore8, 3),
             "panic" => (Prim::Panic, 3),
             _ => return None,
         })

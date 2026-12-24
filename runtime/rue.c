@@ -1182,6 +1182,66 @@ rv rue_IO_writeFile(rv path, rv s, rv w) {
     return RUE_UNIT;
 }
 
+/* `Std.Raw`: memory at byte addresses, unchecked like C (address 0 is
+   refused). */
+static uint8_t *raw_at(rv a) {
+    uint64_t x = rue_ffi_arg(a);
+    if (x == 0) rue_panic("Raw: address 0");
+    return (uint8_t *)(uintptr_t)x;
+}
+
+rv rue_Raw_alloc(rv n, rv w) {
+    rue_dec(w);
+    uint64_t k = rue_ffi_arg(n);
+    return rue_ffi_ret((uint64_t)(uintptr_t)calloc(k ? k : 1, 1));
+}
+
+rv rue_Raw_free(rv a, rv w) {
+    rue_dec(w);
+    uint64_t x = rue_ffi_arg(a);
+    if (x) free((void *)(uintptr_t)x);
+    return RUE_UNIT;
+}
+
+rv rue_Raw_load64(rv a, rv w) {
+    rue_dec(w);
+    uint64_t v;
+    memcpy(&v, raw_at(a), 8);
+    return rue_ffi_ret(v);
+}
+
+static uint64_t low64(rv v) {
+    uint64_t x;
+    if (to_u64(v, &x)) {
+        rue_dec(v);
+        return x;
+    }
+    rv m = rue_Nat_land(v, from_u128(UINT64_MAX));
+    to_u64(m, &x);
+    rue_dec(m);
+    return x;
+}
+
+rv rue_Raw_store64(rv a, rv v, rv w) {
+    rue_dec(w);
+    uint8_t *p = raw_at(a);
+    uint64_t x = low64(v);
+    memcpy(p, &x, 8);
+    return RUE_UNIT;
+}
+
+rv rue_Raw_load8(rv a, rv w) {
+    rue_dec(w);
+    return rue_ffi_ret(*raw_at(a));
+}
+
+rv rue_Raw_store8(rv a, rv v, rv w) {
+    rue_dec(w);
+    uint8_t *p = raw_at(a);
+    *p = (uint8_t)low64(v);
+    return RUE_UNIT;
+}
+
 rv rue_panic_prim(rv ty, rv inst, rv msg) {
     (void)ty;
     (void)inst;

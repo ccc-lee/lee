@@ -4,6 +4,7 @@
 -- `Std.Sep` are about `Exec`; that this interpreter follows `Exec` on the
 -- cells the program owns is trusted, like the C functions themselves.
 import Std.Sep
+import Std.Raw
 
 namespace Sep
 
@@ -45,5 +46,19 @@ def run (m : Mem) : Nat → Cmd → Stack → IO (Option Stack)
   | _ + 1, .free x, s => do
     m.free (s x)
     pure (some s)
+
+def rawLoad (a : Nat) : IO Nat := Raw.load64 (8 * a)
+
+def rawStore (a v : Nat) : IO Unit := Raw.store64 (8 * a) v
+
+def rawAlloc : IO Nat := do
+  let p ← Raw.alloc 8
+  pure (p / 8)
+
+def rawFree (a : Nat) : IO Unit := Raw.free (8 * a)
+
+/-- The machine's memory through `Std.Raw`: word address `a` is byte
+address `8 * a`; `alloc` takes one zeroed word. -/
+def rawMem : Mem := ⟨rawLoad, rawStore, rawAlloc, rawFree⟩
 
 end Sep

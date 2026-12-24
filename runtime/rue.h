@@ -111,6 +111,12 @@ rv rue_IO_println(rv s, rv w);
 rv rue_IO_getLine(rv w);
 rv rue_IO_getArgs(rv w);
 rv rue_IO_readFile(rv path, rv w);
+rv rue_Raw_alloc(rv n, rv w);
+rv rue_Raw_free(rv a, rv w);
+rv rue_Raw_load64(rv a, rv w);
+rv rue_Raw_store64(rv a, rv v, rv w);
+rv rue_Raw_load8(rv a, rv w);
+rv rue_Raw_store8(rv a, rv v, rv w);
 rv rue_IO_writeFile(rv path, rv s, rv w);
 rv rue_panic_prim(rv ty, rv inst, rv msg);
 

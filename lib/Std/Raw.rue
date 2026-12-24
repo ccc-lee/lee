@@ -1,0 +1,29 @@
+-- Raw memory: the unsafe subset. Addresses are byte addresses as `Nat`;
+-- nothing is checked except that address 0 is refused at run time. A
+-- wrong address is undefined behaviour, as in C. These actions have no
+-- model inside Rue: proofs about pointer programs go through a model
+-- such as `Std.Sep` and an interpreter onto these operations
+-- (`Std.SepRun`), which is trusted (doc/trust.md).
+
+/-- `n` zeroed bytes (at least one), 8-byte aligned; 0 when memory runs out. -/
+@[extern "Raw.alloc"]
+opaque Raw.alloc (n : Nat) : IO Nat
+
+/-- Gives back memory from `Raw.alloc`; `free 0` does nothing. -/
+@[extern "Raw.free"]
+opaque Raw.free (a : Nat) : IO Unit
+
+/-- The 64-bit word at `a` (little-endian on the machines Rue runs on). -/
+@[extern "Raw.load64"]
+opaque Raw.load64 (a : Nat) : IO Nat
+
+/-- Writes `v % 2^64` at `a`. -/
+@[extern "Raw.store64"]
+opaque Raw.store64 (a v : Nat) : IO Unit
+
+@[extern "Raw.load8"]
+opaque Raw.load8 (a : Nat) : IO Nat
+
+/-- Writes `v % 256` at `a`. -/
+@[extern "Raw.store8"]
+opaque Raw.store8 (a v : Nat) : IO Unit
