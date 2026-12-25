@@ -418,6 +418,12 @@ theorem beq_eq_false_of_ne {a b : Nat} (h : a ≠ b) : (a == b) = false :=
 
 theorem lt_irrefl (n : Nat) : ¬(n < n) := by omega
 
+/-- `simp` decides `n < n`, `n ≤ n` and `n < n + 1` by itself, as Lean's does. -/
+@[simp] theorem lt_self_iff_false (n : Nat) : (n < n) ↔ False := ⟨lt_irrefl n, False.elim⟩
+@[simp] theorem le_self_iff_true (n : Nat) : (n ≤ n) ↔ True := ⟨fun _ => trivial, fun _ => Nat.le_refl n⟩
+@[simp] theorem lt_succ_self_iff_true (n : Nat) : (n < n + 1) ↔ True :=
+  ⟨fun _ => trivial, fun _ => Nat.lt_succ_self n⟩
+
 theorem sub_self (n : Nat) : n - n = 0 := by omega
 
 theorem add_sub_cancel (n m : Nat) : n + m - m = n := by omega

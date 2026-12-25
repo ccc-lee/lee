@@ -1246,4 +1246,10 @@ theorem lin_goal_lt {a b : Int} (h : b ≤ a → False) : a < b := not_le.mp h
 
 theorem lin_goal_le {a b : Int} (h : b < a → False) : a ≤ b := not_lt.mp h
 
+/-- `a ≠ b` splits into `a < b` and `b < a` (`linarith` uses it). -/
+theorem lt_or_gt_of_ne (a b : Int) (h : a ≠ b) : a < b ∨ b < a := by
+  cases lt_or_ge a b with
+  | inl hab => exact Or.inl hab
+  | inr hba => exact Or.inr (lt_iff_le_and_ne.mpr ⟨hba, fun e => h e.symm⟩)
+
 end Int

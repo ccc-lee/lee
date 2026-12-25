@@ -608,6 +608,7 @@ flowchart LR
 | v1.4.4 ✅ | `conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`），`Bridge.lee` 的 `-- Lean: conv` 改用它；`rw` 不再改寫洞的脈絡參數（否則 `conv` 的新右邊被改寫兩次，kernel 擋下）；`split` 後 `next h => …` 已可用。`IO.FS.readBinFileRange path off len`（leeai lee-requests #11：只讀檔案的一段，VM 與原生） | v1.4.4 |
 | v1.4.5 ✅ | `Std.Utf8` 的往返定理 `Utf8.decode_encode`（v1.5 往返定理的第一個）；解碼器改為 `decodeOne` 加上燃料（結果不變）。`simp` 先對目標做 zeta（代入 `let`）與 iota（化簡作用在建構子上的 `match`），與 Lean 相同 | v1.4.5 |
 | v1.4.6 ✅ | `Csv.parse_render` 與 `Url.decode_encode` 往返定理（parser 與百分比解碼改為逐字元的狀態機，結果不變）。`simp [f]` / `rw [f]` 用別的命名空間的定義的等式時，名稱在定義所在的命名空間解析；`simp` 結束時也化簡作用在建構子上的 `casesOn` | v1.4.6 |
+| v1.4.7 ✅ | `field_simp`（`field_simp; ring` 證明含 `⁻¹` 的等式）；`linarith` 用 `≠` 假設（拆成兩種情形）；`grind` 最後試 `nlinarith`；`simp` 自己判定 `n < n`、`n ≤ n`、`n < n + 1`。範例中的 `-- Lean:` 手寫替代全部拿掉。`Std.Tensor`、`Std.TensorAD`、`Std.Nn` 改由 leeai 維護，Lee 的版本凍結 | v1.4.7 |
 
 ### M0：專案骨架
 

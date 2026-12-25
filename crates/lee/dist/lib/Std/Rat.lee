@@ -891,4 +891,19 @@ theorem mul_nonneg_of_nonpos_of_nonpos {a b : Rat} (ha : a ≤ 0) (hb : b ≤ 0)
   rw [← e]
   exact mul_nonneg (by linarith) (by linarith)
 
+/-- `a ≠ b` splits into `a < b` and `b < a` (`linarith` uses it). -/
+theorem lt_or_gt_of_ne (a b : Rat) (h : a ≠ b) : a < b ∨ b < a := by
+  cases (le_total : a ≤ b ∨ b ≤ a) with
+  | inl hab => exact Or.inl (lt_iff_le_and_ne.mpr ⟨hab, h⟩)
+  | inr hba => exact Or.inr (lt_iff_le_and_ne.mpr ⟨hba, fun e => h e.symm⟩)
+
+/-- `field_simp` drops each `q * (a * a⁻¹ - 1)` it added to a side. -/
+theorem fs_drop (L R t : Rat) (h : L = R + t) (ht : t = 0) : L = R := by
+  rw [ht, add_zero] at h
+  exact h
+
+theorem fs_term (q a : Rat) (h : a ≠ 0) : q * (a * a⁻¹ - 1) = 0 := by
+  rw [mul_inv_cancel a h]
+  ring
+
 end Rat

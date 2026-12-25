@@ -119,9 +119,11 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] `grind` 的 e-matching（依引理實例化）與非線性情形（`rabs_mul`）
 - [x] `ac_rfl`（`rfl`、`ring`、`omega` 依序嘗試）、`positivity`（`Rat`：乘積與平方的符號事實交給 `linarith`）、`norm_num`（`omega`、`linarith`、`positivity`、`ring`、`decide`、`rfl`，最後 `simp`）；`tests/accept/v15_tactics.lee`
 - [x] `nlinarith [facts]`：`linarith` 加上事實兩兩相乘（含平方；否定的目標也算一個事實，最多前 8 個），`Rat` 與 `Int`
-- [ ] `field_simp`（體的正規化，處理 `⁻¹` 與 `/`）；`positivity` 支援 `Int`、`Nat`、`/`、`^`
+- [x] `field_simp`：`Rat` 上的等式，用假設中的 `a ≠ 0` 消去 `a * a⁻¹`（把兩邊的差對 `a * a⁻¹ - 1` 做多項式除法），留下給 `ring` 的恆等式，`field_simp; ring` 和 Lean 一樣；`linarith` 會把 `a ≠ b` 假設拆成 `a < b` 或 `b < a`（`Rat`、`Int`）；`grind` 最後試 `nlinarith`
+- [ ] `field_simp` 處理 `/`（目前只處理 `⁻¹`）；`positivity` 支援 `Int`、`Nat`、`/`、`^`
 - [x] `linarith` 支援 `Int`（同一套證明憑證，`Int.lin_*` 引理；嚴格不等式依整數取整：`a < b` 即 `a + 1 ≤ b`）與 `Nat`（交給 `omega`）
-- [ ] `linarith` 支援一般有序體；`simp` 的算術化簡（像 Lean 的 simproc：`n < n`、`n < n + 1`）
+- [x] `simp` 自己判定 `if` 的條件 `n < n`、`n ≤ n`、`n < n + 1`（`Nat`），並有 `Nat.lt_self_iff_false` 等 `@[simp]` 引理
+- [ ] `linarith` 支援一般有序體
 - [x] `simp_all`：`simp at *` 之後以 `rfl`、`assumption`、`contradiction`、`cc`、`omega`、`decide` 收尾（還不會用一個假設改寫另一個，例如由 `hp : p` 與 `hq : p → q` 得到 `q`）
 - [x] `split` 與 `next h => …`（已可用）；`conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`，裡面可用任何 tactic，最後語法上的 `rfl`）；`rw` 不再改寫洞的脈絡參數（`conv` 用 `?u` 時會遇到）
 - [ ] `conv` 的 `ext x`、`in pat`；`rw` 支援 `@f R _ _` 的實例洞
@@ -230,4 +232,5 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-25 | 證明能力與標準函式庫優先（使用者要求）：v1.4 只做標準函式庫；新 v1.5 證明能力（v1.3 記下的缺口：`grind` 式自動化、`ac_rfl`、`field_simp` 等，加上原 v1.10 的 Lee 寫的 tactic）；系統程式改為 v1.6，其後 v1.7 HLS、v1.8 驗證 CPU、v1.9 驗證後端、v1.10 MLIR、v1.11 神經網路、v1.12 收尾 |
 | 2026-12-25 | 作業系統不放 v2.x，整個交給新專案 leeos（使用者要求，<https://github.com/ccc-lee/leeos>）：核心、定理 ⓪①、端到端定理都在 leeos；Lee 只做它需要的語言與工具鏈改動 |
 | 2026-12-25 | AI 交給新專案 leeai（使用者要求，<https://github.com/ccc-lee/leeai>）：v1.10 MLIR 後端與 v1.11 神經網路套件都在 leeai；Lee 只做它需要的語言與工具鏈改動 |
+| 2026-12-25 | `Std.Tensor`、`Std.TensorAD`、`Std.Nn` 交給 leeai 維護（使用者要求：Lee 本身沒用到 tensor）。v1.x 只能新增，所以 Lee 的這三個模組凍結不再修改、保留給現有程式，v2.0 移除；`Std.Matrix`、`Std.Complex` 是一般數學，留在 Lee |
 | 2026-12-25 | v1.4 的並行改為協作式執行緒（`Std.Thread`）：C runtime 的參照計數不是原子操作、VM 用 `Rc`，真正的 OS 執行緒要先改這兩者，留到 v1.x 完成後的效能階段；協作式執行緒的 API（`spawn`、`Chan`、`Mutex`、`Atomic`）之後改成真執行緒時不變。編碼與壓縮套件的往返定理只有 `Std.Hex`、`Std.Base64` 完成，其他（Utf8、Csv、Url、Toml、Deflate、Regex 語意）以測試驗證，定理移到 v1.5，作為證明自動化的試金石 |

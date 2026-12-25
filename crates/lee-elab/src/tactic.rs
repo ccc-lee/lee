@@ -1058,6 +1058,7 @@ impl<'a> Elab<'a> {
             }
             TacticKind::Ring => self.tac_ring(g, pos).map(|_| vec![]),
             TacticKind::Positivity => self.tac_positivity(g, pos).map(|_| vec![]),
+            TacticKind::FieldSimp(extra) => self.tac_field_simp(g, extra, pos).map(|ng| vec![ng]),
             TacticKind::Conv(seq) => {
                 let ng = self.tac_conv(g, seq, pos)?;
                 // As in Lean, `conv` ends with `try rfl`, at reducible
@@ -4279,6 +4280,26 @@ impl<'a> Elab<'a> {
                 rev: false,
                 e: app("ite_of_pos", ident("rfl", pos)),
             });
+            // Conditions `simp` decides by itself, as Lean's simprocs do:
+            // `n < n` is false, `n ≤ n` and `n < n + 1` are true.
+            if !only {
+                let hole = || ast::Expr {
+                    pos,
+                    kind: ast::ExprKind::Hole,
+                };
+                for (f, lemma) in [
+                    ("ite_of_neg", "Nat.lt_irrefl"),
+                    ("ite_of_pos", "Nat.le_refl"),
+                    ("ite_of_pos", "Nat.lt_succ_self"),
+                ] {
+                    if self.st.resolve_global(lemma).is_some() {
+                        pre.push(ast::RwRule {
+                            rev: false,
+                            e: app(f, app(lemma, hole())),
+                        });
+                    }
+                }
+            }
             pre.append(&mut all);
             all = pre;
         }
@@ -4992,6 +5013,240 @@ impl<'a> Elab<'a> {
         Ok(Some(self.read_logged(|s| s.close(g, &proof, pos))))
     }
 
+    /// `field_simp`: for `L = R` over `Rat` whose `a⁻¹`s have `a ≠ 0`
+    /// among the hypotheses, the goal `L = R + Σ qᵢ * (aᵢ * aᵢ⁻¹ - 1)`,
+    /// a polynomial identity (`ring` proves it). The `qᵢ` come from
+    /// dividing `L - R` by the `aᵢ * aᵢ⁻¹ - 1`; each added term is `0`
+    /// (`Rat.fs_term`) and is dropped again (`Rat.fs_drop`).
+    fn tac_field_simp(&mut self, g: &Goal, extra: &[ast::Expr], pos: Pos) -> EResult<Goal> {
+        self.enter(g);
+        if self.st.env.get("Rat.fs_drop").is_none() {
+            return err(pos, "`field_simp` needs `import Std.Rat`");
+        }
+        let gty = self.m.instantiate(&self.goal_ty(g));
+        let gty = beta_deep(&gty);
+        let (h, args) = gty.unfold_apps();
+        let rty = Expr::cnst("Rat".into(), vec![]);
+        if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 || args[0] != rty {
+            return err(pos, "`field_simp`: the goal must be an equation over `Rat`");
+        }
+        let (l, r) = (self.zeta_locals(&args[1]), self.zeta_locals(&args[2]));
+        // Facts `a ≠ 0`: the hypotheses and the given terms.
+        let mut facts: Vec<(Expr, Expr)> = Vec::new();
+        for id in self.m.live.clone() {
+            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+            facts.push((Expr::fvar(id), ty));
+        }
+        for e in extra {
+            let (v, _) = self.elab(e, None)?;
+            self.synthesize(false)?;
+            let v = self.m.instantiate(&v);
+            let ty = self.infer(&v, pos)?;
+            facts.push((v, self.m.instantiate(&ty)));
+        }
+        let mut atoms: Vec<Expr> = Vec::new();
+        let mut same = |a: &Expr, b: &Expr| a == b;
+        let pl = fs_reify(&l, &rty, &mut atoms, &mut same);
+        let pr = fs_reify(&r, &rty, &mut atoms, &mut same);
+        let mut p = fs_add(&pl, &fs_neg(&pr));
+        // The inverses: atom index, `a`, `a`'s polynomial, proof of `a ≠ 0`.
+        let mut invs: Vec<(usize, Expr, FPoly, Expr)> = Vec::new();
+        let mut i = 0;
+        while i < atoms.len() {
+            let at = atoms[i].clone();
+            let (ah, aargs) = at.unfold_apps();
+            if ah.const_name().map(|n| &**n) == Some("Inv.inv")
+                && aargs.len() == 3
+                && aargs[0] == rty
+            {
+                let a = aargs[2].clone();
+                let pa = fs_reify(&a, &rty, &mut atoms, &mut same);
+                let mut proof = None;
+                for (pf, ty) in &facts {
+                    let ty = beta_deep(ty);
+                    let (fh, fa) = ty.unfold_apps();
+                    let eq = match (fh.const_name().map(|n| &**n), fa.len()) {
+                        (Some("Ne"), 3) => Some(fa.clone()),
+                        (Some("Not"), 1) => {
+                            let (h2, a2) = fa[0].unfold_apps();
+                            (h2.const_name().map(|n| &**n) == Some("Eq") && a2.len() == 3)
+                                .then_some(a2)
+                        }
+                        _ => None,
+                    };
+                    let Some(eq) = eq else { continue };
+                    if eq[0] != rty || eq[1] != a {
+                        continue;
+                    }
+                    let mut dummy = Vec::new();
+                    let z = fs_reify(&eq[2], &rty, &mut dummy, &mut |x: &Expr, y: &Expr| x == y);
+                    if z.is_empty() {
+                        proof = Some(pf.clone());
+                        break;
+                    }
+                }
+                if let Some(pf) = proof {
+                    invs.push((i, a, pa, pf));
+                }
+            }
+            i += 1;
+        }
+        if invs.is_empty() {
+            return err(
+                pos,
+                "`field_simp`: no `a⁻¹` in the goal with `a ≠ 0` among the hypotheses",
+            );
+        }
+        let inv_atoms: Vec<usize> = invs.iter().map(|x| x.0).collect();
+        let key = |m: &Vec<u32>| {
+            let inv: u32 = inv_atoms
+                .iter()
+                .map(|&j| m.get(j).copied().unwrap_or(0))
+                .sum();
+            let tot: u32 = m.iter().sum();
+            (inv, tot, m.clone())
+        };
+        // Divisors `a * a⁻¹ - 1` and their leading terms.
+        let divs: Vec<FPoly> = invs
+            .iter()
+            .map(|(j, _, pa, _)| fs_add(&fs_mul(pa, &fs_var(*j)), &fs_const(-1)))
+            .collect();
+        let lead = |q: &FPoly| {
+            q.iter()
+                .max_by_key(|(m, _)| key(m))
+                .map(|(m, c)| (m.clone(), *c))
+        };
+        let lts: Vec<(Vec<u32>, i128)> = divs.iter().map(|d| lead(d).unwrap()).collect();
+        let mut quots: Vec<FPoly> = vec![FPoly::new(); divs.len()];
+        let mut steps = 0;
+        while let Some((m, c)) = lead(&p) {
+            steps += 1;
+            if steps > 10_000 {
+                break;
+            }
+            let mut done = false;
+            for (j, (lm, lc)) in lts.iter().enumerate() {
+                let divides = lm
+                    .iter()
+                    .enumerate()
+                    .all(|(k, e)| m.get(k).copied().unwrap_or(0) >= *e);
+                if divides && *lc != 0 && c % lc == 0 {
+                    let mono: Vec<u32> = (0..m.len().max(lm.len()))
+                        .map(|k| m.get(k).copied().unwrap_or(0) - lm.get(k).copied().unwrap_or(0))
+                        .collect();
+                    let t = fs_trim(FPoly::from([(mono, c / lc)]));
+                    quots[j] = fs_add(&quots[j], &t);
+                    p = fs_add(&p, &fs_neg(&fs_mul(&t, &divs[j])));
+                    done = true;
+                    break;
+                }
+            }
+            if !done {
+                return err(
+                    pos,
+                    "`field_simp`: the two sides do not agree once each `a * a⁻¹` is `1`",
+                );
+            }
+        }
+        // The `qᵢ` as terms, with the instances `ring` reads.
+        let sort = self.infer(&rty, pos)?;
+        let sort = self.whnf(&sort, pos)?;
+        let Kind::Sort(Level::Succ(u)) = sort.kind() else {
+            return err(pos, "`field_simp`: internal error (universe)");
+        };
+        let u = (**u).clone();
+        let live = self.m.live.clone();
+        let mut insts = Vec::new();
+        for class in ["Add", "Mul", "Neg", "NatCast"] {
+            let goal = Expr::app(Expr::cnst(class.into(), vec![u.clone()]), rty.clone());
+            match self.synth(&goal, &live, 0, pos)? {
+                Some(i) => insts.push(i),
+                None => return err(pos, format!("`field_simp`: no `{class} Rat` instance")),
+            }
+        }
+        let op = |name: &str, inst: &Expr, xs: Vec<Expr>| {
+            let mut a = vec![rty.clone(), inst.clone()];
+            a.extend(xs);
+            Expr::apps(Expr::cnst(name.into(), vec![u.clone()]), a)
+        };
+        let num = |k: u128| {
+            op(
+                "NatCast.natCast",
+                &insts[3],
+                vec![Expr::nat(lee_core::bignum::BigNat::from_u64(k as u64))],
+            )
+        };
+        let mk_poly = |q: &FPoly| -> Expr {
+            let mut acc: Option<Expr> = None;
+            for (m, c) in q {
+                let mut t: Option<Expr> = None;
+                for (k, e) in m.iter().enumerate() {
+                    for _ in 0..*e {
+                        t = Some(match t {
+                            None => atoms[k].clone(),
+                            Some(x) => op("Mul.mul", &insts[1], vec![x, atoms[k].clone()]),
+                        });
+                    }
+                }
+                let a = c.unsigned_abs();
+                let t = match t {
+                    None => num(a),
+                    Some(x) if a == 1 => x,
+                    Some(x) => op("Mul.mul", &insts[1], vec![num(a), x]),
+                };
+                let t = if *c < 0 {
+                    op("Neg.neg", &insts[2], vec![t])
+                } else {
+                    t
+                };
+                acc = Some(match acc {
+                    None => t,
+                    Some(x) => op("Add.add", &insts[0], vec![x, t]),
+                });
+            }
+            acc.unwrap_or_else(|| num(0))
+        };
+        // `L = R + t₁ + … + tₖ`, then drop each `tᵢ`.
+        let mut layers: Vec<(Expr, Expr)> = Vec::new();
+        let mut rk = r.clone();
+        let mut final_ty = None;
+        for (j, (_, a, _, nz)) in invs.iter().enumerate() {
+            if quots[j].is_empty() {
+                continue;
+            }
+            let q = mk_poly(&quots[j]);
+            let ht = self.mk_app_const("Rat.fs_term", vec![], vec![q, a.clone(), nz.clone()]);
+            let hty = self.infer(&ht, pos)?;
+            let hty = self.m.instantiate(&hty);
+            let (_, ha) = hty.unfold_apps();
+            let t = ha[1].clone();
+            let f = self.mk_app_const("Rat.fs_drop", vec![], vec![l.clone(), rk.clone(), t]);
+            let fty = self.infer(&f, pos)?;
+            let fty = self.whnf(&self.m.instantiate(&fty), pos)?;
+            let Kind::Pi(_, dom, _) = fty.kind() else {
+                return err(pos, "`field_simp`: internal error (shape)");
+            };
+            let dom = dom.clone();
+            let (_, da) = dom.unfold_apps();
+            rk = da[2].clone();
+            final_ty = Some(dom);
+            layers.push((f, ht));
+        }
+        let Some(final_ty) = final_ty else {
+            return err(
+                pos,
+                "`field_simp`: the two sides already agree as polynomials (use `ring`)",
+            );
+        };
+        let ng = self.new_goal(final_ty);
+        let mut pf = ng.hole.clone();
+        for (f, ht) in layers.into_iter().rev() {
+            pf = Expr::apps(f, [pf, ht]);
+        }
+        self.close(g, &pf, pos)?;
+        Ok(ng)
+    }
+
     /// `ring` over `Int`: both sides as `Ring.ITerm`s, whose positive and
     /// negative parts are compared as `Nat` polynomials (`Ring.iprove`).
     fn tac_ring_int(&mut self, g: &Goal, l: &Expr, r: &Expr, pos: Pos) -> EResult<()> {
@@ -5364,8 +5619,85 @@ impl<'a> Elab<'a> {
             ext.push((v, ty));
         }
         let gty = self.m.instantiate(&self.goal_ty(g));
-        let pf = self.lin_prove(&gty, &ext, pos)?;
+        let pf = self.lin_prove_ne(&gty, &ext, 0, pos)?;
         self.close(g, &pf, pos)
+    }
+
+    /// `lin_prove`, and when it fails, case splits on hypotheses `a ≠ b`
+    /// (from the `skip`-th on, at most four): `a < b` or `b < a`.
+    fn lin_prove_ne(
+        &mut self,
+        gty: &Expr,
+        ext: &[(Expr, Expr)],
+        skip: usize,
+        pos: Pos,
+    ) -> EResult<Expr> {
+        let mk = self.m.mark();
+        let first = match self.lin_prove(gty, ext, pos) {
+            Ok(p) => return Ok(p),
+            Err(e) => e,
+        };
+        self.m.rollback(mk);
+        let lemma = format!("{}.lt_or_gt_of_ne", self.lin_ty);
+        if skip >= 4 || self.st.env.get(&lemma).is_none() {
+            return Err(first);
+        }
+        let lt = self.lin_ty;
+        let mut cands: Vec<(Expr, Expr)> = Vec::new();
+        for id in self.m.live.clone() {
+            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+            cands.push((Expr::fvar(id), ty));
+        }
+        cands.extend(ext.iter().cloned());
+        // `a ≠ b` over the carrier: (proof, a, b).
+        let mut nes: Vec<(Expr, Expr, Expr)> = Vec::new();
+        for (p, ty) in cands {
+            let ty = beta_deep(&self.m.instantiate(&ty));
+            let (h, args) = ty.unfold_apps();
+            let eq = match (h.const_name().map(|n| &**n), args.len()) {
+                (Some("Ne"), 3) => Some(args.clone()),
+                (Some("Not"), 1) => {
+                    let (h2, a2) = args[0].unfold_apps();
+                    (h2.const_name().map(|n| &**n) == Some("Eq") && a2.len() == 3).then_some(a2)
+                }
+                _ => None,
+            };
+            if let Some(a) = eq {
+                if a[0].const_name().map(|n| &**n) == Some(lt) {
+                    nes.push((p, a[1].clone(), a[2].clone()));
+                }
+            }
+        }
+        let Some((p, a, b)) = nes.get(skip).cloned() else {
+            return Err(first);
+        };
+        let or_pf = self.mk_app_const(&lemma, vec![], vec![a.clone(), b.clone(), p]);
+        let or_ty = self.infer(&or_pf, pos)?;
+        let or_ty = self.m.instantiate(&or_ty);
+        let (_, oa) = or_ty.unfold_apps();
+        if oa.len() != 2 {
+            return Err(first);
+        }
+        let (lt_ab, lt_ba) = (oa[0].clone(), oa[1].clone());
+        let branch = |s: &mut Self, hty: &Expr| -> EResult<Expr> {
+            let x =
+                s.m.push_local("h✝ne", hty.clone(), None, BinderInfo::Default);
+            let mut ext2 = ext.to_vec();
+            ext2.push((x.clone(), hty.clone()));
+            let r = s.lin_prove_ne(gty, &ext2, skip + 1, pos);
+            let r = r.map(|pf| s.m.mk_lam(std::slice::from_ref(&x), pf));
+            s.m.pop_locals(1);
+            r
+        };
+        let (l, r) = match (branch(self, &lt_ab), branch(self, &lt_ba)) {
+            (Ok(l), Ok(r)) => (l, r),
+            _ => return Err(first),
+        };
+        Ok(self.mk_app_const(
+            "Or.elim",
+            vec![],
+            vec![lt_ab, lt_ba, gty.clone(), or_pf, l, r],
+        ))
     }
 
     /// `0 < e` to `0 ≤ e`.
@@ -8372,4 +8704,104 @@ fn zeta_all(e: &Expr) -> Expr {
         Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, zeta_all(x)),
         _ => e.clone(),
     }
+}
+
+/// A polynomial over atoms: exponents (trailing zeros dropped) to coefficients.
+type FPoly = std::collections::BTreeMap<Vec<u32>, i128>;
+
+fn fs_trim(p: FPoly) -> FPoly {
+    let mut out = FPoly::new();
+    for (mut m, c) in p {
+        while m.last() == Some(&0) {
+            m.pop();
+        }
+        if c != 0 {
+            *out.entry(m).or_insert(0) += c;
+        }
+    }
+    out.retain(|_, c| *c != 0);
+    out
+}
+
+fn fs_const(c: i128) -> FPoly {
+    fs_trim(FPoly::from([(vec![], c)]))
+}
+
+fn fs_var(i: usize) -> FPoly {
+    let mut m = vec![0; i + 1];
+    m[i] = 1;
+    FPoly::from([(m, 1)])
+}
+
+fn fs_add(a: &FPoly, b: &FPoly) -> FPoly {
+    let mut out = a.clone();
+    for (m, c) in b {
+        *out.entry(m.clone()).or_insert(0) += c;
+    }
+    fs_trim(out)
+}
+
+fn fs_neg(a: &FPoly) -> FPoly {
+    a.iter().map(|(m, c)| (m.clone(), -c)).collect()
+}
+
+fn fs_mul(a: &FPoly, b: &FPoly) -> FPoly {
+    let mut out = FPoly::new();
+    for (ma, ca) in a {
+        for (mb, cb) in b {
+            let m: Vec<u32> = (0..ma.len().max(mb.len()))
+                .map(|k| ma.get(k).copied().unwrap_or(0) + mb.get(k).copied().unwrap_or(0))
+                .collect();
+            *out.entry(m).or_insert(0) += ca * cb;
+        }
+    }
+    fs_trim(out)
+}
+
+/// A `Rat` term as a polynomial, reading what `ring` reads; anything else
+/// (`a⁻¹` included) is an atom.
+fn fs_reify(e: &Expr, rty: &Expr, atoms: &mut Vec<Expr>, same: Same) -> FPoly {
+    let (h, args) = e.unfold_apps();
+    let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+    let here = |x: &Expr| x == rty;
+    match (name.as_str(), args.len()) {
+        ("Add.add", 4) if here(&args[0]) => {
+            let a = fs_reify(&args[2], rty, atoms, same);
+            let b = fs_reify(&args[3], rty, atoms, same);
+            return fs_add(&a, &b);
+        }
+        ("Mul.mul", 4) if here(&args[0]) => {
+            let a = fs_reify(&args[2], rty, atoms, same);
+            let b = fs_reify(&args[3], rty, atoms, same);
+            return fs_mul(&a, &b);
+        }
+        ("Sub.sub", 4) if here(&args[0]) => {
+            let a = fs_reify(&args[2], rty, atoms, same);
+            let b = fs_reify(&args[3], rty, atoms, same);
+            return fs_add(&a, &fs_neg(&b));
+        }
+        ("Neg.neg", 3) if here(&args[0]) => {
+            let a = fs_reify(&args[2], rty, atoms, same);
+            return fs_neg(&a);
+        }
+        ("OfNat.ofNat", 3) if here(&args[0]) => {
+            if let Some(k) = nat_lit(&args[1]) {
+                return fs_const(k as i128);
+            }
+        }
+        ("NatCast.natCast", 3) if here(&args[0]) => {
+            if let Some(k) = nat_lit(&args[2]) {
+                return fs_const(k as i128);
+            }
+        }
+        _ => {}
+    }
+    let i = match atoms.iter().position(|a| same(a, e)) {
+        Some(i) => i,
+        None => {
+            atoms.push(e.clone());
+            atoms.len() - 1
+        }
+    };
+    fs_var(i)
 }

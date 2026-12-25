@@ -1,3 +1,7 @@
+-- Frozen: maintained in leeai (github.com/ccc-lee/leeai) since 2026-12-25.
+-- Lee keeps this copy unchanged so existing programs still compile, and
+-- removes it in v2.0.
+
 -- Tensors whose shape is part of their type: `Vec α n` has length `n`,
 -- `Matrix α m n` is `m` rows of `n`, and `Tensor α [d₀, …, dₖ]` nests
 -- vectors. Operations on mismatched shapes do not type-check, and no

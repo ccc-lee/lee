@@ -426,6 +426,9 @@ pub enum TacticKind {
     Ring,
     /// `positivity`: `0 < e`, `0 ≤ e` from sign facts about products
     Positivity,
+    /// `field_simp [hs]`: an equation over `Rat` with `a⁻¹`s (and `a ≠ 0`
+    /// among the hypotheses) to a polynomial identity for `ring`.
+    FieldSimp(Vec<Expr>),
     /// `conv => path… tactics`: rewrite only at the subterm the path picks
     Conv(Vec<Tactic>),
     /// Inside `conv`: `lhs`, `rhs`, `arg i` (explicit arguments, from 1)

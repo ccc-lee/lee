@@ -353,10 +353,8 @@ $`\left|\frac1{g(x)}\right|<\frac1{m/2}`$
 本目錄從 minimath 的 `calculus/*.lean` 移植而來，定理與證明結構不變。改動處如下：
 
 - **謂詞定義改為 `abbrev`。** `Converges`、`IsCauchy`、`SeqLimit`、`EpsDeltaLimit`、`Near`、`Limit`、`Continuous` 等在 Lean 是 `def`，證明中隨處展開。Lee 的 `def` 預設不展開，而這些只是命題的縮寫，所以改為 `abbrev`。
-- **`grind`。** v1.5 起 Lee 有 `grind [定義]`（展開定義、拆 `if` 與 `∧`/`↔`，再用 `linarith`、`omega`、`ring`、`cc` 等收尾；是固定的搜尋，不是 Lean 的 e-matching）：`rabs_nonneg`、`rabs_lt`、`rabs_add`、`near_iff_rabs` 直接寫 `grind`。其餘仍留有 `-- Lean: grind` 註解：
-  - 線性不等式（`rabs` 拆成情形之後）用 `linarith`；
-  - 多項式恆等式用 `ring`；
-  - 含 `⁻¹` 的恆等式（`(g x)⁻¹ - M⁻¹ = (M - g x) * ((g x)⁻¹ * M⁻¹)` 等）先用 `ring` 整理成含 `a * a⁻¹` 的形式，再以 `Rat.mul_inv_cancel` 消去。Lean 的 `grind` 會做這種體（field）上的正規化，Lee 的 `ring` 只做交換環。
+- **`grind`。** v1.5 起 Lee 有 `grind [定義]`（展開定義、拆 `if` 與 `∧`/`↔`，再用 `linarith`、`omega`、`ring`、`cc`、`nlinarith` 等收尾；是固定的搜尋，不是 Lean 的 e-matching）：`rabs_nonneg`、`rabs_lt`、`rabs_add`、`rabs_mul`、`rabs_pos`、`near_iff_rabs` 直接寫 `grind`。`rabs_mul` 的各個符號情形靠 `nlinarith`（事實兩兩相乘），`rabs_pos` 靠 `linarith` 把 `x ≠ 0` 拆成 `x < 0` 或 `0 < x`。
+- **`field_simp`。** 含 `⁻¹` 的恆等式（`(g x)⁻¹ - M⁻¹ = (M - g x) * ((g x)⁻¹ * M⁻¹)`）寫成 `field_simp; ring`，和 Lean 一樣：`field_simp` 用假設中的 `a ≠ 0` 消去 `a * a⁻¹`，剩下交換環上的恆等式給 `ring`。
 - **`ac_rfl`。** v1.3 時 Lee 沒有 `ac_rfl`，三處加法結合／交換律的等式用 `Rat.add_assoc`、`Rat.add_comm` 逐步改寫；v1.5 起直接寫 `ac_rfl`。
 - **`simp [rabs]` 換成 `if_pos`／`if_neg`。** 改寫 `rabs` 的條件分支時直接指名分支。
 - **`next h => …` 換成 `by_cases`。** v1.3 時 Lee 的 `split` 產生的假設不能用 `next` 命名；v1.5 起可以。

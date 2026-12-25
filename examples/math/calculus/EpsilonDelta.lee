@@ -201,19 +201,7 @@ theorem rabs_add (x y : Rat) : rabs (x + y) ≤ rabs x + rabs y := by
   grind [rabs]
 
 theorem rabs_mul (x y : Rat) : rabs (x * y) = rabs x * rabs y := by
-  have e1 := Rat.mul_neg x y
-  have e2 := Rat.neg_mul x y
-  have e3 : -x * -y = x * y := by rw [Rat.neg_mul, Rat.mul_neg, Rat.neg_neg]
-  by_cases hx : 0 ≤ x <;> by_cases hy : 0 ≤ y
-  · have := Rat.mul_nonneg hx hy
-    unfold rabs; rw [if_pos this, if_pos hx, if_pos hy]
-  -- Lean: `grind` in each case
-  · have := Rat.mul_nonneg hx (show 0 ≤ -y by linarith)
-    unfold rabs; rw [if_pos hx, if_neg hy]; split <;> linarith
-  · have := Rat.mul_nonneg (show 0 ≤ -x by linarith) hy
-    unfold rabs; rw [if_neg hx, if_pos hy]; split <;> linarith
-  · have := Rat.mul_nonneg (show 0 ≤ -x by linarith) (show 0 ≤ -y by linarith)
-    unfold rabs; rw [if_neg hx, if_neg hy]; split <;> linarith
+  grind [rabs]
 
 theorem near_iff_rabs {a r x : Rat} : Near a r x ↔ rabs (x - a) < r := by
   rw [rabs_lt]
@@ -279,13 +267,7 @@ theorem rabs_sub_comm (x y : Rat) : rabs (x - y) = rabs (y - x) := by
   unfold rabs; split <;> split <;> linarith
 
 theorem rabs_pos {x : Rat} (h : x ≠ 0) : 0 < rabs x := by
-  -- Lean: `grind` (`linarith` does not use `≠`)
-  unfold rabs
-  by_cases hx : 0 ≤ x
-  · rw [if_pos hx]
-    exact Rat.lt_iff_le_and_ne.mpr ⟨hx, fun e => h e.symm⟩
-  · rw [if_neg hx]
-    linarith
+  grind [rabs]
 
 theorem rabs_inv (x : Rat) : rabs x⁻¹ = (rabs x)⁻¹ := by
   by_cases h0 : x = 0
@@ -332,10 +314,8 @@ theorem limit_inv {g : Rat → Rat} {a M : Rat} (hg : Limit g a M) (hM : M ≠ 0
     rw [if_pos Rat.le_refl] at hgpos
     exact Rat.lt_irrefl hgpos
   apply near_iff_rabs.mpr
-  -- Lean: `grind` (field normalization)
   have iden : (g x)⁻¹ - M⁻¹ = (M - g x) * ((g x)⁻¹ * M⁻¹) := by
-    have e : (M - g x) * ((g x)⁻¹ * M⁻¹) = (g x)⁻¹ * (M * M⁻¹) - M⁻¹ * (g x * (g x)⁻¹) := by ring
-    rw [e, Rat.mul_inv_cancel M hM, Rat.mul_inv_cancel (g x) hg0]
+    field_simp
     ring
   show rabs ((g x)⁻¹ - M⁻¹) < ε
   rw [iden, rabs_mul, rabs_mul, rabs_inv, rabs_inv, hs]

@@ -2057,6 +2057,21 @@ impl Parser {
             }
             "ring" => k(TacticKind::Ring),
             "positivity" => k(TacticKind::Positivity),
+            "field_simp" => {
+                let mut extra = Vec::new();
+                if self.eat_sym("[") {
+                    if !self.is_sym("]") {
+                        loop {
+                            extra.push(self.term()?);
+                            if !self.eat_sym(",") {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect_sym("]")?;
+                }
+                k(TacticKind::FieldSimp(extra))
+            }
             // `grind [f, …]`: unfold the names everywhere, then close the
             // goal with the deciders, splitting `if`s (three deep) and
             // `∧`/`↔` goals first when needed. A fixed search, not Lean's
@@ -4383,6 +4398,8 @@ fn grind_tactic(p: &Parser, names: Vec<String>, pos: Pos) -> TacticKind {
             vec![t(TacticKind::Ring)],
             vec![t(TacticKind::Positivity)],
             vec![t(TacticKind::Cc)],
+            // Products of facts, last: the costliest.
+            vec![t(TacticKind::Nlinarith(vec![]))],
         ]))
     };
     // `∧` goals, after introducing hypotheses.

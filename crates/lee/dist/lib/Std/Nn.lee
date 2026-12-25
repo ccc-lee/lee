@@ -1,3 +1,7 @@
+-- Frozen: maintained in leeai (github.com/ccc-lee/leeai) since 2026-12-25.
+-- Lee keeps this copy unchanged so existing programs still compile, and
+-- removes it in v2.0.
+
 -- Neural networks on shape-typed tensors (`Std.Tensor`) in fixed point:
 -- an `Int` `a` stands for `a / Nn.scale`. A dense layer's forward pass,
 -- its backward pass (reverse-mode gradients, written out per layer), and

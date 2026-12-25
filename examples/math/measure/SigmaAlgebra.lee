@@ -416,8 +416,7 @@ noncomputable def dirac (x : α) : Measure (SigmaAlg.powerset α) where
               have h3 : n ≠ k := by omega
               simp [h1, h2, h3, Rat.add_zero]
             · by_cases h4 : n = k
-              -- Lean: `simp [Rat.zero_add]`（Lean 的 simp 自己判定 `n < n`、`n < n + 1`）
-              · subst h4; simp [Rat.zero_add, Nat.lt_irrefl n, Nat.lt_succ_self n]
+              · subst h4; simp [Rat.zero_add]
               · have h5 : ¬ k < n + 1 := by omega
                 simp [h1, h4, h5, Rat.add_zero]
       have hU : iUnion A x := ⟨k, hk⟩

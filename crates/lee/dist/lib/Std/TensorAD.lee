@@ -1,3 +1,8 @@
+/-! Frozen: maintained in leeai (github.com/ccc-lee/leeai) since 2026-12-25.
+Lee keeps this copy unchanged so existing programs still compile, and
+removes it in v2.0.
+-/
+
 /-! Reverse-mode automatic differentiation over matrices whose shapes are
 in the types: `TExpr m n` is an `m × n` matrix expression of parameters
 (numbered matrices) and constants, and `TExpr.grad` gives the gradient of

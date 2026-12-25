@@ -1,0 +1,30 @@
+-- v1.5: `field_simp`, `linarith` with `≠`, `simp` deciding `n < n`, `grind`
+-- with nonlinear sign cases.
+import Std.Rat
+import Std.Int
+import Std.Arith
+
+theorem fs1 (a M : Rat) (ha : a ≠ 0) (hM : M ≠ 0) : a⁻¹ - M⁻¹ = (M - a) * (a⁻¹ * M⁻¹) := by
+  field_simp
+  ring
+
+theorem fs2 (a b : Rat) (ha : a ≠ 0) (hab : a * b ≠ 0) :
+    (a * b)⁻¹ * (a * b) * a⁻¹ * a = 1 := by
+  field_simp
+  ring
+
+theorem ne_rat (x : Rat) (h : x ≠ 0) (h2 : 0 ≤ x) : 0 < x := by linarith
+
+theorem ne_int (x : Int) (h : x ≠ 0) (h2 : 0 ≤ x) : 1 ≤ x := by linarith
+
+theorem simp_lt_self (n : Nat) : (if n < n then (1 : Nat) else 0) = 0 := by simp
+
+theorem simp_lt_succ (n : Nat) : (if n < n + 1 then (1 : Nat) else 0) = 1 := by simp
+
+def rabs (x : Rat) : Rat := if 0 ≤ x then x else -x
+
+theorem rabs_mul (x y : Rat) : rabs (x * y) = rabs x * rabs y := by
+  grind [rabs]
+
+theorem rabs_pos {x : Rat} (h : x ≠ 0) : 0 < rabs x := by
+  grind [rabs]
