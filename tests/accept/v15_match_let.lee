@@ -1,0 +1,22 @@
+-- v1.5: `match` on a `let`-bound local when the result type is unknown
+-- (formerly "postponed argument" / step limit).
+def f1 (t : List Nat) : IO Unit := do
+  let after := List.drop 1 t
+  let y := match after with
+    | [] => 0
+    | x :: _ => x
+  IO.println (toString y)
+
+def f2 (t : List Nat) : Nat :=
+  let after := List.drop 1 t
+  let y := match after with
+    | [] => 0
+    | x :: _ => x
+  y + 1
+
+def f3 (t : List Nat) : IO Unit := do
+  let after := List.drop 1 t
+  let r ← match after with
+    | [] => pure 0
+    | x :: _ => pure x
+  IO.println (toString r)

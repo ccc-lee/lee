@@ -65,8 +65,13 @@ impl<'a> Elab<'a> {
                 vars.push(x);
             }
         }
+        // A `let`-bound discriminant (`let after := …; match after`) was
+        // generalized like any term, but a hole made before the match
+        // depends on the `let` variable itself: drop it too, as a local
+        // discriminant is dropped.
         let drop: Vec<u64> = vars
             .iter()
+            .chain(gen.iter().map(|(_, v)| v))
             .filter_map(|v| match v.kind() {
                 Kind::FVar(id) => Some(*id),
                 _ => None,
@@ -74,6 +79,7 @@ impl<'a> Elab<'a> {
             .collect();
         self.m.prune(&goal, &drop);
         let goal = self.m.instantiate(&goal);
+
         let r = self.elab_match_on(vars, arms, &goal, pos);
         let xs: Vec<Expr> = gen.iter().map(|(x, _)| x.clone()).collect();
         let r = r.map(|t| self.m.mk_lam(&xs, t));

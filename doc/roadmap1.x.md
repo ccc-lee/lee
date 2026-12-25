@@ -133,7 +133,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] `Std.Csv` 的往返定理 `Csv.parse_render`（沒有空列時 `parse (render rows) = some rows`；parser 改成每次讀一個字元的狀態機，結構遞迴、可證明）；`Std.Url` 的 `Url.decode_encode`（字元都是純量值時 `decode (encode s) = some s`；百分比解碼同樣改成逐字元）
 - [ ] v1.4 標準函式庫留下的往返定理：`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
 - [ ] 證明工具的缺口（寫 Utf8 證明時遇到）：`omega` 對含乘法與 `/`、`%` 的目標產生的證明超過 kernel 的步數上限（`(192 + n / 64 - 192) * 64 + n % 64 = n`）；`rw [if_pos (by omega)]` 在比對樣式前就展開 `by`；`simp [f]` 對有重疊樣式的定義（`[f]` 之後的 `f :: fs`）產生的等式不成立（v1.4.9 已修：後面的分支在前面分支用建構子的位置拆開，`xs@(_ :: _)` 保留變數名；帶宇宙參數的 def（`List.any` 等）的等式也能用了，`tests/accept/v15_simp_eqns.lee`）（Lean 會把後面的樣式拆開）；別的命名空間的定義的等式已修好（等式的右邊在定義所在的命名空間解析名稱）；`omega` 不會處理否定的合取假設
-- [ ] elaborator：`match` 的判別式是 `let` 綁定的區域變數（`let after := …; match after with …`）而結果型別未知時失敗（`do` 區塊中顯示為「internal: postponed argument」）。原因：洞（metavariable）的 spine 含 `let` 變數，`match` 把它一般化後 spine 不再是 pattern（`?m t (List.drop 1 t)`）。在 spine 去掉 `let` 變數、或一階近似都會破壞 prelude（結構遞迴的 `_below`、`pure`），需要像 Lean 一樣把洞的脈絡與 spine 分開。暫時的寫法：標註型別或改用輔助函式
+- [x] elaborator：`match` 的判別式是 `let` 綁定的區域變數（`let after := …; match after with …`）而結果型別未知時失敗（「internal: postponed argument」或 step limit）。修法：判別式被一般化時，事先建立的洞若依賴那個 `let` 變數，也把它從洞的脈絡中去掉（和一般區域變數判別式相同）；`tests/accept/v15_match_let.lee`
 
 - [x] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic（`run_tac f`，`f : Meta.Goal → String`，`Std.Meta`）
 - [x] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任
