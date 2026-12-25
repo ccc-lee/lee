@@ -1,0 +1,22 @@
+-- lee check time grows about 3.5x per `let` before the two `let mut` updated in the inner `if`
+-- (4 lets: 2 s, 5: 7 s, 6: 26 s; leeai #5). Profile: Meta::instantiate / beta / drop.
+-- doc/repro/instantiate_memo.patch (memoized instantiate) cuts 6 lets to 8 s but does not fix it.
+def pool (n k : Nat) (x : Array Float) : Array Float := Id.run do
+  let mut dx : Array Float := Array.mkArray n 0.0
+  for q in List.range n do
+    let a0 := q % 3
+    let a1 := q % 4
+    let a2 := q % 5
+    let a3 := q % 6
+    let a4 := q % 7
+    let a5 := q % 8
+    let mut best := 0
+    let mut bv := -Float.inf
+    for t in List.range k do
+      let p := q + t + a0 + a1 + a2 + a3 + a4 + a5
+      let v := x.get! p
+      if Float.lt bv v then
+        best := p
+        bv := v
+    dx := dx.set! best 1.0
+  return dx

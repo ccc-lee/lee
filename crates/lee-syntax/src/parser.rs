@@ -3129,6 +3129,37 @@ impl Parser {
                 });
             }
             let name = self.ident()?;
+            // `let f (x : T) : R := v`: a local function, `fun (x : T) => (v : R)`.
+            let binders = if mutable {
+                Vec::new()
+            } else {
+                self.binder_groups(true)?
+            };
+            if !binders.is_empty() {
+                let ty = if self.eat_sym(":") {
+                    Some(self.term()?)
+                } else {
+                    None
+                };
+                self.expect_sym(":=")?;
+                let mut val = self.term()?;
+                if let Some(t) = ty {
+                    val = Expr {
+                        pos,
+                        kind: ExprKind::Ascribe(Box::new(val), Box::new(t)),
+                    };
+                }
+                return Ok(DoStmt::Let {
+                    name,
+                    ty: None,
+                    val: Expr {
+                        pos,
+                        kind: ExprKind::Lam(binders, Box::new(val)),
+                    },
+                    mutable,
+                    pos,
+                });
+            }
             let ty = if self.eat_sym(":") {
                 Some(self.term()?)
             } else {

@@ -1,0 +1,120 @@
+diff --git a/crates/lee-elab/src/meta.rs b/crates/lee-elab/src/meta.rs
+index a2aec85..243599f 100644
+--- a/crates/lee-elab/src/meta.rs
++++ b/crates/lee-elab/src/meta.rs
+@@ -90,6 +90,12 @@ pub struct Meta<'e> {
+     fuel: u64,
+     /// Declaration order, for lazy delta: later definitions unfold first.
+     height: HashMap<Name, usize>,
++    /// Each assigned hole's value as last instantiated. Assignments only
++    /// grow (until a rollback, which clears this), so a memo stays equal
++    /// to the value; without it, a value that mentions other assigned
++    /// holes is expanded again at every use, exponentially in the nesting
++    /// (a `do` block with a few `let`s and two `let mut`s took minutes).
++    inst_memo: std::cell::RefCell<HashMap<u64, Expr>>,
+ }
+ 
+ impl<'e> Meta<'e> {
+@@ -119,6 +125,7 @@ impl<'e> Meta<'e> {
+             cur_pos: (0, 0),
+             fuel: 20_000_000,
+             height,
++            inst_memo: std::cell::RefCell::new(HashMap::new()),
+         }
+     }
+ 
+@@ -260,6 +267,9 @@ impl<'e> Meta<'e> {
+     }
+ 
+     pub fn rollback(&mut self, m: Mark) {
++        if self.trail.len() > m.trail {
++            self.inst_memo.borrow_mut().clear();
++        }
+         while self.trail.len() > m.trail {
+             match self.trail.pop().unwrap() {
+                 Trail::Term(id) => self.mvars[id as usize].val = None,
+@@ -436,41 +446,68 @@ impl<'e> Meta<'e> {
+         if !e.has_mvar() {
+             return e.clone();
+         }
+-        match e.kind() {
+-            Kind::MVar(id) => match &self.mvars[*id as usize].val {
+-                Some(v) => self.instantiate(v),
+-                None => e.clone(),
+-            },
++        self.inst_go(e, &mut HashMap::new())
++    }
++
++    /// `instantiate`, with `seen` holding the results for the subterms
++    /// already done: elaboration shares subterms (a `do` block's
++    /// continuation appears in each branch), and walking the term as a
++    /// tree costs exponentially more than the DAG it is.
++    fn inst_go(&self, e: &Expr, seen: &mut HashMap<Expr, Expr>) -> Expr {
++        if !e.has_mvar() {
++            return e.clone();
++        }
++        if let Some(r) = seen.get(e) {
++            return r.clone();
++        }
++        let r = match e.kind() {
++            Kind::MVar(id) => self.inst_mvar(*id, seen).unwrap_or_else(|| e.clone()),
+             Kind::Sort(l) => Expr::sort(self.inst_level(l)),
+             Kind::Const(n, ls) => {
+                 Expr::cnst(n.clone(), ls.iter().map(|l| self.inst_level(l)).collect())
+             }
+             Kind::App(..) => {
+                 let (h, args) = e.unfold_apps();
+-                let args: Vec<Expr> = args.iter().map(|a| self.instantiate(a)).collect();
++                let args: Vec<Expr> = args.iter().map(|a| self.inst_go(a, seen)).collect();
+                 if let Kind::MVar(id) = h.kind() {
+-                    if let Some(v) = &self.mvars[*id as usize].val {
+-                        let v = self.instantiate(v);
+-                        return beta(&v, &args);
++                    if let Some(v) = self.inst_mvar(*id, seen) {
++                        let r = beta(&v, &args);
++                        seen.insert(e.clone(), r.clone());
++                        return r;
+                     }
+                 }
+-                Expr::apps(self.instantiate(&h), args)
++                Expr::apps(self.inst_go(&h, seen), args)
+             }
+             Kind::Lam(b, t, body) => {
+-                Expr::lam(b.clone(), self.instantiate(t), self.instantiate(body))
++                Expr::lam(b.clone(), self.inst_go(t, seen), self.inst_go(body, seen))
+             }
+             Kind::Pi(b, t, body) => {
+-                Expr::pi(b.clone(), self.instantiate(t), self.instantiate(body))
++                Expr::pi(b.clone(), self.inst_go(t, seen), self.inst_go(body, seen))
+             }
+             Kind::Let(n, t, v, body) => Expr::let_(
+                 n.clone(),
+-                self.instantiate(t),
+-                self.instantiate(v),
+-                self.instantiate(body),
++                self.inst_go(t, seen),
++                self.inst_go(v, seen),
++                self.inst_go(body, seen),
+             ),
+-            Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, self.instantiate(x)),
++            Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, self.inst_go(x, seen)),
+             _ => e.clone(),
++        };
++        seen.insert(e.clone(), r.clone());
++        r
++    }
++
++    /// The value of hole `id` instantiated, memoized across calls
++    /// (`inst_memo`).
++    fn inst_mvar(&self, id: u64, seen: &mut HashMap<Expr, Expr>) -> Option<Expr> {
++        let v = self.mvars[id as usize].val.as_ref()?;
++        let start = self.inst_memo.borrow().get(&id).cloned().unwrap_or_else(|| v.clone());
++        if !start.has_mvar() {
++            return Some(start);
+         }
++        let r = self.inst_go(&start, seen);
++        self.inst_memo.borrow_mut().insert(id, r.clone());
++        Some(r)
+     }
+ 
+     /// The first unassigned metavariable in `e` (after instantiating).

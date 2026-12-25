@@ -1,0 +1,20 @@
+-- Local functions with binders: `let f (x : T) : R := v`, in terms and in
+-- `do` blocks; `s!` with a string literal inside `{…}` and `\{`.
+-- expect: 11
+-- expect: 7
+-- expect: a 2 b
+-- expect: x3{y}
+def g (n : Nat) : Nat :=
+  let sq (x : Nat) : Nat := x * x
+  sq n + 1
+
+def f (xs : List String) : Nat := xs.length
+
+def main : IO Unit := do
+  let add (a b : Nat) : Nat := a + b
+  IO.println (toString (add (g 3) 1))
+  let twice (h : Nat → Nat) (x : Nat) := h (h x)
+  IO.println (toString (twice (· + 2) 3))
+  IO.println s!"a {f ["a", "b"]} b"
+  let n := 3
+  IO.println s!"x{n}\{y}"

@@ -613,6 +613,7 @@ flowchart LR
 | v1.4.9 ✅ | `simp [f]`／`rw [f]` 的定義等式：重疊樣式的分支依前面分支的建構子拆開（像 Lean），帶宇宙參數的 def（核心的 `List.any`、`List.foldr` 等）也能用；`rw` 的等式可以包在 `let` 裡 | v1.4.9 |
 | v1.4.10 ✅ | elaborator：`let x := …; match x with …` 在結果型別未知時不再失敗（「postponed argument」、step limit） | v1.4.10 |
 | v1.4.11 ✅ | `Std.MetaRing`：`ring`（`Nat`）的前端用 Lee 寫（`run_tac Meta.ringNat`），與 Rust 的 `ring` 結果相同；v1.5 的兩項驗收都達成 | v1.4.11 |
+| v1.4.12 ✅ | leeai 的請求：`do` 裡的 `if c then throw e`（`throw` 敘述的型別是 `Unit`）、`IO.throw`/`IO.userError`；`do` 裡的區域函數 `let f (x : T) : R := e`；`intercalate`/`String.join` 改為線性時間；README 分成英文 `README.md` 與繁體中文 `README.tw.md` | v1.4.12 |
 
 ### M0：專案骨架
 

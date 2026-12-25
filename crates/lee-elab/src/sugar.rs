@@ -31,6 +31,15 @@ fn binder(name: &str, ty: Option<Expr>, pos: Pos) -> Binder {
     }
 }
 
+/// `throw e`, `IO.throw e`.
+fn is_throw(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::App(f, _) => is_throw(f),
+        ExprKind::Ident(n, _) => n == "throw" || n == "IO.throw",
+        _ => false,
+    }
+}
+
 /// `Monad.bind x (fun pat => rest)`.
 fn bind(pos: Pos, x: Expr, pat: &Pattern, ty: Option<Expr>, rest: Expr) -> Expr {
     let k = match pat {
@@ -279,7 +288,10 @@ fn go(stmts: &[DoStmt], cx: &Ctx, pos: Pos) -> EResult<Expr> {
                 Ok(e.clone())
             } else {
                 let body = go(rest, cx, e.pos)?;
-                Ok(bind(e.pos, e.clone(), &Pattern::Wild(e.pos), None, body))
+                // A `throw` statement has no value to infer its type from
+                // (`if bad then throw "…"`): it is `Unit`, as in Lean.
+                let ty = is_throw(e).then(|| mk(e.pos, ExprKind::Ident("Unit".into(), None)));
+                Ok(bind(e.pos, e.clone(), &Pattern::Wild(e.pos), ty, body))
             }
         }
         DoStmt::If {

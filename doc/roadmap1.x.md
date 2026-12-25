@@ -83,14 +83,14 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 用幾套小型的數學系統檢驗 Lee 的證明能力與正確性；不做 Mathlib 那樣的大型函式庫。參考作者的 minimath（`/Users/Shared/ccc/project/muse/lean/minimath`，Lean 4、不依賴 Mathlib，約 5500 行）：每個領域用**兩套不同的公理化體系**處理同一主題，並證明兩者相通，所以兩套互相檢查。放在 `examples/math/`（或獨立套件），每個系統都要通過 `lee check` 與 `lee-check`，且 `lee report` 列出的公理只有該體系的公理。
 
-- [ ] 先備：`Std.Rat`（有理數，分子分母互質的正規形）與序域的引理（加減乘除、序的相容性、絕對值、`min`／`max`）；`omega`／`ring` 對 `Int` 與 `Rat` 夠用（不夠就補，這正是檢驗的目的）
-- [ ] 邏輯：Hilbert 式公理系統與 Gentzen 自然演繹；可靠性、演繹定理、一致性，兩套互相轉換；命題邏輯的完備性
-- [ ] 代數：傳統群公理與只用「除法」的公理（D1–D3），兩種定義互推；環的基本性質
-- [ ] 幾何：Tarski 公理與 Hilbert 公理；兩套各證畢氏定理（或其中一部分）
-- [ ] 微積分：ε–δ 極限（Weierstrass）與序列式極限（Heine／柯西），兩者等價；極限的四則運算、唯一性、連續；以數列定義導數
-- [ ] 測度：σ-代數與 Daniell 積分，兩者的對應
-- [ ] 每個領域一份中文說明（數學背景與程式對照），與 minimath 相同的形式
-- [ ] 記錄移植中遇到的證明工具不足（tactic、自動化、錯誤訊息），在 v1.3 內修正或列入後續版本
+- [x] 先備：`Std.Rat`（有理數，分子分母互質的正規形）與序域的引理（加減乘除、序的相容性、絕對值、`min`／`max`）；`omega`／`ring` 對 `Int` 與 `Rat` 夠用（不夠就補，這正是檢驗的目的）
+- [x] 邏輯：Hilbert 式公理系統與 Gentzen 自然演繹；可靠性、演繹定理、一致性，兩套互相轉換；命題邏輯的完備性
+- [x] 代數：傳統群公理與只用「除法」的公理（D1–D3），兩種定義互推；環的基本性質
+- [x] 幾何：Tarski 公理與 Hilbert 公理；兩套各證畢氏定理（或其中一部分）
+- [x] 微積分：ε–δ 極限（Weierstrass）與序列式極限（Heine／柯西），兩者等價；極限的四則運算、唯一性、連續；以數列定義導數
+- [x] 測度：σ-代數與 Daniell 積分，兩者的對應
+- [x] 每個領域一份中文說明（數學背景與程式對照），與 minimath 相同的形式
+- [x] 記錄移植中遇到的證明工具不足（tactic、自動化、錯誤訊息），在 v1.3 內修正或列入後續版本
 
 **驗收**：五個領域、十套體系都通過 `lee check` 與獨立檢查器 `lee-check`；每個領域兩套體系的對應定理都證出來；`lee report` 沒有多出的公理。
 
@@ -133,6 +133,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] `Std.Csv` 的往返定理 `Csv.parse_render`（沒有空列時 `parse (render rows) = some rows`；parser 改成每次讀一個字元的狀態機，結構遞迴、可證明）；`Std.Url` 的 `Url.decode_encode`（字元都是純量值時 `decode (encode s) = some s`；百分比解碼同樣改成逐字元）
 - [ ] v1.4 標準函式庫留下的往返定理：`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
 - [ ] 證明工具的缺口（寫 Utf8 證明時遇到）：`omega` 對含乘法與 `/`、`%` 的目標產生的證明超過 kernel 的步數上限（`(192 + n / 64 - 192) * 64 + n % 64 = n`）；`rw [if_pos (by omega)]` 在比對樣式前就展開 `by`；`simp [f]` 對有重疊樣式的定義（`[f]` 之後的 `f :: fs`）產生的等式不成立（v1.4.9 已修：後面的分支在前面分支用建構子的位置拆開，`xs@(_ :: _)` 保留變數名；帶宇宙參數的 def（`List.any` 等）的等式也能用了，`tests/accept/v15_simp_eqns.lee`）（Lean 會把後面的樣式拆開）；別的命名空間的定義的等式已修好（等式的右邊在定義所在的命名空間解析名稱）；`omega` 不會處理否定的合取假設
+- [ ] elaborator 效能（leeai #5，不急，等實際再遇到）：`do` 區塊裡內層 `if` 同時更新兩個 `let mut` 時，前面每多一個 `let`，`lee check` 的時間約變成 3.5 倍（4 個 2 秒、6 個 26 秒）。熱點在 `Meta::instantiate`／`beta`；`doc/repro/instantiate_memo.patch`（記住已代入的洞、共用子項只走一次）可把 6 個降到 8 秒，但仍是指數成長，根源應在 `do` 的 join point 展開。重現：`doc/repro/slow_do_lets.lee`。leeai 已用拆開更新的寫法避開
 - [x] elaborator：`match` 的判別式是 `let` 綁定的區域變數（`let after := …; match after with …`）而結果型別未知時失敗（「internal: postponed argument」或 step limit）。修法：判別式被一般化時，事先建立的洞若依賴那個 `let` 變數，也把它從洞的脈絡中去掉（和一般區域變數判別式相同）；`tests/accept/v15_match_let.lee`
 
 - [x] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic（`run_tac f`，`f : Meta.Goal → String`，`Std.Meta`）

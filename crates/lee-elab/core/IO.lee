@@ -44,9 +44,12 @@ structure Error where
   path : String
   detail : String
 
--- `cannot OP PATH: DETAIL`.
+-- `cannot OP PATH: DETAIL`; a `userError` is its message.
 def Error.toString (e : Error) : String :=
-  "cannot " ++ e.op ++ " " ++ e.path ++ ": " ++ e.detail
+  if e.op == "" then e.detail else "cannot " ++ e.op ++ " " ++ e.path ++ ": " ++ e.detail
+
+/-- An error with a message of the program's own. -/
+def userError (msg : String) : Error := ⟨.other, "", "", msg⟩
 
 instance : ToString Error := ⟨Error.toString⟩
 
@@ -62,6 +65,11 @@ def ofExcept {ε α : Type} [ToString ε] [Inhabited α] (r : Except ε α) : IO
     eprintln ("error: " ++ toString e)
     exit 1
     return default
+
+/-- Ends the program with the error, as `ofExcept` does (`IO` has no
+`catch`: use `Except` to recover). `throw (IO.userError "bad input")` in an
+`IO` block. -/
+def throw {α : Type} [Inhabited α] (e : Error) : IO α := ofExcept (.error e)
 
 @[extern "IO.fsReadBytes"]
 opaque fsReadBytes (path : String) : IO (Array UInt8)

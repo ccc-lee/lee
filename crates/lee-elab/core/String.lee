@@ -189,10 +189,16 @@ def lines (s : String) : List String :=
 def words (s : String) : List String :=
   (s.split Char.isWhitespace).filter (fun w => !w.isEmpty)
 
+-- `acc` followed by `sep` and each string; `acc` is the only reference to
+-- its text, so each `++` appends in place (linear time; the right-nested
+-- `a ++ sep ++ rest` copied the growing rest each time).
+def joinGo (sep : String) : String → List String → String
+  | acc, [] => acc
+  | acc, a :: as => joinGo sep ((acc ++ sep) ++ a) as
+
 def joinAux (sep : String) : List String → String
   | [] => ""
-  | [a] => a
-  | a :: as => a ++ sep ++ joinAux sep as
+  | a :: as => joinGo sep a as
 
 -- The strings of `xs` joined with `sep` between them.
 def intercalate (sep : String) (xs : List String) : String := joinAux sep xs

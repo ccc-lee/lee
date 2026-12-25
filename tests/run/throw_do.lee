@@ -1,0 +1,25 @@
+-- `throw` as a `do` statement (`if bad then throw "…"`): its type is `Unit`.
+-- `IO.throw (IO.userError msg)` ends an `IO` program with the message.
+-- expect: 6
+-- expect: too big
+-- expect: too big: 30
+-- expect: 8
+def check (n : Nat) : Except String Nat := do
+  if n > 10 then throw "too big"
+  return n * 2
+
+def check2 (n : Nat) : Except String Unit := do
+  if n > 10 then
+    throw s!"too big: {n}"
+  pure ()
+
+def checkIO (n : Nat) : IO Nat := do
+  if n > 10 then IO.throw (IO.userError s!"too big: {n}")
+  return n * 2
+
+def main : IO Unit := do
+  IO.println (match check 3 with | .ok v => toString v | .error e => e)
+  IO.println (match check 30 with | .ok v => toString v | .error e => e)
+  IO.println (match check2 30 with | .ok _ => "ok" | .error e => e)
+  let v ← checkIO 4
+  IO.println (toString v)
