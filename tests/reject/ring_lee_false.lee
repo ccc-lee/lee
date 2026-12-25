@@ -1,0 +1,7 @@
+-- error: type mismatch
+-- The Lee `ring` (`Meta.ringNat`) cannot prove a false equation: its
+-- proof `Ring.prove … rfl` fails to check, as the Rust `ring` fails.
+import Std.MetaRing
+
+theorem bad (a b : Nat) : (a + b) * (a + b) = a * a + b * b := by
+  run_tac Meta.ringNat

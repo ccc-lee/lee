@@ -139,8 +139,9 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任
 - [x] 把一兩個 Rust 寫的 tactic 改寫成 Lee，作為範例與測試（`split_if` 即 `split`、`fin_cases`；`tests/accept/meta_tactic.lee`）
 - [x] 巨集可以執行 Lee 程式（elaboration 期的計算；`fin_cases` 是展開成 `run_tac` 的巨集）
+- [x] `ring`（`Nat`）的前端用 Lee 寫：`Std.MetaRing` 的 `Meta.ringNat` 在 Lee 裡把目標兩邊讀成 `Ring.Term` 與原子表（和 Rust 的 `ring_reify` 相同的規則），產生 `exact Ring.prove …`；正規化 `Ring.norm` 本來就是 Lee。`tests/accept/v15_ring_lee.lee` 的每個目標都用 Rust 的 `ring` 與 `run_tac Meta.ringNat` 各證一次，結果相同；錯的等式兩者都失敗（`tests/reject/ring_lee_false.lee`）
 
-**驗收**：v1.3 的範例拿掉「`-- Lean: grind`」等手寫替代後仍能通過（至少大部分）；`ring` 或 `omega` 的一部分用 Lee 寫，在函式庫中與 Rust 版本結果相同。
+**驗收**：v1.3 的範例拿掉「`-- Lean: grind`」等手寫替代後仍能通過（至少大部分）；`ring` 或 `omega` 的一部分用 Lee 寫，在函式庫中與 Rust 版本結果相同。（兩項都已達成：範例中的 `-- Lean:` 替代全部拿掉（v1.4.7）；`Std.MetaRing`（v1.4.11）。）
 
 ## v1.6：系統程式
 

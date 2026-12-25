@@ -1,0 +1,95 @@
+-- `ring` over `Nat`, with its front end written in Lee: `Meta.ringNat`
+-- reads the two sides of the goal as `Ring.Term`s over a list of atoms,
+-- as the Rust `ring` does, and returns `exact Ring.prove ctx l r rfl`.
+-- The normal forms are compared by `Ring.norm` (also Lee), and the proof
+-- is checked by the kernel as before.
+--
+--   theorem t (a b : Nat) : (a + b) * (a + b) = a * a + 2 * a * b + b * b := by
+--     run_tac Meta.ringNat
+import Std.Meta
+import Std.Ring
+
+namespace Meta
+
+/-- A numeral: a literal, or `OfNat.ofNat Nat k _`. -/
+def natLit? : Expr → Option Nat
+  | .lit n => some n
+  | .app (.app (.app (.const "OfNat.ofNat") (.const "Nat")) (.lit n)) _ => some n
+  | _ => none
+
+/-- The position of `e` in `atoms`. -/
+def atomIndex? : List Expr → Expr → Nat → Option Nat
+  | [], _, _ => none
+  | a :: as, e, i => if Expr.beq a e then some i else atomIndex? as e (i + 1)
+
+/-- `e` as an atom: its index, with `atoms` extended when it is new. -/
+def atom (e : Expr) (atoms : List Expr) : Nat × List Expr :=
+  match atomIndex? atoms e 0 with
+  | some i => (i, atoms)
+  | none => (atoms.length, atoms ++ [e])
+
+def termNum (n : Nat) : String := "(Ring.Term.num " ++ natText n ++ ")"
+def termVar (i : Nat) : String := "(Ring.Term.var " ++ natText i ++ ")"
+def termBin (k a b : String) : String := "(Ring.Term." ++ k ++ " " ++ a ++ " " ++ b ++ ")"
+
+/-- `+`, `*` and `^` (by a numeral of at most 64) over `Nat` as `Ring.Term`
+text; anything else (`-`, `/`, `%`, a variable, …) is an atom. -/
+def ringReify : Expr → List Expr → String × List Expr
+  | .app (.app (.app (.app (.const "Add.add") (.const "Nat")) _) a) b, atoms =>
+    let (ta, as1) := ringReify a atoms
+    let (tb, as2) := ringReify b as1
+    (termBin "add" ta tb, as2)
+  | .app (.app (.app (.app (.const "Mul.mul") (.const "Nat")) _) a) b, atoms =>
+    let (ta, as1) := ringReify a atoms
+    let (tb, as2) := ringReify b as1
+    (termBin "mul" ta tb, as2)
+  | .app (.app (.const "Nat.add") a) b, atoms =>
+    let (ta, as1) := ringReify a atoms
+    let (tb, as2) := ringReify b as1
+    (termBin "add" ta tb, as2)
+  | .app (.app (.const "Nat.mul") a) b, atoms =>
+    let (ta, as1) := ringReify a atoms
+    let (tb, as2) := ringReify b as1
+    (termBin "mul" ta tb, as2)
+  | .app (.const "Nat.succ") a, atoms =>
+    let (ta, as1) := ringReify a atoms
+    (termBin "add" ta (termNum 1), as1)
+  | .app (.app (.app (.app (.app (.app (.const "HPow.hPow") (.const "Nat")) (.const "Nat")) n3) i) x) k, atoms =>
+    powCase (.app (.app (.app (.app (.app (.app (.const "HPow.hPow") (.const "Nat")) (.const "Nat")) n3) i) x) k)
+      k (ringReify x atoms) atoms
+  | .app (.app (.app (.app (.const "Pow.pow") (.const "Nat")) i) x) k, atoms =>
+    powCase (.app (.app (.app (.app (.const "Pow.pow") (.const "Nat")) i) x) k) k (ringReify x atoms) atoms
+  | .app (.app (.const "Nat.pow") x) k, atoms =>
+    powCase (.app (.app (.const "Nat.pow") x) k) k (ringReify x atoms) atoms
+  | e, atoms =>
+    match natLit? e with
+    | some n => (termNum n, atoms)
+    | none =>
+      let (i, as1) := atom e atoms
+      (termVar i, as1)
+where
+  /-- `e = x ^ k`: a power when `k` is a numeral of at most 64 (`rx` is `x`
+  reified), else an atom. -/
+  powCase (e k : Expr) (rx : String × List Expr) (atoms : List Expr) : String × List Expr :=
+    match natLit? k with
+    | some n =>
+      if n ≤ 64 then ("(Ring.Term.pow " ++ rx.1 ++ " " ++ natText n ++ ")", rx.2)
+      else let (i, as1) := atom e atoms; (termVar i, as1)
+    | none => let (i, as1) := atom e atoms; (termVar i, as1)
+
+def joinTerms : List Expr → String
+  | [] => ""
+  | [a] => Expr.toTerm a
+  | a :: as => Expr.toTerm a ++ ", " ++ joinTerms as
+
+/-- `ring` over `Nat`, written in Lee: the tactic text that proves the goal
+`l = r`. -/
+def ringNat (g : Goal) : String :=
+  match g.target with
+  | .app (.app (.app (.const "Eq") (.const "Nat")) l) r =>
+    let (tl, as1) := ringReify l []
+    let (tr, as2) := ringReify r as1
+    "exact Ring.prove ([" ++ joinTerms as2 ++ "] : List Nat) " ++ tl ++ " " ++ tr ++ " rfl"
+  | _ => "exact (ringNat_needs_an_equation_over_Nat : False)"
+
+end Meta

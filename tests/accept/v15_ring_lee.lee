@@ -1,0 +1,30 @@
+-- v1.5 acceptance: part of `ring` written in Lee. `Meta.ringNat` reads the
+-- goal as `Ring.Term`s in Lee (Std.MetaRing), and `Ring.norm` (Lee too)
+-- compares them. Each goal below is proved both ways: by the Rust `ring`
+-- and by `run_tac Meta.ringNat`, with the same result.
+import Std.MetaRing
+
+theorem r1 (a b : Nat) : (a + b) * (a + b) = a * a + 2 * a * b + b * b := by ring
+theorem l1 (a b : Nat) : (a + b) * (a + b) = a * a + 2 * a * b + b * b := by run_tac Meta.ringNat
+
+theorem r2 (x : Nat) : (x + 1) ^ 2 = x * x + 2 * x + 1 := by ring
+theorem l2 (x : Nat) : (x + 1) ^ 2 = x * x + 2 * x + 1 := by run_tac Meta.ringNat
+
+theorem r3 (a b c : Nat) : a * (b + c) = c * a + a * b := by ring
+theorem l3 (a b c : Nat) : a * (b + c) = c * a + a * b := by run_tac Meta.ringNat
+
+theorem r4 (x y : Nat) : (x + y) ^ 3 = x ^ 3 + 3 * x ^ 2 * y + 3 * x * y ^ 2 + y ^ 3 := by ring
+theorem l4 (x y : Nat) : (x + y) ^ 3 = x ^ 3 + 3 * x ^ 2 * y + 3 * x * y ^ 2 + y ^ 3 := by run_tac Meta.ringNat
+
+-- `-`, `/` and `%` are atoms in both
+theorem r5 (a b : Nat) : (a - b) * 2 + a / 3 = a / 3 + (a - b) + (a - b) := by ring
+theorem l5 (a b : Nat) : (a - b) * 2 + a / 3 = a / 3 + (a - b) + (a - b) := by run_tac Meta.ringNat
+
+theorem r6 (n : Nat) : Nat.succ n * Nat.succ n = n * n + 2 * n + 1 := by ring
+theorem l6 (n : Nat) : Nat.succ n * Nat.succ n = n * n + 2 * n + 1 := by run_tac Meta.ringNat
+
+theorem r7 (f : Nat → Nat) (x : Nat) : f x * (f x + 1) = f x + f x * f x := by ring
+theorem l7 (f : Nat → Nat) (x : Nat) : f x * (f x + 1) = f x + f x * f x := by run_tac Meta.ringNat
+
+theorem r8 : (2 + 3) * 4 = 20 := by ring
+theorem l8 : (2 + 3) * 4 = 20 := by run_tac Meta.ringNat

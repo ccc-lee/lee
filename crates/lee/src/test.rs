@@ -125,9 +125,15 @@ fn diff(want: &[String], got: &[&str]) -> String {
 }
 
 pub fn main(args: &[String]) -> ExitCode {
-    let mut jobs = std::thread::available_parallelism()
-        .map_or(2, |n| n.get())
-        .min(4);
+    let mut jobs = std::env::var("LEE_TEST_JOBS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(2, |n| n.get())
+                .min(4)
+        });
     let mut paths = Vec::new();
     let mut filter = None;
     let mut it = args.iter();

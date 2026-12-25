@@ -612,6 +612,7 @@ flowchart LR
 | v1.4.8 ✅ | `field_simp` 處理 `/`，自己推出 `a * b ≠ 0`、`2 ≠ 0` 等；`positivity` 支援 `Nat`（乘積、`^`）、`Int`、`Rat` 的 `/` 與 `⁻¹`；`conv` 的 `ext x`、`pattern p`、`conv in p => …`，`conv` 外的 `ext x` 是 `funext x` | v1.4.8 |
 | v1.4.9 ✅ | `simp [f]`／`rw [f]` 的定義等式：重疊樣式的分支依前面分支的建構子拆開（像 Lean），帶宇宙參數的 def（核心的 `List.any`、`List.foldr` 等）也能用；`rw` 的等式可以包在 `let` 裡 | v1.4.9 |
 | v1.4.10 ✅ | elaborator：`let x := …; match x with …` 在結果型別未知時不再失敗（「postponed argument」、step limit） | v1.4.10 |
+| v1.4.11 ✅ | `Std.MetaRing`：`ring`（`Nat`）的前端用 Lee 寫（`run_tac Meta.ringNat`），與 Rust 的 `ring` 結果相同；v1.5 的兩項驗收都達成 | v1.4.11 |
 
 ### M0：專案骨架
 

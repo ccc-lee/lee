@@ -59,9 +59,15 @@ fn files(kind: &str) -> Vec<PathBuf> {
     v
 }
 
-/// Runs `job` on every file on all cores; the failures, in file order.
+/// Runs `job` on every file on all cores (or `LEE_TEST_JOBS` at a time,
+/// which `scripts/test-guarded.sh` sets to keep memory down); the
+/// failures, in file order.
 fn par(files: &[PathBuf], job: impl Fn(&Path) -> Vec<String> + Sync) -> Vec<String> {
-    let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let n = std::env::var("LEE_TEST_JOBS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results = std::sync::Mutex::new(vec![Vec::new(); files.len()]);
     std::thread::scope(|sc| {

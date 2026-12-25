@@ -7,7 +7,9 @@
 # macOS ignores `ulimit -v`, so a watchdog sums the resident memory of the
 # command's whole process tree every 2 s and kills the tree when it passes
 # LEE_MEM_MB (default 3072). Parallelism is capped too: LEE_JOBS rustc jobs
-# (default 2) and LEE_TEST_THREADS test threads (default 2).
+# (default 2), LEE_TEST_THREADS test threads (default 2), and LEE_TEST_JOBS
+# `lee` processes per test that runs files in parallel (default 2; the
+# golden tests otherwise start one per core).
 # Exit status: the command's, or 137 when the watchdog killed it.
 
 LIMIT_MB=${LEE_MEM_MB:-3072}
@@ -16,6 +18,7 @@ THREADS=${LEE_TEST_THREADS:-2}
 
 export CARGO_BUILD_JOBS=$JOBS
 export RUST_TEST_THREADS=$THREADS
+export LEE_TEST_JOBS=${LEE_TEST_JOBS:-2}
 export CARGO_INCREMENTAL=0
 
 if [ $# -eq 0 ]; then
