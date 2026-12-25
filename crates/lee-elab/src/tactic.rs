@@ -3689,6 +3689,25 @@ impl<'a> Elab<'a> {
         at: Option<&str>,
         pos: Pos,
     ) -> EResult<Option<Goal>> {
+        // `by` blocks in the rule whose goals wait on the match
+        // (`rw [if_pos (by omega)]`) run once it is found; a failed rewrite
+        // drops them.
+        let pb0 = self.pending_by.len();
+        let out = self.rewrite_go(g, r, at, pos);
+        if out.is_err() {
+            self.pending_by.truncate(pb0);
+        }
+        out
+    }
+
+    fn rewrite_go(
+        &mut self,
+        g: &Goal,
+        r: &ast::RwRule,
+        at: Option<&str>,
+        pos: Pos,
+    ) -> EResult<Option<Goal>> {
+        let pb0 = self.pending_by.len();
         // A definition name: unfold it.
         if let ast::ExprKind::Ident(n, _) = &r.e.kind {
             if self.lookup_local(n).is_none() {
@@ -3876,6 +3895,11 @@ impl<'a> Elab<'a> {
         // The subterm found, which may differ from the pattern up to defeq.
         let lhs = found;
         let rhs = self.m.instantiate(&rhs);
+        // The rule's postponed `by` blocks, now that their goals are known.
+        if self.pending_by.len() > pb0 {
+            let pend = self.pending_by.split_off(pb0);
+            self.run_pending_by(pend)?;
+        }
         let heq = self.m.instantiate(&heq);
         // Every hole left must be a side goal.
         let side_ids: Vec<Expr> = side.iter().map(|g| g.hole.head().clone()).collect();
@@ -6865,9 +6889,42 @@ impl<'a> Elab<'a> {
             }
             let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
             let (h, args) = ty.unfold_apps();
-            if h.const_name().map(|n| &**n) != Some("Or") || args.len() != 2 {
-                continue;
-            }
+            let hname = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+            // `a ∨ b`, or `¬(a ∧ b)` as `¬a ∨ ¬b` when `a` is decidable.
+            let (args, or_pf) = if hname == "Or" && args.len() == 2 {
+                (args, Expr::fvar(id))
+            } else {
+                let inner = match (hname.as_str(), args.len(), ty.kind()) {
+                    ("Not", 1, _) => Some(args[0].clone()),
+                    (_, _, Kind::Pi(_, p, body))
+                        if body.const_name().map(|n| &**n) == Some("False") && body.is_closed() =>
+                    {
+                        Some(p.clone())
+                    }
+                    _ => None,
+                };
+                let Some(inner) = inner else { continue };
+                let (ih, iargs) = inner.unfold_apps();
+                if ih.const_name().map(|n| &**n) != Some("And")
+                    || iargs.len() != 2
+                    || self.st.env.get("Omega.not_and_or").is_none()
+                {
+                    continue;
+                }
+                let dec = self.mk_app_const("Decidable", vec![], vec![iargs[0].clone()]);
+                let live = self.m.live.clone();
+                let Ok(Some(d)) = self.synth(&dec, &live, 0, pos) else {
+                    continue;
+                };
+                let pf = self.mk_app_const(
+                    "Omega.not_and_or",
+                    vec![],
+                    vec![iargs[0].clone(), iargs[1].clone(), d, Expr::fvar(id)],
+                );
+                let na = self.mk_app_const("Not", vec![], vec![iargs[0].clone()]);
+                let nb = self.mk_app_const("Not", vec![], vec![iargs[1].clone()]);
+                (vec![na, nb], pf)
+            };
             self.omega_split.push(id);
             let mut ps = Vec::new();
             let mut ok = true;
@@ -6902,7 +6959,7 @@ impl<'a> Elab<'a> {
                     args[0].clone(),
                     args[1].clone(),
                     gty.clone(),
-                    Expr::fvar(id),
+                    or_pf,
                     ps[0].clone(),
                     ps[1].clone(),
                 ],

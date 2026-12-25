@@ -330,6 +330,12 @@ theorem or_of_not {a b : Prop} (d : Decidable a) (h : ¬a → b) : a ∨ b :=
   | .isTrue ha => Or.inl ha
   | .isFalse hn => Or.inr (h hn)
 
+/-- `omega` splits a hypothesis `¬(a ∧ b)` into `¬a ∨ ¬b` (`a` decidable). -/
+theorem not_and_or {a b : Prop} (d : Decidable a) (h : ¬(a ∧ b)) : ¬a ∨ ¬b :=
+  match d with
+  | .isTrue ha => Or.inr (fun hb => h ⟨ha, hb⟩)
+  | .isFalse hn => Or.inl hn
+
 /-- The other way round: `a` from `¬b`. -/
 theorem or_of_not_right {a b : Prop} (d : Decidable b) (h : ¬b → a) : a ∨ b :=
   match d with

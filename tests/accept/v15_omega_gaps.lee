@@ -1,0 +1,10 @@
+-- `rw [if_pos (by omega)]`: the `by` runs once the rule's pattern is matched.
+-- `omega` splits a hypothesis `¬(a ∧ b)` into `¬a ∨ ¬b`.
+import Std.Arith
+theorem g1 (n : Nat) (h : n < 5) : (if n < 10 then 1 else 2) = 1 := by
+  rw [if_pos (by omega)]
+theorem g2 (x y : Nat) (h : ¬(x ≤ 3 ∧ y ≤ 3)) (hx : x ≤ 3) : 4 ≤ y := by omega
+theorem g3 (x y : Nat) (h : ¬(x < 2 ∧ y = 0)) (hy : y = 0) : 2 ≤ x := by omega
+theorem g4 (n : Nat) (h : n < 3) : (if n < 10 then n else 0) < 3 := by
+  rw [if_pos (by omega)]
+  exact h

@@ -448,6 +448,12 @@ impl<'a> Elab<'a> {
         }
         let pend = std::mem::take(&mut self.pending_by);
         let r = r?;
+        self.run_pending_by(pend)?;
+        Ok(r)
+    }
+
+    /// Runs `by` blocks that were put off until their goals were known.
+    pub fn run_pending_by(&mut self, pend: Vec<PendingBy>) -> EResult<()> {
         for p in pend {
             let saved = (self.m.live.clone(), self.scope.clone());
             self.m.live = p.live.clone();
@@ -470,7 +476,7 @@ impl<'a> Elab<'a> {
                 );
             }
         }
-        Ok(r)
+        Ok(())
     }
 
     fn check_inner(&mut self, e: &ast::Expr, expected: &Expr) -> EResult<Expr> {

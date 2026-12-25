@@ -616,6 +616,7 @@ flowchart LR
 | v1.4.12 ✅ | leeai 的請求：`do` 裡的 `if c then throw e`（`throw` 敘述的型別是 `Unit`）、`IO.throw`/`IO.userError`；`do` 裡的區域函數 `let f (x : T) : R := e`；`intercalate`/`String.join` 改為線性時間；README 分成英文 `README.md` 與繁體中文 `README.tw.md` | v1.4.12 |
 | v1.4.13 ✅ | `Std.WebSocket`（`ws://`、`wss://`，用戶端與伺服器）；TLS 用 rustls（`Net.connectTls`、`listenTls`，`Http` 支援 `https://`、`serveTls`；`lee run` 限定）；`IO.netPoll`、`Thread.runServer`、`Http.serveConcurrent`；`localhost` 連線依序嘗試每個位址；`rw` 不改寫證明參數，motive 逐一檢查參數型別 | v1.4.13 |
 | v1.4.14 ✅ | leegui 的請求：`lee_platform_main` 掛鉤（FFI 函式庫取得行程的主執行緒，`run_lee` 在別的執行緒跑 Lee 的 `main`；原生與 `lee run` 相同）；`lee.toml` 的 `[ffi]`（`build`、`run`，依賴的套件一併帶上）；`lee test --ffi` | v1.4.14 |
+| v1.4.15 ✅ | kernel 的 whnf 快取也收含自由變數的項（`omega` 對乘以常數的目標由指數時間變成線性）；`rw [if_pos (by omega)]`；`omega` 拆 `¬(a ∧ b)` 假設 | v1.4.15 |
 
 ### M0：專案骨架
 

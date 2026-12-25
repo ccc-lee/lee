@@ -1,0 +1,9 @@
+import Std.Arith
+
+-- Each of these met the kernel's step limit (or took over a minute):
+-- the kernel cached weak head normal forms of closed terms only, so
+-- `64 * (y + 16)` was re-normalized at every level of its unfolding.
+theorem om1 (n : Nat) : (192 + n / 64 - 192) * 64 + n % 64 = n := by omega
+theorem om2 (x : Nat) : (16 + x - 16) * 64 = x * 64 := by omega
+theorem om3 (x y : Nat) (h : y + 16 = 16 + x) : y * 64 = x * 64 := by omega
+theorem om4 (x : Nat) : (x + 128) / 64 = x / 64 + 2 := by omega
