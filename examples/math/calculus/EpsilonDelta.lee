@@ -190,19 +190,15 @@ theorem continuous_sub {f g : Rat → Rat} {a : Rat} (hf : Continuous f a) (hg :
 def rabs (x : Rat) : Rat := if 0 ≤ x then x else -x
 
 theorem rabs_nonneg (x : Rat) : 0 ≤ rabs x := by
-  -- Lean: `grind`
-  unfold rabs; split <;> linarith
+  grind [rabs]
 
 theorem rabs_lt {x r : Rat} : rabs x < r ↔ -r < x ∧ x < r := by
-  -- Lean: `grind`
-  unfold rabs; split <;> constructor <;> intro h
-  all_goals first | linarith | exact ⟨by linarith, by linarith⟩
+  grind [rabs]
 
 theorem rabs_le_of_lt {x r : Rat} (h : rabs x < r) : rabs x ≤ r := Rat.le_of_lt h
 
 theorem rabs_add (x y : Rat) : rabs (x + y) ≤ rabs x + rabs y := by
-  -- Lean: `grind`
-  unfold rabs; split <;> split <;> split <;> linarith
+  grind [rabs]
 
 theorem rabs_mul (x y : Rat) : rabs (x * y) = rabs x * rabs y := by
   have e1 := Rat.mul_neg x y
@@ -220,9 +216,8 @@ theorem rabs_mul (x y : Rat) : rabs (x * y) = rabs x * rabs y := by
     unfold rabs; rw [if_neg hx, if_neg hy]; split <;> linarith
 
 theorem near_iff_rabs {a r x : Rat} : Near a r x ↔ rabs (x - a) < r := by
-  -- Lean: `grind`
-  rw [rabs_lt]; unfold Near
-  constructor <;> intro h <;> exact ⟨by linarith, by linarith⟩
+  rw [rabs_lt]
+  grind [Near]
 
 theorem mul_le_mul' {a b c d : Rat} (hab : a ≤ b) (hcd : c ≤ d) (ha : 0 ≤ a) (hd : 0 ≤ d) :
     a * c ≤ b * d :=

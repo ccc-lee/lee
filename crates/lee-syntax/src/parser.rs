@@ -2035,7 +2035,8 @@ impl Parser {
             "right" => k(TacticKind::Right),
             "decide" => k(TacticKind::Decide),
             "omega" => k(TacticKind::Omega),
-            "linarith" => {
+            "linarith" | "nlinarith" => {
+                let nl = name == "nlinarith";
                 let mut extra = Vec::new();
                 if self.eat_sym("[") {
                     if !self.is_sym("]") {
@@ -2048,10 +2049,33 @@ impl Parser {
                     }
                     self.expect_sym("]")?;
                 }
-                k(TacticKind::Linarith(extra))
+                if nl {
+                    k(TacticKind::Nlinarith(extra))
+                } else {
+                    k(TacticKind::Linarith(extra))
+                }
             }
             "ring" => k(TacticKind::Ring),
             "positivity" => k(TacticKind::Positivity),
+            // `grind [f, …]`: unfold the names everywhere, then close the
+            // goal with the deciders, splitting `if`s (three deep) and
+            // `∧`/`↔` goals first when needed. A fixed search, not Lean's
+            // e-matching engine.
+            "grind" => {
+                let mut names = Vec::new();
+                if self.eat_sym("[") {
+                    if !self.is_sym("]") {
+                        loop {
+                            names.push(self.ident()?);
+                            if !self.eat_sym(",") {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect_sym("]")?;
+                }
+                k(grind_tactic(self, names, pos))
+            }
             // `simp_all`: `simp` at every hypothesis and the goal, then the
             // hypotheses close it (congruence closure, contradiction,
             // linear arithmetic).
@@ -4298,4 +4322,66 @@ pub fn parse_file(src: &str) -> PResult<Vec<Decl>> {
         }
     }
     Ok(out)
+}
+
+/// The expansion of `grind [names]`.
+fn grind_tactic(p: &Parser, names: Vec<String>, pos: Pos) -> TacticKind {
+    let t = |kind| Tactic { kind, pos };
+    let basic = || {
+        t(TacticKind::First(vec![
+            vec![t(TacticKind::Rfl)],
+            vec![t(TacticKind::Assumption)],
+            vec![t(TacticKind::Contradiction)],
+            vec![t(TacticKind::Linarith(vec![]))],
+            vec![t(TacticKind::Omega)],
+            vec![t(TacticKind::Ring)],
+            vec![t(TacticKind::Positivity)],
+            vec![t(TacticKind::Cc)],
+        ]))
+    };
+    // `∧` goals, after introducing hypotheses.
+    let and = || {
+        t(TacticKind::First(vec![
+            vec![basic()],
+            vec![t(TacticKind::Then(
+                Box::new(t(TacticKind::Constructor)),
+                Box::new(basic()),
+            ))],
+        ]))
+    };
+    let imp = || {
+        t(TacticKind::First(vec![
+            vec![and()],
+            vec![t(TacticKind::Intros), and()],
+        ]))
+    };
+    // `↔`: both directions.
+    let closer = || {
+        t(TacticKind::First(vec![
+            vec![imp()],
+            vec![t(TacticKind::Then(
+                Box::new(t(TacticKind::Constructor)),
+                Box::new(imp()),
+            ))],
+        ]))
+    };
+    let mut c = closer();
+    for _ in 0..3 {
+        c = t(TacticKind::First(vec![
+            vec![closer()],
+            vec![t(TacticKind::Then(
+                Box::new(t(TacticKind::Split)),
+                Box::new(c),
+            ))],
+        ]));
+    }
+    let mut steps = Vec::new();
+    if !names.is_empty() {
+        let unfold = p.at_each(vec![Some("*".into())], true, pos, |at| {
+            TacticKind::Unfold(names.clone(), at)
+        });
+        steps.push(t(TacticKind::Try(vec![t(unfold)])));
+    }
+    steps.push(c);
+    TacticKind::Paren(steps)
 }

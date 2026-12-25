@@ -115,10 +115,13 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 補齊 v1.3 移植時記下的工具缺口，並讓使用者用 Lee 擴充證明工具（不做完整自舉，2026-12-23 決定）。
 
-- [ ] `grind` 式的自動化：同餘閉包（congruence closure）加上 `linarith`、`ring`、`omega` 與情形分析
+- [x] `grind [f, …]`：展開定義、拆 `if`（三層）與 `∧`/`↔`，再以 `rfl`、`assumption`、`contradiction`、`linarith`、`omega`、`ring`、`positivity`、`cc` 收尾；`examples/math/calculus/EpsilonDelta.lee` 的四處 `-- Lean: grind` 改用它
+- [ ] `grind` 的 e-matching（依引理實例化）與非線性情形（`rabs_mul`）
 - [x] `ac_rfl`（`rfl`、`ring`、`omega` 依序嘗試）、`positivity`（`Rat`：乘積與平方的符號事實交給 `linarith`）、`norm_num`（`omega`、`linarith`、`positivity`、`ring`、`decide`、`rfl`，最後 `simp`）；`tests/accept/v15_tactics.lee`
-- [ ] `field_simp`（體的正規化，處理 `⁻¹` 與 `/`）、`nlinarith`（乘積項）；`positivity` 支援 `Int`、`Nat`、`/`、`^`
-- [ ] `linarith` 支援 `Int`、`Nat` 與一般有序體；`simp` 的算術化簡（像 Lean 的 simproc：`n < n`、`n < n + 1`）
+- [x] `nlinarith [facts]`：`linarith` 加上事實兩兩相乘（含平方；否定的目標也算一個事實，最多前 8 個），`Rat` 與 `Int`
+- [ ] `field_simp`（體的正規化，處理 `⁻¹` 與 `/`）；`positivity` 支援 `Int`、`Nat`、`/`、`^`
+- [x] `linarith` 支援 `Int`（同一套證明憑證，`Int.lin_*` 引理；嚴格不等式依整數取整：`a < b` 即 `a + 1 ≤ b`）與 `Nat`（交給 `omega`）
+- [ ] `linarith` 支援一般有序體；`simp` 的算術化簡（像 Lean 的 simproc：`n < n`、`n < n + 1`）
 - [x] `simp_all`：`simp at *` 之後以 `rfl`、`assumption`、`contradiction`、`cc`、`omega`、`decide` 收尾（還不會用一個假設改寫另一個，例如由 `hp : p` 與 `hq : p → q` 得到 `q`）
 - [ ] `split` 與 `next h => …`；`conv`（`lhs`、`rhs`、`arg i`、`ext x`）；`rw` 支援 `@f R _ _` 的實例洞
 - [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）

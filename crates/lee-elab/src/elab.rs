@@ -155,6 +155,10 @@ pub struct Elab<'a> {
     pub omega_nes: Vec<(Expr, Expr, Expr)>,
     /// Disjunctions `omega` has already split (and how deep it is).
     pub omega_split: Vec<u64>,
+    /// The ordered ring `linarith` works over: `Rat` or `Int`.
+    pub lin_ty: &'static str,
+    /// `nlinarith`: add products of pairs of facts.
+    pub lin_nl: bool,
 }
 
 pub fn is_auto_bound_name(s: &str) -> bool {
@@ -324,6 +328,8 @@ impl<'a> Elab<'a> {
             wf_pending: Vec::new(),
             omega_nes: Vec::new(),
             omega_split: Vec::new(),
+            lin_ty: "Rat",
+            lin_nl: false,
         }
     }
 

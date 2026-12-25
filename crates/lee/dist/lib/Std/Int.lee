@@ -1181,4 +1181,69 @@ theorem mul_sgn (a : Int) : a * sgn a = (natAbs a : Int) unfolding sgn natAbs po
     have e : -((k + 1 : Nat) : Int) * -1 = ((k + 1 : Nat) : Int) := by ring
     exact e
 
+/-! ## Facts for `linarith` over `Int` -/
+
+theorem lin_le (a b : Int) (h : a ≤ b) : 0 ≤ b - a := sub_nonneg.mpr h
+
+theorem lin_lt (a b : Int) (h : a < b) : 0 < b - a := sub_pos.mpr h
+
+theorem lin_eq (a b : Int) (h : a = b) : 0 ≤ b - a := by
+  rw [h]
+  exact sub_nonneg.mpr (le_refl b)
+
+theorem lin_eq' (a b : Int) (h : a = b) : 0 ≤ a - b := by
+  rw [h]
+  exact sub_nonneg.mpr (le_refl b)
+
+theorem lin_not_lt (a b : Int) (h : ¬a < b) : 0 ≤ a - b := lin_le b a (not_lt.mp h)
+
+theorem lin_not_le (a b : Int) (h : ¬a ≤ b) : 0 < a - b := lin_lt b a (not_le.mp h)
+
+theorem lin_scale_le (k : Nat) {x : Int} (h : 0 ≤ x) : 0 ≤ (k : Int) * x :=
+  mul_nonneg (natCast_nonneg k) h
+
+theorem lin_scale_lt (k : Nat) (hk : 0 < k) {x : Int} (h : 0 < x) : 0 < (k : Int) * x :=
+  mul_pos (natCast_pos hk) h
+
+theorem lin_add_le_le {x y : Int} (h1 : 0 ≤ x) (h2 : 0 ≤ y) : 0 ≤ x + y := add_nonneg h1 h2
+
+theorem lin_add_lt_le {x y : Int} (h1 : 0 < x) (h2 : 0 ≤ y) : 0 < x + y :=
+  add_pos_of_pos_of_nonneg h1 h2
+
+theorem lin_add_le_lt {x y : Int} (h1 : 0 ≤ x) (h2 : 0 < y) : 0 < x + y := by
+  have e : x + y = y + x := by ring
+  rw [e]
+  exact add_pos_of_pos_of_nonneg h2 h1
+
+theorem lin_add_lt_lt {x y : Int} (h1 : 0 < x) (h2 : 0 < y) : 0 < x + y := add_pos h1 h2
+
+theorem lin_false_lt {x : Int} (k : Nat) (h : 0 < x) (e : x = -(k : Int)) : False := by
+  rw [e] at h
+  have s := lin_add_le_lt (natCast_nonneg k) h
+  have z : (k : Int) + -(k : Int) = 0 := by ring
+  rw [z] at s
+  exact lt_irrefl 0 s
+
+theorem lin_false_le {x : Int} (k : Nat) (hk : 0 < k) (h : 0 ≤ x) (e : x = -(k : Int)) : False := by
+  rw [e] at h
+  have s := lin_add_lt_le (natCast_pos hk) h
+  have z : (k : Int) + -(k : Int) = 0 := by ring
+  rw [z] at s
+  exact lt_irrefl 0 s
+
+/-- Over the integers a strict bound is a bound by one more. -/
+theorem lin_strict {x : Int} (h : 0 < x) : 0 ≤ x - 1 := by
+  apply sub_nonneg_of_le
+  have h' := (lt_iff_parts 0 x).mp h
+  have p0 : posPart 0 = 0 := by decide
+  have n0 : negPart 0 = 0 := by decide
+  have p1 : posPart 1 = 1 := by decide
+  have n1 : negPart 1 = 0 := by decide
+  show posPart 1 + negPart x ≤ posPart x + negPart 1
+  omega
+
+theorem lin_goal_lt {a b : Int} (h : b ≤ a → False) : a < b := not_le.mp h
+
+theorem lin_goal_le {a b : Int} (h : b < a → False) : a ≤ b := not_lt.mp h
+
 end Int

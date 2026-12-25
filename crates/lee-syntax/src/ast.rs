@@ -418,6 +418,8 @@ pub enum TacticKind {
     Ring,
     /// `positivity`: `0 < e`, `0 ≤ e` from sign facts about products
     Positivity,
+    /// `nlinarith [facts]`: `linarith` with products of pairs of facts
+    Nlinarith(Vec<Expr>),
     Exists(Vec<Expr>),
     Cases(Expr, Vec<TacAlt>),
     Induction(String, Vec<TacAlt>),

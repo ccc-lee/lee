@@ -17,6 +17,12 @@ def main : IO Unit := do
   IO.println s!"{(Gzip.decompress bad).isNone}"
   let z := Zip.write [("a.txt", Utf8.encode "hi"), ("b/c.txt", text)]
   IO.println s!"{(Zip.read z).map (·.map (fun e => (e.name, e.data.size)))}"
+  -- data aligned to 64 bytes (torch.save's layout)
+  let za := Zip.writeAligned 64 [("a.txt", Utf8.encode "hi"), ("b/c.txt", text)]
+  let d1 := 30 + 5 + Zip.rd16 za 28
+  let h2 := d1 + 2
+  let d2 := h2 + 30 + 7 + Zip.rd16 za (h2 + 28)
+  IO.println s!"{d1 % 64} {d2 % 64} {(Zip.read za).map (·.map (fun e => (e.name, e.data.size)))}"
   let t := Tar.write [Tar.dir "d/", Tar.file "d/a.txt" (Utf8.encode "tar me\n")]
   IO.println s!"{(Tar.read t).map (·.map (fun e => (e.name, e.isDir, e.data.size)))}"
 
@@ -25,4 +31,5 @@ def main : IO Unit := do
 -- expect: (some true)
 -- expect: true
 -- expect: (some [(a.txt, 2), (b/c.txt, 1040)])
+-- expect: 0 0 (some [(a.txt, 2), (b/c.txt, 1040)])
 -- expect: (some [(d/, true, 0), (d/a.txt, false, 7)])

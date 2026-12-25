@@ -353,7 +353,7 @@ $`\left|\frac1{g(x)}\right|<\frac1{m/2}`$
 本目錄從 minimath 的 `calculus/*.lean` 移植而來，定理與證明結構不變。改動處如下：
 
 - **謂詞定義改為 `abbrev`。** `Converges`、`IsCauchy`、`SeqLimit`、`EpsDeltaLimit`、`Near`、`Limit`、`Continuous` 等在 Lean 是 `def`，證明中隨處展開。Lee 的 `def` 預設不展開，而這些只是命題的縮寫，所以改為 `abbrev`。
-- **`grind` 換成 `linarith`、`ring` 或手寫證明。** Lee 沒有 `grind`，各處留有 `-- Lean: grind` 註解：
+- **`grind`。** v1.5 起 Lee 有 `grind [定義]`（展開定義、拆 `if` 與 `∧`/`↔`，再用 `linarith`、`omega`、`ring`、`cc` 等收尾；是固定的搜尋，不是 Lean 的 e-matching）：`rabs_nonneg`、`rabs_lt`、`rabs_add`、`near_iff_rabs` 直接寫 `grind`。其餘仍留有 `-- Lean: grind` 註解：
   - 線性不等式（`rabs` 拆成情形之後）用 `linarith`；
   - 多項式恆等式用 `ring`；
   - 含 `⁻¹` 的恆等式（`(g x)⁻¹ - M⁻¹ = (M - g x) * ((g x)⁻¹ * M⁻¹)` 等）先用 `ring` 整理成含 `a * a⁻¹` 的形式，再以 `Rat.mul_inv_cancel` 消去。Lean 的 `grind` 會做這種體（field）上的正規化，Lee 的 `ring` 只做交換環。

@@ -1,5 +1,7 @@
 -- v1.5: positivity, ac_rfl, norm_num, simp_all.
 import Std.Rat
+import Std.Int
+import Std.Arith
 
 -- positivity: products get sign facts, linarith does the rest.
 theorem p1 (x : Rat) : 0 ≤ x * x := by positivity
@@ -23,3 +25,25 @@ theorem n3 (x : Rat) : 0 ≤ x * x + 3 := by norm_num
 -- simp_all
 theorem s1 (a b : Nat) (h : a = b) : b + 0 = a := by simp_all
 theorem s2 (n : Nat) (h : n + 1 = 3) : n = 2 := by simp_all
+
+-- linarith over Int (integer rounding: `a < b` is `a + 1 ≤ b`) and Nat (via omega)
+theorem i1 (a : Int) (h : 0 < a) : 0 < a + 1 := by linarith
+theorem i2 (a b : Int) (h1 : a ≤ b) (h2 : b < 3) : a < 3 := by linarith
+theorem i3 (a b : Int) (h : a < b) : a + 1 ≤ b := by linarith
+theorem i4 (x y : Int) (h1 : 2 * x + y ≤ 5) (h2 : 0 ≤ y) (h3 : x - y = 1) : x ≤ 2 := by linarith
+theorem i5 (a : Int) (h : ¬ a ≤ 0) : 1 ≤ a := by linarith
+theorem n4 (n : Nat) (h : 2 ≤ n) : 1 < n := by linarith
+
+-- grind [defs]: unfold, split `if`s, split `∧`/`↔`, close with the deciders
+def rabs (x : Rat) : Rat := if 0 ≤ x then x else -x
+theorem g1 (x : Rat) : 0 ≤ rabs x := by grind [rabs]
+theorem g2 {x r : Rat} : rabs x < r ↔ -r < x ∧ x < r := by grind [rabs]
+theorem g3 (x y : Rat) : rabs (x + y) ≤ rabs x + rabs y := by grind [rabs]
+theorem g4 (a b : Nat) (h : a = b) : b = a := by grind
+
+-- nlinarith: linarith plus products of pairs of facts (the negated goal included)
+theorem q1 (x y : Rat) (hx : 0 ≤ x) (hy : 0 ≤ y) : 0 ≤ x * y := by nlinarith
+theorem q2 (a b : Rat) (h : a ≤ b) (ha : 0 ≤ a) : a * a ≤ b * b := by nlinarith
+theorem q3 (x : Rat) (h : 1 < x) : x < x * x := by nlinarith
+theorem q4 (a b : Int) (ha : 0 < a) (hb : 0 < b) : 0 < a * b + a := by nlinarith
+theorem q5 (x y : Rat) (h1 : x ≤ 0) (h2 : y ≤ 0) : 0 ≤ x * y := by nlinarith
