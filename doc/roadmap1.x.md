@@ -121,7 +121,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] `split` 與 `next h => …`；`conv`（`lhs`、`rhs`、`arg i`、`ext x`）；`rw` 支援 `@f R _ _` 的實例洞
 - [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
 - [ ] v1.4 標準函式庫留下的往返定理：`Std.Utf8`（`decode (encode s) = some s`）、`Std.Csv`（`parse (render rows) = some rows`）、`Std.Url`、`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
-- [ ] elaborator：`let (a, b) := match … with …` 在 `Option` 的 do 區塊中報「internal: postponed argument」（v1.4 以輔助函式繞過）；`s!"{← e}"`（插值中的 `←`）
+- [ ] elaborator：`let (a, b) := match … with …` 在 `Option` 的 do 區塊中報「internal: postponed argument」（v1.4 以輔助函式繞過）
 
 - [ ] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic
 - [ ] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任

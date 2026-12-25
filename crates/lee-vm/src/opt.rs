@@ -12,6 +12,13 @@
 //!   argument substituted, its free variables as extra parameters, so the
 //!   calls inside are direct.
 //!
+//! - world passing: a function returning an `IO` action (its results are
+//!   `IO.bind …`, `IO.pure …`, or calls of such functions) gets the world
+//!   as one more parameter (`raise_io`), so after inlining `IO.bind` a
+//!   loop's recursive call is a saturated call in tail position, which
+//!   the backend turns into a jump: an `IO` loop runs in constant stack
+//!   (leeos ran out of kernel stack without it).
+//!
 //! Evaluation is strict and arguments may be effects (`IO` passes a world
 //! token), so an argument that is not an atom is bound by a `let` (it runs
 //! once, where the call would have run it), never copied.
@@ -34,6 +41,8 @@ pub struct Opt {
     /// Definitions added by specialization, in order.
     pub added: Vec<Name>,
     recursive: HashMap<Name, bool>,
+    /// Arities of primitives (with the world for `IO` ones).
+    pub prim_arity: HashMap<Name, usize>,
 }
 
 fn size(ir: &Ir) -> usize {
@@ -154,6 +163,7 @@ impl Opt {
             specs: HashMap::new(),
             added: Vec::new(),
             recursive: HashMap::new(),
+            prim_arity: HashMap::new(),
         }
     }
 
@@ -252,6 +262,26 @@ impl Opt {
         }
     }
 
+    /// A global defined as a constructor whose fields are atoms or small
+    /// functions (an instance such as `Monad IO`'s): fresh copies of them.
+    fn known_record(&mut self, s: &Ir) -> Option<(u32, Vec<Ir>)> {
+        let Ir::Global(g) = s else { return None };
+        let Some(Ir::Ctor(t, fs)) = self.defs.get(g).cloned() else {
+            return None;
+        };
+        if !fs
+            .iter()
+            .all(|f| is_atom(f) || matches!(f, Ir::Lam(..)) && size(f) <= INLINE_SIZE)
+        {
+            return None;
+        }
+        let fs = fs
+            .iter()
+            .map(|f| self.rename(f, &mut HashMap::new()))
+            .collect();
+        Some((t, fs))
+    }
+
     /// Simplifies bottom-up: beta reduction, inlining, known `case`,
     /// specialization.
     pub fn simp(&mut self, ir: &Ir, depth: u32) -> Ir {
@@ -283,14 +313,41 @@ impl Opt {
                     let b = self.rename(b, &mut sub);
                     return self.simp(&b, depth + 1);
                 }
+                // A value (a function or a partial application) used once
+                // moves to its use: building it has no effect.
+                let value = match &x {
+                    Ir::Lam(..) => size(&x) <= 4 * INLINE_SIZE,
+                    Ir::App(g, a0) => self.is_partial(g, a0),
+                    _ => false,
+                };
+                if value && var_count(b, *v) == 1 {
+                    let mut sub = HashMap::new();
+                    sub.insert(*v, x.clone());
+                    let b = self.rename_free(b, &sub);
+                    return self.simp(&b, depth + 1);
+                }
                 let b = self.simp(b, depth);
+                // `let f := g a; let y := f b; e` with `f` used nowhere
+                // else and `g a` partial: `let y := g a b; e`.
+                if let (Ir::App(g, a0), Ir::Let(y, yx, e)) = (&x, &b) {
+                    if let Ir::App(h, a1) = &**yx {
+                        if matches!(&**h, Ir::Var(w) if w == v)
+                            && self.is_partial(g, a0)
+                            && a1.iter().all(|a| var_count(a, *v) == 0)
+                            && var_count(e, *v) == 0
+                        {
+                            let mut all = a0.clone();
+                            all.extend(a1.iter().cloned());
+                            let call = Ir::App(g.clone(), all);
+                            return Ir::Let(*y, Box::new(call), e.clone());
+                        }
+                    }
+                }
                 // `let f := g a; f b` with `f` used once and `g a` a partial
                 // application (no effect to reorder): `g a b`.
                 if let (Ir::App(g, a0), Ir::App(h, a1)) = (&x, &b) {
                     if matches!(&**h, Ir::Var(w) if w == v)
-                        && matches!(&**g, Ir::Global(n) if matches!(self.defs.get(n),
-                            Some(Ir::Lam(ps, _)) if a0.len() < ps.len()))
-                        && a0.iter().all(is_atom)
+                        && self.is_partial(g, a0)
                         && a1.iter().all(|a| var_count(a, *v) == 0)
                     {
                         let mut all = a0.clone();
@@ -350,7 +407,7 @@ impl Opt {
                         }
                     }
                 }
-                if let Some((t, fs)) = self.known_ctor(&s) {
+                if let Some((t, fs)) = self.known_ctor(&s).or_else(|| self.known_record(&s)) {
                     if let Some((vs, b)) = arms.get(t as usize) {
                         if vs.len() == fs.len() {
                             let body = Ir::Lam(vs.clone(), Box::new(b.clone()));
@@ -391,6 +448,14 @@ impl Opt {
                 let body = Ir::App(e.clone(), args);
                 return self.simp(&Ir::Let(*v, x.clone(), Box::new(body)), depth + 1);
             }
+            // `(case s of … ⇒ eᵢ) w` = `case s of … ⇒ eᵢ w` for atoms `w`.
+            Ir::Case(sc, arms) if args.iter().all(is_atom) => {
+                let arms: Vec<(Vec<Var>, Ir)> = arms
+                    .iter()
+                    .map(|(fs, b)| (fs.clone(), Ir::App(Box::new(b.clone()), args.clone())))
+                    .collect();
+                return self.simp(&Ir::Case(sc.clone(), arms), depth + 1);
+            }
             Ir::App(g, a0) => {
                 // `(f a) b` = `f a b`
                 let mut all = a0.clone();
@@ -403,7 +468,7 @@ impl Opt {
                         return self.beta(&ps, &b, args, depth);
                     }
                     if args.len() == ps.len() && self.is_recursive(g) {
-                        if let Some(r) = self.specialize(g, &ps, &b, &args) {
+                        if let Some(r) = self.specialize(g, &ps, &b, &args, 0) {
                             return r;
                         }
                     }
@@ -414,14 +479,163 @@ impl Opt {
         Ir::App(Box::new(f), args)
     }
 
+    /// Whether `g a0` is a partial application of a global to values (no
+    /// effect runs when it is built).
+    fn is_partial(&self, g: &Ir, a0: &[Ir]) -> bool {
+        let Ir::Global(n) = g else { return false };
+        let partial = match self.defs.get(n) {
+            Some(Ir::Lam(ps, _)) => a0.len() < ps.len(),
+            Some(_) => false,
+            None => self.prim_arity.get(n).is_some_and(|k| a0.len() < *k),
+        };
+        partial && a0.iter().all(|a| self.is_value(a))
+    }
+
+    /// An atom, a function, or a partial application of a global to values.
+    fn is_value(&self, a: &Ir) -> bool {
+        match a {
+            Ir::Lam(..) => true,
+            Ir::App(g, a0) => self.is_partial(g, a0),
+            a => is_atom(a),
+        }
+    }
+
+    /// How many arguments `g` takes, counting the world for the functions
+    /// in `raised`.
+    fn arity(&self, g: &Name, raised: &HashSet<Name>) -> Option<usize> {
+        let n = match self.defs.get(g) {
+            Some(Ir::Lam(ps, _)) => ps.len(),
+            Some(_) => 0,
+            None => *self.prim_arity.get(g)?,
+        };
+        Some(n + usize::from(raised.contains(g)))
+    }
+
+    /// Whether every result of `ir` (through `case` and `let`) is a function
+    /// still waiting for an argument; and whether one of them is an `IO`
+    /// action (`IO.bind`, `IO.pure`, or a function in `raised`).
+    fn results_wait(&self, ir: &Ir, raised: &HashSet<Name>) -> Option<bool> {
+        match ir {
+            Ir::Case(_, arms) => {
+                let mut io = false;
+                for (_, b) in arms {
+                    io |= self.results_wait(b, raised)?;
+                }
+                Some(io)
+            }
+            Ir::Let(_, _, b) => self.results_wait(b, raised),
+            Ir::Lam(..) => Some(false),
+            Ir::Panic(_) => Some(false),
+            Ir::App(f, args) => {
+                let Ir::Global(g) = &**f else { return None };
+                let n = self.arity(g, raised)?;
+                (args.len() < n)
+                    .then(|| &**g == "IO.bind" || &**g == "IO.pure" || raised.contains(g))
+            }
+            Ir::Global(g) => {
+                let n = self.arity(g, raised)?;
+                (n > 0).then_some(raised.contains(g))
+            }
+            _ => None,
+        }
+    }
+
+    /// `ir` applied to `w`, pushed into `case` arms and `let` bodies.
+    fn apply_results(ir: &Ir, w: Var) -> Ir {
+        match ir {
+            Ir::Case(sc, arms) => Ir::Case(
+                sc.clone(),
+                arms.iter()
+                    .map(|(fs, b)| (fs.clone(), Self::apply_results(b, w)))
+                    .collect(),
+            ),
+            Ir::Let(v, x, b) => Ir::Let(*v, x.clone(), Box::new(Self::apply_results(b, w))),
+            Ir::Panic(m) => Ir::Panic(m.clone()),
+            Ir::App(f, args) => {
+                let mut args = args.clone();
+                args.push(Ir::Var(w));
+                Ir::App(f.clone(), args)
+            }
+            other => Ir::App(Box::new(other.clone()), vec![Ir::Var(w)]),
+        }
+    }
+
+    /// World passing (see the module comment): the largest set of
+    /// functions whose results all wait for the world, given that the
+    /// others in the set take it; each gets it as a parameter, and its body
+    /// is simplified again (inlining `IO.bind` and `IO.pure`).
+    pub fn raise_io(&mut self) -> Vec<Name> {
+        let mut raised: HashSet<Name> = self
+            .defs
+            .iter()
+            .filter(|(n, d)| {
+                matches!(d, Ir::Lam(ps, _) if !ps.is_empty())
+                    && &***n != "IO.bind"
+                    && &***n != "IO.pure"
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        loop {
+            let drop: Vec<Name> = raised
+                .iter()
+                .filter(|n| {
+                    let Some(Ir::Lam(_, b)) = self.defs.get(*n) else {
+                        return true;
+                    };
+                    self.results_wait(b, &raised) != Some(true)
+                })
+                .cloned()
+                .collect();
+            if drop.is_empty() {
+                break;
+            }
+            for n in drop {
+                raised.remove(&n);
+            }
+        }
+        let mut names: Vec<Name> = raised.into_iter().collect();
+        names.sort();
+        for n in &names {
+            let Some(Ir::Lam(ps, b)) = self.defs.get(n).cloned() else {
+                continue;
+            };
+            let w = self.fresh();
+            let mut ps = ps.clone();
+            ps.push(w);
+            let body = Self::apply_results(&b, w);
+            self.defs.insert(n.clone(), Ir::Lam(ps, Box::new(body)));
+        }
+        self.recursive.clear();
+        for n in &names {
+            if let Some(d) = self.defs.get(n).cloned() {
+                // Twice: the first pass exposes known constructors.
+                let d = self.simp(&d, 0);
+                let d = self.simp(&d, 0);
+                self.defs.insert(n.clone(), d);
+            }
+        }
+        names
+    }
+
     /// `g args` where some argument is a known function that `g` only
     /// calls or passes to itself at the same position.
-    fn specialize(&mut self, g: &Name, ps: &[Var], body: &Ir, args: &[Ir]) -> Option<Ir> {
+    fn specialize(
+        &mut self,
+        g: &Name,
+        ps: &[Var],
+        body: &Ir,
+        args: &[Ir],
+        depth: u32,
+    ) -> Option<Ir> {
         let i = (0..ps.len()).find(|&i| {
             let known = match &args[i] {
                 Ir::Lam(..) => true,
+                // A function, or an instance record (`Monad IO`): a loop
+                // specialized to it sees the methods.
                 Ir::Global(h) => {
-                    self.defs.get(h).is_some_and(|d| matches!(d, Ir::Lam(..)))
+                    self.defs
+                        .get(h)
+                        .is_some_and(|d| matches!(d, Ir::Lam(..) | Ir::Ctor(..)))
                         || self.prims.contains(h)
                 }
                 _ => false,
@@ -477,6 +691,16 @@ impl Opt {
             .map(|(_, a)| a.clone())
             .collect();
         new_args.extend(fvs.iter().map(|v| Ir::Var(*v)));
+        // Another known argument specializes the copy again.
+        if depth < 8 {
+            if let Some(Ir::Lam(ps2, b2)) = self.defs.get(&spec).cloned() {
+                if ps2.len() == new_args.len() {
+                    if let Some(r) = self.specialize(&spec, &ps2, &b2, &new_args, depth + 1) {
+                        return Some(r);
+                    }
+                }
+            }
+        }
         Some(Ir::App(Box::new(Ir::Global(spec)), new_args))
     }
 
@@ -535,7 +759,8 @@ fn invariant(body: &Ir, g: &Name, p: Var, i: usize, n: usize) -> bool {
         Ir::Let(_, x, b) => invariant(x, g, p, i, n) && invariant(b, g, p, i, n),
         Ir::Ctor(_, fs) => fs.iter().all(|x| invariant(x, g, p, i, n)),
         Ir::Case(s, arms) => {
-            invariant(s, g, p, i, n) && arms.iter().all(|(_, b)| invariant(b, g, p, i, n))
+            (matches!(&**s, Ir::Var(v) if *v == p) || invariant(s, g, p, i, n))
+                && arms.iter().all(|(_, b)| invariant(b, g, p, i, n))
         }
         _ => true,
     }

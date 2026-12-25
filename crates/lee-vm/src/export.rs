@@ -143,6 +143,10 @@ pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
     }
     if std::env::var_os("LEE_NO_OPT").is_none() {
         let mut opt = crate::opt::Opt::new(defs, prims.keys().cloned().collect());
+        opt.prim_arity = prims
+            .iter()
+            .filter_map(|(n, p)| Some((n.clone(), Prim::lookup(p)?.1 as usize)))
+            .collect();
         for n in &order {
             if let Some(ir) = opt.defs.get(n).cloned() {
                 let ir = opt.simp(&ir, 0);
@@ -150,6 +154,9 @@ pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
             }
         }
         order.extend(opt.added.iter().cloned());
+        if std::env::var_os("LEE_NO_WORLD").is_none() {
+            opt.raise_io();
+        }
         defs = opt.defs;
     }
     // Emit what is still reachable, in order of first reach.

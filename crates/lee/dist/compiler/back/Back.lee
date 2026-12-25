@@ -423,32 +423,52 @@ def takeApart (o : Out) (y : Nat) (ps : List (Nat × Nat)) : Out :=
   line o ("  if (lee_unique_ctor(" ++ cVar y ++ ")) {" ++ moved ++ " lee_free_shell(" ++ cVar y ++ ", "
     ++ toString (bitMask ps) ++ "ULL); } else {" ++ shared ++ " lee_dec(" ++ cVar y ++ "); }")
 
-partial def emit (g : Globs) (dest : Option (Nat × Nat)) (o : Out) : Code → Out
+/-- `k` is `dec y₁ … (ret x)`: the variables it drops. -/
+partial def tailRet (x : Nat) (acc : List Nat) : Code → Option (List Nat)
+  | .dec y k => tailRet x (acc ++ [y]) k
+  | .ret (.var y) => if y == x then some acc else none
+  | _ => none
+
+partial def emit (g : Globs) (me : String × List Nat) (dest : Option (Nat × Nat)) (o : Out) : Code → Out
   | .elet x (.proj y i) k =>
     let (ps, rest) := projRun y (.elet x (.proj y i) k)
-    let plain := fun (_ : Unit) => emit g dest (line o ("  " ++ cVar x ++ " = lee_proj(" ++ cVar y ++ ", " ++ toString i ++ ");")) k
+    let plain := fun (_ : Unit) => emit g me dest (line o ("  " ++ cVar x ++ " = lee_proj(" ++ cVar y ++ ", " ++ toString i ++ ");")) k
     match rest with
     | .dec z k2 =>
-      if z == y && ps.all (fun p => p.2 < 64) then emit g dest (takeApart o y ps) k2
+      if z == y && ps.all (fun p => p.2 < 64) then emit g me dest (takeApart o y ps) k2
       else plain ()
     | _ => plain ()
   | .ret a =>
     match dest with
     | none => line o ("  return " ++ cAtom g a ++ ";")
     | some (x, j) => line o ("  " ++ cVar x ++ " = " ++ cAtom g a ++ "; goto J" ++ toString j ++ ";")
-  | .elet x r k => emit g dest (line o ("  " ++ cVar x ++ " = " ++ cRhs g r ++ ";")) k
+  | .elet x r k =>
+    match dest, r, tailRet x [] k with
+    | none, .call f as, some ds =>
+      -- A call in tail position: the variables that die after it die
+      -- before it (they are not its arguments), so the call is the last
+      -- thing done. A call of the function itself becomes a jump.
+      let o := ds.foldl (fun o d => line o ("  lee_dec(" ++ cVar d ++ ");")) o
+      if f == me.1 && as.length == me.2.length && !as.isEmpty then
+        let temps := String.join ((List.range as.length).zip as |>.map (fun p =>
+          " rv t" ++ toString p.1 ++ " = " ++ cAtom g p.2 ++ ";"))
+        let sets := String.join ((List.range as.length).zip me.2 |>.map (fun p =>
+          " " ++ cVar p.2 ++ " = t" ++ toString p.1 ++ ";"))
+        line o ("  {" ++ temps ++ sets ++ " } goto TOP;")
+      else line o ("  return " ++ cRhs g r ++ ";")
+    | _, _, _ => emit g me dest (line o ("  " ++ cVar x ++ " = " ++ cRhs g r ++ ";")) k
   | .join x c k =>
     let j := o.2
-    let o := emit g (some (x, j)) (o.1, j + 1) c
-    emit g dest (line o ("  J" ++ toString j ++ ":;")) k
+    let o := emit g me (some (x, j)) (o.1, j + 1) c
+    emit g me dest (line o ("  J" ++ toString j ++ ":;")) k
   | .cas x arms =>
     let o := line o ("  switch (lee_tag(" ++ cVar x ++ ")) {")
     let (o, _) := arms.foldl (fun (st : Out × Nat) a =>
       let o := line st.1 ("  case " ++ toString st.2 ++ ": {")
-      (line (emit g dest o a) "  }", st.2 + 1)) (o, 0)
+      (line (emit g me dest o a) "  }", st.2 + 1)) (o, 0)
     line (line o "  default: lee_panic(\"no such constructor\");") "  }"
-  | .inc x k => emit g dest (line o ("  lee_inc(" ++ cVar x ++ ");")) k
-  | .dec x k => emit g dest (line o ("  lee_dec(" ++ cVar x ++ ");")) k
+  | .inc x k => emit g me dest (line o ("  lee_inc(" ++ cVar x ++ ");")) k
+  | .dec x k => emit g me dest (line o ("  lee_dec(" ++ cVar x ++ ");")) k
   | .panic m => line o ("  lee_panic(" ++ (cString m).1 ++ ");")
 
 /-- The variables a body binds. -/
@@ -467,7 +487,8 @@ def emitFn (g : Globs) (o : Out) (f : Fn) : Out :=
   let o := line o ("static rv " ++ f.name ++ "(" ++ params f.params ++ ") {")
   let vs := (boundVars [] f.body).filter (fun v => !f.params.contains v)
   let o := if vs.isEmpty then o else line o ("  rv " ++ ", ".intercalate (vs.map cVar) ++ ";")
-  line (emit g none o f.body) "}"
+  let o := line o "  TOP:;"
+  line (emit g (f.name, f.params) none o f.body) "}"
 
 def boxArgs (n : Nat) : String :=
   ", ".intercalate ((List.range n).map (fun i => "a[" ++ toString i ++ "]"))

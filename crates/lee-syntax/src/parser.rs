@@ -1613,6 +1613,13 @@ impl Parser {
                 if !cur.is_empty() {
                     parts.push(InterpPart::Str(std::mem::take(&mut cur)));
                 }
+                // `{← e}` is `{(← e)}`, as in Lean.
+                let t = inner.trim_start();
+                let inner = if t.starts_with('←') || t.starts_with("<-") {
+                    format!("({inner})")
+                } else {
+                    inner
+                };
                 let mut p = Parser::new(&inner).map_err(|e| ParseError { pos, msg: e.msg })?;
                 let e = p.term().map_err(|e| ParseError {
                     pos,

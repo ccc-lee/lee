@@ -47,9 +47,11 @@ fn check_unfold(env: &Environment, unfold: &[Name]) -> Result<()> {
             Some(DeclKind::Def {
                 transparency: Transparency::Sealed,
                 ..
-            }) => return refuse(format!(
+            }) => {
+                return refuse(format!(
                 "`unfolding {n}`: `{n}` is opaque (a `partial def` or `opaque`) and never unfolds"
-            )),
+            ))
+            }
             Some(DeclKind::Def { .. }) => {}
             Some(_) => return refuse(format!("`unfolding {n}`: `{n}` is not a definition")),
             None => return refuse(format!("`unfolding {n}`: unknown constant")),

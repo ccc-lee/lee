@@ -602,6 +602,7 @@ flowchart LR
 | v1.2.0 ✅ | 證明工具第一步（[roadmap1.x.md](roadmap1.x.md) v1.2）：使用者的語法類別（`declare_syntax_cat`、`syntax` 含優先序、`macro_rules`）；`lee cache stats`／`prune`；`omega` 以 Pugh 的例子測試整數推理 | v1.2.0 |
 | v1.3.0 ✅ | 數學（[roadmap1.x.md](roadmap1.x.md) v1.3）：minimath 的 algebra、geometry、logic、calculus、measure 移植到 `examples/math/`（kernel 全部接受，每個資料夾有中文移植說明）；`ring` 支援 `Int` 與 `CommRing`、`linarith` 在 `Rat` 上（拆 `∧`、看穿 `let`、`t / k`）、`rintro`、`scoped instance`、Lean 式 `subst`、`rw [f]` 用等式引理、`simp` 的 dsimp 與 `if` 化簡、`split` 沿用 `if` 的實例；新增 `Std.Rat`、`Std.CommRing`、`Std.Gcd` | v1.3.0 |
 | v1.4.0 ✅ | 標準函式庫（[roadmap1.x.md](roadmap1.x.md) v1.4）：文字（`Std.Regex`、`Std.Format`、`Std.Csv`、`Std.Url`、`Std.Toml`）、編碼（`Std.Hex`、`Std.Base64`、`Std.Utf8`）、壓縮與封存（`Std.Deflate`、`Std.Gzip`、`Std.Zip`、`Std.Tar`，與 gzip／unzip／tar 互通）、雜湊與亂數、資料結構（`Std.PriorityQueue`、`Std.BitSet`、`Std.Search`）、數學（`Std.BigInt`、`Std.Complex`、`Std.Matrix`）、系統（`Std.Time`、`Std.Args`、`Std.Log`、`Std.Test`）、並行（`Std.Thread` 協作式執行緒與 `IO.Ref`）、網路（`Std.Net` 的 TCP／UDP／DNS，`Std.Http` 伺服器與用戶端）；`Int` 的 `/`、`%`（Euclid）；`s!` 插值中可以寫字串字面值；`opaque f : T := v`；soundness S1：`partial def`、`opaque` 在 kernel 裡永不展開（`.core` 的 `opaque`） | v1.4.0 |
+| v1.4.1 ✅ | 原生程式的 `IO` 迴圈只用固定的堆疊（leeos lee-requests #16：裸機上每圈約 300 位元組，閒置的 shell 幾萬次 trap 後壓過程式碼）：IR 最佳化加上傳遞 world（回傳 `IO` 的函式多一個 world 參數，`Monad IO` 實例與 `IO.bind` 內聯，`for` 迴圈對 `IO` 特化），C 後端把尾端自我呼叫編成 `goto`、尾呼叫前先做 `lee_dec`；`tests/virt/io_loop.lee` 在 QEMU 上跑四種迴圈各兩百萬圈。`s!"{← e}"` | v1.4.1 |
 
 ### M0：專案骨架
 
