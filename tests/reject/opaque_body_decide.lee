@@ -1,0 +1,5 @@
+-- error: `decide`: could not evaluate the instance
+-- Soundness S1: `opaque f : T := v` never unfolds, even to its own body
+-- (with `@[extern]` the body is not what runs).
+opaque k : Nat := 3
+theorem bad : k = 3 := by decide

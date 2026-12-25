@@ -1,0 +1,35 @@
+-- v1.4: IO.Ref, mutable cells.
+-- sem: Sem.lee has no model of IO.Ref
+def bump (r : IO.Ref Nat) : IO Unit := r.modify (· + 1)
+
+def main : IO Unit := do
+  let r ← IO.mkRef 0
+  let a ← r.get
+  bump r
+  bump r
+  let b ← r.get
+  IO.println s!"{a} {b}"
+  let xs ← IO.mkRef ([] : List String)
+  for i in [1, 2, 3] do
+    xs.modify (fun l => toString i :: l)
+  let l ← xs.get
+  IO.println s!"{l}"
+  let old ← r.modifyGet (fun v => (v, v * 10))
+  let now ← r.get
+  IO.println s!"{old} {now}"
+  -- Two refs to one cell see each other's writes.
+  let r2 := r
+  r2.set 99
+  let v ← r.get
+  IO.println s!"{v}"
+  let mut total := 0
+  for _ in List.range 1000 do
+    bump r
+  total := (← r.get)
+  IO.println s!"{total}"
+
+-- expect: 0 2
+-- expect: [3, 2, 1]
+-- expect: 2 20
+-- expect: 99
+-- expect: 1099

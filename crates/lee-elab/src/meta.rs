@@ -694,6 +694,10 @@ impl<'e> Meta<'e> {
         let d = self.env.get(n)?;
         match &d.kind {
             DeclKind::Def {
+                transparency: Transparency::Sealed,
+                ..
+            } => None,
+            DeclKind::Def {
                 value,
                 transparency,
                 ..

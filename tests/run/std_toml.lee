@@ -1,4 +1,5 @@
 -- v1.4: TOML parsing and rendering; parse (render v) is v again.
+-- sem: Sem.lee has no float primitives
 import Std.Toml
 
 def doc : String :=

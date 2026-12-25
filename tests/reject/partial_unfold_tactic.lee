@@ -1,0 +1,4 @@
+-- error: `k` is a `partial def` or `opaque`: it never unfolds
+-- Soundness S1: the `unfold` tactic must not reach a `partial def`'s placeholder value.
+partial def k : Nat := 3
+theorem bad : k = 0 := by unfold k; rfl

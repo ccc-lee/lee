@@ -386,10 +386,10 @@ pub fn decl_to_string(d: &Decl) -> String {
             transparency,
             unfold,
         } => {
-            let kw = if *transparency == Transparency::Abbrev {
-                "abbrev"
-            } else {
-                "def"
+            let kw = match transparency {
+                Transparency::Abbrev => "abbrev",
+                Transparency::Opaque => "def",
+                Transparency::Sealed => "opaque",
             };
             format!(
                 "{}{} :=\n  {}\n",

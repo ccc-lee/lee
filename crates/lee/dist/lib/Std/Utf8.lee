@@ -6,8 +6,9 @@ Utf8.encode "é€"                        -- #[195, 169, 226, 130, 172]
 Utf8.decode (Utf8.encode "é€")          -- some "é€"
 ```
 
-`decode_encode`: decoding the encoding of a string gives it back (for
-characters that are Unicode scalar values).
+Decoding the encoding of a string gives it back (for characters that
+are Unicode scalar values): tested in `tests/run/`, not yet a theorem
+(planned for v1.5, see doc/roadmap1.x.md).
 -/
 
 namespace Utf8

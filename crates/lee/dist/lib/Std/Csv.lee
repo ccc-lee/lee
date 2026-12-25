@@ -7,7 +7,8 @@ Csv.parse "name,age\n\"Lee, Ann\",30\n"    -- some [["name", "age"], ["Lee, Ann"
 Csv.render [["a", "b,c"]]                    -- "a,\"b,c\"\n"
 ```
 
-`parse_render`: parsing what `render` wrote gives the rows back.
+Parsing what `render` wrote gives the rows back: tested in `tests/run/std_text.lee`, not yet a
+theorem (planned for v1.5, see doc/roadmap1.x.md).
 -/
 
 namespace Csv

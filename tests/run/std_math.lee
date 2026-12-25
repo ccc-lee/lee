@@ -1,0 +1,70 @@
+-- v1.4: Std.BigInt, Std.Complex, Std.Matrix.
+-- sem: Sem.lee has no float primitives
+import Std.BigInt
+import Std.Complex
+import Std.Matrix
+open BigInt
+
+def mat (rs : List (List Float)) : Mat := (Mat.ofLists rs).getD default
+
+def showOpt (o : Option Float) : String :=
+  match o with
+  | some x => toString (Float.round (x * 1000) / 1000)
+  | none => "none"
+
+def main : IO Unit := do
+  IO.println s!"{pow 2 100} {modPow 3 200 1000007} {modPow 5 0 1}"
+  IO.println s!"{gcd 462 1071} {lcm 4 6} {xgcd 240 46} {modInv 3 11} {modInv 6 9}"
+  IO.println s!"{isqrt (pow 10 40)} {isqrt 99} {iroot 1000000 3} {iroot (pow 7 20 + 5) 20}"
+  IO.println s!"{factorial 25} {choose 50 25} {choose 3 5}"
+  let ps := (List.range 60).filter isPrime
+  IO.println s!"{ps}"
+  IO.println s!"{isPrime 2147483647} {isPrime 561} {isPrime (pow 2 89 - 1)} {isPrime (pow 2 89 + 1)}"
+  IO.println s!"{nextPrime 1000000} {factor 600851475143} {factor (1000003 * 999983 * 4)}"
+  IO.println s!"{toRadix 255 16} {toRadix 255 2} {toRadix (pow 36 3) 36} {ofRadix? "ff" 16} {ofRadix? "1_000" 10} {ofRadix? "19" 8}"
+  IO.println s!"{BigInt.intToRadix (-255) 16} {BigInt.intOfRadix? "-zz" 36} {bitLength 1024} {digitSum (factorial 10)}"
+  -- Complex
+  let a : Complex := ⟨3, 4⟩
+  let b : Complex := ⟨1, -2⟩
+  IO.println s!"{a + b} | {a * b} | {a / b} | {a.abs} | {a.conj} | {Complex.i * Complex.i}"
+  let e := Complex.exp (Complex.scale Float.pi Complex.i)
+  IO.println s!"{e.approx (-1) 1e-12} {(Complex.sqrt ⟨-4, 0⟩)} {(Complex.powNat a 3)}"
+  let xs : Array Complex := #[1, 2, 3, 4, 0, 0, 0, 0]
+  let back := Complex.ifft (Complex.fft xs)
+  IO.println s!"{(List.range 8).all (fun k => (back.get! (k)).approx (xs.get! (k)) 1e-9)} {(Complex.fft #[1, 1, 1, 1]).get! 0}"
+  let odd : Array Complex := #[1, 2, 3]
+  let back3 := Complex.ifft (Complex.fft odd)
+  IO.println s!"{(List.range 3).all (fun k => (back3.get! (k)).approx (odd.get! (k)) 1e-9)}"
+  -- Mat
+  let m := mat [[2, 1, -1], [-3, -1, 2], [-2, 1, 2]]
+  IO.println s!"{showOpt (m.det?)} {m.rank} {m.trace}"
+  IO.println s!"{(m.solve? #[8, -11, -3]).map (fun v => v.map (fun x => Float.round (x * 1000) / 1000))}"
+  match m.inverse? with
+  | some inv => IO.println s!"{(m * inv).approx (Mat.identity 3) 1e-9}"
+  | none => IO.println "no inverse"
+  let sing := mat [[1, 2], [2, 4]]
+  IO.println s!"{showOpt sing.det?} {sing.rank} {(sing.inverse?).isSome} {(Mat.ofLists [[1], [1, 2]]).isSome}"
+  let r := mat [[1, 2, 3], [4, 5, 6]]
+  IO.println (toString (r * r.transpose))
+  IO.println s!"{(r.mul? r).isSome} {r.transpose.rows}x{r.transpose.cols}"
+
+-- expect: 1267650600228229401496703205376 959082 0
+-- expect: 21 12 (2, -9, 47) (some 4) none
+-- expect: 100000000000000000000 9 100 7
+-- expect: 15511210043330985984000000 126410606437752 0
+-- expect: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59]
+-- expect: true false true false
+-- expect: 1000003 [71, 839, 1471, 6857] [2, 2, 999983, 1000003]
+-- expect: ff 11111111 1000 (some 255) (some 1000) none
+-- expect: -ff (some -1295) 11 27
+-- expect: 4.0 + 2.0i | 11.0 - 2.0i | -1.0 + 2.0i | 5.0 | 3.0 - 4.0i | -1.0
+-- expect: true 2.0i -117.0 + 44.0i
+-- expect: true 4.0
+-- expect: true
+-- expect: -1.0 3 3.0
+-- expect: (some #[2.0, 3.0, -1.0])
+-- expect: true
+-- expect: 0.0 1 false false
+-- expect: 14.0 32.0
+-- expect: 32.0 77.0
+-- expect: false 3x2

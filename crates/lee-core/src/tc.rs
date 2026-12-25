@@ -394,7 +394,9 @@ impl<'a> TypeChecker<'a> {
                 value,
                 transparency,
                 ..
-            } if *transparency == Transparency::Abbrev || self.unfold.contains(n) => {
+            } if *transparency == Transparency::Abbrev
+                || (*transparency == Transparency::Opaque && self.unfold.contains(n)) =>
+            {
                 Some((d.lparams.clone(), value.clone()))
             }
             _ => None,

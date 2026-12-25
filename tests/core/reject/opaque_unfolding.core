@@ -1,0 +1,9 @@
+-- error: never unfolds
+inductive B : Type
+  | t : B
+  | f : B
+inductive Same : B → Prop
+  | refl : Same B.t
+opaque k : B := B.t
+theorem bad : Same k
+  unfolding k := Same.refl

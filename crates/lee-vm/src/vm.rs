@@ -1054,6 +1054,26 @@ impl Machine {
                     } + if link { 8 } else { 0 },
                 )
             }
+            Prim::RefNew => {
+                let v = self.take(base, 1);
+                Value::Cell(Rc::new(std::cell::RefCell::new(v)))
+            }
+            Prim::RefGet => match &self.stack[base + 1] {
+                Value::Cell(c) => c.borrow().clone(),
+                _ => return Err("runtime error: expected a reference".to_string()),
+            },
+            Prim::RefSet => {
+                let v = self.take(base, 2);
+                match &self.stack[base + 1] {
+                    Value::Cell(c) => {
+                        // The old value is dropped after the borrow ends.
+                        let old = c.replace(v);
+                        drop(old);
+                    }
+                    _ => return Err("runtime error: expected a reference".to_string()),
+                }
+                Value::Tag(0)
+            }
             Prim::NetConnect
             | Prim::NetListen
             | Prim::NetAccept

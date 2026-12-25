@@ -1,0 +1,224 @@
+/-!
+Cooperative threads (fibers), channels, mutexes and atomic cells.
+`import Std.Thread`.
+
+The threads take turns in one OS thread: a thread runs until it
+`yield`s, waits on a channel or mutex, or ends. That keeps the runtime's
+reference counts plain (no atomic operations) and makes every run
+deterministic: the same program prints the same interleaving.
+
+```
+def worker (ch : Thread.Chan Nat) (id : Nat) : Thread.Co Unit := do
+  for i in [0, 1, 2] do
+    ch.send (id * 10 + i)
+    Thread.yield
+
+def main : IO Unit := Thread.run do
+  let ch ← Thread.Chan.new
+  Thread.spawn (worker ch 1)
+  Thread.spawn (worker ch 2)
+  for _ in List.range 6 do
+    let v ← ch.recv
+    Thread.io (IO.println s!"{v}")
+```
+
+`Thread.Co α` is a thread's computation (a monad); `Thread.io` runs an
+`IO` action inside it. `Thread.run` runs the main thread and every
+thread it spawns until all have ended; it fails with "deadlock" if all
+remaining threads wait for something no one will do.
+-/
+
+namespace Thread
+
+/-- What a thread does next, as the scheduler sees it. -/
+inductive Fiber where
+  | done
+  /-- Runs the step (an `IO Fiber`) when scheduled. -/
+  | step (k : Unit → Fiber)
+  /-- Waits until `ready` holds, then continues with `k`. -/
+  | wait (ready : Unit → Bool) (k : Unit → Fiber)
+  /-- Starts the thread `child` and continues with `k`. -/
+  | fork (child : Unit → Fiber) (k : Unit → Fiber)
+
+instance : Inhabited Fiber := ⟨.done⟩
+
+def Fiber.ofIO (x : IO Fiber) : Fiber unfolding IO := .step x
+def Fiber.waitIO (ready : IO Bool) (x : IO Fiber) : Fiber unfolding IO := .wait ready x
+def Fiber.forkIO (child x : IO Fiber) : Fiber unfolding IO := .fork child x
+def asIO (k : Unit → Fiber) : IO Fiber unfolding IO := k
+def asIOBool (k : Unit → Bool) : IO Bool unfolding IO := k
+
+/-- A thread's computation, in continuation-passing style. -/
+def Co (α : Type) : Type := (α → IO Fiber) → IO Fiber
+
+def Co.pure {α : Type} (a : α) : Co α unfolding Co := fun k => k a
+def Co.bind {α β : Type} (x : Co α) (f : α → Co β) : Co β unfolding Co :=
+  fun k => x (fun a => f a k)
+
+instance : Monad Co := ⟨Co.pure, Co.bind⟩
+
+instance {α : Type} [Inhabited α] : Inhabited (Co α) := ⟨Co.pure default⟩
+
+/-- Runs an `IO` action inside a thread. -/
+def io {α : Type} (x : IO α) : Co α unfolding Co := fun k => do
+  let a ← x
+  k a
+
+/-- Lets the other threads run. -/
+def yield : Co Unit unfolding Co := fun k => pure (Fiber.ofIO (k ()))
+
+/-- Waits until `ready` returns true. -/
+def waitUntil (ready : IO Bool) : Co Unit unfolding Co := fun k => pure (Fiber.waitIO ready (k ()))
+
+def finish (_ : Unit) : IO Fiber := pure .done
+
+/-- Starts `t` as a new thread. -/
+def spawn (t : Co Unit) : Co Unit unfolding Co := fun k => pure (Fiber.forkIO (t finish) (k ()))
+
+/-- Runs one scheduling round over `queue`; `progress` tells whether any
+thread did something. -/
+partial def loop (queue : List Fiber) (stalled : Nat) : IO (Except String Unit) := do
+  match queue with
+  | [] => pure (.ok ())
+  | f :: rest =>
+    match f with
+    | .done => loop rest 0
+    | .step k => do
+      let next ← asIO k
+      loop (rest ++ [next]) 0
+    | .fork child k => do
+      let next ← asIO k
+      loop (rest ++ [Fiber.ofIO (asIO child), next]) 0
+    | .wait ready k => do
+      let ok ← asIOBool ready
+      if ok then
+        let next ← asIO k
+        loop (rest ++ [next]) 0
+      else if stalled ≥ queue.length then
+        pure (.error "deadlock: every thread is waiting")
+      else
+        loop (rest ++ [f]) (stalled + 1)
+
+/-- Runs `main` and the threads it spawns until all have ended. -/
+def runExcept (main : Co Unit) : IO (Except String Unit) unfolding Co := do
+  let first ← main finish
+  loop [first] 0
+
+/-- Runs `main` and the threads it spawns; a deadlock ends the program
+(`IO.ofExcept`). -/
+def run (main : Co Unit) : IO Unit := do
+  IO.ofExcept (← runExcept main)
+
+/-- An atomic cell (`IO.Ref`): one thread runs at a time, so every
+operation is atomic. -/
+abbrev Atomic (α : Type) := IO.Ref α
+
+def Atomic.new {α : Type} (a : α) : Co (Atomic α) := io (IO.mkRef a)
+def Atomic.load {α : Type} (r : Atomic α) : Co α := io r.get
+def Atomic.store {α : Type} (r : Atomic α) (a : α) : Co Unit := io (r.set a)
+/-- Adds `n` and returns the old value. -/
+def Atomic.fetchAdd (r : Atomic Nat) (n : Nat) : Co Nat := io (r.modifyGet (fun v => (v, v + n)))
+/-- Stores `new` if the value is `expected`; returns whether it did. -/
+def Atomic.compareExchange {α : Type} [BEq α] (r : Atomic α) (expected new : α) : Co Bool :=
+  io (r.modifyGet (fun v => if v == expected then (true, new) else (false, v)))
+
+/-- A first-in first-out channel; `cap` bounds it (`none`: unbounded). -/
+structure Chan (α : Type) where
+  items : IO.Ref (List α)
+  cap : Option Nat
+  closed : IO.Ref Bool
+
+instance {α : Type} : Inhabited (Chan α) := ⟨⟨default, none, default⟩⟩
+
+def Chan.newIO {α : Type} (cap : Option Nat) : IO (Chan α) := do
+  let items ← IO.mkRef ([] : List α)
+  let closed ← IO.mkRef false
+  pure ⟨items, cap, closed⟩
+
+/-- An unbounded channel. -/
+def Chan.new {α : Type} : Co (Chan α) := io (Chan.newIO none)
+/-- A channel holding at most `n` items (at least 1): `send` waits while full. -/
+def Chan.bounded {α : Type} (n : Nat) : Co (Chan α) := io (Chan.newIO (some (Nat.max n 1)))
+
+def Chan.roomIO {α : Type} (c : Chan α) : IO Bool := do
+  match c.cap with
+  | none => pure true
+  | some n => do
+    let l ← c.items.get
+    pure (l.length < n)
+
+def Chan.readyIO {α : Type} (c : Chan α) : IO Bool := do
+  let l ← c.items.get
+  let cl ← c.closed.get
+  pure (!l.isEmpty || cl)
+
+/-- Sends `v`, waiting while a bounded channel is full. -/
+def Chan.send {α : Type} (c : Chan α) (v : α) : Co Unit := do
+  waitUntil c.roomIO
+  io (c.items.modify (· ++ [v]))
+
+/-- The next item, waiting for one; `none` once the channel is closed and empty. -/
+def Chan.recv? {α : Type} (c : Chan α) : Co (Option α) := do
+  waitUntil c.readyIO
+  io (c.items.modifyGet (fun l => match l with
+    | [] => (none, [])
+    | x :: xs => (some x, xs)))
+
+/-- The next item, waiting for one (`default` if the channel is closed and empty). -/
+def Chan.recv {α : Type} [Inhabited α] (c : Chan α) : Co α := do
+  let v ← c.recv?
+  pure (v.getD default)
+
+/-- The next item if one is there now. -/
+def Chan.tryRecv {α : Type} (c : Chan α) : Co (Option α) :=
+  io (c.items.modifyGet (fun l => match l with
+    | [] => (none, [])
+    | x :: xs => (some x, xs)))
+
+/-- After `close`, `recv?` returns `none` once the items run out. -/
+def Chan.close {α : Type} (c : Chan α) : Co Unit := io (c.closed.set true)
+
+/-- A lock: `lock` waits while another thread holds it. -/
+structure Mutex where
+  held : IO.Ref Bool
+
+instance : Inhabited Mutex := ⟨⟨default⟩⟩
+
+def Mutex.new : Co Mutex := do
+  let r ← io (IO.mkRef false)
+  pure ⟨r⟩
+
+def Mutex.freeIO (m : Mutex) : IO Bool := do
+  let h ← m.held.get
+  pure (!h)
+
+def Mutex.lock (m : Mutex) : Co Unit := do
+  waitUntil m.freeIO
+  io (m.held.set true)
+
+def Mutex.unlock (m : Mutex) : Co Unit := io (m.held.set false)
+
+/-- Runs `body` holding the lock. -/
+def Mutex.withLock {α : Type} (m : Mutex) (body : Co α) : Co α := do
+  m.lock
+  let a ← body
+  m.unlock
+  pure a
+
+/-- Waits until `count` threads have called `done`. -/
+structure WaitGroup where
+  left : IO.Ref Nat
+
+def WaitGroup.new (count : Nat) : Co WaitGroup := do
+  let r ← io (IO.mkRef count)
+  pure ⟨r⟩
+
+def WaitGroup.done (w : WaitGroup) : Co Unit := io (w.left.modify (· - 1))
+
+def WaitGroup.zeroIO (w : WaitGroup) : IO Bool := do
+  let n ← w.left.get
+  pure (n == 0)
+
+def WaitGroup.wait (w : WaitGroup) : Co Unit := waitUntil w.zeroIO
+
+end Thread

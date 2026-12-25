@@ -13,7 +13,7 @@
 | 名稱 | 字母、數字、`_`、`'`、`!`、`?`，以 `.` 連接：`Nat.add` |
 | 數字 | `0`、`42`、`1_000`（`Nat` 字面量，任意大小） |
 | 符號 | `( ) { } [ ] : := => → -> , \| ; + λ ∀` |
-| 關鍵字 | `fun let Sort Type Prop axiom def abbrev theorem inductive mutual end unfolding max imax _` |
+| 關鍵字 | `fun let Sort Type Prop axiom def abbrev opaque theorem inductive mutual end unfolding max imax _` |
 
 ## 項
 
@@ -52,6 +52,7 @@ level-atom ::= number | name | ( level )
 axiom NAME lparams? : TYPE
 def NAME lparams? : TYPE (unfolding NAME+)? := VALUE
 abbrev NAME lparams? : TYPE := VALUE
+opaque NAME lparams? : TYPE (unfolding NAME+)? := VALUE
 theorem NAME lparams? : PROP (unfolding NAME+)? := PROOF
 inductive NAME lparams? binder* : TYPE (| CTOR : TYPE)*
 mutual inductive … inductive … end
@@ -62,6 +63,7 @@ lparams ::= .{u, v, …}
 |---|---|
 | `abbrev` | 一律展開 |
 | `def` | 只在列出 `unfolding NAME` 的宣告裡展開 |
+| `opaque` | 永不展開，也不能列在 `unfolding`（v1.4 起；Lee 的 `partial def`、`opaque`：值只證明型別有元素，不一定是執行的內容） |
 | `theorem` | 永不展開（證明無關性讓這不影響任何事） |
 
 `theorem` 的型別必須是命題（型別在 `Prop` 裡）。

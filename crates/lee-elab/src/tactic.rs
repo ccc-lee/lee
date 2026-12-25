@@ -3836,9 +3836,17 @@ impl<'a> Elab<'a> {
         let Some(d) = self.st.env.get(&full).cloned() else {
             return err(pos, format!("unknown definition `{n}`"));
         };
-        let DeclKind::Def { value, .. } = &d.kind else {
+        let DeclKind::Def {
+            value,
+            transparency,
+            ..
+        } = &d.kind
+        else {
             return err(pos, format!("`{full}` is not a definition"));
         };
+        if *transparency == lee_core::env::Transparency::Sealed {
+            return err(pos, sealed_msg(&full));
+        }
         if !self.m.unfold.contains(&full) {
             self.m.unfold.push(full.clone());
         }
@@ -4056,6 +4064,11 @@ pub fn nat_pretty(e: &Expr) -> Expr {
 }
 
 /// Replaces the constant `n` by its value, reducing the applications.
+/// Why an opaque constant does not unfold.
+pub(crate) fn sealed_msg(n: &Name) -> String {
+    format!("`{n}` is a `partial def` or `opaque`: it never unfolds (its value in proofs is not what runs)")
+}
+
 fn delta(e: &Expr, n: &Name, lparams: &[Name], value: &Expr) -> Expr {
     let (h, args) = e.unfold_apps();
     if let Kind::Const(c, ls) = h.kind() {

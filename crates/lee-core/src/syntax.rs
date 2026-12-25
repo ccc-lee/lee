@@ -41,7 +41,7 @@ impl fmt::Display for ParseError {
 const SYMS: [&str; 17] = [
     ":=", "=>", "->", "→", "(", ")", "{", "}", "[", "]", ":", ",", "|", ";", "+", "λ", "∀",
 ];
-pub const KEYWORDS: [&str; 17] = [
+pub const KEYWORDS: [&str; 18] = [
     "proj",
     "fun",
     "let",
@@ -51,6 +51,7 @@ pub const KEYWORDS: [&str; 17] = [
     "axiom",
     "def",
     "abbrev",
+    "opaque",
     "theorem",
     "inductive",
     "mutual",
@@ -517,6 +518,7 @@ impl Parser {
                     | "axiom"
                     | "def"
                     | "abbrev"
+                    | "opaque"
                     | "theorem"
                     | "inductive"
                     | "mutual"
@@ -599,7 +601,7 @@ impl Parser {
                 let ty = self.term()?;
                 Ok(Command::Axiom { name, lparams, ty })
             }
-            "def" | "abbrev" | "theorem" => {
+            "def" | "abbrev" | "opaque" | "theorem" => {
                 self.next();
                 let name: Name = self.ident()?.into();
                 let lparams = self.level_params()?;
@@ -635,6 +637,14 @@ impl Parser {
                         ty,
                         value,
                         transparency: Transparency::Abbrev,
+                        unfold,
+                    },
+                    "opaque" => Command::Def {
+                        name,
+                        lparams,
+                        ty,
+                        value,
+                        transparency: Transparency::Sealed,
                         unfold,
                     },
                     _ => Command::Def {

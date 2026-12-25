@@ -1,0 +1,187 @@
+/-!
+Number theory on arbitrary-precision integers. `Nat` and `Int` already
+have no size limit (the runtime switches to big numbers as needed); this
+module adds the functions big-number code needs: powers, roots, gcd,
+modular arithmetic, primality, factorials and text in any base.
+`import Std.BigInt`.
+-/
+import Std.Int
+
+namespace BigInt
+
+/-- `r * b ^ e`, squaring `b`. -/
+partial def powGo (r b e : Nat) : Nat :=
+  if e == 0 then r else powGo (if e % 2 == 1 then r * b else r) (b * b) (e / 2)
+
+/-- `b ^ e` by squaring. -/
+def pow (b e : Nat) : Nat := powGo 1 b e
+
+partial def modPowGo (m r b e : Nat) : Nat :=
+  if e == 0 then r else modPowGo m (if e % 2 == 1 then r * b % m else r) (b * b % m) (e / 2)
+
+/-- `b ^ e % m` without building `b ^ e` (`m = 0` gives 0). -/
+def modPow (b e m : Nat) : Nat := if m == 0 then 0 else modPowGo m (1 % m) (b % m) e
+
+/-- The greatest common divisor (`gcd 0 0 = 0`). -/
+partial def gcd (a b : Nat) : Nat := if b == 0 then a else gcd b (a % b)
+
+/-- The least common multiple (`lcm a 0 = 0`). -/
+def lcm (a b : Nat) : Nat := if a == 0 || b == 0 then 0 else a / gcd a b * b
+
+/-- Extended Euclid on the pairs `(r0, s0, t0)`, `(r1, s1, t1)`. -/
+partial def xgcdGo (r0 s0 t0 r1 s1 t1 : Int) : Int × Int × Int :=
+  if r1 == 0 then (r0, s0, t0)
+  else
+    let q := r0 / r1
+    xgcdGo r1 s1 t1 (r0 - q * r1) (s0 - q * s1) (t0 - q * t1)
+
+/-- `(g, x, y)` with `g = gcd a b = a * x + b * y`. -/
+def xgcd (a b : Nat) : Nat × Int × Int :=
+  let (g, x, y) := xgcdGo (Int.ofNat a) 1 0 (Int.ofNat b) 0 1
+  (Int.natAbs g, x, y)
+
+/-- The inverse of `a` modulo `m`, if `a` and `m` are coprime. -/
+def modInv (a m : Nat) : Option Nat :=
+  if m == 0 then none
+  else
+    let (g, x, _) := xgcd (a % m) m
+    if g != 1 then none
+    else some (Int.natAbs (x % Int.ofNat m))
+
+partial def isqrtGo (n x : Nat) : Nat :=
+  let y := (x + n / x) / 2
+  if y < x then isqrtGo n y else x
+
+/-- The integer square root: the largest `r` with `r * r ≤ n` (Newton). -/
+def isqrt (n : Nat) : Nat := if n < 2 then n else isqrtGo n n
+
+partial def grow (n k hi : Nat) : Nat := if pow hi k ≤ n then grow n k (hi * 2) else hi
+
+/-- Bisection with `lo ^ k ≤ n < hi ^ k`. -/
+partial def bisect (n k lo hi : Nat) : Nat :=
+  if hi - lo ≤ 1 then lo
+  else
+    let mid := (lo + hi) / 2
+    if pow mid k ≤ n then bisect n k mid hi else bisect n k lo mid
+
+/-- The largest `r` with `r ^ k ≤ n` (`k ≥ 1`). -/
+def iroot (n k : Nat) : Nat :=
+  if k ≤ 1 || n < 2 then n else bisect n k 1 (grow n k 2)
+
+/-- `n!`. -/
+def factorial (n : Nat) : Nat := (List.range n).foldl (fun acc i => acc * (i + 1)) 1
+
+/-- The binomial coefficient `n choose k`. -/
+def choose (n k : Nat) : Nat :=
+  if k > n then 0
+  else
+    let k := Nat.min k (n - k)
+    (List.range k).foldl (fun acc i => acc * (n - i) / (i + 1)) 1
+
+/-- Squares `x` up to `steps` times looking for `n - 1`. -/
+def squares (n x : Nat) : Nat → Bool
+  | 0 => false
+  | k + 1 =>
+    let x := x * x % n
+    if x == n - 1 then true else squares n x k
+
+/-- Whether `a` shows that odd `n = d * 2 ^ s + 1` is composite. -/
+def witness (n d s a : Nat) : Bool :=
+  let x := modPow a d n
+  if x == 1 || x == n - 1 then false else !squares n x (s - 1)
+
+/-- `(d, s)` with `n = d * 2 ^ s` and `d` odd (`n > 0`). -/
+partial def twos (d s : Nat) : Nat × Nat := if d % 2 == 0 && d > 0 then twos (d / 2) (s + 1) else (d, s)
+
+def smallPrimes : List Nat := [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+
+/-- Miller–Rabin with the first twelve primes as bases: exact for every
+`n < 3.3 * 10^24`, and wrong for larger `n` with negligible chance. -/
+def isPrime (n : Nat) : Bool :=
+  if n < 2 then false
+  else match smallPrimes.find? (fun p => n % p == 0) with
+    | some p => n == p
+    | none =>
+      let (d, s) := twos (n - 1) 0
+      !smallPrimes.any (witness n d s)
+
+/-- The smallest prime `≥ n`. -/
+partial def nextPrime (n : Nat) : Nat := if isPrime n then n else nextPrime (n + 1)
+
+partial def rhoGo (n c x y : Nat) : Nat :=
+  let x := (x * x + c) % n
+  let y1 := (y * y + c) % n
+  let y := (y1 * y1 + c) % n
+  let d := gcd (if x > y then x - y else y - x) n
+  if d == 1 then rhoGo n c x y else d
+
+/-- A factor of composite `n` by Pollard's rho (may be `n` itself). -/
+def rho (n c : Nat) : Nat := rhoGo n c 2 2
+
+partial def factorGo (n : Nat) (c : Nat) : List Nat :=
+  if n == 1 then []
+  else if isPrime n then [n]
+  else
+    let d := rho n c
+    if d == n then factorGo n (c + 1)
+    else factorGo d 1 ++ factorGo (n / d) 1
+
+def insertSorted (x : Nat) : List Nat → List Nat
+  | [] => [x]
+  | y :: ys => if x ≤ y then x :: y :: ys else y :: insertSorted x ys
+
+/-- Divides out `p` as often as it goes. -/
+partial def divOut (n p : Nat) (acc : List Nat) : Nat × List Nat :=
+  if n % p == 0 && n > 0 then divOut (n / p) p (acc ++ [p]) else (n, acc)
+
+/-- The prime factors of `n` with repeats, smallest first (trial division
+by small primes, then Pollard's rho). -/
+def factor (n : Nat) : List Nat :=
+  if n < 2 then []
+  else
+    let (rest, small) := smallPrimes.foldl (fun (acc : Nat × List Nat) p => divOut acc.1 p acc.2) (n, [])
+    (factorGo rest 1).foldl (fun acc x => insertSorted x acc) small
+
+/-- A digit's value in bases up to 36. -/
+def digitVal (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'z' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'Z' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+def digitChar (d : Nat) : Char :=
+  if d < 10 then Char.ofNat ('0'.toNat + d) else Char.ofNat ('a'.toNat + d - 10)
+
+partial def digitsGo (n b : Nat) (acc : List Char) : List Char :=
+  if n == 0 then acc else digitsGo (n / b) b (digitChar (n % b) :: acc)
+
+/-- `n` in base `b` (2 to 36), lower-case digits. -/
+def toRadix (n b : Nat) : String :=
+  if n == 0 || b < 2 || b > 36 then "0" else String.mk (digitsGo n b [])
+
+/-- Reads digits in base `b` (underscores allowed between digits). -/
+def ofRadix? (s : String) (b : Nat) : Option Nat :=
+  let cs := s.data.filter (· != '_')
+  if cs.isEmpty || b < 2 || b > 36 then none
+  else cs.foldl (fun (acc : Option Nat) c => acc.bind (fun a =>
+    match digitVal c with
+    | some d => if d < b then some (a * b + d) else none
+    | none => none)) (some 0)
+
+/-- An integer in base `b`, with a leading `-` when negative. -/
+def intToRadix (i : Int) (b : Nat) : String :=
+  if i < 0 then "-" ++ toRadix (Int.natAbs i) b else toRadix (Int.natAbs i) b
+
+/-- Reads an integer in base `b`: optional sign, then digits. -/
+def intOfRadix? (s : String) (b : Nat) : Option Int :=
+  if s.startsWith "-" then (ofRadix? (s.drop 1) b).map (fun n => Int.neg (Int.ofNat n))
+  else if s.startsWith "+" then (ofRadix? (s.drop 1) b).map Int.ofNat
+  else (ofRadix? s b).map Int.ofNat
+
+/-- The number of bits needed for `n` (`bitLength 0 = 0`). -/
+partial def bitLength (n : Nat) : Nat := if n == 0 then 0 else bitLength (n / 2) + 1
+
+/-- The sum of the decimal digits. -/
+def digitSum (n : Nat) : Nat := ((toString n).data.map (fun c => c.toNat - '0'.toNat)).foldl (· + ·) 0
+
+end BigInt

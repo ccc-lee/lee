@@ -1384,6 +1384,17 @@ fn elab_def_main(
     mods: &ast::Modifiers,
     pos: Pos,
 ) -> EResult<()> {
+    for u in unfold {
+        if let Some(n) = st.resolve_global(u) {
+            if let Some(lee_core::env::DeclKind::Def {
+                transparency: Transparency::Sealed,
+                ..
+            }) = st.env.get(&n).map(|d| &d.kind)
+            {
+                return err(pos, crate::tactic::sealed_msg(&n));
+            }
+        }
+    }
     st.tac_unfold.borrow_mut().clear();
     st.tac_axioms.borrow_mut().clear();
     *st.cur_decl.borrow_mut() = full.to_string();
@@ -1438,7 +1449,20 @@ fn elab_def_main(
     .then(|| crate::cache::key(full, &st.decl_text));
     let msgs_before = st.messages.len();
     let mut from_cache = false;
-    let (lps, kty, kval, runtime) = if kind == DefKind::Partial || kind == DefKind::Opaque {
+    // `opaque f : T := v` (as in Lean): `v` shows `T` is inhabited and is
+    // the value at run time unless `f` is `@[extern]`; it never unfolds.
+    let opaque_body = kind == DefKind::Opaque
+        && !matches!(
+            body,
+            DefBody::Expr(ast::Expr {
+                kind: ast::ExprKind::Hole,
+                ..
+            })
+        );
+    let (lps, kty, kval, runtime) = if opaque_body {
+        let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
+        (lps, t, v, None)
+    } else if kind == DefKind::Partial || kind == DefKind::Opaque {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Partial)?;
         let rt = if kind == DefKind::Partial && st.phase == 0 {
             Some(elab_defn(st, &spec, Mode::Runtime)?.2)
@@ -1624,7 +1648,9 @@ fn elab_def_main(
             lparams: lps.clone(),
             ty: kty,
             value: kval.clone(),
-            transparency: if matches!(kind, DefKind::Abbrev | DefKind::Instance) || reducible {
+            transparency: if matches!(kind, DefKind::Partial | DefKind::Opaque) {
+                Transparency::Sealed
+            } else if matches!(kind, DefKind::Abbrev | DefKind::Instance) || reducible {
                 Transparency::Abbrev
             } else {
                 Transparency::Opaque

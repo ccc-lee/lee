@@ -1,0 +1,117 @@
+/-!
+Complex numbers over `Float`. `import Std.Complex`.
+
+`Complex.mk re im`, `Complex.polar r θ`; `+ - * /`, `abs`, `arg`,
+`conj`, `exp`, `log`, `sqrt`, `pow`, and `toString` as `1 + 2i`.
+-/
+
+structure Complex where
+  re : Float
+  im : Float
+
+namespace Complex
+
+instance : Inhabited Complex := ⟨⟨0, 0⟩⟩
+
+def ofReal (x : Float) : Complex := ⟨x, 0⟩
+def i : Complex := ⟨0, 1⟩
+def zero : Complex := ⟨0, 0⟩
+def one : Complex := ⟨1, 0⟩
+
+/-- The number with modulus `r` and angle `θ`. -/
+def polar (r θ : Float) : Complex := ⟨r * Float.cos θ, r * Float.sin θ⟩
+
+def add (a b : Complex) : Complex := ⟨a.re + b.re, a.im + b.im⟩
+def sub (a b : Complex) : Complex := ⟨a.re - b.re, a.im - b.im⟩
+def mul (a b : Complex) : Complex := ⟨a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re⟩
+def neg (a : Complex) : Complex := ⟨-a.re, -a.im⟩
+def conj (a : Complex) : Complex := ⟨a.re, -a.im⟩
+/-- The squared modulus. -/
+def normSq (a : Complex) : Float := a.re * a.re + a.im * a.im
+/-- The modulus (without overflow for large parts). -/
+def abs (a : Complex) : Float :=
+  let x := Float.abs a.re
+  let y := Float.abs a.im
+  let m := Float.max x y
+  if m == 0 then 0
+  else
+    let p := x / m
+    let q := y / m
+    m * Float.sqrt (p * p + q * q)
+/-- The angle, in `(-π, π]`. -/
+def arg (a : Complex) : Float := Float.atan2 a.im a.re
+def scale (s : Float) (a : Complex) : Complex := ⟨s * a.re, s * a.im⟩
+def inv (a : Complex) : Complex :=
+  let d := normSq a
+  ⟨a.re / d, -a.im / d⟩
+def div (a b : Complex) : Complex := mul a (inv b)
+
+instance : Add Complex := ⟨add⟩
+instance : Sub Complex := ⟨sub⟩
+instance : Mul Complex := ⟨mul⟩
+instance : Div Complex := ⟨div⟩
+instance : Neg Complex := ⟨neg⟩
+instance : BEq Complex := ⟨fun a b => a.re == b.re && a.im == b.im⟩
+instance {n : Nat} : OfNat Complex n := ⟨⟨Float.ofNat n, 0⟩⟩
+
+def exp (a : Complex) : Complex := polar (Float.exp a.re) a.im
+/-- The principal logarithm. -/
+def log (a : Complex) : Complex := ⟨Float.log (abs a), arg a⟩
+/-- The principal square root. -/
+def sqrt (a : Complex) : Complex :=
+  let r := abs a
+  let re := Float.sqrt ((r + a.re) / 2)
+  let im := Float.sqrt ((r - a.re) / 2)
+  ⟨re, if a.im < 0 then -im else im⟩
+partial def powGo (r b : Complex) (e : Nat) : Complex :=
+  if e == 0 then r else powGo (if e % 2 == 1 then r * b else r) (b * b) (e / 2)
+
+/-- `a ^ n` by squaring. -/
+def powNat (a : Complex) (n : Nat) : Complex := powGo one a n
+
+/-- `a ^ b` through the principal logarithm (`0 ^ b = 0`). -/
+def cpow (a b : Complex) : Complex := if a == zero then zero else exp (b * log a)
+def sin (a : Complex) : Complex := ⟨Float.sin a.re * Float.cosh a.im, Float.cos a.re * Float.sinh a.im⟩
+def cos (a : Complex) : Complex := ⟨Float.cos a.re * Float.cosh a.im, -(Float.sin a.re * Float.sinh a.im)⟩
+
+/-- Whether `a` and `b` differ by at most `eps` in each part. -/
+def approx (a b : Complex) (eps : Float) : Bool :=
+  Float.abs (a.re - b.re) ≤ eps && Float.abs (a.im - b.im) ≤ eps
+
+/-- `1 + 2i`, `1 - 2i`, `3`, `2i`. -/
+def toString (a : Complex) : String :=
+  if a.im == 0 then s!"{a.re}"
+  else if a.re == 0 then s!"{a.im}i"
+  else if a.im < 0 then s!"{a.re} - {-a.im}i"
+  else s!"{a.re} + {a.im}i"
+
+instance : ToString Complex := ⟨toString⟩
+instance : Repr Complex := ⟨toString⟩
+
+/-- The `n`-th roots of unity, `exp (2πik/n)`. -/
+def rootsOfUnity (n : Nat) : List Complex :=
+  (List.range n).map (fun k => polar 1 (2 * Float.pi * Float.ofNat k / Float.ofNat n))
+
+/-- The discrete Fourier transform of `xs` (radix-2 FFT when the length
+is a power of two, the plain sum otherwise). -/
+partial def fft (xs : Array Complex) : Array Complex :=
+  let n := xs.size
+  if n ≤ 1 then xs
+  else if n % 2 != 0 then
+    (Array.range n).map (fun k =>
+      (Array.range n).foldl (fun acc j =>
+        acc + (xs.get! (j)) * polar 1 (-2 * Float.pi * Float.ofNat (j * k % n) / Float.ofNat n)) zero)
+  else
+    let evens := fft ((Array.range (n / 2)).map (fun j => (xs.get! (2 * j))))
+    let odds := fft ((Array.range (n / 2)).map (fun j => (xs.get! (2 * j + 1))))
+    let tw := (Array.range (n / 2)).map (fun k =>
+      polar 1 (-2 * Float.pi * Float.ofNat k / Float.ofNat n) * (odds.get! (k)))
+    (Array.range (n / 2)).map (fun k => (evens.get! (k)) + (tw.get! (k))) ++
+      (Array.range (n / 2)).map (fun k => (evens.get! (k)) - (tw.get! (k)))
+
+/-- The inverse transform: `ifft (fft xs) ≈ xs`. -/
+def ifft (xs : Array Complex) : Array Complex :=
+  let n := Float.ofNat xs.size
+  (fft (xs.map conj)).map (fun a => scale (1 / n) (conj a))
+
+end Complex

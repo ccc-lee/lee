@@ -19,6 +19,8 @@ pub enum Value {
     Array(Rc<Vec<Value>>),
     /// `String.mk cs`, stored as UTF-8.
     Str(Rc<String>),
+    /// `IO.Ref α`: a mutable cell.
+    Cell(Rc<std::cell::RefCell<Value>>),
 }
 
 pub struct CtorVal {

@@ -1,0 +1,152 @@
+/-!
+Dense matrices over `Float`, stored by rows: `Mat`. `import Std.Matrix`.
+(`Std.Tensor` has `Matrix α m n`, whose shape is in its type.)
+
+`Mat.ofLists`, `identity`, `+ - *`, `transpose`, `mulVec`, `det`,
+`solve` (Gaussian elimination with partial pivoting), `inverse`, `rank`.
+Functions that need a square or matching shape return `Option`.
+-/
+
+structure Mat where
+  rows : Nat
+  cols : Nat
+  data : Array Float
+
+namespace Mat
+
+instance : Inhabited Mat := ⟨⟨0, 0, #[]⟩⟩
+
+def get (m : Mat) (i j : Nat) : Float := (m.data.get! (i * m.cols + j))
+def set (m : Mat) (i j : Nat) (v : Float) : Mat := { m with data := m.data.set! (i * m.cols + j) v }
+
+/-- The matrix whose `(i, j)` entry is `f i j`. -/
+def ofFn (r c : Nat) (f : Nat → Nat → Float) : Mat :=
+  ⟨r, c, (Array.range (r * c)).map (fun k => f (k / c) (k % c))⟩
+
+def zeros (r c : Nat) : Mat := ofFn r c (fun _ _ => 0)
+def identity (n : Nat) : Mat := ofFn n n (fun i j => if i == j then 1 else 0)
+
+/-- Rows given as lists; `none` if they differ in length. -/
+def ofLists (rs : List (List Float)) : Option Mat :=
+  match rs with
+  | [] => some ⟨0, 0, #[]⟩
+  | r :: _ =>
+    let c := r.length
+    if rs.all (fun x => x.length == c) then some ⟨rs.length, c, (rs.foldl (· ++ ·) []).toArray⟩
+    else none
+
+def row (m : Mat) (i : Nat) : List Float := (List.range m.cols).map (fun j => m.get i j)
+def toLists (m : Mat) : List (List Float) := (List.range m.rows).map m.row
+
+def transpose (m : Mat) : Mat := ofFn m.cols m.rows (fun i j => m.get j i)
+def map (f : Float → Float) (m : Mat) : Mat := { m with data := m.data.map f }
+def scale (s : Float) (m : Mat) : Mat := m.map (s * ·)
+
+def sameShape (a b : Mat) : Bool := a.rows == b.rows && a.cols == b.cols
+
+def add? (a b : Mat) : Option Mat :=
+  if sameShape a b then some (ofFn a.rows a.cols (fun i j => a.get i j + b.get i j)) else none
+def sub? (a b : Mat) : Option Mat :=
+  if sameShape a b then some (ofFn a.rows a.cols (fun i j => a.get i j - b.get i j)) else none
+def mul? (a b : Mat) : Option Mat :=
+  if a.cols != b.rows then none
+  else some (ofFn a.rows b.cols (fun i j =>
+    (List.range a.cols).foldl (fun s k => s + a.get i k * b.get k j) 0))
+
+/-- `a * b` with mismatched shapes gives the 0×0 matrix; use `mul?` to check. -/
+instance : Mul Mat := ⟨fun a b => (mul? a b).getD default⟩
+instance : Add Mat := ⟨fun a b => (add? a b).getD default⟩
+instance : Sub Mat := ⟨fun a b => (sub? a b).getD default⟩
+
+def mulVec? (m : Mat) (v : Array Float) : Option (Array Float) :=
+  if m.cols != v.size then none
+  else some ((Array.range m.rows).map (fun i =>
+    (List.range m.cols).foldl (fun s k => s + m.get i k * (v.get! (k))) 0))
+
+def trace (m : Mat) : Float := (List.range (Nat.min m.rows m.cols)).foldl (fun s i => s + m.get i i) 0
+
+def swapRows (m : Mat) (i k : Nat) : Mat :=
+  if i == k then m
+  else (List.range m.cols).foldl (fun acc j =>
+    (acc.set i j (m.get k j)).set k j (m.get i j)) m
+
+/-- Row echelon form by partial pivoting: the matrix, the number of row
+swaps, and the pivot columns. Entries below `1e-12` in size count as zero. -/
+def echelon (m : Mat) : Mat × Nat × List Nat := Id.run do
+  let mut a := m
+  let mut swaps := 0
+  let mut pivots : List Nat := []
+  let mut r := 0
+  for c in List.range m.cols do
+    if r < m.rows then
+      -- The row at or below `r` with the largest entry in column `c`.
+      let mut best := r
+      for i in List.range m.rows do
+        if i > r && Float.abs (a.get i c) > Float.abs (a.get best c) then best := i
+      if Float.abs (a.get best c) > 1e-12 then
+        if best != r then
+          a := a.swapRows r best
+          swaps := swaps + 1
+        let p := a.get r c
+        for i in List.range m.rows do
+          if i > r then
+            let f := a.get i c / p
+            if f != 0 then
+              for j in List.range m.cols do
+                a := a.set i j (a.get i j - f * a.get r j)
+        pivots := pivots ++ [c]
+        r := r + 1
+  return (a, swaps, pivots)
+
+def rank (m : Mat) : Nat := (echelon m).2.2.length
+
+/-- The determinant of a square matrix. -/
+def det? (m : Mat) : Option Float :=
+  if m.rows != m.cols then none
+  else
+    let (a, swaps, pivots) := echelon m
+    if pivots.length < m.rows then some 0
+    else
+      let d := (List.range m.rows).foldl (fun s i => s * a.get i i) 1
+      some (if swaps % 2 == 1 then -d else d)
+
+/-- Gauss–Jordan on `[m | b]`: `some x` with `m * x = b` for square,
+invertible `m`. -/
+def solveMany? (m b : Mat) : Option Mat :=
+  if m.rows != m.cols || b.rows != m.rows then none
+  else
+    let n := m.rows
+    let aug := ofFn n (n + b.cols) (fun i j => if j < n then m.get i j else b.get i (j - n))
+    let (e, _, pivots) := echelon aug
+    if pivots.take n != List.range n then none
+    else Id.run do
+      let mut e := e
+      -- Back substitution, then scale each pivot row to 1.
+      for k in List.range n do
+        let r := n - 1 - k
+        let p := e.get r r
+        for j in List.range (n + b.cols) do
+          e := e.set r j (e.get r j / p)
+        for i in List.range r do
+          let f := e.get i r
+          if f != 0 then
+            for j in List.range (n + b.cols) do
+              e := e.set i j (e.get i j - f * e.get r j)
+      return some (ofFn n b.cols (fun i j => e.get i (n + j)))
+
+def solve? (m : Mat) (b : Array Float) : Option (Array Float) :=
+  (solveMany? m ⟨b.size, 1, b⟩).map (·.data)
+
+def inverse? (m : Mat) : Option Mat := solveMany? m (identity m.rows)
+
+/-- Whether every entry differs by at most `eps`. -/
+def approx (a b : Mat) (eps : Float) : Bool :=
+  sameShape a b && (List.range a.data.size).all (fun k => Float.abs ((a.data.get! (k)) - (b.data.get! (k))) ≤ eps)
+
+/-- Rows on separate lines, entries separated by spaces. -/
+def toString (m : Mat) : String :=
+  "\n".intercalate (m.toLists.map (fun r => " ".intercalate (r.map Float.toString)))
+
+instance : ToString Mat := ⟨toString⟩
+
+end Mat

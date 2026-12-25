@@ -1491,6 +1491,36 @@ rv lee_IO_fsRename(rv src, rv dst, rv w) { lee_dec(src); lee_dec(dst); return fs
 rv lee_IO_fsKind(rv path, rv w) { lee_dec(path); lee_dec(w); return LEE_NAT(0); }
 #endif
 
+/* `IO.Ref α` (lib/core/IO.lee): a one-field constructor whose field is
+   replaced in place. Compiled code never looks inside it (`IO.Ref` is an
+   opaque definition), so only these primitives touch the field. */
+rv lee_IO_refNew(rv ty, rv a, rv w) {
+    lee_dec(ty);
+    lee_dec(w);
+    rv r = mk_ctor(0, 1);
+    ((ctor_t *)r)->f[0] = a;
+    return r;
+}
+
+rv lee_IO_refGet(rv ty, rv r, rv w) {
+    lee_dec(ty);
+    lee_dec(w);
+    rv v = ((ctor_t *)r)->f[0];
+    lee_inc(v);
+    lee_dec(r);
+    return v;
+}
+
+rv lee_IO_refSet(rv ty, rv r, rv v, rv w) {
+    lee_dec(ty);
+    lee_dec(w);
+    rv old = ((ctor_t *)r)->f[0];
+    ((ctor_t *)r)->f[0] = v;
+    lee_dec(old);
+    lee_dec(r);
+    return LEE_UNIT;
+}
+
 /* Sockets (lib/core/IO.lee `IO.net*`): a handle is the file descriptor. */
 static uint64_t low64(rv v);
 static char g_peer[64];

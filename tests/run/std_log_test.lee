@@ -1,0 +1,51 @@
+-- v1.4: Std.Log and Std.Test.
+-- sem: Sem.lee has no float primitives (Std.Test.assertNear) or IO.Ref
+import Std.Log
+import Std.Test
+
+def tests : List Test.Case := [
+  Test.case "arith" (Test.assertEq (2 + 2) 4),
+  Test.case "several" (Test.all [Test.assert (1 < 2) "order", Test.assertNe "a" "b",
+    Test.assertNear 0.1 0.10001 0.001, Test.assertSome (some 3) "some", Test.assertNone (none : Option Nat)]),
+  Test.case "wrong" (Test.assertEq [1, 2] [2, 1]),
+  Test.case "reverse twice" (Test.forAll "list" (Test.Gen.list (Test.Gen.nat 100))
+    (fun xs => xs.reverse.reverse == xs)),
+  Test.case "add comm" (Test.forAll "pairs" (Test.Gen.pair (Test.Gen.nat 1000) (Test.Gen.nat 1000))
+    (fun p => p.1 + p.2 == p.2 + p.1)),
+  Test.case "all small" (Test.forAll "n" (Test.Gen.nat 1000) (fun n => n < 500)),
+  Test.case "sorted" (Test.forAll "xs" (Test.Gen.list (Test.Gen.nat 9))
+    (fun xs => xs.length < 3)),
+  Test.case "int" (Test.forAll "i" (Test.Gen.int 50) (fun i => i - i == 0)),
+  Test.case "strings" (Test.forAll "s" Test.Gen.string (fun s => (s ++ s).length == 2 * s.length))]
+
+def main : IO Unit := do
+  let (ok, bad) ← Test.run tests
+  IO.println s!"{ok}/{bad}"
+  let out ← IO.mkRef ([] : List String)
+  let log := (Log.new "app").withSink (fun l => out.modify (· ++ [l]))
+  log.info "started"
+  log.debug "hidden"
+  let dbg := (log.withLevel .debug).child "db"
+  dbg.debug "query"
+  dbg.trace "hidden too"
+  log.error "boom"
+  (log.withLevel .off).error "never"
+  let lines ← out.get
+  for l in lines do IO.println l
+  IO.println s!"{(Log.Level.parse? "WARNING").map Log.Level.name} {(Log.Level.parse? "x").map Log.Level.name}"
+
+-- expect: ok   arith
+-- expect: ok   several
+-- expect: FAIL wrong: expected [2, 1], got [1, 2]
+-- expect: ok   reverse twice
+-- expect: ok   add comm
+-- expect: FAIL all small: n: falsified after 2 tries by 500
+-- expect: FAIL sorted: xs: falsified after 1 tries by [0, 0, 0]
+-- expect: ok   int
+-- expect: ok   strings
+-- expect: 6 passed, 3 failed
+-- expect: 6/3
+-- expect: INFO app: started
+-- expect: DEBUG app.db: query
+-- expect: ERROR app: boom
+-- expect: (some WARN) none

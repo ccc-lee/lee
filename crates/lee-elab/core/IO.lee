@@ -68,6 +68,41 @@ opaque fsReadBytes (path : String) : IO (Array UInt8)
 @[extern "IO.fsWriteBytes"]
 opaque fsWriteBytes (path : String) (b : Array UInt8) : IO Unit
 
+/-- A mutable cell holding an `α` (`IO.mkRef`, `get`, `set`, `modify`).
+Logically a `Ref` stands for the value it held when made: the
+definition and the primitives' bodies only show their types are
+inhabited. At run time a `Ref` is a cell that only these primitives
+touch (the definition is opaque, so no program looks inside). -/
+def Ref (α : Type) : Type := α
+
+/-- Only for `Inhabited` (e.g. `partial def` results holding a `Ref`): at
+run time it is not a cell, and using it as one is an error. -/
+def Ref.placeholder {α : Type} [Inhabited α] : Ref α unfolding Ref := (default : α)
+
+instance {α : Type} [Inhabited α] : Inhabited (Ref α) := ⟨Ref.placeholder⟩
+
+@[extern "IO.refNew"]
+opaque refNew {α : Type} (a : α) : IO (Ref α) unfolding IO Ref := fun _ => a
+@[extern "IO.refGet"]
+opaque refGet {α : Type} (r : Ref α) : IO α unfolding IO Ref := fun _ => r
+@[extern "IO.refSet"]
+opaque refSet {α : Type} (r : Ref α) (a : α) : IO Unit unfolding IO := fun _ => ()
+
+/-- A new cell holding `a`. -/
+def mkRef {α : Type} (a : α) : IO (Ref α) := refNew a
+def Ref.get {α : Type} (r : Ref α) : IO α := refGet r
+def Ref.set {α : Type} (r : Ref α) (a : α) : IO Unit := refSet r a
+/-- Replaces the value by `f` of it. -/
+def Ref.modify {α : Type} (r : Ref α) (f : α → α) : IO Unit := do
+  let v ← refGet r
+  refSet r (f v)
+/-- Replaces the value by `f` of it and returns the old value. -/
+def Ref.modifyGet {α β : Type} (r : Ref α) (f : α → β × α) : IO β := do
+  let v ← refGet r
+  let (b, v') := f v
+  refSet r v'
+  return b
+
 /-! Sockets: a handle is a `Nat`; each primitive sets `errno`/`errmsg`
 like the file system ones (`Std.Net` wraps them). -/
 @[extern "IO.netConnect"]

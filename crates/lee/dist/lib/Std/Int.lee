@@ -304,6 +304,7 @@ instance : BEq Int := ⟨Int.beq⟩
 instance : Inhabited Int := ⟨.ofNat 0⟩
 instance {n : Nat} : OfNat Int n := ⟨.ofNat n⟩
 instance : ToString Int := ⟨Int.toString⟩
+instance : Repr Int := ⟨Int.toString⟩
 
 /-- Euclidean division, as Lean's `Int` `/`: `a = b * ediv a b + emod a b`
 with `0 ≤ emod a b < |b|` (`b = 0` gives 0). -/

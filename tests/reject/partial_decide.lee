@@ -1,0 +1,5 @@
+-- error: `decide`: could not evaluate the instance
+-- A `partial def`'s value in proofs is `Inhabited.default` (0), not what
+-- runs (3): `decide` must not unfold it (soundness S1).
+partial def k : Nat := 3
+theorem bad : k = 0 := by decide

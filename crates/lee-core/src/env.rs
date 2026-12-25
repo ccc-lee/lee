@@ -11,6 +11,10 @@ pub enum Transparency {
     Abbrev,
     /// Unfolds only in declarations that list it under `unfolding`.
     Opaque,
+    /// Never unfolds: a `partial def` or `opaque`, whose value here (often
+    /// `Inhabited.default`) only shows its type is inhabited and need not
+    /// be what runs. Written `opaque` in `.core` files.
+    Sealed,
 }
 
 #[derive(Clone, Debug)]

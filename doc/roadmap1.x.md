@@ -96,15 +96,15 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 ## v1.4：標準函式庫
 
-- [ ] 完整的標準函式庫（參考 Rust std、Go、Python 與 Lean 的 Std／Batteries；能用純 Lee 寫的就用純 Lee，並盡量附正確性定理）：
+- [x] 完整的標準函式庫（v1.4.0；參考 Rust std、Go、Python 與 Lean 的 Std／Batteries；能用純 Lee 寫的就用純 Lee，並盡量附正確性定理）：
   - 文字：`Std.String`（切割、搜尋、取代、修剪、Unicode 類別與大小寫）、`Std.Format`（printf 式格式化）、`Std.Regex`（Thompson NFA／DFA，線性時間，含擷取群組；定理：比對結果符合正規式語意）
   - 編碼：`Std.Base64`、`Std.Hex`、`Std.Utf8`、`Std.Csv`、`Std.Toml`、`Std.Url`（已有 `Std.Json`；各附編碼與解碼的往返定理）
   - 壓縮與封存：`Std.Deflate`（inflate 與 deflate）、`Std.Gzip`、`Std.Zip`（讀寫 zip 檔）、`Std.Tar`；定理：解壓縮（壓縮 x）= x
   - 雜湊與亂數：`Std.Crc32`、`Std.Sha256`、`Std.Sha1`、`Std.Md5`、`Std.Random`（可設種子的 PCG／xoshiro）
   - 資料結構：`Std.HashSet`、`Std.TreeSet`、`Std.PriorityQueue`（heap）、`Std.Array` 的排序與二分搜尋、`Std.BitSet`（已有 HashMap、TreeMap、Deque）
-  - 數學：`Std.BigInt`、`Std.Complex`、`Std.Float` 的數學函數（三角、指數、對數）、`Std.Matrix`
+  - 數學：`Std.BigInt`（數論：`modPow`、`isqrt`、Miller–Rabin、Pollard rho、任意進位）、`Std.Complex`（含 FFT）、`Std.Float` 的數學函數（三角、指數、對數）、`Std.Matrix`（`Mat`：行列式、解線性方程、反矩陣）
   - 系統：`Std.FS`（檔案、目錄、路徑 `Std.Path`）、`Std.Env`（環境變數、命令列參數與 `Std.Args` 解析）、`Std.Process`（啟動子行程、管線）、`Std.Time`（時鐘、時間長度、日期與格式）
-  - 並行：`Std.Thread`、`Std.Channel`、`Std.Mutex`、`Std.Atomic`
+  - 並行：`Std.Thread`（協作式執行緒 `Thread.Co`、`spawn`、`yield`，以及 `Thread.Chan`、`Mutex`、`Atomic`、`WaitGroup`；底層是新的 `IO.Ref`）
   - 網路（託管模式，經 FFI 呼叫 POSIX socket）：`Std.Net`（位址、DNS、`IO (Except NetError α)`）、`Std.Tcp`（`listen`、`accept`、`connect`、`send`、`recv`）、`Std.Udp`（`bind`、`sendTo`、`recvFrom`）、`Std.Http`（HTTP/1.1 請求與回應解析為純 Lee，可證明往返；簡單的用戶端與伺服器）
   - 其他：`Std.Log`、`Std.Test`（單元測試與性質測試）
   - 每個套件有範例、測試與 `doc/` 中的說明；`lee doc` 產生 API 文件
@@ -120,6 +120,8 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] `linarith` 支援 `Int`、`Nat` 與一般有序體；`simp` 的算術化簡（像 Lean 的 simproc：`n < n`、`n < n + 1`）與 `simp_all`
 - [ ] `split` 與 `next h => …`；`conv`（`lhs`、`rhs`、`arg i`、`ext x`）；`rw` 支援 `@f R _ _` 的實例洞
 - [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
+- [ ] v1.4 標準函式庫留下的往返定理：`Std.Utf8`（`decode (encode s) = some s`）、`Std.Csv`（`parse (render rows) = some rows`）、`Std.Url`、`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
+- [ ] elaborator：`let (a, b) := match … with …` 在 `Option` 的 do 區塊中報「internal: postponed argument」（v1.4 以輔助函式繞過）；`s!"{← e}"`（插值中的 `←`）
 
 - [ ] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic
 - [ ] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任
@@ -219,3 +221,4 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-25 | 證明能力與標準函式庫優先（使用者要求）：v1.4 只做標準函式庫；新 v1.5 證明能力（v1.3 記下的缺口：`grind` 式自動化、`ac_rfl`、`field_simp` 等，加上原 v1.10 的 Lee 寫的 tactic）；系統程式改為 v1.6，其後 v1.7 HLS、v1.8 驗證 CPU、v1.9 驗證後端、v1.10 MLIR、v1.11 神經網路、v1.12 收尾 |
 | 2026-12-25 | 作業系統不放 v2.x，整個交給新專案 leeos（使用者要求，<https://github.com/ccc2027/leeos>）：核心、定理 ⓪①、端到端定理都在 leeos；Lee 只做它需要的語言與工具鏈改動 |
 | 2026-12-25 | AI 交給新專案 leeai（使用者要求，<https://github.com/ccc2027/leeai>）：v1.10 MLIR 後端與 v1.11 神經網路套件都在 leeai；Lee 只做它需要的語言與工具鏈改動 |
+| 2026-12-25 | v1.4 的並行改為協作式執行緒（`Std.Thread`）：C runtime 的參照計數不是原子操作、VM 用 `Rc`，真正的 OS 執行緒要先改這兩者，留到 v1.x 完成後的效能階段；協作式執行緒的 API（`spawn`、`Chan`、`Mutex`、`Atomic`）之後改成真執行緒時不變。編碼與壓縮套件的往返定理只有 `Std.Hex`、`Std.Base64` 完成，其他（Utf8、Csv、Url、Toml、Deflate、Regex 語意）以測試驗證，定理移到 v1.5，作為證明自動化的試金石 |

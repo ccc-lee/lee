@@ -280,7 +280,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 if i >= cs.len() {
                     return Err(LexError {
                         pos,
-                        msg: "unterminated string".into(),
+                        msg: if depth > 0 {
+                            "unterminated `{` in the string (write `\\{` for a brace)".into()
+                        } else {
+                            "unterminated string".into()
+                        },
                     });
                 }
                 let d = cs[i];
@@ -291,7 +295,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                         if i >= cs.len() {
                             return Err(LexError {
                                 pos,
-                                msg: "unterminated string".into(),
+                                msg: "unterminated `{` in the string (write `\\{` for a brace)"
+                                    .into(),
                             });
                         }
                         let e = cs[i];

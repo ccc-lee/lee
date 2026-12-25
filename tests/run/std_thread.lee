@@ -1,0 +1,75 @@
+-- v1.4: cooperative threads, channels, mutexes, atomics (Std.Thread).
+-- sem: Sem.lee has no model of IO.Ref
+import Std.Thread
+open Thread
+
+def worker (ch : Chan Nat) (id : Nat) : Co Unit := do
+  for i in [0, 1, 2] do
+    ch.send (id * 10 + i)
+    Thread.yield
+
+def producer (ch : Chan Nat) (n : Nat) : Co Unit := do
+  for i in List.range n do
+    ch.send i
+  ch.close
+
+/-- Sums what arrives until the channel closes. -/
+partial def drain (ch : Chan Nat) (acc : Nat) : Co Nat := do
+  match ← ch.recv? with
+  | none => pure acc
+  | some v => drain ch (acc + v)
+
+def counter (m : Mutex) (shared : Atomic Nat) (wg : WaitGroup) : Co Unit := do
+  for _ in List.range 100 do
+    m.withLock do
+      let v ← shared.load
+      Thread.yield
+      shared.store (v + 1)
+  wg.done
+
+def interleave : Co Unit := do
+  let ch ← Chan.new
+  spawn (worker ch 1)
+  spawn (worker ch 2)
+  let mut got : List Nat := []
+  for _ in List.range 6 do
+    let v ← ch.recv
+    got := got ++ [v]
+  io (IO.println s!"{got}")
+
+def bounded : Co Unit := do
+  let ch ← Chan.bounded 2
+  spawn (producer ch 1000)
+  let total ← drain ch 0
+  io (IO.println s!"sum {total}")
+
+def locked : Co Unit := do
+  let m ← Mutex.new
+  let shared ← Atomic.new 0
+  let wg ← WaitGroup.new 3
+  for _ in [0, 1, 2] do
+    spawn (counter m shared wg)
+  wg.wait
+  let v ← shared.load
+  let old ← shared.fetchAdd 5
+  let swapped ← shared.compareExchange 305 7
+  let now ← shared.load
+  io (IO.println s!"count {v} {old} {swapped} {now}")
+
+def stuck : Co Unit := do
+  let ch : Chan Nat ← Chan.new
+  let _ ← ch.recv
+  pure ()
+
+def main : IO Unit := do
+  Thread.run interleave
+  Thread.run bounded
+  Thread.run locked
+  match ← Thread.runExcept stuck with
+  | .ok () => IO.println "no deadlock?"
+  | .error e => IO.println e
+
+-- expect: [10, 20, 11, 21, 12, 22]
+-- expect: sum 499500
+-- expect: count 300 300 true 7
+-- expect: deadlock: every thread is waiting

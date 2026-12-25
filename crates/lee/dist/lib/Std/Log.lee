@@ -1,0 +1,94 @@
+/-!
+Leveled logging to standard error. `import Std.Log`.
+
+```
+def main : IO Unit := do
+  let log ← Log.fromEnv "server"      -- level from LEE_LOG (default info)
+  log.info "listening on 8080"
+  log.debug "not shown unless LEE_LOG=debug"
+  log.warn s!"slow request: {ms} ms"
+```
+
+Each line is `LEVEL name: message`, with the UTC time in front when
+`time` is on: `2026-12-25T08:30:00.123Z WARN server: slow request`.
+-/
+import Std.Time
+
+namespace Log
+
+inductive Level where
+  | trace | debug | info | warn | error | off
+  deriving BEq, Repr
+
+def Level.rank : Level → Nat
+  | .trace => 0 | .debug => 1 | .info => 2 | .warn => 3 | .error => 4 | .off => 5
+
+def Level.name : Level → String
+  | .trace => "TRACE" | .debug => "DEBUG" | .info => "INFO" | .warn => "WARN"
+  | .error => "ERROR" | .off => "OFF"
+
+/-- `trace`, `debug`, `info`, `warn`, `error` or `off`, any case. -/
+def Level.parse? (s : String) : Option Level :=
+  match s.trim.toLower with
+  | "trace" => some .trace
+  | "debug" => some .debug
+  | "info" => some .info
+  | "warn" => some .warn
+  | "warning" => some .warn
+  | "error" => some .error
+  | "off" => some .off
+  | "none" => some .off
+  | _ => none
+
+instance : Inhabited Level := ⟨.info⟩
+
+structure Logger where
+  name : String
+  level : Level
+  /-- Whether to put the UTC time in front of each line. -/
+  time : Bool
+  /-- Where lines go: `IO.eprintln` by default. -/
+  sink : String → IO Unit
+
+/-- A logger at level `info` writing to standard error. -/
+def new (name : String) : Logger := ⟨name, .info, false, IO.eprintln⟩
+
+/-- A logger whose level comes from the environment variable `LEE_LOG`. -/
+def fromEnv (name : String) : IO Logger := do
+  let v ← IO.getEnv "LEE_LOG"
+  let level := (v.bind Level.parse?).getD .info
+  pure ⟨name, level, false, IO.eprintln⟩
+
+def Logger.withTime (l : Logger) : Logger := { l with time := true }
+def Logger.withLevel (l : Logger) (lv : Level) : Logger := { l with level := lv }
+def Logger.withSink (l : Logger) (f : String → IO Unit) : Logger := { l with sink := f }
+/-- A logger for a part of the program: `server.db`. -/
+def Logger.child (l : Logger) (part : String) : Logger := { l with name := l.name ++ "." ++ part }
+
+def Logger.enabled (l : Logger) (lv : Level) : Bool := lv.rank ≥ l.level.rank && lv != .off
+
+/-- The line for `msg` at `lv` (without the time). -/
+def line (name : String) (lv : Level) (msg : String) : String :=
+  lv.name ++ " " ++ name ++ ": " ++ msg
+
+def Logger.log (l : Logger) (lv : Level) (msg : String) : IO Unit := do
+  if l.enabled lv then
+    if l.time then
+      let t ← Time.now
+      let stamp := (Time.Date.ofInstant t).iso
+      l.sink (stamp ++ " " ++ line l.name lv msg)
+    else l.sink (line l.name lv msg)
+
+def Logger.trace (l : Logger) (msg : String) : IO Unit := l.log .trace msg
+def Logger.debug (l : Logger) (msg : String) : IO Unit := l.log .debug msg
+def Logger.info (l : Logger) (msg : String) : IO Unit := l.log .info msg
+def Logger.warn (l : Logger) (msg : String) : IO Unit := l.log .warn msg
+def Logger.error (l : Logger) (msg : String) : IO Unit := l.log .error msg
+
+/-- Runs `x` and logs how long it took at `debug`. -/
+def Logger.timed {α : Type} (l : Logger) (what : String) (x : IO α) : IO α := do
+  let (a, d) ← Time.measure x
+  l.debug s!"{what} took {d}"
+  pure a
+
+end Log
