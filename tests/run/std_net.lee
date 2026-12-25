@@ -1,0 +1,70 @@
+-- v1.4: TCP, UDP and HTTP over loopback in one process (no threads:
+-- sem: Sem.lee has no socket primitives
+-- the connection waits in the listen backlog until it is accepted).
+import Std.Http
+
+def handler (r : Http.Request) : IO Http.Response :=
+  pure (Http.Response.text 200 s!"{r.method} {r.path} {r.params} {r.bodyText}")
+
+def chunked : String :=
+  "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n7\r\n, world\r\n0\r\n\r\n"
+
+def main : IO Unit := do
+  let l ← IO.ofExcept (← Net.listen "127.0.0.1" 0)
+  let port ← l.port
+  IO.println s!"port given: {decide (port > 0)}"
+  -- TCP echo.
+  let c ← IO.ofExcept (← Net.connect "127.0.0.1" port)
+  let _ ← c.sendString "ping"
+  let (s, peer) ← IO.ofExcept (← l.accept)
+  let lo := peer.startsWith "127.0.0.1:"
+  IO.println s!"peer is loopback: {lo}"
+  let got ← IO.ofExcept (← s.recv 100)
+  let _ ← s.send got
+  s.close
+  let back ← IO.ofExcept (← c.recvAll)
+  IO.println (Utf8.decodeLossy back)
+  c.close
+  -- HTTP: render a request, answer it, parse the response.
+  let c ← IO.ofExcept (← Net.connect "127.0.0.1" port)
+  let req : Http.Request := ⟨"POST", "/a/b", some "x=1&y=two+words", [("X-Test", "yes")], Utf8.encode "body!"⟩
+  let _ ← c.send (req.render s!"127.0.0.1:{port}")
+  let (s, _) ← IO.ofExcept (← l.accept)
+  Http.answer s handler
+  let raw ← IO.ofExcept (← c.recvAll)
+  c.close
+  match Http.parseResponse raw with
+  | some r =>
+    let ct := r.header? "content-type"
+    IO.println s!"{r.status} {ct} {r.bodyText}"
+  | none => IO.println "bad response"
+  l.close
+  -- Chunked bodies.
+  IO.println s!"{(Http.parseResponse (Utf8.encode chunked)).map (·.bodyText)}"
+  -- UDP.
+  let a ← IO.ofExcept (← Net.bindUdp "127.0.0.1" 0)
+  let b ← IO.ofExcept (← Net.bindUdp "127.0.0.1" 0)
+  let _ ← a.sendTo "127.0.0.1" (← b.port) (Utf8.encode "datagram")
+  let (d, from_) ← IO.ofExcept (← b.recvFrom 100)
+  let aAddr := "127.0.0.1:" ++ toString (← a.port)
+  IO.println s!"{Utf8.decodeLossy d} from a: {from_ == aAddr}"
+  a.close
+  b.close
+  -- Errors.
+  match ← Net.connect "127.0.0.1" port with
+  | .ok _ => IO.println "connected to a closed port?"
+  | .error e => IO.println s!"refused: {e.op}"
+  let ips ← Net.resolve "localhost"
+  let ok := ips.map (fun ips => ips.contains "127.0.0.1" || ips.contains "::1")
+  match ok with
+  | .ok b => IO.println s!"resolve localhost: {b}"
+  | .error e => IO.println (toString e)
+
+-- expect: port given: true
+-- expect: peer is loopback: true
+-- expect: ping
+-- expect: 200 (some text/plain; charset=utf-8) POST /a/b [(x, 1), (y, two words)] body!
+-- expect: (some hello, world)
+-- expect: datagram from a: true
+-- expect: refused: connect to
+-- expect: resolve localhost: true

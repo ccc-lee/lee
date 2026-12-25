@@ -68,6 +68,34 @@ opaque fsReadBytes (path : String) : IO (Array UInt8)
 @[extern "IO.fsWriteBytes"]
 opaque fsWriteBytes (path : String) (b : Array UInt8) : IO Unit
 
+/-! Sockets: a handle is a `Nat`; each primitive sets `errno`/`errmsg`
+like the file system ones (`Std.Net` wraps them). -/
+@[extern "IO.netConnect"]
+opaque netConnect (host : String) (port : Nat) : IO Nat
+@[extern "IO.netListen"]
+opaque netListen (host : String) (port : Nat) : IO Nat
+@[extern "IO.netAccept"]
+opaque netAccept (sock : Nat) : IO Nat
+@[extern "IO.netSend"]
+opaque netSend (sock : Nat) (b : Array UInt8) : IO Nat
+@[extern "IO.netRecv"]
+opaque netRecv (sock : Nat) (max : Nat) : IO (Array UInt8)
+@[extern "IO.netClose"]
+opaque netClose (sock : Nat) : IO Unit
+@[extern "IO.netLocalPort"]
+opaque netLocalPort (sock : Nat) : IO Nat
+@[extern "IO.udpBind"]
+opaque udpBind (host : String) (port : Nat) : IO Nat
+@[extern "IO.udpSendTo"]
+opaque udpSendTo (sock : Nat) (host : String) (port : Nat) (b : Array UInt8) : IO Nat
+@[extern "IO.udpRecvFrom"]
+opaque udpRecvFrom (sock : Nat) (max : Nat) : IO (Array UInt8)
+/-- The peer of the last `netAccept` or `udpRecvFrom`, as `ip:port`. -/
+@[extern "IO.netPeer"]
+opaque netPeer : IO String
+@[extern "IO.dnsResolve"]
+opaque dnsResolve (host : String) : IO (List String)
+
 namespace FS
 
 /-- The result of the primitive that just ran: `v`, or its error. -/

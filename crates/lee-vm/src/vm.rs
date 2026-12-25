@@ -35,6 +35,17 @@ pub struct Machine {
     io_err: (u64, String),
     /// The last child process's exit code and standard error.
     proc: (u64, String),
+    /// Open sockets by handle, the next handle, and the last peer address.
+    socks: std::collections::HashMap<u64, Sock>,
+    next_sock: u64,
+    peer: String,
+}
+
+/// A socket the program opened.
+enum Sock {
+    Listener(std::net::TcpListener),
+    Stream(std::net::TcpStream),
+    Udp(std::net::UdpSocket),
 }
 
 /// A float's bits, with every NaN the same (runtime/lee.c does the same),
@@ -269,6 +280,133 @@ impl Machine {
             args: Vec::new(),
             io_err: (0, String::new()),
             proc: (0, String::new()),
+            socks: std::collections::HashMap::new(),
+            next_sock: 3,
+            peer: String::new(),
+        }
+    }
+
+    fn new_sock(&mut self, sk: Sock) -> Value {
+        let id = self.next_sock;
+        self.next_sock += 1;
+        self.socks.insert(id, sk);
+        Value::Nat(id)
+    }
+
+    /// The socket primitives: the result, or the error and the value to
+    /// return with it.
+    fn net_prim(&mut self, p: Prim, base: usize) -> Result<Value, (std::io::Error, Value)> {
+        use std::io::{Read as _, Write as _};
+        use std::net::ToSocketAddrs as _;
+        let bad = |m: &str| std::io::Error::other(m.to_string());
+        let empty_arr = || Value::Array(Rc::new(Vec::new()));
+        let arg_err = |e: String| (bad(&e), Value::Tag(0));
+        let addr = |h: &str, port: u64| -> std::io::Result<std::net::SocketAddr> {
+            (h, port as u16)
+                .to_socket_addrs()?
+                .next()
+                .ok_or_else(|| std::io::Error::other("no address for host"))
+        };
+        match p {
+            Prim::NetConnect | Prim::NetListen | Prim::UdpBind => {
+                let h = self.str_arg(base, 0).map_err(arg_err)?;
+                let port = self.u64_arg(base, 1).map_err(arg_err)?;
+                let a = addr(&h, port).map_err(|e| (e, Value::Nat(0)))?;
+                let sk = match p {
+                    Prim::NetConnect => std::net::TcpStream::connect(a).map(Sock::Stream),
+                    Prim::NetListen => std::net::TcpListener::bind(a).map(Sock::Listener),
+                    _ => std::net::UdpSocket::bind(a).map(Sock::Udp),
+                }
+                .map_err(|e| (e, Value::Nat(0)))?;
+                Ok(self.new_sock(sk))
+            }
+            Prim::NetAccept => {
+                let id = self.u64_arg(base, 0).map_err(arg_err)?;
+                let r = match self.socks.get(&id) {
+                    Some(Sock::Listener(l)) => l.accept(),
+                    _ => Err(bad("not a listening socket")),
+                };
+                let (st, a) = r.map_err(|e| (e, Value::Nat(0)))?;
+                self.peer = a.to_string();
+                Ok(self.new_sock(Sock::Stream(st)))
+            }
+            Prim::NetSend | Prim::UdpSendTo => {
+                let id = self.u64_arg(base, 0).map_err(arg_err)?;
+                let k = if p == Prim::NetSend { 1 } else { 3 };
+                let a = self.array_arg(base, k).map_err(arg_err)?;
+                let bytes: Vec<u8> = a
+                    .iter()
+                    .map(|v| if let Value::Nat(n) = v { *n as u8 } else { 0 })
+                    .collect();
+                let r = if p == Prim::NetSend {
+                    match self.socks.get_mut(&id) {
+                        Some(Sock::Stream(st)) => st.write_all(&bytes).map(|_| bytes.len()),
+                        _ => Err(bad("not a connected socket")),
+                    }
+                } else {
+                    let h = self.str_arg(base, 1).map_err(arg_err)?;
+                    let port = self.u64_arg(base, 2).map_err(arg_err)?;
+                    let to = addr(&h, port).map_err(|e| (e, Value::Nat(0)))?;
+                    match self.socks.get(&id) {
+                        Some(Sock::Udp(u)) => u.send_to(&bytes, to),
+                        _ => Err(bad("not a UDP socket")),
+                    }
+                };
+                r.map(|n| Value::Nat(n as u64))
+                    .map_err(|e| (e, Value::Nat(0)))
+            }
+            Prim::NetRecv | Prim::UdpRecvFrom => {
+                let id = self.u64_arg(base, 0).map_err(arg_err)?;
+                let max = (self.u64_arg(base, 1).map_err(arg_err)? as usize).clamp(1, 1 << 20);
+                let mut buf = vec![0u8; max];
+                let r = match (p, self.socks.get_mut(&id)) {
+                    (Prim::NetRecv, Some(Sock::Stream(st))) => st.read(&mut buf),
+                    (Prim::UdpRecvFrom, Some(Sock::Udp(u))) => {
+                        u.recv_from(&mut buf).map(|(n, a)| {
+                            self.peer = a.to_string();
+                            n
+                        })
+                    }
+                    _ => Err(bad("not a socket for this operation")),
+                };
+                let n = r.map_err(|e| (e, empty_arr()))?;
+                Ok(Value::Array(Rc::new(
+                    buf[..n].iter().map(|b| Value::Nat(*b as u64)).collect(),
+                )))
+            }
+            Prim::NetClose => {
+                let id = self.u64_arg(base, 0).map_err(arg_err)?;
+                if let Some(Sock::Stream(st)) = self.socks.remove(&id) {
+                    let _ = st.shutdown(std::net::Shutdown::Both);
+                }
+                Ok(Value::Tag(0))
+            }
+            Prim::NetLocalPort => {
+                let id = self.u64_arg(base, 0).map_err(arg_err)?;
+                let a = match self.socks.get(&id) {
+                    Some(Sock::Listener(l)) => l.local_addr(),
+                    Some(Sock::Stream(st)) => st.local_addr(),
+                    Some(Sock::Udp(u)) => u.local_addr(),
+                    None => Err(bad("not a socket")),
+                };
+                a.map(|a| Value::Nat(a.port() as u64))
+                    .map_err(|e| (e, Value::Nat(0)))
+            }
+            Prim::NetPeer => Ok(Value::string(&self.peer)),
+            _ => {
+                let h = self.str_arg(base, 0).map_err(arg_err)?;
+                let addrs = (h.as_str(), 0u16)
+                    .to_socket_addrs()
+                    .map_err(|e| (e, Value::list(Vec::new())))?;
+                let mut v: Vec<String> = Vec::new();
+                for a in addrs {
+                    let s = a.ip().to_string();
+                    if !v.contains(&s) {
+                        v.push(s);
+                    }
+                }
+                Ok(Value::list(v.iter().map(|s| Value::string(s)).collect()))
+            }
         }
     }
 
@@ -915,6 +1053,34 @@ impl Machine {
                         Err(_) => 0,
                     } + if link { 8 } else { 0 },
                 )
+            }
+            Prim::NetConnect
+            | Prim::NetListen
+            | Prim::NetAccept
+            | Prim::NetSend
+            | Prim::NetRecv
+            | Prim::NetClose
+            | Prim::NetLocalPort
+            | Prim::UdpBind
+            | Prim::UdpSendTo
+            | Prim::UdpRecvFrom
+            | Prim::NetPeer
+            | Prim::DnsResolve => {
+                let r = self.net_prim(p, base);
+                match r {
+                    Ok(v) => {
+                        self.io_err = (0, String::new());
+                        v
+                    }
+                    Err((e, empty)) => {
+                        let mut text = e.to_string();
+                        if let Some(i) = text.find(" (os error") {
+                            text.truncate(i);
+                        }
+                        self.io_err = (io_code(&e), text);
+                        empty
+                    }
+                }
             }
             Prim::FsReadBytes | Prim::FsWriteBytes => {
                 let path = self.str_arg(base, 0)?;

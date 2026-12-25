@@ -24,6 +24,10 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
 #endif
 
 typedef lee_ctor_t ctor_t;
@@ -1486,6 +1490,257 @@ rv lee_IO_fsReadDir(rv path, rv w) { lee_dec(path); fs_none(w); return NIL; }
 rv lee_IO_fsRename(rv src, rv dst, rv w) { lee_dec(src); lee_dec(dst); return fs_none(w); }
 rv lee_IO_fsKind(rv path, rv w) { lee_dec(path); lee_dec(w); return LEE_NAT(0); }
 #endif
+
+/* Sockets (lib/core/IO.lee `IO.net*`): a handle is the file descriptor. */
+static uint64_t low64(rv v);
+static char g_peer[64];
+
+#ifndef LEE_NO_FS
+static void peer_text(const struct sockaddr *sa) {
+    char ip[INET6_ADDRSTRLEN] = "";
+    unsigned port = 0;
+    if (sa->sa_family == AF_INET) {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)sa;
+        inet_ntop(AF_INET, &a->sin_addr, ip, sizeof ip);
+        port = ntohs(a->sin_port);
+        snprintf(g_peer, sizeof g_peer, "%s:%u", ip, port);
+    } else if (sa->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)sa;
+        inet_ntop(AF_INET6, &a->sin6_addr, ip, sizeof ip);
+        port = ntohs(a->sin6_port);
+        snprintf(g_peer, sizeof g_peer, "[%s]:%u", ip, port);
+    }
+}
+
+/* The first address of `host`:`port` (`kind` SOCK_STREAM or SOCK_DGRAM). */
+static struct addrinfo *net_addr(rv host, rv port, int kind, int passive) {
+    char *h = c_path(host);
+    lee_dec(host);
+    uint64_t pn = low64(port);
+    char ps[16];
+    snprintf(ps, sizeof ps, "%u", (unsigned)(pn & 0xffff));
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = kind;
+    if (passive) hints.ai_flags = AI_PASSIVE;
+    int e = getaddrinfo(h, ps, &hints, &res);
+    free(h);
+    if (e != 0) {
+        io_fail(0, gai_strerror(e));
+        return NULL;
+    }
+    return res;
+}
+
+static rv net_open(rv host, rv port, rv w, int kind, int listen_) {
+    lee_dec(w);
+    signal(SIGPIPE, SIG_IGN);
+    struct addrinfo *res = net_addr(host, port, kind, listen_ || kind == SOCK_DGRAM);
+    if (!res) return LEE_NAT(0);
+    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (fd < 0) {
+        io_fail(errno, NULL);
+        freeaddrinfo(res);
+        return LEE_NAT(0);
+    }
+    int ok;
+    if (kind == SOCK_STREAM && !listen_) {
+        ok = connect(fd, res->ai_addr, res->ai_addrlen) == 0;
+    } else {
+        int one = 1;
+        if (kind == SOCK_STREAM) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        ok = bind(fd, res->ai_addr, res->ai_addrlen) == 0 &&
+             (kind != SOCK_STREAM || listen(fd, 128) == 0);
+    }
+    int e = errno;
+    freeaddrinfo(res);
+    if (!ok) {
+        close(fd);
+        io_fail(e, NULL);
+        return LEE_NAT(0);
+    }
+    io_ok();
+    return LEE_NAT((uint64_t)fd);
+}
+
+rv lee_IO_netConnect(rv host, rv port, rv w) { return net_open(host, port, w, SOCK_STREAM, 0); }
+rv lee_IO_netListen(rv host, rv port, rv w) { return net_open(host, port, w, SOCK_STREAM, 1); }
+rv lee_IO_udpBind(rv host, rv port, rv w) { return net_open(host, port, w, SOCK_DGRAM, 0); }
+
+rv lee_IO_netAccept(rv sock, rv w) {
+    lee_dec(w);
+    int fd = (int)low64(sock);
+    struct sockaddr_storage sa;
+    socklen_t n = sizeof sa;
+    int c;
+    do c = accept(fd, (struct sockaddr *)&sa, &n); while (c < 0 && errno == EINTR);
+    if (c < 0) {
+        io_fail(errno, NULL);
+        return LEE_NAT(0);
+    }
+    peer_text((struct sockaddr *)&sa);
+    io_ok();
+    return LEE_NAT((uint64_t)c);
+}
+
+static unsigned char *bytes_of(rv b, size_t *len) {
+    arr_t *a = as_arr(b);
+    unsigned char *buf = xmalloc(a->size + 1);
+    for (size_t i = 0; i < a->size; i++) buf[i] = (unsigned char)(a->a[i] >> 2);
+    *len = a->size;
+    lee_dec(b);
+    return buf;
+}
+
+rv lee_IO_netSend(rv sock, rv b, rv w) {
+    lee_dec(w);
+    int fd = (int)low64(sock);
+    size_t len;
+    unsigned char *buf = bytes_of(b, &len);
+    size_t done = 0;
+    while (done < len) {
+        ssize_t k = send(fd, buf + done, len - done, 0);
+        if (k < 0) {
+            if (errno == EINTR) continue;
+            io_fail(errno, NULL);
+            free(buf);
+            return LEE_NAT(done);
+        }
+        done += (size_t)k;
+    }
+    free(buf);
+    io_ok();
+    return LEE_NAT(done);
+}
+
+rv lee_IO_udpSendTo(rv sock, rv host, rv port, rv b, rv w) {
+    int fd = (int)low64(sock);
+    size_t len;
+    unsigned char *buf = bytes_of(b, &len);
+    lee_dec(w);
+    struct addrinfo *res = net_addr(host, port, SOCK_DGRAM, 0);
+    if (!res) {
+        free(buf);
+        return LEE_NAT(0);
+    }
+    ssize_t k = sendto(fd, buf, len, 0, res->ai_addr, res->ai_addrlen);
+    int e = errno;
+    freeaddrinfo(res);
+    free(buf);
+    if (k < 0) {
+        io_fail(e, NULL);
+        return LEE_NAT(0);
+    }
+    io_ok();
+    return LEE_NAT((uint64_t)k);
+}
+
+static rv net_recv(rv sock, rv max, int udp) {
+    int fd = (int)low64(sock);
+    uint64_t m = low64(max);
+    if (m < 1) m = 1;
+    if (m > (1u << 20)) m = 1u << 20;
+    unsigned char *buf = xmalloc(m);
+    ssize_t k;
+    struct sockaddr_storage sa;
+    socklen_t n = sizeof sa;
+    do k = udp ? recvfrom(fd, buf, m, 0, (struct sockaddr *)&sa, &n) : recv(fd, buf, m, 0);
+    while (k < 0 && errno == EINTR);
+    arr_t *a = mk_arr(k > 0 ? (size_t)k : 1);
+    if (k < 0) {
+        io_fail(errno, NULL);
+    } else {
+        for (ssize_t i = 0; i < k; i++) a->a[a->size++] = LEE_NAT(buf[i]);
+        if (udp) peer_text((struct sockaddr *)&sa);
+        io_ok();
+    }
+    free(buf);
+    return (rv)a;
+}
+
+rv lee_IO_netRecv(rv sock, rv max, rv w) { lee_dec(w); return net_recv(sock, max, 0); }
+rv lee_IO_udpRecvFrom(rv sock, rv max, rv w) { lee_dec(w); return net_recv(sock, max, 1); }
+
+rv lee_IO_netClose(rv sock, rv w) {
+    lee_dec(w);
+    int fd = (int)low64(sock);
+    shutdown(fd, SHUT_RDWR);
+    close(fd);
+    io_ok();
+    return LEE_UNIT;
+}
+
+rv lee_IO_netLocalPort(rv sock, rv w) {
+    lee_dec(w);
+    int fd = (int)low64(sock);
+    struct sockaddr_storage sa;
+    socklen_t n = sizeof sa;
+    if (getsockname(fd, (struct sockaddr *)&sa, &n) != 0) {
+        io_fail(errno, NULL);
+        return LEE_NAT(0);
+    }
+    io_ok();
+    if (sa.ss_family == AF_INET) return LEE_NAT(ntohs(((struct sockaddr_in *)&sa)->sin_port));
+    return LEE_NAT(ntohs(((struct sockaddr_in6 *)&sa)->sin6_port));
+}
+
+rv lee_IO_dnsResolve(rv host, rv w) {
+    lee_dec(w);
+    char *h = c_path(host);
+    lee_dec(host);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    int e = getaddrinfo(h, NULL, &hints, &res);
+    free(h);
+    if (e != 0) {
+        io_fail(0, gai_strerror(e));
+        return NIL;
+    }
+    char seen[32][INET6_ADDRSTRLEN];
+    int ns = 0;
+    for (struct addrinfo *r = res; r && ns < 32; r = r->ai_next) {
+        char ip[INET6_ADDRSTRLEN] = "";
+        if (r->ai_family == AF_INET)
+            inet_ntop(AF_INET, &((struct sockaddr_in *)r->ai_addr)->sin_addr, ip, sizeof ip);
+        else if (r->ai_family == AF_INET6)
+            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)r->ai_addr)->sin6_addr, ip, sizeof ip);
+        else continue;
+        int dup = 0;
+        for (int i = 0; i < ns; i++) dup |= strcmp(seen[i], ip) == 0;
+        if (!dup) strcpy(seen[ns++], ip);
+    }
+    freeaddrinfo(res);
+    rv l = NIL;
+    for (int i = ns; i-- > 0;) l = CONS(mk_str(seen[i], strlen(seen[i])), l);
+    io_ok();
+    return l;
+}
+#else
+static rv net_none(rv w) {
+    lee_dec(w);
+    io_fail(ENOSYS, "no network");
+    return LEE_NAT(0);
+}
+rv lee_IO_netConnect(rv h, rv p, rv w) { lee_dec(h); lee_dec(p); return net_none(w); }
+rv lee_IO_netListen(rv h, rv p, rv w) { lee_dec(h); lee_dec(p); return net_none(w); }
+rv lee_IO_udpBind(rv h, rv p, rv w) { lee_dec(h); lee_dec(p); return net_none(w); }
+rv lee_IO_netAccept(rv s, rv w) { lee_dec(s); return net_none(w); }
+rv lee_IO_netSend(rv s, rv b, rv w) { lee_dec(s); lee_dec(b); return net_none(w); }
+rv lee_IO_udpSendTo(rv s, rv h, rv p, rv b, rv w) { lee_dec(s); lee_dec(h); lee_dec(p); lee_dec(b); return net_none(w); }
+rv lee_IO_netRecv(rv s, rv m, rv w) { lee_dec(s); lee_dec(m); net_none(w); return (rv)mk_arr(1); }
+rv lee_IO_udpRecvFrom(rv s, rv m, rv w) { lee_dec(s); lee_dec(m); net_none(w); return (rv)mk_arr(1); }
+rv lee_IO_netClose(rv s, rv w) { lee_dec(s); net_none(w); return LEE_UNIT; }
+rv lee_IO_netLocalPort(rv s, rv w) { lee_dec(s); return net_none(w); }
+rv lee_IO_dnsResolve(rv h, rv w) { lee_dec(h); net_none(w); return NIL; }
+#endif
+
+rv lee_IO_netPeer(rv w) {
+    lee_dec(w);
+    return mk_str(g_peer, strlen(g_peer));
+}
 
 /* `Float`: IEEE-754 doubles kept as their bits in a Nat (lib/core/Float.lee),
    with every NaN the same so that native programs agree with the VM. */

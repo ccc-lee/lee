@@ -1,0 +1,245 @@
+/-!
+HTTP/1.1: a small server and client over `Std.Net`. `import Std.Http`.
+
+```
+def handler (r : Http.Request) : IO Http.Response :=
+  pure (Http.Response.text 200 s!"hello {r.path}\n")
+
+def main : IO Unit := Http.serve "127.0.0.1" 8080 handler none
+-- curl http://127.0.0.1:8080/x   →  hello /x
+```
+
+The server answers one request per connection (`Connection: close`);
+`serve` takes how many connections to answer (`none`: forever). The
+client (`get`, `request`) speaks plain `http://` and reads `Content-Length`
+and chunked bodies.
+-/
+
+import Std.Net
+import Std.Url
+import Std.Utf8
+
+namespace Http
+
+structure Request where
+  method : String
+  /-- The path without the query. -/
+  path : String
+  query : Option String
+  headers : List (String × String)
+  body : Array UInt8
+
+instance : Inhabited Request := ⟨⟨"GET", "/", none, [], Array.empty⟩⟩
+
+structure Response where
+  status : Nat
+  headers : List (String × String)
+  body : Array UInt8
+
+instance : Inhabited Response := ⟨⟨200, [], Array.empty⟩⟩
+
+def reason (status : Nat) : String :=
+  match status with
+  | 200 => "OK" | 201 => "Created" | 204 => "No Content"
+  | 301 => "Moved Permanently" | 302 => "Found" | 304 => "Not Modified"
+  | 400 => "Bad Request" | 401 => "Unauthorized" | 403 => "Forbidden" | 404 => "Not Found"
+  | 405 => "Method Not Allowed" | 413 => "Payload Too Large"
+  | 500 => "Internal Server Error" | 501 => "Not Implemented" | 503 => "Service Unavailable"
+  | _ => "Status"
+
+/-- A header's value (names compare without case). -/
+def header? (hs : List (String × String)) (name : String) : Option String :=
+  (hs.find? (fun h => h.1.toLower == name.toLower)).map (·.2)
+
+def Request.header? (r : Request) (name : String) : Option String := Http.header? r.headers name
+def Response.header? (r : Response) (name : String) : Option String := Http.header? r.headers name
+
+/-- The decoded query parameters. -/
+def Request.params (r : Request) : List (String × String) :=
+  Url.queryParams ⟨"http", none, "", none, r.path, r.query, none⟩
+
+def Request.bodyText (r : Request) : String := Utf8.decodeLossy r.body
+def Response.bodyText (r : Response) : String := Utf8.decodeLossy r.body
+
+def Response.text (status : Nat) (body : String) : Response :=
+  ⟨status, [("Content-Type", "text/plain; charset=utf-8")], Utf8.encode body⟩
+
+def Response.html (status : Nat) (body : String) : Response :=
+  ⟨status, [("Content-Type", "text/html; charset=utf-8")], Utf8.encode body⟩
+
+def Response.json (status : Nat) (body : String) : Response :=
+  ⟨status, [("Content-Type", "application/json")], Utf8.encode body⟩
+
+/-! ### Parsing -/
+
+/-- The index just past the first `\r\n\r\n`, if the head is complete. -/
+def headEnd (b : Array UInt8) : Option Nat :=
+  if b.size < 4 then none else
+  ((List.range (b.size - 3)).find? (fun i =>
+    b.get! i == 13 && b.get! (i + 1) == 10 && b.get! (i + 2) == 13 && b.get! (i + 3) == 10)).map (· + 4)
+
+def trimCR (s : String) : String := if s.endsWith "\r" then s.dropRight 1 else s
+
+/-- `Name: value` lines. -/
+def parseHeaders (lines : List String) : List (String × String) :=
+  lines.filterMap (fun l =>
+    let (k, v) := Url.splitFirst (trimCR l) ':'
+    match v with
+    | some v => if k.isEmpty then none else some (k.trim, v.trim)
+    | none => none)
+
+/-- The request line and headers of a head. -/
+def parseHead (head : String) : Option (String × String × List (String × String)) :=
+  match head.splitOn "\n" with
+  | [] => none
+  | first :: rest =>
+    match (trimCR first).splitOn " " with
+    | [m, target, v] => if v.startsWith "HTTP/" then some (m, target, parseHeaders rest) else none
+    | _ => none
+
+def Request.ofHead (head : String) (body : Array UInt8) : Option Request := do
+  let (m, target, hs) ← parseHead head
+  let (path, query) := Url.splitFirst target '?'
+  return ⟨m, path, query, hs, body⟩
+
+/-- `chunked` transfer coding: the body, or `none` if malformed. -/
+partial def dechunk (b : Array UInt8) (i : Nat) (acc : Array UInt8) : Option (Array UInt8) := do
+  let lineEnd ← (List.range (b.size - Nat.min b.size i)).find? (fun k => b.getD (i + k) 0 == 10)
+  let line := trimCR (Utf8.decodeLossy (b.extract i (i + lineEnd)))
+  let sizeText := (Url.splitFirst line ';').1.trim
+  let n := sizeText.data.foldl (fun n c =>
+    let d := c.toNat
+    n * 16 + (if d ≤ 57 then d - 48 else if d ≤ 70 then d - 55 else d - 87)) 0
+  let start := i + lineEnd + 1
+  if n == 0 then return acc
+  if start + n > b.size then (none : Option (Array UInt8))
+  dechunk b (start + n + 2) (acc.append (b.extract start (start + n)))
+
+/-! ### Reading from a socket -/
+
+/-- Receives until the head is complete; the bytes so far. -/
+partial def readHead (s : Net.Socket) (acc : Array UInt8) : IO (Option (Array UInt8 × Nat)) := do
+  match headEnd acc with
+  | some e => return some (acc, e)
+  | none =>
+    if acc.size > 65536 then return none
+    match ← s.recv 65536 with
+    | .ok b => if b.size == 0 then return none else readHead s (acc.append b)
+    | .error _ => return none
+
+/-- Receives until `acc` holds `n` bytes (or the stream ends). -/
+partial def readN (s : Net.Socket) (acc : Array UInt8) (n : Nat) : IO (Array UInt8) := do
+  if acc.size ≥ n then return acc.extract 0 n
+  match ← s.recv 65536 with
+  | .ok b => if b.size == 0 then return acc else readN s (acc.append b) n
+  | .error _ => return acc
+
+/-- One request from a connection. -/
+def readRequest (s : Net.Socket) : IO (Option Request) := do
+  match ← readHead s Array.empty with
+  | none => return none
+  | some (buf, e) =>
+    let head := Utf8.decodeLossy (buf.extract 0 e)
+    match parseHead head with
+    | none => return none
+    | some (_, _, hs) =>
+      let len := ((header? hs "content-length").bind String.toNat?).getD 0
+      let body ← readN s (buf.extract e buf.size) len
+      return Request.ofHead head body
+
+/-! ### Writing -/
+
+def Response.render (r : Response) : Array UInt8 :=
+  let hs := r.headers.filter (fun h => h.1.toLower != "content-length" && h.1.toLower != "connection")
+  let head := s!"HTTP/1.1 {r.status} {reason r.status}\r\n" ++
+    String.join (hs.map (fun h => h.1 ++ ": " ++ h.2 ++ "\r\n")) ++
+    s!"Content-Length: {r.body.size}\r\nConnection: close\r\n\r\n"
+  (Utf8.encode head).append r.body
+
+def Request.render (r : Request) (host : String) : Array UInt8 :=
+  let target := r.path ++ (match r.query with | some q => "?" ++ q | none => "")
+  let hs := r.headers.filter (fun h => h.1.toLower != "content-length" && h.1.toLower != "host")
+  let head := s!"{r.method} {target} HTTP/1.1\r\nHost: {host}\r\n" ++
+    String.join (hs.map (fun h => h.1 ++ ": " ++ h.2 ++ "\r\n")) ++
+    (if r.body.size > 0 || r.method == "POST" || r.method == "PUT" then s!"Content-Length: {r.body.size}\r\n" else "") ++
+    "Connection: close\r\n\r\n"
+  (Utf8.encode head).append r.body
+
+/-! ### Server -/
+
+/-- Answers one connection. -/
+def answer (c : Net.Socket) (handler : Request → IO Response) : IO Unit := do
+  let req ← readRequest c
+  let resp ← match req with
+    | some r => handler r
+    | none => pure (Response.text 400 "bad request\n")
+  let _ ← c.send resp.render
+  c.close
+
+/-- Answers `left` connections (`none`: forever). -/
+partial def loop (l : Net.Listener) (handler : Request → IO Response) (left : Option Nat) : IO Unit := do
+  match left with
+  | some 0 => l.close
+  | _ =>
+    match ← l.accept with
+    | .ok (c, _) => answer c handler
+    | .error e => IO.eprintln (toString e)
+    loop l handler (left.map (· - 1))
+
+/-- Serves on `host:port`. -/
+def serve (host : String) (port : Nat) (handler : Request → IO Response) (count : Option Nat) : IO Unit := do
+  let l ← IO.ofExcept (← Net.listen host port)
+  loop l handler count
+
+/-! ### Client -/
+
+/-- A response body: chunked, `Content-Length` bytes, or the rest. -/
+def bodyOf (chunked : Bool) (len : Option Nat) (rest : Array UInt8) : Option (Array UInt8) :=
+  if chunked then dechunk rest 0 Array.empty
+  else match len with
+    | some n => some (rest.extract 0 n)
+    | none => some rest
+
+/-- The response in the bytes a server sent. -/
+def parseResponse (b : Array UInt8) : Option Response := do
+  let e ← headEnd b
+  let head := Utf8.decodeLossy (b.extract 0 e)
+  let lines := head.splitOn "\n"
+  let first ← lines.head?
+  let status ← match (trimCR first).splitOn " " with
+    | _ :: code :: _ => code.toNat?
+    | _ => none
+  let hs := parseHeaders lines.tail
+  let rest := b.extract e b.size
+  let chunked := (header? hs "transfer-encoding").map (·.toLower) == some "chunked"
+  let body ← bodyOf chunked ((header? hs "content-length").bind String.toNat?) rest
+  return ⟨status, hs, body⟩
+
+/-- Sends a request to an `http://` URL. -/
+def request (method url : String) (headers : List (String × String)) (body : Array UInt8) :
+    IO (Except String Response) := do
+  match Url.parse url with
+  | none => return .error s!"bad URL: {url}"
+  | some u =>
+    if u.scheme != "http" then return .error s!"only http:// is supported: {url}"
+    let port := u.portOrDefault
+    match ← Net.connect u.host port with
+    | .error e => return .error (toString e)
+    | .ok s =>
+      let hostHdr := if port == 80 then u.host else u.host ++ ":" ++ toString port
+      let _ ← s.send (Request.render ⟨method, u.path, u.query, headers, body⟩ hostHdr)
+      let all ← s.recvAll
+      s.close
+      match all with
+      | .error e => return .error (toString e)
+      | .ok b =>
+        match parseResponse b with
+        | some r => return .ok r
+        | none => return .error "malformed response"
+
+def get (url : String) : IO (Except String Response) := request "GET" url [] Array.empty
+
+def post (url : String) (contentType : String) (body : Array UInt8) : IO (Except String Response) :=
+  request "POST" url [("Content-Type", contentType)] body
+
+end Http

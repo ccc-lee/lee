@@ -1,0 +1,107 @@
+/-!
+TCP and UDP sockets (POSIX sockets in native programs, `std::net` in the
+VM). `import Std.Net`.
+
+```
+let l ← IO.ofExcept (← Net.listen "127.0.0.1" 8080)
+let (c, peer) ← IO.ofExcept (← l.accept)
+let msg ← IO.ofExcept (← c.recv 4096)
+let _ ← c.sendString "hello\n"
+c.close
+```
+
+Every operation returns `Except IO.Error`; `IO.Error.op` names it and
+`path` the address.
+-/
+
+import Std.Utf8
+
+namespace Net
+
+/-- A connected TCP socket. -/
+structure Socket where
+  fd : Nat
+
+instance : Inhabited Socket := ⟨⟨0⟩⟩
+
+/-- A listening TCP socket. -/
+structure Listener where
+  fd : Nat
+
+instance : Inhabited Listener := ⟨⟨0⟩⟩
+
+/-- A bound UDP socket. -/
+structure Udp where
+  fd : Nat
+
+instance : Inhabited Udp := ⟨⟨0⟩⟩
+
+def addr (host : String) (port : Nat) : String := host ++ ":" ++ toString port
+
+/-- Connects to `host:port`. -/
+def connect (host : String) (port : Nat) : IO (Except IO.Error Socket) := do
+  let fd ← IO.netConnect host port
+  IO.FS.result "connect to" (addr host port) ⟨fd⟩
+
+/-- Listens on `host:port` (port 0: any free port; see `Listener.port`). -/
+def listen (host : String) (port : Nat) : IO (Except IO.Error Listener) := do
+  let fd ← IO.netListen host port
+  IO.FS.result "listen on" (addr host port) ⟨fd⟩
+
+/-- Waits for a connection: the socket and the peer's `ip:port`. -/
+def Listener.accept (l : Listener) : IO (Except IO.Error (Socket × String)) := do
+  let fd ← IO.netAccept l.fd
+  let peer ← IO.netPeer
+  IO.FS.result "accept on" "socket" (⟨fd⟩, peer)
+
+def Listener.port (l : Listener) : IO Nat := IO.netLocalPort l.fd
+def Listener.close (l : Listener) : IO Unit := IO.netClose l.fd
+
+/-- Sends all the bytes. -/
+def Socket.send (s : Socket) (b : Array UInt8) : IO (Except IO.Error Unit) := do
+  let _ ← IO.netSend s.fd b
+  IO.FS.result "send on" "socket" ()
+
+def Socket.sendString (s : Socket) (t : String) : IO (Except IO.Error Unit) := s.send (Utf8.encode t)
+
+/-- At most `max` bytes; empty at end of stream. -/
+def Socket.recv (s : Socket) (max : Nat) : IO (Except IO.Error (Array UInt8)) := do
+  let b ← IO.netRecv s.fd max
+  IO.FS.result "receive on" "socket" b
+
+/-- Receives until the end of the stream. -/
+partial def recvAllGo (s : Socket) (acc : Array UInt8) : IO (Except IO.Error (Array UInt8)) := do
+  match ← s.recv 65536 with
+  | .error e => return .error e
+  | .ok b => if b.size == 0 then return .ok acc else recvAllGo s (acc.append b)
+
+/-- Everything until the peer closes the connection. -/
+def Socket.recvAll (s : Socket) : IO (Except IO.Error (Array UInt8)) := recvAllGo s Array.empty
+
+def Socket.close (s : Socket) : IO Unit := IO.netClose s.fd
+def Socket.localPort (s : Socket) : IO Nat := IO.netLocalPort s.fd
+
+/-- A UDP socket bound to `host:port` (port 0: any free port). -/
+def bindUdp (host : String) (port : Nat) : IO (Except IO.Error Udp) := do
+  let fd ← IO.udpBind host port
+  IO.FS.result "bind" (addr host port) ⟨fd⟩
+
+def Udp.sendTo (u : Udp) (host : String) (port : Nat) (b : Array UInt8) : IO (Except IO.Error Unit) := do
+  let _ ← IO.udpSendTo u.fd host port b
+  IO.FS.result "send to" (addr host port) ()
+
+/-- One datagram (at most `max` bytes) and its sender's `ip:port`. -/
+def Udp.recvFrom (u : Udp) (max : Nat) : IO (Except IO.Error (Array UInt8 × String)) := do
+  let b ← IO.udpRecvFrom u.fd max
+  let peer ← IO.netPeer
+  IO.FS.result "receive on" "socket" (b, peer)
+
+def Udp.port (u : Udp) : IO Nat := IO.netLocalPort u.fd
+def Udp.close (u : Udp) : IO Unit := IO.netClose u.fd
+
+/-- The addresses of a host name. -/
+def resolve (host : String) : IO (Except IO.Error (List String)) := do
+  let ips ← IO.dnsResolve host
+  IO.FS.result "resolve" host ips
+
+end Net

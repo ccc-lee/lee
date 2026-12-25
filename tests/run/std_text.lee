@@ -1,4 +1,5 @@
 -- v1.4: CSV, URLs, formatting.
+-- sem: Sem.lee has no floating-point primitives (Format.fixed)
 import Std.Csv
 import Std.Url
 import Std.Format
