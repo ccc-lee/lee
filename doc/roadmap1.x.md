@@ -128,7 +128,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] `split` 與 `next h => …`（已可用）；`conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`，裡面可用任何 tactic，最後語法上的 `rfl`）；`rw` 不再改寫洞的脈絡參數（`conv` 用 `?u` 時會遇到）
 - [x] `conv` 的 `ext x`（用 `funext` 進入 `fun`）、`pattern p` 與 `conv in p => …`；`conv` 外的 `ext x` 就是 `funext x`；`tests/accept/v15_conv_ext.lee`
 - [x] `rw` 支援 `@f R _ _` 的實例洞（`tests/accept/v15_rw_inst.lee`）
-- [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
+- [x] `simp` 與 `rw` 不改寫證明項內部：`rw` 第一次失敗時（規則的第一個實例在證明裡，或改寫後 motive 不正確），把目標中的證明參數暫時換成區域變數再試，改寫證明以外的實例；motive 會逐一檢查參數型別，真的依賴被改寫項的證明在 `rw` 當下報「motive is not type correct」，不再等 kernel 擋下；`simp` 原本就不進入證明（`tests/accept/v15_rw_proofs.lee`、`tests/reject/rw_motive_dep.lee`）
 - [x] `Std.Utf8` 的往返定理：`Utf8.decode_encode`（字元都是 Unicode 純量值時 `decode (encode s) = some s`）。為了好證明，解碼器改成非遞迴的 `decodeOne` 加上以長度為燃料的 `decodeGo`（結果不變）
 - [x] `Std.Csv` 的往返定理 `Csv.parse_render`（沒有空列時 `parse (render rows) = some rows`；parser 改成每次讀一個字元的狀態機，結構遞迴、可證明）；`Std.Url` 的 `Url.decode_encode`（字元都是純量值時 `decode (encode s) = some s`；百分比解碼同樣改成逐字元）
 - [ ] v1.4 標準函式庫留下的往返定理：`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化

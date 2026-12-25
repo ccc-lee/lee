@@ -646,6 +646,65 @@ impl<'e> Meta<'e> {
         })
     }
 
+    /// Whether every application in `e` that mentions local `id` gives each
+    /// argument the type its function expects. `infer` does not check
+    /// arguments; a `rw` motive `fun z => P (mk z h)` with `h : z' < 5`
+    /// passes `infer` but not this. Subterms without `id` are taken as
+    /// already checked. Assignments made while comparing are undone.
+    pub fn type_correct_at(&mut self, e: &Expr, id: u64) -> MResult<bool> {
+        let m = self.mark();
+        let r = self.tc_at(e, id);
+        self.rollback(m);
+        r
+    }
+
+    fn tc_at(&mut self, e: &Expr, id: u64) -> MResult<bool> {
+        if !e.mentions_fvar(id) {
+            return Ok(true);
+        }
+        match e.kind() {
+            Kind::App(..) => {
+                let (f, args) = e.unfold_apps();
+                if !self.tc_at(&f, id)? {
+                    return Ok(false);
+                }
+                for a in &args {
+                    if !self.tc_at(a, id)? {
+                        return Ok(false);
+                    }
+                }
+                let mut ft = self.infer(&f)?;
+                for a in &args {
+                    ft = self.whnf(&ft)?;
+                    let Kind::Pi(_, dom, body) = ft.kind() else {
+                        return Ok(false);
+                    };
+                    let (dom, body) = (dom.clone(), body.clone());
+                    let at = self.infer(a)?;
+                    if !self.is_def_eq(&at, &dom)? {
+                        return Ok(false);
+                    }
+                    ft = body.instantiate1(a);
+                }
+                Ok(true)
+            }
+            Kind::Lam(b, t, body) | Kind::Pi(b, t, body) => {
+                if !self.tc_at(t, id)? {
+                    return Ok(false);
+                }
+                let x = self.push_local_m(&b.name, t.clone(), None, b.info, b.mult);
+                let r = self.tc_at(&body.instantiate1(&x), id);
+                self.pop_locals(1);
+                r
+            }
+            Kind::Let(_, t, v, body) => Ok(self.tc_at(t, id)?
+                && self.tc_at(v, id)?
+                && self.tc_at(&body.instantiate1(v), id)?),
+            Kind::Proj(_, _, x) => self.tc_at(x, id),
+            _ => Ok(true),
+        }
+    }
+
     pub fn pop_locals(&mut self, n: usize) {
         let k = self.live.len() - n;
         self.live.truncate(k);

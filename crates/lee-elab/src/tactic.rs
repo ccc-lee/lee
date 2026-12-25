@@ -3745,6 +3745,8 @@ impl<'a> Elab<'a> {
             }
         }
         self.rw_iff = false;
+        let mk0 = self.m.mark();
+        let side0 = self.rw_side.len();
         let (lhs, rhs, heq, alpha, premises) = self.rule_eq(r, pos)?;
         let iff = std::mem::replace(&mut self.rw_iff, false);
         let (target, hyp) = match at {
@@ -3759,15 +3761,38 @@ impl<'a> Elab<'a> {
             }
             None => (self.goal_ty(g), None),
         };
-        let mut found = self.find_instance(&target, &lhs, pos)?;
+        // Retrying (`rw_mask`): proof arguments in the target become locals
+        // `p✝`, so the rule is neither matched nor rewritten inside a proof
+        // (whose type would then change); they are put back afterwards.
+        let mut masks: Vec<(Expr, Expr)> = Vec::new();
+        let search = if self.rw_mask {
+            let t = self.mask_proofs(&target, &mut masks);
+            if masks.is_empty() {
+                return err(pos, "`rw`: no proof arguments to set aside");
+            }
+            t
+        } else {
+            target.clone()
+        };
+        let mut found = self.find_instance(&search, &lhs, pos)?;
         let mut lhs = lhs;
         if found.is_none() {
             // The pattern up to beta (`(fun _ => 0) x` as `0`), as the
             // target's metavariables were instantiated.
             let lb = beta_deep(&self.m.instantiate(&lhs));
             if lb != lhs {
-                found = self.find_instance(&target, &lb, pos)?;
+                found = self.find_instance(&search, &lb, pos)?;
                 lhs = lb;
+            }
+        }
+        if let Some(f) = &found {
+            if masks.iter().any(|(x, _)| f.mentions_fvar(Meta::fvar_id(x))) {
+                return err(pos, "`rw`: the instance contains a proof");
+            }
+        }
+        if found.is_none() {
+            if let Some(res) = self.rewrite_masked(g, r, at, pos, mk0, side0) {
+                return res;
             }
         }
         let Some(found) = found else {
@@ -3871,12 +3896,28 @@ impl<'a> Elab<'a> {
         let z = self
             .m
             .push_local("z✝", alpha.clone(), None, BinderInfo::Default);
-        let body = crate::elab::replace_term_skip_holes(&target, &lhs, &z);
+        let mut body = crate::elab::replace_term_skip_holes(&search, &lhs, &z);
+        for (x, p) in masks.iter().rev() {
+            body = body.abstract_fvars(&[Meta::fvar_id(x)]).instantiate1(p);
+        }
         let motive = self.m.mk_lam(std::slice::from_ref(&z), body.clone());
         let new_target = body.abstract_fvars(&[Meta::fvar_id(&z)]).instantiate1(&rhs);
-        self.m.pop_locals(1);
-        if self.infer(&motive, pos).is_err() {
-            return err(pos, "`rw`: the motive is not type correct");
+        let ok = self
+            .m
+            .type_correct_at(&body, Meta::fvar_id(&z))
+            .unwrap_or(false);
+        self.m.pop_locals(1 + masks.len());
+        if !ok || self.infer(&motive, pos).is_err() {
+            if let Some(res) = self.rewrite_masked(g, r, at, pos, mk0, side0) {
+                return res;
+            }
+            return err(
+                pos,
+                format!(
+                    "`rw`: the motive is not type correct: rewriting `{}` here would also change the type of a proof or other argument that depends on it",
+                    self.show(&lhs)
+                ),
+            );
         }
         let tl = merr(pos, self.m.sort_level(&target))?;
         let al = merr(pos, self.m.sort_level(&alpha))?;
@@ -3915,6 +3956,80 @@ impl<'a> Elab<'a> {
                 self.close(g, &Expr::app(lam, hv), pos)?;
                 Ok(Some(ng))
             }
+        }
+    }
+
+    /// `rewrite` again with the target's proof arguments set aside
+    /// (`rw_mask`), after the plain attempt failed; `None` (state restored)
+    /// when that fails too, or when already retrying.
+    fn rewrite_masked(
+        &mut self,
+        g: &Goal,
+        r: &ast::RwRule,
+        at: Option<&str>,
+        pos: Pos,
+        mk0: crate::meta::Mark,
+        side0: usize,
+    ) -> Option<EResult<Option<Goal>>> {
+        if self.rw_mask {
+            return None;
+        }
+        self.m.rollback(mk0);
+        self.rw_side.truncate(side0);
+        let live0 = self.m.live.clone();
+        self.enter(g);
+        self.rw_mask = true;
+        let res = self.rewrite(g, r, at, pos);
+        self.rw_mask = false;
+        match res {
+            Ok(x) => Some(Ok(x)),
+            Err(_) => {
+                self.m.live = live0;
+                self.m.rollback(mk0);
+                self.rw_side.truncate(side0);
+                None
+            }
+        }
+    }
+
+    /// `e` with each closed proof argument replaced by a new local `p✝` of
+    /// its type; `out` gets the (local, proof) pairs, in order.
+    fn mask_proofs(&mut self, e: &Expr, out: &mut Vec<(Expr, Expr)>) -> Expr {
+        match e.kind() {
+            Kind::App(..) => {
+                let (f, args) = e.unfold_apps();
+                let f2 = self.mask_proofs(&f, out);
+                let mut new_args = Vec::with_capacity(args.len());
+                for a in args.iter() {
+                    if a.is_closed()
+                        && !a.has_mvar()
+                        && matches!(a.kind(), Kind::App(..) | Kind::Lam(..) | Kind::Proj(..))
+                    {
+                        if let Ok(ty) = self.m.infer(a) {
+                            if let Ok(true) = self.m.is_prop(&ty) {
+                                let ty = self.m.instantiate(&ty);
+                                let x = self.m.push_local("p✝", ty, None, BinderInfo::Default);
+                                out.push((x.clone(), a.clone()));
+                                new_args.push(x);
+                                continue;
+                            }
+                        }
+                    }
+                    new_args.push(self.mask_proofs(a, out));
+                }
+                Expr::apps(f2, new_args)
+            }
+            Kind::Lam(b, t, body) => Expr::lam(
+                b.clone(),
+                self.mask_proofs(t, out),
+                self.mask_proofs(body, out),
+            ),
+            Kind::Pi(b, t, body) => Expr::pi(
+                b.clone(),
+                self.mask_proofs(t, out),
+                self.mask_proofs(body, out),
+            ),
+            _ => e.clone(),
         }
     }
 
@@ -5847,8 +5962,12 @@ impl<'a> Elab<'a> {
                 let body = rebuild(sub, &idxs, &z);
                 let motive = self.m.mk_lam(std::slice::from_ref(&z), body.clone());
                 let new_sub = body.abstract_fvars(&[Meta::fvar_id(&z)]).instantiate1(&nc);
+                let ok = self
+                    .m
+                    .type_correct_at(&body, Meta::fvar_id(&z))
+                    .unwrap_or(false);
                 self.m.pop_locals(1);
-                if self.infer(&motive, pos).is_err() {
+                if !ok || self.infer(&motive, pos).is_err() {
                     return err(pos, "`conv`: the motive is not type correct");
                 }
                 let pf = self.mk_app_const(

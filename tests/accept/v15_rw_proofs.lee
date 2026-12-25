@@ -1,0 +1,26 @@
+-- `rw` does not rewrite inside proof arguments: when the first instance of
+-- the rule is inside a proof (or rewriting it there breaks the motive), the
+-- proofs are set aside and the instance outside is rewritten.
+import Std.Arith
+
+def F (n : Nat) (h : n < 0 + 5) : Nat := n
+
+theorem rw_outside_proof (n : Nat) (h : n < 5) :
+    F n (Eq.mpr (congrArg (fun x => n < x) (Nat.zero_add 5)) h) + (0 + 1) = n + 1 unfolding F := by
+  rw [Nat.zero_add]
+
+theorem rw_at_outside_proof (n m : Nat) (h : n < 5)
+    (e : F n (Eq.mpr (congrArg (fun x => n < x) (Nat.zero_add 5)) h) + (0 + 1) = m) : n + 1 = m unfolding F := by
+  rw [Nat.zero_add] at e
+  exact e
+
+theorem simp_outside_proof (n : Nat) (h : n < 5) :
+    F n (Eq.mpr (congrArg (fun x => n < x) (Nat.zero_add 5)) h) + (0 + 1) = n + 1 unfolding F := by
+  simp only [Nat.zero_add]
+
+structure Bnd (k : Nat) where
+  val : Nat
+  lt : val < k
+
+theorem simp_proof_field (n : Nat) (h : n + 0 < 5) : (Bnd.mk (n + 0) h : Bnd 5).val = n := by
+  simp

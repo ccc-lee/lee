@@ -139,6 +139,8 @@ pub struct Elab<'a> {
     /// The rule being rewritten with is a `↔` used without `propext`: it
     /// applies only to a whole goal or hypothesis (`Iff.mpr`, `Iff.mp`).
     pub rw_iff: bool,
+    /// `rw` retrying with the goal's proof arguments set aside.
+    pub rw_mask: bool,
     /// How many `check`/`elab` calls are in progress.
     pub term_depth: usize,
     /// `by` blocks inside a term whose goals still had holes: they run when
@@ -322,6 +324,7 @@ impl<'a> Elab<'a> {
             eq_defs: Vec::new(),
             as_lets: std::cell::RefCell::new(Vec::new()),
             rw_iff: false,
+            rw_mask: false,
             term_depth: 0,
             pending_by: Vec::new(),
             synth_out_fresh: false,

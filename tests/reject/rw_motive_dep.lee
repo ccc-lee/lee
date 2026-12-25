@@ -1,0 +1,12 @@
+-- error: the motive is not type correct
+-- `rw` cannot rewrite `n + 0` when the proof `h : n + 0 < 5` next to it
+-- depends on it: a clear error at the `rw`, not a kernel rejection.
+import Std.Arith
+
+structure Bnd (k : Nat) where
+  val : Nat
+  lt : val < k
+
+theorem r (n : Nat) (h : n + 0 < 5) (P : Bnd 5 → Prop) (hp : ∀ b, P b) : P (Bnd.mk (n + 0) h) := by
+  rw [Nat.add_zero]
+  exact hp _
