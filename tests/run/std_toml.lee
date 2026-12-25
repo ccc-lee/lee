@@ -1,0 +1,69 @@
+-- v1.4: TOML parsing and rendering; parse (render v) is v again.
+import Std.Toml
+
+def doc : String :=
+  "# a config\ntitle = \"TOML \\\"x\\\" \\u00e9\"\nlit = 'C:\\path'\n" ++
+  "multi = \"\"\"\nline one\nline two\"\"\"\nraw = '''\nkeep \\n as is'''\n" ++
+  "n = -1_000\nhex = 0xff\noct = 0o17\nbin = 0b101\nf = 3.25e2\ninf_ = -inf\n" ++
+  "yes = true\nwhen = 1979-05-27T07:32:00Z\nday = 1979-05-27\n" ++
+  "list = [1, 2,\n  3, ] # trailing comma\nnested = [[1, 2], [\"a\"]]\n" ++
+  "point = { x = 1, y = 2, z.w = 3 }\n\"quoted key\" = 1\na.b.c = \"dotted\"\n\n" ++
+  "[server]\nhost = \"localhost\"\nport = 8080\n\n[server.tls]\non = false\n\n" ++
+  "[[fruit]]\nname = \"apple\"\n[[fruit]]\nname = \"pear\"\n[fruit.taste]\nsweet = true\n"
+
+def bad : List String :=
+  ["a = 1\na = 2", "[t]\n[t]", "x = ", "x = 01", "x = \"open", "k = 1 2", "[[a]]\na = 1\n[a]"]
+
+def gs (t : Toml) (p : List String) : Option String := (t.path? p).bind Toml.getStr?
+def gi (t : Toml) (p : List String) : Option Int := (t.path? p).bind Toml.getInt?
+def gb (t : Toml) (p : List String) : Option Bool := (t.path? p).bind Toml.getBool?
+def gf (t : Toml) (p : List String) : Option String := ((t.path? p).bind Toml.toFloat?).map (·.toString)
+def gv (t : Toml) (p : List String) : Option String := (t.path? p).map Toml.inline
+def fname (f : Toml) : Option String := (f.get? "name").bind Toml.getStr?
+
+def line (xs : List String) : IO Unit := IO.println (String.intercalate " " xs)
+
+def report (t : Toml) : IO Unit := do
+  line [toString (gs t ["title"]), toString (gs t ["lit"])]
+  IO.println (toString (gs t ["multi"]) ++ "|" ++ toString (gs t ["raw"]))
+  line [toString (gi t ["n"]), toString (gi t ["hex"]), toString (gi t ["oct"]), toString (gi t ["bin"])]
+  line [toString (gf t ["f"]), toString (gf t ["inf_"])]
+  line [toString (gb t ["yes"]), toString (gv t ["list"]), toString (gv t ["nested"])]
+  line [toString (gv t ["point"]), toString (gi t ["quoted key"]), toString (gs t ["a", "b", "c"])]
+  line [toString (gs t ["server", "host"]), toString (gi t ["server", "port"]), toString (gb t ["server", "tls", "on"])]
+  let fruits := ((t.path? ["fruit"]).bind Toml.getArr?).getD []
+  let sweet := (fruits.getLast?.bind (·.path? ["taste", "sweet"])).bind Toml.getBool?
+  line [toString (fruits.map fname), toString sweet]
+  line [toString (gv t ["when"]), toString (gv t ["day"])]
+
+def main : IO Unit := do
+  match Toml.parse doc with
+  | .error e => IO.println s!"parse error: {e}"
+  | .ok t =>
+    report t
+    match Toml.parse (Toml.render t) with
+    | .ok t2 => IO.println s!"round trip: {t2 == t}"
+    | .error e => IO.println s!"render did not parse: {e}"
+  for b in bad do
+    match Toml.parse b with
+    | .ok _ => IO.println "accepted bad input?"
+    | .error e => IO.println e
+
+-- expect: (some TOML "x" é) (some C:\path)
+-- expect: (some line one
+-- expect: line two)|(some keep \n as is)
+-- expect: (some -1000) (some 255) (some 15) (some 5)
+-- expect: (some 325.0) (some -inf)
+-- expect: (some true) (some [1, 2, 3]) (some [[1, 2], ["a"]])
+-- expect: (some {x = 1, y = 2, z = {w = 3}}) (some 1) (some dotted)
+-- expect: (some localhost) (some 8080) (some false)
+-- expect: [(some apple), (some pear)] (some true)
+-- expect: (some 1979-05-27T07:32:00Z) (some 1979-05-27)
+-- expect: round trip: true
+-- expect: line 2: duplicate key `a`
+-- expect: line 2: table defined twice
+-- expect: line 1: expected a value
+-- expect: line 1: bad value `01`
+-- expect: line 1: unterminated string
+-- expect: line 1: expected the end of the line
+-- expect: line 3: table defined twice

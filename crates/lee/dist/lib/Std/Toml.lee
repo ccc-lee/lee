@@ -1,0 +1,505 @@
+/-!
+TOML 1.0 documents: parsing and rendering. `import Std.Toml`.
+
+```
+let doc ← IO.ofExcept (Toml.parse "[server]\nport = 8080\nhosts = [\"a\", \"b\"]\n")
+(doc.path? ["server", "port"]).bind Toml.getInt?   -- some 8080
+Toml.render doc                                    -- TOML text again
+```
+
+A table keeps its keys in their order. Floats and date-times keep their
+text (`Toml.toFloat?` converts a float), so `parse (render v)` gives `v`
+back (tables compare without regard to key order, as TOML defines them):
+`tests/run/std_toml.lee` checks this on every value kind.
+-/
+
+import Std.Int
+
+-- A TOML value.
+inductive Toml where
+  | str (s : String)
+  | int (i : Int)
+  | float (text : String)
+  | bool (b : Bool)
+  | datetime (text : String)
+  | arr (xs : List Toml)
+  | table (kvs : List (String × Toml))
+
+instance : Inhabited Toml := ⟨.table []⟩
+
+namespace Toml
+
+/-! ### Reading values -/
+
+def get? (t : Toml) (k : String) : Option Toml :=
+  match t with
+  | .table kvs => (kvs.find? (fun p => p.1 == k)).map (·.2)
+  | _ => none
+
+/-- The value at a path of keys. -/
+def path? (t : Toml) : List String → Option Toml
+  | [] => some t
+  | k :: ks => (t.get? k).bind (fun u => path? u ks)
+
+def getStr? : Toml → Option String
+  | .str s => some s
+  | _ => none
+
+def getInt? : Toml → Option Int
+  | .int i => some i
+  | _ => none
+
+def getBool? : Toml → Option Bool
+  | .bool b => some b
+  | _ => none
+
+def getArr? : Toml → Option (List Toml)
+  | .arr xs => some xs
+  | _ => none
+
+def getTable? : Toml → Option (List (String × Toml))
+  | .table kvs => some kvs
+  | _ => none
+
+/-- The digits and exponent of a float's text, as `mantissa × 10^exp`. -/
+def sciParts (cs : List Char) : Option (Nat × Bool × Nat) :=
+  let cs := cs.filter (· != '_')
+  let (mant, rest) := (cs.takeWhile (fun c => c.isDigit || c == '.'), cs.dropWhile (fun c => c.isDigit || c == '.'))
+  let intPart := mant.takeWhile (· != '.')
+  let fracPart := (mant.dropWhile (· != '.')).drop 1
+  let digits := intPart ++ fracPart
+  let m := digits.foldl (fun n d => n * 10 + (d.toNat - 48)) 0
+  let e : Int := match rest with
+    | [] => 0
+    | _ :: es =>
+      let neg := es.head? == some '-'
+      let ds := es.dropWhile (fun c => c == '+' || c == '-')
+      let v : Int := Int.ofNat (ds.foldl (fun n d => n * 10 + (d.toNat - 48)) 0)
+      if neg then 0 - v else v
+  let e := e - Int.ofNat fracPart.length
+  if digits.isEmpty then none
+  else if e < 0 then some (m, true, (0 - e).toNat) else some (m, false, e.toNat)
+
+/-- A float's value (`inf` and `nan` included). -/
+def toFloat? : Toml → Option Float
+  | .float t =>
+    let (neg, body) := match t.data with
+      | '-' :: r => (true, r)
+      | '+' :: r => (false, r)
+      | r => (false, r)
+    let v : Option Float :=
+      if body == "inf".data then some Float.inf
+      else if body == "nan".data then some Float.nan
+      else (sciParts body).map (fun p => Float.ofScientific p.1 p.2.1 p.2.2)
+    v.map (fun x => if neg then Float.neg x else x)
+  | .int i => some (if i < 0 then Float.neg (Float.ofNat (0 - i).toNat) else Float.ofNat i.toNat)
+  | _ => none
+
+/-! ### Rendering -/
+
+def hexDigit (d : Nat) : Char := Nat.digitChar d
+
+def escapeChar (c : Char) : String :=
+  if c == '"' then "\\\""
+  else if c == '\\' then "\\\\"
+  else if c == '\n' then "\\n"
+  else if c == '\t' then "\\t"
+  else if c == '\r' then "\\r"
+  else if c.toNat < 32 || c.toNat == 127 then
+    "\\u" ++ String.mk ((List.range 4).reverse.map (fun i => hexDigit (c.toNat / 16 ^ i % 16)))
+  else String.mk [c]
+
+def quote (s : String) : String := "\"" ++ String.join (s.data.map escapeChar) ++ "\""
+
+def bareKey (k : String) : Bool :=
+  !k.isEmpty && k.all (fun c => c.isAlphanum || c == '_' || c == '-')
+
+def key (k : String) : String := if bareKey k then k else quote k
+
+def isTable : Toml → Bool
+  | .table _ => true
+  | _ => false
+
+/-- A non-empty array of tables, written as `[[name]]` sections. -/
+def isTableArray : Toml → Bool
+  | .arr xs => !xs.isEmpty && xs.all isTable
+  | _ => false
+
+/-- A value on one line (tables as inline tables). -/
+partial def inline : Toml → String
+  | .str s => quote s
+  | .int i => toString i
+  | .float t => t
+  | .bool b => if b then "true" else "false"
+  | .datetime t => t
+  | .arr xs => "[" ++ String.intercalate ", " (xs.map inline) ++ "]"
+  | .table kvs => "{" ++ String.intercalate ", " (kvs.map (fun p => key p.1 ++ " = " ++ inline p.2)) ++ "}"
+
+def headerName (path : List String) : String := String.intercalate "." (path.map key)
+
+/-- The body of the table at `path`: its plain keys, then its sub-tables
+and arrays of tables as sections. -/
+partial def section_ (path : List String) (kvs : List (String × Toml)) : String :=
+  let plain := kvs.filter (fun p => !isTable p.2 && !isTableArray p.2)
+  let body := String.join (plain.map (fun p => key p.1 ++ " = " ++ inline p.2 ++ "\n"))
+  let subs := kvs.filter (fun p => isTable p.2 || isTableArray p.2)
+  body ++ String.join (subs.map (fun p =>
+    let path := path ++ [p.1]
+    match p.2 with
+    | .table inner => "\n[" ++ headerName path ++ "]\n" ++ section_ path inner
+    | .arr xs => String.join (xs.map (fun x =>
+        "\n[[" ++ headerName path ++ "]]\n" ++ section_ path (x.getTable?.getD [])))
+    | _ => ""))
+
+/-- A document's text (the value should be a table). -/
+def render (t : Toml) : String :=
+  match t with
+  | .table kvs => section_ [] kvs
+  | v => inline v
+
+/-! ### Parsing -/
+
+abbrev Result (α : Type) := Except String (α × Nat)
+
+def fail {α : Type} (cs : Array Char) (i : Nat) (msg : String) : Result α :=
+  let line := ((cs.extract 0 i).toList.filter (· == '\n')).length + 1
+  .error s!"line {line}: {msg}"
+
+def at? (cs : Array Char) (i : Nat) : Option Char := cs.get? i
+
+/-- Skips spaces and tabs. -/
+partial def ws (cs : Array Char) (i : Nat) : Nat :=
+  match at? cs i with
+  | some ' ' => ws cs (i + 1)
+  | some '\t' => ws cs (i + 1)
+  | _ => i
+
+/-- Skips a comment to the end of the line. -/
+partial def comment (cs : Array Char) (i : Nat) : Nat :=
+  match at? cs i with
+  | some '#' => (List.range (cs.size - i)).foldl (fun j _ => if j < cs.size && cs.get! j != '\n' then j + 1 else j) i
+  | _ => i
+
+/-- Skips spaces, comments and newlines. -/
+partial def wsnl (cs : Array Char) (i : Nat) : Nat :=
+  let j := comment cs (ws cs i)
+  match at? cs j with
+  | some '\n' => wsnl cs (j + 1)
+  | some '\r' => wsnl cs (j + 1)
+  | _ => j
+
+def hexVal (c : Char) : Option Nat :=
+  let n := c.toNat
+  if 48 ≤ n && n ≤ 57 then some (n - 48)
+  else if 65 ≤ n && n ≤ 70 then some (n - 55)
+  else if 97 ≤ n && n ≤ 102 then some (n - 87)
+  else none
+
+def hexN (cs : Array Char) (i n : Nat) : Option Nat :=
+  (List.range n).foldlM (fun acc k => (at? cs (i + k)).bind hexVal |>.map (acc * 16 + ·)) 0
+
+/-- A basic string's body after the opening quote(s); `multi` for `"""`. -/
+partial def basic (cs : Array Char) (i : Nat) (multi : Bool) (acc : List Char) : Result String :=
+  match at? cs i with
+  | none => fail cs i "unterminated string"
+  | some '"' =>
+    if !multi then .ok (String.mk acc.reverse, i + 1)
+    else if at? cs (i + 1) == some '"' && at? cs (i + 2) == some '"' then
+      -- Up to two more quotes may end the content.
+      if at? cs (i + 3) == some '"' then basic cs (i + 1) multi ('"' :: acc)
+      else .ok (String.mk acc.reverse, i + 3)
+    else basic cs (i + 1) multi ('"' :: acc)
+  | some '\\' =>
+    match at? cs (i + 1) with
+    | some 'n' => basic cs (i + 2) multi ('\n' :: acc)
+    | some 't' => basic cs (i + 2) multi ('\t' :: acc)
+    | some 'r' => basic cs (i + 2) multi ('\r' :: acc)
+    | some 'b' => basic cs (i + 2) multi (Char.ofNat 8 :: acc)
+    | some 'f' => basic cs (i + 2) multi (Char.ofNat 12 :: acc)
+    | some 'e' => basic cs (i + 2) multi (Char.ofNat 27 :: acc)
+    | some '"' => basic cs (i + 2) multi ('"' :: acc)
+    | some '\\' => basic cs (i + 2) multi ('\\' :: acc)
+    | some 'u' =>
+      match hexN cs (i + 2) 4 with
+      | some n => basic cs (i + 6) multi (Char.ofNat n :: acc)
+      | none => fail cs i "bad \\u escape"
+    | some 'U' =>
+      match hexN cs (i + 2) 8 with
+      | some n => basic cs (i + 10) multi (Char.ofNat n :: acc)
+      | none => fail cs i "bad \\U escape"
+    | _ =>
+      -- A line-ending backslash in a multi-line string trims the whitespace after it.
+      if multi then
+        let j := ws cs (i + 1)
+        if at? cs j == some '\n' || at? cs j == some '\r' then basic cs (wsnl cs j) multi acc
+        else fail cs i "bad escape"
+      else fail cs i "bad escape"
+  | some '\n' => if multi then basic cs (i + 1) multi ('\n' :: acc) else fail cs i "newline in a string"
+  | some c => basic cs (i + 1) multi (c :: acc)
+
+/-- A literal string's body; `multi` for `'''`. -/
+partial def literal (cs : Array Char) (i : Nat) (multi : Bool) (acc : List Char) : Result String :=
+  match at? cs i with
+  | none => fail cs i "unterminated string"
+  | some '\'' =>
+    if !multi then .ok (String.mk acc.reverse, i + 1)
+    else if at? cs (i + 1) == some '\'' && at? cs (i + 2) == some '\'' then
+      if at? cs (i + 3) == some '\'' then literal cs (i + 1) multi ('\'' :: acc)
+      else .ok (String.mk acc.reverse, i + 3)
+    else literal cs (i + 1) multi ('\'' :: acc)
+  | some '\n' => if multi then literal cs (i + 1) multi ('\n' :: acc) else fail cs i "newline in a string"
+  | some c => literal cs (i + 1) multi (c :: acc)
+
+/-- Skips the newline right after an opening `"""` or `'''`. -/
+def skipNl (cs : Array Char) (j : Nat) : Nat :=
+  if at? cs j == some '\n' then j + 1
+  else if at? cs j == some '\r' && at? cs (j + 1) == some '\n' then j + 2 else j
+
+/-- A string of any kind at `i`. -/
+def string (cs : Array Char) (i : Nat) : Result String :=
+  if at? cs i == some '"' && at? cs (i + 1) == some '"' && at? cs (i + 2) == some '"' then
+    basic cs (skipNl cs (i + 3)) true []
+  else if at? cs i == some '"' then basic cs (i + 1) false []
+  else if at? cs i == some '\'' && at? cs (i + 1) == some '\'' && at? cs (i + 2) == some '\'' then
+    literal cs (skipNl cs (i + 3)) true []
+  else literal cs (i + 1) false []
+
+def bareChar (c : Char) : Bool := c.isAlphanum || c == '_' || c == '-'
+
+/-- One key part: bare or quoted. -/
+def keyPart (cs : Array Char) (i : Nat) : Result String :=
+  match at? cs i with
+  | some '"' => string cs i
+  | some '\'' => string cs i
+  | some c =>
+    if bareChar c then
+      let n := ((cs.extract i cs.size).toList.takeWhile bareChar).length
+      .ok (String.mk (cs.extract i (i + n)).toList, i + n)
+    else fail cs i ("expected a key, found `" ++ String.mk [c] ++ "`")
+  | none => fail cs i "expected a key"
+
+def dotted (ks : List String) : String := String.intercalate "." ks
+
+/-- A dotted key `a."b".c`. -/
+partial def dottedKey (cs : Array Char) (i : Nat) (acc : List String) : Result (List String) :=
+  match keyPart cs (ws cs i) with
+  | .error e => .error e
+  | .ok (k, j) =>
+    let j := ws cs j
+    if at? cs j == some '.' then dottedKey cs (j + 1) (acc ++ [k])
+    else .ok (acc ++ [k], j)
+
+/-- The characters of a number, date or keyword at `i`. -/
+def word (cs : Array Char) (i : Nat) : List Char :=
+  (cs.extract i cs.size).toList.takeWhile (fun c =>
+    c.isAlphanum || c == '_' || c == '-' || c == '+' || c == '.' || c == ':')
+
+/-- A date-time may contain one space between date and time. -/
+def dateWord (cs : Array Char) (i : Nat) : List Char :=
+  let w := word cs i
+  let j := i + w.length
+  let isDate := w.length == 10 && w.getD 4 ' ' == '-' && w.getD 7 ' ' == '-'
+  if isDate && at? cs j == some ' ' && (at? cs (j + 1)).any Char.isDigit then
+    w ++ [' '] ++ word cs (j + 1)
+  else w
+
+def digitsOk (ds : List Char) (ok : Char → Bool) : Bool :=
+  !ds.isEmpty && ds.all (fun c => ok c || c == '_') && ds.head? != some '_' &&
+    ds.getLast? != some '_' && !(ds.zip ds.tail).any (fun p => p.1 == '_' && p.2 == '_')
+
+def radixVal (ds : List Char) (r : Nat) : Nat :=
+  (ds.filter (· != '_')).foldl (fun n c => n * r + (hexVal c).getD 0) 0
+
+/-- A number, boolean or date-time from its text. -/
+def scalar (w : List Char) : Option Toml :=
+  let s := String.mk w
+  if s == "true" then some (.bool true)
+  else if s == "false" then some (.bool false)
+  else if s == "inf" || s == "+inf" || s == "-inf" || s == "nan" || s == "+nan" || s == "-nan" then some (.float s)
+  else
+    match w with
+    | '0' :: 'x' :: ds => if digitsOk ds (fun c => (hexVal c).isSome) then some (.int (Int.ofNat (radixVal ds 16))) else none
+    | '0' :: 'o' :: ds => if digitsOk ds (fun c => c.toNat ≥ 48 && c.toNat ≤ 55) then some (.int (Int.ofNat (radixVal ds 8))) else none
+    | '0' :: 'b' :: ds => if digitsOk ds (fun c => c == '0' || c == '1') then some (.int (Int.ofNat (radixVal ds 2))) else none
+    | _ =>
+      let isDate := w.length ≥ 8 && (w.getD 4 ' ' == '-' || w.getD 2 ' ' == ':')
+      if isDate then some (.datetime s) else
+      let (neg, body) := match w with
+        | '-' :: r => (true, r)
+        | '+' :: r => (false, r)
+        | r => (false, r)
+      if digitsOk body Char.isDigit then
+        if body.length > 1 && body.head? == some '0' then none
+        else
+          let v := Int.ofNat (radixVal body 10)
+          some (.int (if neg then 0 - v else v))
+      else if body.any (fun c => c == '.' || c == 'e' || c == 'E') && body.all (fun c =>
+          c.isDigit || c == '_' || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') &&
+          (body.head?.any Char.isDigit) then some (.float s)
+      else none
+
+mutual
+
+/-- A value at `i`. -/
+partial def value (cs : Array Char) (i : Nat) : Result Toml :=
+  match at? cs i with
+  | some '"' => (string cs i).map (fun p => (.str p.1, p.2))
+  | some '\'' => (string cs i).map (fun p => (.str p.1, p.2))
+  | some '[' => array cs (wsnl cs (i + 1)) []
+  | some '{' => inlineTable cs (ws cs (i + 1)) (.table [])
+  | some _ =>
+    let w := dateWord cs i
+    match scalar w with
+    | some v => .ok (v, i + w.length)
+    | none => fail cs i ("bad value `" ++ String.mk w ++ "`")
+  | none => fail cs i "expected a value"
+
+partial def array (cs : Array Char) (i : Nat) (acc : List Toml) : Result Toml :=
+  if at? cs i == some ']' then .ok (.arr acc.reverse, i + 1)
+  else
+    match value cs i with
+    | .error e => .error e
+    | .ok (v, j) =>
+      let j := wsnl cs j
+      if at? cs j == some ',' then array cs (wsnl cs (j + 1)) (v :: acc)
+      else if at? cs j == some ']' then .ok (.arr (v :: acc).reverse, j + 1)
+      else fail cs j "expected `,` or `]` in an array"
+
+partial def inlineTable (cs : Array Char) (i : Nat) (acc : Toml) : Result Toml :=
+  if at? cs i == some '}' then .ok (acc, i + 1)
+  else
+    match dottedKey cs i [] with
+    | .error e => .error e
+    | .ok (ks, j) =>
+      if at? cs j != some '=' then fail cs j "expected `=`" else
+      match value cs (ws cs (j + 1)) with
+      | .error e => .error e
+      | .ok (v, k) =>
+        match insertAt acc ks v with
+        | none => fail cs i ("duplicate key `" ++ dotted ks ++ "`")
+        | some acc =>
+          let k := ws cs k
+          if at? cs k == some ',' then inlineTable cs (ws cs (k + 1)) acc
+          else if at? cs k == some '}' then .ok (acc, k + 1)
+          else fail cs k "expected `,` or `}` in an inline table"
+
+/-- Puts `v` at the dotted path in a table; `none` if the key is taken. -/
+partial def insertAt (t : Toml) (ks : List String) (v : Toml) : Option Toml :=
+  match t, ks with
+  | .table kvs, [k] =>
+    if kvs.any (fun p => p.1 == k) then none else some (.table (kvs ++ [(k, v)]))
+  | .table kvs, k :: rest =>
+    match kvs.find? (fun p => p.1 == k) with
+    | some (_, inner) =>
+      (insertAt inner rest v).map (fun u => .table (kvs.map (fun p => if p.1 == k then (k, u) else p)))
+    | none => (insertAt (.table []) rest v).map (fun u => .table (kvs ++ [(k, u)]))
+  | _, _ => none
+
+end
+
+/-- Applies `f` to the table at `path`, creating tables on the way; at an
+array of tables, its last element. -/
+partial def modifyAt (t : Toml) (path : List String) (f : Toml → Option Toml) : Option Toml :=
+  match path with
+  | [] => f t
+  | k :: rest =>
+    match t with
+    | .table kvs =>
+      match kvs.find? (fun p => p.1 == k) with
+      | some (_, .arr xs) =>
+        if xs.isEmpty || !xs.all isTable then none else
+        (modifyAt xs.getLast! rest f).map (fun u =>
+          .table (kvs.map (fun p => if p.1 == k then (k, .arr (xs.dropLast ++ [u])) else p)))
+      | some (_, inner) =>
+        (modifyAt inner rest f).map (fun u => .table (kvs.map (fun p => if p.1 == k then (k, u) else p)))
+      | none => (modifyAt (.table []) rest f).map (fun u => .table (kvs ++ [(k, u)]))
+    | _ => none
+
+/-- Opens `[path]`: the table must not exist as a value already. -/
+def openTable (doc : Toml) (path : List String) : Option Toml :=
+  match path.reverse with
+  | [] => none
+  | last :: revInit =>
+    modifyAt doc revInit.reverse (fun parent =>
+      match parent.get? last with
+      | some (.table _) => some parent
+      | some _ => none
+      | none => insertAt parent [last] (.table []))
+
+/-- Opens `[[path]]`: appends a new table to the array. -/
+def openArray (doc : Toml) (path : List String) : Option Toml :=
+  match path.reverse with
+  | [] => none
+  | last :: revInit =>
+    modifyAt doc revInit.reverse (fun parent =>
+      match parent with
+      | .table kvs =>
+        match kvs.find? (fun p => p.1 == last) with
+        | some (_, .arr xs) =>
+          if xs.all isTable then some (.table (kvs.map (fun p => if p.1 == last then (last, .arr (xs ++ [.table []])) else p)))
+          else none
+        | some _ => none
+        | none => some (.table (kvs ++ [(last, .arr [.table []])]))
+      | _ => none)
+
+/-- The lines of a document from `i`, with the current table's path and
+the `[tables]` opened so far (each may be opened once). -/
+partial def lines (cs : Array Char) (i : Nat) (cur : List String) (opened : List (List String))
+    (doc : Toml) : Except String Toml :=
+  let i := wsnl cs i
+  if i ≥ cs.size then .ok doc
+  else if at? cs i == some '[' && at? cs (i + 1) == some '[' then
+    match dottedKey cs (i + 2) [] with
+    | .error e => .error e
+    | .ok (path, j) =>
+      if !(at? cs j == some ']' && at? cs (j + 1) == some ']') then (fail cs j "expected `]]`" : Result Toml).map (·.1)
+      else match openArray doc path with
+        | none => (fail cs i "cannot open this array of tables" : Result Toml).map (·.1)
+        | some doc => lines cs (j + 2) path (opened.filter (fun o => !path.isPrefixOf o)) doc
+  else if at? cs i == some '[' then
+    match dottedKey cs (i + 1) [] with
+    | .error e => .error e
+    | .ok (path, j) =>
+      if at? cs j != some ']' then (fail cs j "expected `]`" : Result Toml).map (·.1)
+      else if opened.contains path then (fail cs i "table defined twice" : Result Toml).map (·.1)
+      else match openTable doc path with
+        | none => (fail cs i "table defined twice" : Result Toml).map (·.1)
+        | some doc => lines cs (j + 1) path (path :: opened) doc
+  else
+    match dottedKey cs i [] with
+    | .error e => .error e
+    | .ok (ks, j) =>
+      if at? cs j != some '=' then (fail cs j "expected `=`" : Result Toml).map (·.1) else
+      match value cs (ws cs (j + 1)) with
+      | .error e => .error e
+      | .ok (v, k) =>
+        let k := comment cs (ws cs k)
+        if k < cs.size && at? cs k != some '\n' && at? cs k != some '\r' then
+          (fail cs k "expected the end of the line" : Result Toml).map (·.1)
+        else match modifyAt doc cur (fun t => insertAt t ks v) with
+          | none => (fail cs i ("duplicate key `" ++ dotted ks ++ "`") : Result Toml).map (·.1)
+          | some doc => lines cs k cur opened doc
+
+/-- Parses a TOML document into a table. -/
+def parse (s : String) : Except String Toml := lines (Array.ofList s.data) 0 [] [] (.table [])
+
+/-! ### Equality -/
+
+partial def beq : Toml → Toml → Bool
+  | .str a, .str b => a == b
+  | .int a, .int b => a == b
+  | .float a, .float b => a == b
+  | .bool a, .bool b => a == b
+  | .datetime a, .datetime b => a == b
+  | .arr xs, .arr ys => xs.length == ys.length && (xs.zip ys).all (fun p => beq p.1 p.2)
+  | .table xs, .table ys =>
+    -- Tables are unordered: the same keys with equal values.
+    xs.length == ys.length && xs.all (fun p =>
+      match ys.find? (fun q => q.1 == p.1) with
+      | some q => beq p.2 q.2
+      | none => false)
+  | _, _ => false
+
+instance : BEq Toml := ⟨beq⟩
+
+end Toml
