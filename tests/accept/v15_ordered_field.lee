@@ -1,0 +1,35 @@
+-- leemath #1: `linarith`, `nlinarith`, `positivity` over any `LinOrdRing` (here an
+-- axiomatized one); `ring` reads numerals defined through `IntCast`.
+import Std.OrderedField
+
+axiom R : Type
+axiom R.add : R → R → R
+axiom R.mul : R → R → R
+axiom R.neg : R → R
+axiom R.sub : R → R → R
+axiom R.le : R → R → Prop
+axiom R.lt : R → R → Prop
+axiom R.ofInt : Int → R
+instance : Add R := ⟨R.add⟩
+instance : Mul R := ⟨R.mul⟩
+instance : Neg R := ⟨R.neg⟩
+instance : Sub R := ⟨R.sub⟩
+instance : LE R := ⟨R.le⟩
+instance : LT R := ⟨R.lt⟩
+instance : IntCast R := ⟨R.ofInt⟩
+instance {n : Nat} : OfNat R n := ⟨((Int.ofNat n : Int) : R)⟩
+axiom R.commRing : CommRing R
+instance : CommRing R := R.commRing
+axiom R.ord : LinOrdRing R
+instance : LinOrdRing R := R.ord
+
+example (a b c : R) (h1 : a ≤ b) (h2 : b ≤ c) : a ≤ c := by linarith
+example (a b : R) (h1 : a < b) : a + 1 < b + 2 := by linarith
+example (x y : R) (h1 : 2 * x + y ≤ 4) (h2 : 0 ≤ x) (h3 : 0 ≤ y) : y ≤ 4 := by linarith
+example (a b : R) (h : a ≤ b) (h2 : b ≤ a) : a = b := by linarith
+example (a : R) (h : 0 < a) : 0 < a * a := by nlinarith
+example (x : Rat) (h : 0 < x) : 0 < 2 * x := by linarith
+example (a b : R) : 0 ≤ a * a + b * b := by positivity
+example (a b : R) (ha : 0 < a) (hb : 0 < b) : 0 < a * b + a := by positivity
+example (a b : R) : (a + 2) * (b + 1) = a * b + a + 2 * b + 2 := by ring
+example (a : Rat) : a * 1 + 0 = a := by ring

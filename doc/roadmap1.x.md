@@ -123,7 +123,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] `field_simp` 處理 `/`（改寫成 `* ⁻¹`），先把 `(a * b)⁻¹`、`(-a)⁻¹` 拆開，並自己推出乘積、負號、正數字面值、非零乘積的因子 `≠ 0`；`positivity` 支援 `Nat`（乘積、`^`、和，其餘交給 `omega`）、`Int`（乘積的符號事實）與 `Rat` 的 `/`、`⁻¹`
 - [x] `linarith` 支援 `Int`（同一套證明憑證，`Int.lin_*` 引理；嚴格不等式依整數取整：`a < b` 即 `a + 1 ≤ b`）與 `Nat`（交給 `omega`）
 - [x] `simp` 自己判定 `if` 的條件 `n < n`、`n ≤ n`、`n < n + 1`（`Nat`），並有 `Nat.lt_self_iff_false` 等 `@[simp]` 引理
-- [ ] `linarith` 支援一般有序體
+- [x] `linarith` 支援一般有序體（v1.4.16，leemath #1：`Std.OrderedField` 的 `LinOrdRing`／`OrderedField` 類別與 `Rat` 實例；`linarith`、`nlinarith`、`positivity` 在任何有 `LinOrdRing` 實例的型別上可用；`ring` 把不是 `((k : Int) : R)` 的數字當原子（leemath #2）；`omega` 計算封閉的數字項（leemath #4））
 - [x] `simp_all`：`simp at *` 之後以 `rfl`、`assumption`、`contradiction`、`cc`、`omega`、`decide` 收尾（還不會用一個假設改寫另一個，例如由 `hp : p` 與 `hq : p → q` 得到 `q`）
 - [x] `split` 與 `next h => …`（已可用）；`conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`，裡面可用任何 tactic，最後語法上的 `rfl`）；`rw` 不再改寫洞的脈絡參數（`conv` 用 `?u` 時會遇到）
 - [x] `conv` 的 `ext x`（用 `funext` 進入 `fun`）、`pattern p` 與 `conv in p => …`；`conv` 外的 `ext x` 就是 `funext x`；`tests/accept/v15_conv_ext.lee`

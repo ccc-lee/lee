@@ -1,0 +1,268 @@
+-- Linearly ordered commutative rings and fields, and the certificates that
+-- let `linarith` (and `nlinarith`) work over any of them.
+--
+-- `LinOrdRing F` states the order laws on top of `CommRing F`: `≤` a total
+-- order (in the decidable form `a < b ∨ b ≤ a`), compatible with `+` and
+-- with products of nonnegatives, and `0 < 1`. Zero and one are
+-- `((0 : Int) : F)` and `((1 : Int) : F)`, as in `CommRing`. `OrderedField F`
+-- adds `⁻¹` and `/`. Instances: `Rat` (in `Std.Rat`, at the end of this
+-- file). An axiomatized `Real` gets one by stating the laws as axioms.
+--
+-- Numerals: `ring` and `linarith` read `(2 : F)` as `((2 : Int) : F)`, which
+-- holds by definition when `F`'s `OfNat` instance is
+-- `instance : OfNat F n := ⟨((n : Int) : F)⟩`.
+
+import Std.CommRing
+import Std.Rat
+
+class LinOrdRing (F : Type) [Add F] [Mul F] [Neg F] [Sub F] [IntCast F] [LE F] [LT F]
+    [CommRing F] where
+  le_refl : ∀ a : F, a ≤ a
+  le_trans : ∀ a b c : F, a ≤ b → b ≤ c → a ≤ c
+  le_antisymm : ∀ a b : F, a ≤ b → b ≤ a → a = b
+  lt_iff_le_not_le : ∀ a b : F, a < b ↔ a ≤ b ∧ ¬b ≤ a
+  lt_or_le : ∀ a b : F, a < b ∨ b ≤ a
+  add_le_add_left : ∀ a b c : F, a ≤ b → c + a ≤ c + b
+  mul_nonneg : ∀ a b : F, ((0 : Int) : F) ≤ a → ((0 : Int) : F) ≤ b → ((0 : Int) : F) ≤ a * b
+  mul_pos : ∀ a b : F, ((0 : Int) : F) < a → ((0 : Int) : F) < b → ((0 : Int) : F) < a * b
+  zero_lt_one : ((0 : Int) : F) < ((1 : Int) : F)
+
+class OrderedField (F : Type) [Add F] [Mul F] [Neg F] [Sub F] [IntCast F] [LE F] [LT F]
+    [Inv F] [Div F] [CommRing F] [LinOrdRing F] where
+  div_eq_mul_inv : ∀ a b : F, a / b = a * b⁻¹
+  mul_inv_cancel : ∀ a : F, a ≠ ((0 : Int) : F) → a * a⁻¹ = ((1 : Int) : F)
+
+namespace LinOrdRing
+
+variable {F : Type} [Add F] [Mul F] [Neg F] [Sub F] [IntCast F] [LE F] [LT F] [CommRing F]
+  [LinOrdRing F]
+
+theorem le_of_lt {a b : F} (h : a < b) : a ≤ b := ((lt_iff_le_not_le a b).mp h).1
+
+theorem not_le_of_lt {a b : F} (h : a < b) : ¬b ≤ a := ((lt_iff_le_not_le a b).mp h).2
+
+theorem lt_irrefl (a : F) : ¬a < a := fun h => not_le_of_lt h (le_refl a)
+
+theorem lt_of_not_le {a b : F} (h : ¬b ≤ a) : a < b := by
+  cases lt_or_le a b with
+  | inl l => exact l
+  | inr l => exact absurd l h
+
+theorem not_lt {a b : F} (h : ¬a < b) : b ≤ a := by
+  cases lt_or_le a b with
+  | inl l => exact absurd l h
+  | inr l => exact l
+
+theorem lt_of_lt_of_le {a b c : F} (h1 : a < b) (h2 : b ≤ c) : a < c :=
+  (lt_iff_le_not_le a c).mpr
+    ⟨le_trans a b c (le_of_lt h1) h2, fun h3 => not_le_of_lt h1 (le_trans b c a h2 h3)⟩
+
+theorem lt_or_gt_of_ne (a b : F) (h : a ≠ b) : a < b ∨ b < a := by
+  cases lt_or_le a b with
+  | inl l => exact Or.inl l
+  | inr l =>
+    cases lt_or_le b a with
+    | inl l2 => exact Or.inr l2
+    | inr l2 => exact absurd (le_antisymm a b l2 l) h
+
+theorem add_le_add_right {a b : F} (c : F) (h : a ≤ b) : a + c ≤ b + c := by
+  have k := add_le_add_left a b c h
+  rw [CommRing.add_comm c a, CommRing.add_comm c b] at k
+  exact k
+
+/-! ## Certificates for `linarith` (as `Rat.lin_*`, over any `F`) -/
+
+theorem lin_le (a b : F) (h : a ≤ b) : ((0 : Int) : F) ≤ b - a := by
+  have k := add_le_add_left a b (-a) h
+  have e1 : -a + a = ((0 : Int) : F) := by ring
+  have e2 : -a + b = b - a := by ring
+  rw [e1, e2] at k
+  exact k
+
+theorem lin_lt (a b : F) (h : a < b) : ((0 : Int) : F) < b - a := by
+  apply lt_of_not_le
+  intro k
+  have k2 := add_le_add_right a k
+  have e1 : b - a + a = b := by ring
+  have e2 : ((0 : Int) : F) + a = a := by ring
+  rw [e1, e2] at k2
+  exact not_le_of_lt h k2
+
+theorem lin_eq (a b : F) (h : a = b) : ((0 : Int) : F) ≤ b - a := by
+  have e : b - a = ((0 : Int) : F) := by
+    rw [h]
+    ring
+  rw [e]
+  exact le_refl _
+
+theorem lin_eq' (a b : F) (h : a = b) : ((0 : Int) : F) ≤ a - b := by
+  have e : a - b = ((0 : Int) : F) := by
+    rw [h]
+    ring
+  rw [e]
+  exact le_refl _
+
+theorem lin_not_lt (a b : F) (h : ¬a < b) : ((0 : Int) : F) ≤ a - b := lin_le b a (not_lt h)
+
+theorem lin_not_le (a b : F) (h : ¬a ≤ b) : ((0 : Int) : F) < a - b :=
+  lin_lt b a (lt_of_not_le h)
+
+theorem lin_add_le_le {x y : F} (h1 : ((0 : Int) : F) ≤ x) (h2 : ((0 : Int) : F) ≤ y) :
+    ((0 : Int) : F) ≤ x + y := by
+  have k := add_le_add_left _ _ x h2
+  have e : x + ((0 : Int) : F) = x := by ring
+  rw [e] at k
+  exact le_trans _ _ _ h1 k
+
+theorem lin_add_lt_le {x y : F} (h1 : ((0 : Int) : F) < x) (h2 : ((0 : Int) : F) ≤ y) :
+    ((0 : Int) : F) < x + y := by
+  have k := add_le_add_left _ _ x h2
+  have e : x + ((0 : Int) : F) = x := by ring
+  rw [e] at k
+  exact lt_of_lt_of_le h1 k
+
+theorem lin_add_le_lt {x y : F} (h1 : ((0 : Int) : F) ≤ x) (h2 : ((0 : Int) : F) < y) :
+    ((0 : Int) : F) < x + y := by
+  rw [CommRing.add_comm x y]
+  exact lin_add_lt_le h2 h1
+
+theorem lin_add_lt_lt {x y : F} (h1 : ((0 : Int) : F) < x) (h2 : ((0 : Int) : F) < y) :
+    ((0 : Int) : F) < x + y :=
+  lin_add_lt_le h1 (le_of_lt h2)
+
+theorem intCast_succ (k : Nat) :
+    ((Int.ofNat (k + 1) : Int) : F) = ((Int.ofNat k : Int) : F) + ((1 : Int) : F) := by
+  have e : Int.ofNat (k + 1) = Int.ofNat k + 1 := Int.natCast_add k 1
+  rw [e, CommRing.intCast_add]
+
+theorem intCast_nonneg : (k : Nat) → ((0 : Int) : F) ≤ ((Int.ofNat k : Int) : F)
+  | 0 => le_refl _
+  | k + 1 => by
+    rw [intCast_succ k]
+    exact lin_add_le_le (intCast_nonneg k) (le_of_lt zero_lt_one)
+
+theorem intCast_pos : (k : Nat) → 0 < k → ((0 : Int) : F) < ((Int.ofNat k : Int) : F)
+  | 0, h => absurd h (by omega)
+  | k + 1, _ => by
+    rw [intCast_succ k]
+    exact lin_add_le_lt (intCast_nonneg k) zero_lt_one
+
+theorem lin_scale_le (k : Nat) {x : F} (h : ((0 : Int) : F) ≤ x) :
+    ((0 : Int) : F) ≤ ((Int.ofNat k : Int) : F) * x :=
+  mul_nonneg _ _ (intCast_nonneg k) h
+
+theorem lin_scale_lt (k : Nat) (hk : 0 < k) {x : F} (h : ((0 : Int) : F) < x) :
+    ((0 : Int) : F) < ((Int.ofNat k : Int) : F) * x :=
+  mul_pos _ _ (intCast_pos k hk) h
+
+theorem lin_false_le {x : F} (k : Nat) (hk : 0 < k) (h : ((0 : Int) : F) ≤ x)
+    (e : x = -((Int.ofNat k : Int) : F)) : False := by
+  rw [e] at h
+  have s := lin_add_lt_le (intCast_pos (F := F) k hk) h
+  have z : ((Int.ofNat k : Int) : F) + -((Int.ofNat k : Int) : F) = ((0 : Int) : F) := by ring
+  rw [z] at s
+  exact lt_irrefl _ s
+
+theorem lin_false_lt {x : F} (k : Nat) (h : ((0 : Int) : F) < x)
+    (e : x = -((Int.ofNat k : Int) : F)) : False := by
+  rw [e] at h
+  have s := lin_add_le_lt (intCast_nonneg (F := F) k) h
+  have z : ((Int.ofNat k : Int) : F) + -((Int.ofNat k : Int) : F) = ((0 : Int) : F) := by ring
+  rw [z] at s
+  exact lt_irrefl _ s
+
+theorem lin_goal_lt {a b : F} (h : b ≤ a → False) : a < b := lt_of_not_le h
+
+theorem lin_goal_le {a b : F} (h : b < a → False) : a ≤ b := not_lt h
+
+-- The shapes `linarith` uses for the carrier's own lemmas.
+theorem le_antisymm' {a b : F} (h1 : a ≤ b) (h2 : b ≤ a) : a = b := le_antisymm a b h1 h2
+
+theorem mul_nonneg' {a b : F} (ha : ((0 : Int) : F) ≤ a) (hb : ((0 : Int) : F) ≤ b) :
+    ((0 : Int) : F) ≤ a * b :=
+  mul_nonneg a b ha hb
+
+theorem mul_pos' {a b : F} (ha : ((0 : Int) : F) < a) (hb : ((0 : Int) : F) < b) :
+    ((0 : Int) : F) < a * b :=
+  mul_pos a b ha hb
+
+-- For `positivity`.
+theorem neg_nonneg_of_nonpos {a : F} (h : a ≤ ((0 : Int) : F)) : ((0 : Int) : F) ≤ -a := by
+  have k := lin_le a ((0 : Int) : F) h
+  have e : ((0 : Int) : F) - a = -a := by ring
+  rw [e] at k
+  exact k
+
+theorem neg_pos_of_neg {a : F} (h : a < ((0 : Int) : F)) : ((0 : Int) : F) < -a := by
+  have k := lin_lt a ((0 : Int) : F) h
+  have e : ((0 : Int) : F) - a = -a := by ring
+  rw [e] at k
+  exact k
+
+theorem mul_nonneg_of_nonpos_of_nonpos {a b : F} (ha : a ≤ ((0 : Int) : F))
+    (hb : b ≤ ((0 : Int) : F)) : ((0 : Int) : F) ≤ a * b := by
+  have k := mul_nonneg _ _ (neg_nonneg_of_nonpos ha) (neg_nonneg_of_nonpos hb)
+  have e : -a * -b = a * b := by ring
+  rw [e] at k
+  exact k
+
+theorem mul_pos_of_neg_of_neg {a b : F} (ha : a < ((0 : Int) : F)) (hb : b < ((0 : Int) : F)) :
+    ((0 : Int) : F) < a * b := by
+  have k := mul_pos _ _ (neg_pos_of_neg ha) (neg_pos_of_neg hb)
+  have e : -a * -b = a * b := by ring
+  rw [e] at k
+  exact k
+
+theorem mul_self_nonneg (a : F) : ((0 : Int) : F) ≤ a * a := by
+  cases lt_or_le a ((0 : Int) : F) with
+  | inl h => exact le_of_lt (mul_pos_of_neg_of_neg h h)
+  | inr h => exact mul_nonneg _ _ h h
+
+end LinOrdRing
+
+/-! ## `Rat` -/
+
+namespace Rat
+
+theorem ordf_zero : ((0 : Int) : Rat) = 0 := rfl
+
+theorem ordf_mul_nonneg (a b : Rat) (ha : ((0 : Int) : Rat) ≤ a) (hb : ((0 : Int) : Rat) ≤ b) :
+    ((0 : Int) : Rat) ≤ a * b := by
+  rw [ordf_zero] at ha hb ⊢
+  exact Rat.mul_nonneg ha hb
+
+theorem ordf_mul_pos (a b : Rat) (ha : ((0 : Int) : Rat) < a) (hb : ((0 : Int) : Rat) < b) :
+    ((0 : Int) : Rat) < a * b := by
+  rw [ordf_zero] at ha hb ⊢
+  exact Rat.mul_pos ha hb
+
+theorem ordf_zero_lt_one : ((0 : Int) : Rat) < ((1 : Int) : Rat) := by decide
+
+theorem ordf_lt_or_le (a b : Rat) : a < b ∨ b ≤ a :=
+  if h : b ≤ a then Or.inr h else Or.inl (Rat.not_le.mp h)
+
+theorem ordf_lt_iff (a b : Rat) : a < b ↔ a ≤ b ∧ ¬b ≤ a :=
+  ⟨fun h => ⟨Rat.le_of_lt h, Rat.not_le.mpr h⟩, fun h => Rat.not_le.mp h.2⟩
+
+theorem ordf_mul_inv_cancel (a : Rat) (h : a ≠ ((0 : Int) : Rat)) :
+    a * a⁻¹ = ((1 : Int) : Rat) :=
+  Rat.mul_inv_cancel a h
+
+theorem ordf_div (a b : Rat) : a / b = a * b⁻¹ unfolding Rat.div := rfl
+
+end Rat
+
+instance : LinOrdRing Rat where
+  le_refl _ := Rat.le_refl
+  le_trans _ _ _ h1 h2 := Rat.le_trans h1 h2
+  le_antisymm _ _ h1 h2 := Rat.le_antisymm h1 h2
+  lt_iff_le_not_le := Rat.ordf_lt_iff
+  lt_or_le := Rat.ordf_lt_or_le
+  add_le_add_left _ _ _ h := Rat.add_le_add_left.mpr h
+  mul_nonneg := Rat.ordf_mul_nonneg
+  mul_pos := Rat.ordf_mul_pos
+  zero_lt_one := Rat.ordf_zero_lt_one
+
+instance : OrderedField Rat where
+  div_eq_mul_inv := Rat.ordf_div
+  mul_inv_cancel := Rat.ordf_mul_inv_cancel

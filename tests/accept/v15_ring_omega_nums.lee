@@ -1,0 +1,27 @@
+-- leemath #2: numerals that are not `((k : Int) : R)` by definition are atoms
+-- for `ring` (no internal error); leemath #4: `omega` folds closed numeral
+-- terms such as `(0 + 1)`.
+import Std.Arith
+import Std.CommRing
+
+axiom R : Type
+axiom R.zero : R
+axiom R.add : R → R → R
+axiom R.mul : R → R → R
+axiom R.neg : R → R
+axiom R.ofInt : Int → R
+instance : Zero R := ⟨R.zero⟩
+instance : Add R := ⟨R.add⟩
+instance : Mul R := ⟨R.mul⟩
+instance : Neg R := ⟨R.neg⟩
+instance : Sub R := ⟨fun a b => a + -b⟩
+instance : IntCast R := ⟨R.ofInt⟩
+axiom R.commRing : CommRing R
+instance : CommRing R := R.commRing
+
+example (a b : R) : (a + 0) * b = b * (a + 0) := by ring
+example (a : R) : a * 0 + a = 0 * a + a := by ring
+
+example : (0 + 1) * (0 + 1 - 1) = 0 := by omega
+example (c n : Nat) (h : (0 + 1) * c = (n + 1) * 1) : c = n + 1 := by omega
+example (c : Nat) : (2 * 3 - 1) * c = 5 * c := by omega

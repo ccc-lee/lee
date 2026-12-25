@@ -161,6 +161,11 @@ pub struct Elab<'a> {
     pub omega_split: Vec<u64>,
     /// The ordered ring `linarith` works over: `Rat` or `Int`.
     pub lin_ty: &'static str,
+    /// The carrier of `linarith` (`Rat`, `Int`, or a `LinOrdRing` type),
+    /// and for the last, the arguments its `LinOrdRing.lin_*` lemmas take
+    /// first (the type and its instances).
+    pub lin_rty: Expr,
+    pub lin_pre: Vec<Expr>,
     /// `nlinarith`: add products of pairs of facts.
     pub lin_nl: bool,
 }
@@ -335,6 +340,8 @@ impl<'a> Elab<'a> {
             omega_nes: Vec::new(),
             omega_split: Vec::new(),
             lin_ty: "Rat",
+            lin_rty: Expr::cnst("Rat".into(), vec![]),
+            lin_pre: Vec::new(),
             lin_nl: false,
         }
     }

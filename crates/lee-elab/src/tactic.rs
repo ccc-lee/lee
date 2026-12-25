@@ -5296,10 +5296,11 @@ impl<'a> Elab<'a> {
         // `let` values in, as Lean's `ring` sees them.
         let (l, r) = (self.zeta_locals(&l), self.zeta_locals(&r));
         let mut atoms: Vec<Expr> = Vec::new();
+        let opaque = self.ring_opaque_nums(rty, &insts[4], &u, &[&l, &r], pos);
         let (tl, tr) = {
             let mut same = |a: &Expr, b: &Expr| a == b || self.omega_same(a, b, pos);
-            let tl = comm_ring_reify(&l, rty, &mut atoms, &mut same);
-            let tr = comm_ring_reify(&r, rty, &mut atoms, &mut same);
+            let tl = comm_ring_reify(&l, rty, &opaque, &mut atoms, &mut same);
+            let tr = comm_ring_reify(&r, rty, &opaque, &mut atoms, &mut same);
             (tl, tr)
         };
         let mut ctx = Expr::app(Expr::cnst("List.nil".into(), vec![u.clone()]), rty.clone());
@@ -5341,6 +5342,63 @@ impl<'a> Elab<'a> {
         }
         self.m.rollback(mk);
         Ok(Some(self.read_logged(|s| s.close(g, &proof, pos))))
+    }
+
+    /// The numerals over `rty` in `es` (`OfNat.ofNat`, `Zero.zero`,
+    /// `One.one`) that are not `((k : Int) : rty)` by definition: `ring`
+    /// treats them as atoms (a carrier whose `0`, `1` or `OfNat` instances
+    /// are not defined through `IntCast`).
+    fn ring_opaque_nums(
+        &mut self,
+        rty: &Expr,
+        intcast: &Expr,
+        u: &Level,
+        es: &[&Expr],
+        pos: Pos,
+    ) -> Vec<Expr> {
+        let mut nums: Vec<(Expr, u64)> = Vec::new();
+        fn walk(e: &Expr, rty: &Expr, out: &mut Vec<(Expr, u64)>) {
+            let (h, args) = e.unfold_apps();
+            let k = match (h.const_name().map(|n| &**n), args.len()) {
+                (Some("OfNat.ofNat"), 3) if &args[0] == rty => nat_lit(&args[1]),
+                (Some("Zero.zero"), 2) if &args[0] == rty => Some(0),
+                (Some("One.one"), 2) if &args[0] == rty => Some(1),
+                _ => None,
+            };
+            if let Some(k) = k {
+                if !out.iter().any(|(x, _)| x == e) {
+                    out.push((e.clone(), k));
+                }
+                return;
+            }
+            for a in &args {
+                walk(a, rty, out);
+            }
+        }
+        for e in es {
+            walk(e, rty, &mut nums);
+        }
+        let mut opaque = Vec::new();
+        for (e, k) in nums {
+            let cast = Expr::apps(
+                Expr::cnst("IntCast.intCast".into(), vec![u.clone()]),
+                [
+                    rty.clone(),
+                    intcast.clone(),
+                    Expr::app(
+                        Expr::cnst("Int.ofNat".into(), vec![]),
+                        Expr::nat(lee_core::bignum::BigNat::from_u64(k)),
+                    ),
+                ],
+            );
+            let mk = self.m.mark();
+            let ok = matches!(self.defeq(&e, &cast, pos), Ok(true));
+            self.m.rollback(mk);
+            if !ok {
+                opaque.push(e);
+            }
+        }
+        opaque
     }
 
     /// From `pf : s ≠ 0`, a proof of `a ≠ 0` when `a` is `s` or a factor of it.
@@ -6184,22 +6242,21 @@ impl<'a> Elab<'a> {
                 };
             }
         }
-        let carrier = if self.lin_carrier(&gty, g) == Some("Int") {
-            "Int"
-        } else {
-            "Rat"
-        };
-        if self
-            .st
-            .env
-            .get(&format!("{carrier}.mul_self_nonneg"))
-            .is_none()
-        {
-            return err(pos, format!("`positivity` needs `import Std.{carrier}`"));
+        self.lin_setup(&gty, g, pos)?;
+        let carrier = self.lin_ty;
+        if self.st.env.get(&self.lin_name("mul_self_nonneg")).is_none() {
+            return err(
+                pos,
+                if carrier == "LinOrdRing" {
+                    "`positivity` needs `import Std.OrderedField`".to_string()
+                } else {
+                    format!("`positivity` needs `import Std.{carrier}`")
+                },
+            );
         }
-        self.lin_ty = carrier;
         let mut prods = Vec::new();
-        collect_products(&gty, carrier, &mut prods);
+        let rty = self.lin_rty.clone();
+        collect_products(&gty, &rty, carrier == "Rat", &mut prods);
         let mut facts: Vec<(Expr, Expr)> = Vec::new();
         for p in prods {
             let (ph, _) = p.unfold_apps();
@@ -6247,10 +6304,7 @@ impl<'a> Elab<'a> {
             let n = args.len();
             let (a, b) = (args[n - 2].clone(), args[n - 1].clone());
             if a == b {
-                let pf = Expr::app(
-                    Expr::cnst(format!("{carrier}.mul_self_nonneg").as_str().into(), vec![]),
-                    a,
-                );
+                let pf = self.lin_app("mul_self_nonneg", vec![a]);
                 let ty = self.infer(&pf, pos)?;
                 facts.push((pf, ty));
                 continue;
@@ -6261,11 +6315,7 @@ impl<'a> Elab<'a> {
                 "mul_nonneg",
                 "mul_nonneg_of_nonpos_of_nonpos",
             ] {
-                let lemma = format!("{carrier}.{lemma}");
-                let f = Expr::apps(
-                    Expr::cnst(lemma.as_str().into(), vec![]),
-                    [a.clone(), b.clone()],
-                );
+                let f = self.lin_app(lemma, vec![a.clone(), b.clone()]);
                 let fty = self.infer(&f, pos)?;
                 let fty = self.whnf(&fty, pos)?;
                 let Kind::Pi(_, p1, rest) = fty.kind() else {
@@ -6298,27 +6348,120 @@ impl<'a> Elab<'a> {
         }
     }
 
+    /// `linarith`'s lemma `X` for the carrier: `Rat.X`, `Int.X`, or
+    /// `LinOrdRing.X` (some under a primed name there).
+    fn lin_name(&self, x: &str) -> String {
+        if self.lin_ty == "LinOrdRing" {
+            match x {
+                "le_antisymm" | "mul_pos" | "mul_nonneg" => format!("LinOrdRing.{x}'"),
+                _ => format!("LinOrdRing.{x}"),
+            }
+        } else {
+            format!("{}.{x}", self.lin_ty)
+        }
+    }
+
+    /// The lemma `X` applied to the carrier's arguments, then `args`.
+    fn lin_app(&self, x: &str, args: Vec<Expr>) -> Expr {
+        let n = self.lin_name(x);
+        self.lin_app_full(&n, args)
+    }
+
+    fn lin_app_full(&self, n: &str, args: Vec<Expr>) -> Expr {
+        let all: Vec<Expr> = self.lin_pre.iter().cloned().chain(args).collect();
+        self.mk_app_const(n, vec![], all)
+    }
+
+    /// The carrier for `linarith`: `Int`, a type with a `LinOrdRing`
+    /// instance, else `Rat`.
+    fn lin_setup(&mut self, gty: &Expr, g: &Goal, pos: Pos) -> EResult<()> {
+        self.lin_ty = "Rat";
+        self.lin_rty = Expr::cnst("Rat".into(), vec![]);
+        self.lin_pre = Vec::new();
+        let Some(c) = self.lin_carrier_expr(gty, g) else {
+            return Ok(());
+        };
+        match c.const_name().map(|n| &**n) {
+            Some("Int") => {
+                self.lin_ty = "Int";
+                self.lin_rty = c;
+                return Ok(());
+            }
+            Some("Rat") => return Ok(()),
+            _ => {}
+        }
+        if self.st.env.get("LinOrdRing").is_none() {
+            return Ok(());
+        }
+        let live = self.m.live.clone();
+        let mut pre = vec![c.clone()];
+        for class in ["Add", "Mul", "Neg", "Sub", "IntCast", "LE", "LT"] {
+            let goal = Expr::app(Expr::cnst(class.into(), vec![Level::Zero]), c.clone());
+            match self.synth(&goal, &live, 0, pos)? {
+                Some(i) => pre.push(i),
+                None => return Ok(()),
+            }
+        }
+        let cr = Expr::apps(
+            Expr::cnst("CommRing".into(), vec![Level::Zero]),
+            pre[..6].iter().cloned(),
+        );
+        let Some(cri) = self.synth(&cr, &live, 0, pos)? else {
+            return Ok(());
+        };
+        pre.push(cri);
+        let lo = Expr::apps(Expr::cnst("LinOrdRing".into(), vec![]), pre.iter().cloned());
+        let Some(loi) = self.synth(&lo, &live, 0, pos)? else {
+            return Ok(());
+        };
+        pre.push(loi);
+        self.lin_ty = "LinOrdRing";
+        self.lin_rty = c;
+        self.lin_pre = pre;
+        Ok(())
+    }
+
+    /// The carrier type of a `<`, `≤`, `=` or `¬` goal; for `False`, of the
+    /// first such hypothesis over a type other than `Nat`.
+    fn lin_carrier_expr(&mut self, gty: &Expr, g: &Goal) -> Option<Expr> {
+        fn of(e: &Expr) -> Option<Expr> {
+            let (h, args) = e.unfold_apps();
+            let ty = match (h.const_name().map(|n| &**n), args.len()) {
+                (Some("LT.lt" | "LE.le"), 4) | (Some("Eq"), 3) => &args[0],
+                (Some("Not"), 1) => return of(&args[0]),
+                _ => return None,
+            };
+            if ty.const_name().map(|n| &**n) == Some("Nat") || matches!(ty.kind(), Kind::Sort(_)) {
+                return None;
+            }
+            Some(ty.clone())
+        }
+        if let Some(t) = of(gty) {
+            return Some(t);
+        }
+        for id in g.live.clone() {
+            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+            if let Some(t) = of(&ty) {
+                return Some(t);
+            }
+        }
+        None
+    }
+
     fn tac_linarith(&mut self, g: &Goal, extra: &[ast::Expr], pos: Pos) -> EResult<()> {
         self.enter(g);
         // Over `Int` when the goal (or, for `False`, a hypothesis) is.
         let gty0 = self.m.instantiate(&self.goal_ty(g));
-        self.lin_ty = if self.lin_carrier(&gty0, g) == Some("Int") {
-            "Int"
-        } else {
-            "Rat"
-        };
-        if self
-            .st
-            .env
-            .get(&format!("{}.lin_false_lt", self.lin_ty))
-            .is_none()
-        {
+        self.lin_setup(&gty0, g, pos)?;
+        if self.st.env.get(&self.lin_name("lin_false_lt")).is_none() {
             return err(
                 pos,
-                if self.lin_ty == "Int" {
-                    "`linarith` over `Int` needs `import Std.Int`"
-                } else {
-                    "`linarith` needs `import Std.Rat`"
+                match self.lin_ty {
+                    "Int" => "`linarith` over `Int` needs `import Std.Int`",
+                    "LinOrdRing" => {
+                        "`linarith` over a `LinOrdRing` needs `import Std.OrderedField`"
+                    }
+                    _ => "`linarith` needs `import Std.Rat`",
                 },
             );
         }
@@ -6351,11 +6494,10 @@ impl<'a> Elab<'a> {
             Err(e) => e,
         };
         self.m.rollback(mk);
-        let lemma = format!("{}.lt_or_gt_of_ne", self.lin_ty);
+        let lemma = self.lin_name("lt_or_gt_of_ne");
         if skip >= 4 || self.st.env.get(&lemma).is_none() {
             return Err(first);
         }
-        let lt = self.lin_ty;
         let mut cands: Vec<(Expr, Expr)> = Vec::new();
         for id in self.m.live.clone() {
             let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
@@ -6376,7 +6518,7 @@ impl<'a> Elab<'a> {
                 _ => None,
             };
             if let Some(a) = eq {
-                if a[0].const_name().map(|n| &**n) == Some(lt) {
+                if a[0] == self.lin_rty {
                     nes.push((p, a[1].clone(), a[2].clone()));
                 }
             }
@@ -6384,7 +6526,7 @@ impl<'a> Elab<'a> {
         let Some((p, a, b)) = nes.get(skip).cloned() else {
             return Err(first);
         };
-        let or_pf = self.mk_app_const(&lemma, vec![], vec![a.clone(), b.clone(), p]);
+        let or_pf = self.lin_app_full(&lemma, vec![a.clone(), b.clone(), p]);
         let or_ty = self.infer(&or_pf, pos)?;
         let or_ty = self.m.instantiate(&or_ty);
         let (_, oa) = or_ty.unfold_apps();
@@ -6418,39 +6560,7 @@ impl<'a> Elab<'a> {
         let t = self.infer(&pf, pos)?;
         let t = self.m.instantiate(&t);
         let (_, ta) = t.unfold_apps();
-        Ok(self.mk_app_const(
-            &format!("{}.le_of_lt", self.lin_ty),
-            vec![],
-            vec![ta[2].clone(), ta[3].clone(), pf],
-        ))
-    }
-
-    /// The carrier of a `<`, `≤`, `=` or `¬` goal; for `False`, of the
-    /// first such hypothesis.
-    fn lin_carrier(&mut self, gty: &Expr, g: &Goal) -> Option<&'static str> {
-        fn of(e: &Expr) -> Option<&'static str> {
-            let (h, args) = e.unfold_apps();
-            let ty = match (h.const_name().map(|n| &**n), args.len()) {
-                (Some("LT.lt" | "LE.le"), 4) | (Some("Eq"), 3) => &args[0],
-                (Some("Not"), 1) => return of(&args[0]),
-                _ => return None,
-            };
-            match ty.const_name().map(|n| &**n) {
-                Some("Int") => Some("Int"),
-                Some("Rat") => Some("Rat"),
-                _ => None,
-            }
-        }
-        if let Some(t) = of(gty) {
-            return Some(t);
-        }
-        for id in g.live.clone() {
-            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
-            if let Some(t) = of(&ty) {
-                return Some(t);
-            }
-        }
-        None
+        Ok(self.lin_app("le_of_lt", vec![ta[2].clone(), ta[3].clone(), pf]))
     }
 
     /// The domain of the first argument the partial application `f` still
@@ -6468,8 +6578,8 @@ impl<'a> Elab<'a> {
         let gty = &beta_deep(&self.m.instantiate(gty));
         let (h, args) = gty.unfold_apps();
         let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
-        let lt = self.lin_ty;
-        let rat = |x: &Expr| x.const_name().map(|n| &**n) == Some(lt);
+        let rty = self.lin_rty.clone();
+        let rat = |x: &Expr| *x == rty;
         let under = |s: &mut Self, hty: Expr, ext: &[(Expr, Expr)]| -> EResult<Expr> {
             let x =
                 s.m.push_local("h✝linarith", hty.clone(), None, BinderInfo::Default);
@@ -6484,11 +6594,11 @@ impl<'a> Elab<'a> {
             ("False", 0) => self.lin_refute(ext, pos),
             ("LT.lt" | "LE.le", 4) if rat(&args[0]) => {
                 let lemma = if name == "LT.lt" {
-                    &format!("{}.lin_goal_lt", self.lin_ty)
+                    &self.lin_name("lin_goal_lt")
                 } else {
-                    &format!("{}.lin_goal_le", self.lin_ty)
+                    &self.lin_name("lin_goal_le")
                 };
-                let f = self.mk_app_const(lemma, vec![], vec![args[2].clone(), args[3].clone()]);
+                let f = self.lin_app_full(lemma, vec![args[2].clone(), args[3].clone()]);
                 // `b ≤ a → False` (or `b < a → False`): its domain.
                 let arrow = self.lin_dom(&f, pos)?;
                 let Kind::Pi(_, hty, _) = arrow.kind() else {
@@ -6498,11 +6608,7 @@ impl<'a> Elab<'a> {
                 Ok(Expr::app(f, lam))
             }
             ("Eq", 3) if rat(&args[0]) => {
-                let f = self.mk_app_const(
-                    &format!("{}.le_antisymm", self.lin_ty),
-                    vec![],
-                    vec![args[1].clone(), args[2].clone()],
-                );
+                let f = self.lin_app("le_antisymm", vec![args[1].clone(), args[2].clone()]);
                 let le1 = self.lin_dom(&f, pos)?;
                 let h1 = self.lin_prove(&le1, ext, pos)?;
                 let f = Expr::app(f, h1);
@@ -6514,9 +6620,18 @@ impl<'a> Elab<'a> {
             _ => err(
                 pos,
                 format!(
-                    "`linarith`: the goal is not `<`, `≤`, `=`, `¬` or `False` over `{}`: {}",
-                    self.lin_ty,
-                    self.show(gty)
+                    "`linarith`: the goal is not `<`, `≤`, `=`, `¬` or `False` over `{}`: {}{}",
+                    if self.lin_ty == "LinOrdRing" {
+                        self.show(&self.lin_rty.clone())
+                    } else {
+                        self.lin_ty.to_string()
+                    },
+                    self.show(gty),
+                    if self.lin_ty == "Rat" {
+                        " (over another type, `linarith` needs a `LinOrdRing` instance for it: `import Std.OrderedField`)"
+                    } else {
+                        ""
+                    }
                 ),
             ),
         }
@@ -6524,9 +6639,8 @@ impl<'a> Elab<'a> {
 
     /// A proof of `False` from the linear facts in context and `ext`.
     fn lin_refute(&mut self, ext: &[(Expr, Expr)], pos: Pos) -> EResult<Expr> {
-        let lt = self.lin_ty;
-        let rat = Expr::cnst(lt.into(), vec![]);
-        let is_rat = |x: &Expr| x.const_name().map(|n| &**n) == Some(lt);
+        let rat = self.lin_rty.clone();
+        let is_rat = |x: &Expr| *x == rat;
         let mut cands: Vec<(Expr, Expr)> = Vec::new();
         for id in self.m.live.clone() {
             let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
@@ -6557,26 +6671,15 @@ impl<'a> Elab<'a> {
                     cands.push((r, args[1].clone()));
                 }
                 ("LE.le", 4) if is_rat(&args[0]) => proofs.push((
-                    self.mk_app_const(
-                        &format!("{}.lin_le", self.lin_ty),
-                        vec![],
-                        vec![args[2].clone(), args[3].clone(), p],
-                    ),
+                    self.lin_app("lin_le", vec![args[2].clone(), args[3].clone(), p]),
                     false,
                 )),
                 ("LT.lt", 4) if is_rat(&args[0]) => proofs.push((
-                    self.mk_app_const(
-                        &format!("{}.lin_lt", self.lin_ty),
-                        vec![],
-                        vec![args[2].clone(), args[3].clone(), p],
-                    ),
+                    self.lin_app("lin_lt", vec![args[2].clone(), args[3].clone(), p]),
                     true,
                 )),
                 ("Eq", 3) if is_rat(&args[0]) => {
-                    for l in [
-                        &format!("{}.lin_eq", self.lin_ty),
-                        &format!("{}.lin_eq'", self.lin_ty),
-                    ] {
+                    for l in [&self.lin_name("lin_eq"), &self.lin_name("lin_eq'")] {
                         proofs.push((
                             self.mk_app_const(
                                 l,
@@ -6592,19 +6695,11 @@ impl<'a> Elab<'a> {
                     let n2 = h2.const_name().map(|n| n.to_string()).unwrap_or_default();
                     match (n2.as_str(), a2.len()) {
                         ("LT.lt", 4) if is_rat(&a2[0]) => proofs.push((
-                            self.mk_app_const(
-                                &format!("{}.lin_not_lt", self.lin_ty),
-                                vec![],
-                                vec![a2[2].clone(), a2[3].clone(), p],
-                            ),
+                            self.lin_app("lin_not_lt", vec![a2[2].clone(), a2[3].clone(), p]),
                             false,
                         )),
                         ("LE.le", 4) if is_rat(&a2[0]) => proofs.push((
-                            self.mk_app_const(
-                                &format!("{}.lin_not_le", self.lin_ty),
-                                vec![],
-                                vec![a2[2].clone(), a2[3].clone(), p],
-                            ),
+                            self.lin_app("lin_not_le", vec![a2[2].clone(), a2[3].clone(), p]),
                             true,
                         )),
                         _ => {}
@@ -6637,19 +6732,11 @@ impl<'a> Elab<'a> {
                     let (pi, ei, si) = base[i].clone();
                     let (pj, ej, sj) = base[j].clone();
                     let pf = if si && sj {
-                        self.mk_app_const(
-                            &format!("{}.mul_pos", self.lin_ty),
-                            vec![],
-                            vec![ei, ej, pi, pj],
-                        )
+                        self.lin_app("mul_pos", vec![ei, ej, pi, pj])
                     } else {
                         let pi = if si { self.lin_weaken(pi, pos)? } else { pi };
                         let pj = if sj { self.lin_weaken(pj, pos)? } else { pj };
-                        self.mk_app_const(
-                            &format!("{}.mul_nonneg", self.lin_ty),
-                            vec![],
-                            vec![ei, ej, pi, pj],
-                        )
+                        self.lin_app("mul_nonneg", vec![ei, ej, pi, pj])
                     };
                     let side = self.lin_side(&pf, pos)?;
                     facts.push((pf, side, si && sj));
@@ -6666,7 +6753,7 @@ impl<'a> Elab<'a> {
             let t = {
                 // Atoms up to syntax (Lean: reducible defeq), which is cheap.
                 let mut same = |a: &Expr, b: &Expr| a == b || lit_norm(a) == lit_norm(b);
-                comm_ring_reify(&e, &rat, &mut atoms, &mut same)
+                comm_ring_reify(&e, &rat, &[], &mut atoms, &mut same)
             };
             polys.push(iterm_poly(&t));
             i += 1;
@@ -6692,18 +6779,11 @@ impl<'a> Elab<'a> {
                     vec![Expr::nat(lee_core::bignum::BigNat::from_u64(k - 1))],
                 );
                 let klit = Expr::nat(lee_core::bignum::BigNat::from_u64(k));
-                let pf = self.mk_app_const(
-                    &format!("{}.div_lit_mul", self.lin_ty),
-                    vec![],
-                    vec![args[2].clone(), klit, hk],
-                );
+                let pf = self.lin_app("div_lit_mul", vec![args[2].clone(), klit, hk]);
                 let ty = self.infer(&pf, pos)?;
                 let ty = self.m.instantiate(&ty);
                 let (_, ea) = ty.unfold_apps();
-                for l in [
-                    &format!("{}.lin_eq", self.lin_ty),
-                    &format!("{}.lin_eq'", self.lin_ty),
-                ] {
+                for l in [&self.lin_name("lin_eq"), &self.lin_name("lin_eq'")] {
                     let p2 = self.mk_app_const(
                         l,
                         vec![],
@@ -6756,17 +6836,9 @@ impl<'a> Elab<'a> {
                     vec![],
                     vec![Expr::nat(lee_core::bignum::BigNat::from_u64(*m as u64 - 1))],
                 );
-                self.mk_app_const(
-                    &format!("{}.lin_scale_lt", self.lin_ty),
-                    vec![],
-                    vec![lit, hk, e, pf],
-                )
+                self.lin_app("lin_scale_lt", vec![lit, hk, e, pf])
             } else {
-                self.mk_app_const(
-                    &format!("{}.lin_scale_le", self.lin_ty),
-                    vec![],
-                    vec![lit, e, pf],
-                )
+                self.lin_app("lin_scale_le", vec![lit, e, pf])
             };
             acc = Some(match acc {
                 None => (s, strict),
@@ -6774,15 +6846,12 @@ impl<'a> Elab<'a> {
                     let xa = self.lin_side(&a, pos)?;
                     let xs = self.lin_side(&s, pos)?;
                     let l = match (sa, strict) {
-                        (false, false) => &format!("{}.lin_add_le_le", self.lin_ty),
-                        (true, false) => &format!("{}.lin_add_lt_le", self.lin_ty),
-                        (false, true) => &format!("{}.lin_add_le_lt", self.lin_ty),
-                        (true, true) => &format!("{}.lin_add_lt_lt", self.lin_ty),
+                        (false, false) => &self.lin_name("lin_add_le_le"),
+                        (true, false) => &self.lin_name("lin_add_lt_le"),
+                        (false, true) => &self.lin_name("lin_add_le_lt"),
+                        (true, true) => &self.lin_name("lin_add_lt_lt"),
                     };
-                    (
-                        self.mk_app_const(l, vec![], vec![xa, xs, a, s]),
-                        sa || strict,
-                    )
+                    (self.lin_app_full(l, vec![xa, xs, a, s]), sa || strict)
                 }
             });
         }
@@ -6793,22 +6862,14 @@ impl<'a> Elab<'a> {
         let k = (-found.k) as u64;
         let klit = Expr::nat(lee_core::bignum::BigNat::from_u64(k));
         let partial = if strict {
-            self.mk_app_const(
-                &format!("{}.lin_false_lt", self.lin_ty),
-                vec![],
-                vec![x, klit, acc],
-            )
+            self.lin_app("lin_false_lt", vec![x, klit, acc])
         } else {
             let hk = self.mk_app_const(
                 "Nat.succ_pos",
                 vec![],
                 vec![Expr::nat(lee_core::bignum::BigNat::from_u64(k - 1))],
             );
-            self.mk_app_const(
-                &format!("{}.lin_false_le", self.lin_ty),
-                vec![],
-                vec![x, klit, hk, acc],
-            )
+            self.lin_app("lin_false_le", vec![x, klit, hk, acc])
         };
         let eqty = self.lin_dom(&partial, pos)?;
         let eg = self.new_goal(eqty.clone());
@@ -8510,15 +8571,34 @@ fn iterm_poly(t: &Expr) -> Option<std::collections::BTreeMap<Vec<u64>, i128>> {
 }
 
 /// A term of a commutative ring `rty` as a `Ring.ITerm` over `atoms`.
-fn comm_ring_reify(e: &Expr, rty: &Expr, atoms: &mut Vec<Expr>, same: Same) -> Expr {
+fn comm_ring_reify(
+    e: &Expr,
+    rty: &Expr,
+    opaque: &[Expr],
+    atoms: &mut Vec<Expr>,
+    same: Same,
+) -> Expr {
     let c = |n: &str| Expr::cnst(n.into(), vec![]);
+    if opaque.contains(e) {
+        let i = match atoms.iter().position(|a| same(a, e)) {
+            Some(i) => i,
+            None => {
+                atoms.push(e.clone());
+                atoms.len() - 1
+            }
+        };
+        return Expr::app(
+            c("Ring.ITerm.var"),
+            Expr::nat(lee_core::bignum::BigNat::from_u64(i as u64)),
+        );
+    }
     let lit = |k: u64| Expr::nat(lee_core::bignum::BigNat::from_u64(k));
     let (h, args) = e.unfold_apps();
     let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
     let here = |x: &Expr| x == rty;
     let bin = |k: &str, a: &Expr, b: &Expr, atoms: &mut Vec<Expr>, same: Same| {
-        let ta = comm_ring_reify(a, rty, atoms, same);
-        let tb = comm_ring_reify(b, rty, atoms, same);
+        let ta = comm_ring_reify(a, rty, opaque, atoms, same);
+        let tb = comm_ring_reify(b, rty, opaque, atoms, same);
         Expr::apps(c(k), [ta, tb])
     };
     match (name.as_str(), args.len()) {
@@ -8532,7 +8612,7 @@ fn comm_ring_reify(e: &Expr, rty: &Expr, atoms: &mut Vec<Expr>, same: Same) -> E
             return bin("Ring.ITerm.sub", &args[2], &args[3], atoms, same)
         }
         ("Neg.neg", 3) if here(&args[0]) => {
-            let t = comm_ring_reify(&args[2], rty, atoms, same);
+            let t = comm_ring_reify(&args[2], rty, opaque, atoms, same);
             return Expr::app(c("Ring.ITerm.neg"), t);
         }
         ("OfNat.ofNat", 3) if here(&args[0]) => {
@@ -8573,6 +8653,42 @@ fn comm_ring_reify(e: &Expr, rty: &Expr, atoms: &mut Vec<Expr>, same: Same) -> E
     Expr::app(c("Ring.ITerm.var"), lit(i as u64))
 }
 
+/// The value of a closed `Nat` term built from numerals with `+ - * / %`
+/// and `succ` (`(0 + 1) * (0 + 1 - 1)`).
+fn nat_ground(e: &Expr) -> Option<u64> {
+    if let Some(k) = nat_lit(e) {
+        return Some(k);
+    }
+    let (h, args) = e.unfold_apps();
+    let name = h.const_name()?;
+    let is_nat = |x: &Expr| x.const_name().map(|n| &**n) == Some("Nat");
+    let (op, a, b) = match (&**name, args.len()) {
+        ("Nat.succ", 1) => return nat_ground(&args[0])?.checked_add(1),
+        ("Add.add" | "Sub.sub" | "Mul.mul" | "Div.div" | "Mod.mod", 4) if is_nat(&args[0]) => {
+            (name.to_string(), &args[2], &args[3])
+        }
+        ("HAdd.hAdd" | "HSub.hSub" | "HMul.hMul" | "HDiv.hDiv" | "HMod.hMod", 6)
+            if is_nat(&args[0]) =>
+        {
+            (name.to_string(), &args[4], &args[5])
+        }
+        ("Nat.add" | "Nat.sub" | "Nat.mul" | "Nat.div" | "Nat.mod", 2) => {
+            (name.to_string(), &args[0], &args[1])
+        }
+        _ => return None,
+    };
+    let (x, y) = (nat_ground(a)?, nat_ground(b)?);
+    let op = op.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match op.trim_start_matches('h') {
+        "add" => x.checked_add(y),
+        "sub" => Some(x.saturating_sub(y)),
+        "mul" => x.checked_mul(y),
+        "div" => Some(if y == 0 { 0 } else { x / y }),
+        "mod" => Some(if y == 0 { x } else { x % y }),
+        _ => None,
+    }
+}
+
 /// A Nat term as an `Omega.Term` and its coefficients (constant first).
 type Same<'a> = &'a mut dyn FnMut(&Expr, &Expr) -> bool;
 
@@ -8590,7 +8706,9 @@ fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> (Expr, Vec<i128>)
         }
         (Expr::apps(c("Omega.Term.add"), [ta, tb]), p)
     };
-    if let Some(k) = nat_lit(e).filter(|k| *k < (1u64 << 62)) {
+    // A closed term of numerals (`(0 + 1) * c` after `induction`): its
+    // value, which the kernel computes.
+    if let Some(k) = nat_ground(e).filter(|k| *k < (1u64 << 62)) {
         return (Expr::app(c("Omega.Term.num"), lit(k)), vec![k as i128]);
     }
     let (h, args) = e.unfold_apps();
@@ -8630,14 +8748,14 @@ fn omega_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> (Expr, Vec<i128>)
                     })
                     .collect()
             };
-            if let Some(k) = nat_lit(a).filter(|k| *k < (1u64 << 62)) {
+            if let Some(k) = nat_ground(a).filter(|k| *k < (1u64 << 62)) {
                 let n = atoms.len();
                 let (t, p) = omega_reify(b, atoms, same);
                 if let Some(p) = scale(&p, k) {
                     return (Expr::apps(c("Omega.Term.mul"), [lit(k), t]), p);
                 }
                 atoms.truncate(n);
-            } else if let Some(k) = nat_lit(b).filter(|k| *k < (1u64 << 62)) {
+            } else if let Some(k) = nat_ground(b).filter(|k| *k < (1u64 << 62)) {
                 let n = atoms.len();
                 let (t, p) = omega_reify(a, atoms, same);
                 if let Some(p) = scale(&p, k) {
@@ -9408,18 +9526,17 @@ fn collect_fvars(e: &Expr, out: &mut std::collections::HashSet<u64>) {
 /// Products `a * b` over `Rat` in `e`, inner ones first, without repeats.
 /// The products (and, over `Rat`, quotients and inverses) over `carrier`
 /// in `e`, innermost first.
-fn collect_products(e: &Expr, carrier: &str, out: &mut Vec<Expr>) {
+fn collect_products(e: &Expr, carrier: &Expr, rat: bool, out: &mut Vec<Expr>) {
     let (h, args) = e.unfold_apps();
     for a in &args {
-        collect_products(a, carrier, out);
+        collect_products(a, carrier, rat, out);
     }
     if let Kind::App(..) = e.kind() {
     } else if let Kind::Lam(_, t, b) | Kind::Pi(_, t, b) = e.kind() {
-        collect_products(t, carrier, out);
-        collect_products(b, carrier, out);
+        collect_products(t, carrier, rat, out);
+        collect_products(b, carrier, rat, out);
         return;
     }
-    let rat = carrier == "Rat";
     let ok = match h.const_name().map(|n| &**n) {
         Some("HMul.hMul") => args.len() == 6,
         Some("Mul.mul") => args.len() == 4,
@@ -9428,7 +9545,7 @@ fn collect_products(e: &Expr, carrier: &str, out: &mut Vec<Expr>) {
         Some("Inv.inv") => rat && args.len() == 3,
         _ => false,
     };
-    if ok && args[0].const_name().map(|n| &**n) == Some(carrier) && !out.contains(e) {
+    if ok && &args[0] == carrier && !out.contains(e) {
         out.push(e.clone());
     }
 }
