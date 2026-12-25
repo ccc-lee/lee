@@ -1,0 +1,81 @@
+-- v1.4: Int division, Time (calendar, ISO 8601, durations), Args.
+import Std.Time
+import Std.Args
+
+def dateOf (s : String) : String :=
+  match Time.Date.parse s with
+  | some d => d.iso
+  | none => "invalid"
+
+/-- Days in [lo, hi) whose date does not convert back. -/
+def badDays (lo : Int) (n : Nat) : Nat :=
+  (List.range n).foldl (fun bad k =>
+    let z := lo + Int.ofNat k
+    let (y, m, d) := Time.civilFromDays z
+    let ok := Time.daysFromCivil y m d == z && 1 ≤ d && d ≤ Time.daysInMonth y m
+    if ok then bad else bad + 1) 0
+
+def specs : List Args.Spec :=
+  [Args.flag "verbose" 'v' "print more",
+   Args.option "out" 'o' "FILE" "where to write",
+   Args.optionLong "jobs" "N" "parallel jobs",
+   Args.flagLong "dry-run" "change nothing"]
+
+def showArgs (xs : List String) : String :=
+  match Args.parse specs xs with
+  | .ok p => s!"v={p.count "verbose"} out={p.get? "out"} jobs={p.getNat? "jobs"} dry={p.flag "dry-run"} pos={p.positional}"
+  | .error e => "error: " ++ e
+
+def main : IO Unit := do
+  let a : Int := -7
+  let b : Int := 2
+  IO.println s!"{a / b} {a % b} {(7 : Int) / (-2)} {(7 : Int) % (-2)} {a / (-2)} {a % (-2)} {a / 0}"
+  IO.println s!"{Time.daysFromCivil 1970 1 1} {Time.daysFromCivil 2000 3 1} {Time.daysFromCivil 1969 12 31}"
+  let xmas : Time.Date := ⟨2026, 12, 25, 0, 0, 0, 0⟩
+  IO.println s!"{xmas.weekdayName} {xmas.monthName} {xmas.unixSecs}"
+  IO.println (dateOf "1969-07-20T20:17:40Z")
+  IO.println s!"{(Time.Date.parse "1969-07-20T20:17:40Z").map (·.unixSecs)}"
+  IO.println (dateOf "2026-12-25T08:30:00+08:00")
+  IO.println (dateOf "2026-12-25 00:00:00.5")
+  IO.println (dateOf "2024-02-29")
+  IO.println (dateOf "2023-02-29")
+  IO.println (dateOf "2023-13-01T00:00:00Z")
+  IO.println ((Time.Date.ofUnixSecs (-1) 0).iso)
+  let leap : Time.Date := ⟨2024, 2, 28, 23, 0, 0, 0⟩
+  IO.println (leap.add (Time.Duration.ofHours 2)).iso
+  IO.println s!"{Time.Duration.ofMs 90061000} {Time.Duration.ofMs 250} {Time.Duration.ofNanos 1500} {Time.Duration.ofSecs 3600}"
+  IO.println s!"bad days 1960-2040: {badDays (Time.daysFromCivil 1960 1 1) 29221}"
+  let t ← Time.now
+  IO.println s!"now after 2026: {decide (t.unixSecs > 1767225600)}"
+  IO.println (showArgs ["-vv", "--out=x.txt", "a", "--jobs", "4", "b"])
+  IO.println (showArgs ["-vofile", "--dry-run", "--", "--not-an-option"])
+  IO.println (showArgs ["-o"])
+  IO.println (showArgs ["--colour"])
+  IO.println (showArgs ["--dry-run=yes"])
+  IO.print (Args.usage "tool" "[options] FILE..." specs)
+
+-- expect: -4 1 -3 1 4 1 0
+-- expect: 0 11017 -1
+-- expect: Friday December 1798156800
+-- expect: 1969-07-20T20:17:40Z
+-- expect: (some -14182940)
+-- expect: 2026-12-25T00:30:00Z
+-- expect: 2026-12-25T00:00:00.5Z
+-- expect: 2024-02-29T00:00:00Z
+-- expect: invalid
+-- expect: invalid
+-- expect: 1969-12-31T23:59:59Z
+-- expect: 2024-02-29T01:00:00Z
+-- expect: 1d 1h 1m 1s 250ms 1µs 1h
+-- expect: bad days 1960-2040: 0
+-- expect: now after 2026: true
+-- expect: v=2 out=(some x.txt) jobs=(some 4) dry=false pos=[a, b]
+-- expect: v=1 out=(some file) jobs=none dry=true pos=[--not-an-option]
+-- expect: error: option `-o` needs a value
+-- expect: error: unknown option `--colour`
+-- expect: error: option `--dry-run` takes no value
+-- expect: usage: tool [options] FILE...
+-- expect:   -v, --verbose   print more
+-- expect:   -o, --out FILE  where to write
+-- expect:       --jobs N    parallel jobs
+-- expect:       --dry-run   change nothing

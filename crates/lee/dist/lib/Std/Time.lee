@@ -1,0 +1,246 @@
+/-!
+Time: durations, instants, calendar dates (proleptic Gregorian, UTC) and
+ISO 8601 text. `import Std.Time`.
+
+```
+let t ← Time.now                       -- an Instant
+let d := Time.Date.ofInstant t         -- its UTC date and time
+d.iso                                  -- "2026-12-25T08:30:00Z"
+Time.Date.parse "1969-07-20T20:17:40Z" -- some …
+(Time.Duration.ofMs 90061000).text     -- "1d 1h 1m 1s"
+```
+
+Days and dates convert with Howard Hinnant's `days_from_civil` and
+`civil_from_days` (with Euclidean division, `Std.Int`'s `/`); `tests/run/std_time.lee` checks them against known
+dates and on every day from 1960 to 2040 in both directions.
+-/
+
+import Std.Int
+
+namespace Time
+
+/-! ### Durations -/
+
+/-- A length of time in nanoseconds. -/
+structure Duration where
+  nanos : Nat
+  deriving BEq
+
+instance : Inhabited Duration := ⟨⟨0⟩⟩
+
+namespace Duration
+
+def ofNanos (n : Nat) : Duration := ⟨n⟩
+def ofMicros (n : Nat) : Duration := ⟨n * 1000⟩
+def ofMs (n : Nat) : Duration := ⟨n * 1000000⟩
+def ofSecs (n : Nat) : Duration := ⟨n * 1000000000⟩
+def ofMinutes (n : Nat) : Duration := ofSecs (n * 60)
+def ofHours (n : Nat) : Duration := ofSecs (n * 3600)
+def ofDays (n : Nat) : Duration := ofSecs (n * 86400)
+
+def toMs (d : Duration) : Nat := d.nanos / 1000000
+def toSecs (d : Duration) : Nat := d.nanos / 1000000000
+
+def add (a b : Duration) : Duration := ⟨a.nanos + b.nanos⟩
+def sub (a b : Duration) : Duration := ⟨a.nanos - b.nanos⟩
+
+instance : Add Duration := ⟨add⟩
+instance : Sub Duration := ⟨sub⟩
+instance : LT Duration := ⟨fun a b => a.nanos < b.nanos⟩
+
+/-- `1d 2h 3m 4s`, or `250ms`, `12µs`, `7ns` below a second. -/
+def text (d : Duration) : String :=
+  let s := d.toSecs
+  if s == 0 then
+    if d.nanos ≥ 1000000 then toString (d.nanos / 1000000) ++ "ms"
+    else if d.nanos ≥ 1000 then toString (d.nanos / 1000) ++ "µs"
+    else toString d.nanos ++ "ns"
+  else
+    let parts : List (Nat × String) := [(s / 86400, "d"), (s / 3600 % 24, "h"), (s / 60 % 60, "m"), (s % 60, "s")]
+    String.intercalate " " ((parts.filter (fun p => p.1 > 0)).map (fun p => toString p.1 ++ p.2))
+
+instance : ToString Duration := ⟨text⟩
+
+end Duration
+
+/-! ### Instants -/
+
+/-- A moment: nanoseconds since 1970-01-01T00:00:00Z. -/
+structure Instant where
+  unixNanos : Nat
+  deriving BEq
+
+instance : Inhabited Instant := ⟨⟨0⟩⟩
+
+def now : IO Instant := do
+  let n ← IO.unixNanos
+  return ⟨n⟩
+
+def Instant.unixSecs (t : Instant) : Nat := t.unixNanos / 1000000000
+def Instant.add (t : Instant) (d : Duration) : Instant := ⟨t.unixNanos + d.nanos⟩
+/-- The time from `a` to `t` (zero if `t` is earlier). -/
+def Instant.since (t a : Instant) : Duration := ⟨t.unixNanos - a.unixNanos⟩
+
+/-- Runs `act` and returns its result and how long it took. -/
+def measure {α : Type} (act : IO α) : IO (α × Duration) := do
+  let a ← IO.monoNanos
+  let r ← act
+  let b ← IO.monoNanos
+  return (r, ⟨b - a⟩)
+
+/-! ### Calendar -/
+
+/-- Days since 1970-01-01 of a date (month 1–12, day 1–31). -/
+def daysFromCivil (y : Int) (m d : Nat) : Int :=
+  let y := if m ≤ 2 then y - 1 else y
+  let era := y / 400
+  let yoe := (y - era * 400).toNat
+  let mp := (m + 9) % 12
+  let doy := (153 * mp + 2) / 5 + d - 1
+  let doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + Int.ofNat doe - 719468
+
+/-- The date of a day number: year, month, day. -/
+def civilFromDays (z : Int) : Int × Nat × Nat :=
+  let z := z + 719468
+  let era := z / 146097
+  let doe := (z - era * 146097).toNat
+  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y := Int.ofNat yoe + era * 400
+  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp := (5 * doy + 2) / 153
+  let d := doy - (153 * mp + 2) / 5 + 1
+  let m := if mp < 10 then mp + 3 else mp - 9
+  (if m ≤ 2 then y + 1 else y, m, d)
+
+def isLeap (y : Int) : Bool := (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+
+def daysInMonth (y : Int) (m : Nat) : Nat :=
+  if m == 2 then (if isLeap y then 29 else 28)
+  else if m == 4 || m == 6 || m == 9 || m == 11 then 30 else 31
+
+/-- A UTC date and time. -/
+structure Date where
+  year : Int
+  month : Nat
+  day : Nat
+  hour : Nat
+  minute : Nat
+  second : Nat
+  nanos : Nat
+  deriving BEq
+
+instance : Inhabited Date := ⟨⟨1970, 1, 1, 0, 0, 0, 0⟩⟩
+
+namespace Date
+
+def valid (d : Date) : Bool :=
+  1 ≤ d.month && d.month ≤ 12 && 1 ≤ d.day && d.day ≤ daysInMonth d.year d.month &&
+    d.hour < 24 && d.minute < 60 && d.second < 61 && d.nanos < 1000000000
+
+/-- Seconds since 1970-01-01T00:00:00Z (negative before). -/
+def unixSecs (d : Date) : Int :=
+  daysFromCivil d.year d.month d.day * 86400 + Int.ofNat (d.hour * 3600 + d.minute * 60 + d.second)
+
+def ofUnixSecs (s : Int) (nanos : Nat) : Date :=
+  let days := s / 86400
+  let rest := (s - days * 86400).toNat
+  let (y, m, dd) := civilFromDays days
+  ⟨y, m, dd, rest / 3600, rest / 60 % 60, rest % 60, nanos⟩
+
+def ofInstant (t : Instant) : Date :=
+  ofUnixSecs (Int.ofNat (t.unixNanos / 1000000000)) (t.unixNanos % 1000000000)
+
+/-- The instant of a date (dates before 1970 give the epoch). -/
+def toInstant (d : Date) : Instant := ⟨d.unixSecs.toNat * 1000000000 + d.nanos⟩
+
+/-- 0 = Sunday … 6 = Saturday. -/
+def weekday (d : Date) : Nat := ((daysFromCivil d.year d.month d.day + 4) % 7).toNat
+
+def weekdayName (d : Date) : String :=
+  ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].getD d.weekday ""
+
+def monthName (d : Date) : String :=
+  ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December"].getD (d.month - 1) ""
+
+def pad (w n : Nat) : String :=
+  let s := toString n
+  String.mk (List.replicate (w - s.length) '0') ++ s
+
+def yearText (y : Int) : String :=
+  if y < 0 then "-" ++ pad 4 (0 - y).toNat else pad 4 y.toNat
+
+/-- `YYYY-MM-DD`. -/
+def dateText (d : Date) : String := yearText d.year ++ "-" ++ pad 2 d.month ++ "-" ++ pad 2 d.day
+
+/-- `HH:MM:SS`, with `.fff…` when there are nanoseconds. -/
+def timeText (d : Date) : String :=
+  let frac := if d.nanos == 0 then "" else
+    let s := pad 9 d.nanos
+    "." ++ String.mk ((s.data.reverse.dropWhile (· == '0')).reverse)
+  pad 2 d.hour ++ ":" ++ pad 2 d.minute ++ ":" ++ pad 2 d.second ++ frac
+
+/-- ISO 8601 / RFC 3339 in UTC: `2026-12-25T08:30:00Z`. -/
+def iso (d : Date) : String := d.dateText ++ "T" ++ d.timeText ++ "Z"
+
+instance : ToString Date := ⟨iso⟩
+
+/-- The value of decimal digits (all must be digits). -/
+def digits (cs : List Char) : Option Nat :=
+  if cs.isEmpty || !cs.all Char.isDigit then none
+  else some (cs.foldl (fun n c => n * 10 + (c.toNat - 48)) 0)
+
+/-- `±HH:MM` or `Z`: the offset in seconds east of UTC. -/
+def offset (cs : List Char) : Option Int :=
+  match cs with
+  | [] => some 0
+  | ['Z'] => some 0
+  | ['z'] => some 0
+  | s :: rest =>
+    if rest.length != 5 || rest.getD 2 ' ' != ':' then none else
+    (digits (rest.take 2)).bind (fun h => (digits (rest.drop 3)).bind (fun m =>
+      let v := Int.ofNat (h * 3600 + m * 60)
+      if s == '+' then some v else if s == '-' then some (0 - v) else none))
+
+/-- The fraction digits after a `.`, and the rest. -/
+def splitFrac : List Char → List Char × List Char
+  | '.' :: r => (r.takeWhile Char.isDigit, r.dropWhile Char.isDigit)
+  | r => ([], r)
+
+/-- Parses `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS[.f…][Z|±HH:MM]` (also with a
+space for `T`); the result is in UTC. -/
+def parse (s : String) : Option Date := do
+  let cs := s.data
+  let y ← digits (cs.take 4)
+  if cs.getD 4 ' ' != '-' || cs.getD 7 ' ' != '-' then (none : Option Date)
+  let m ← digits ((cs.drop 5).take 2)
+  let dd ← digits ((cs.drop 8).take 2)
+  let rest := cs.drop 10
+  let base : Date := ⟨Int.ofNat y, m, dd, 0, 0, 0, 0⟩
+  match rest with
+  | [] => if base.valid then some base else none
+  | sep :: t =>
+    if sep != 'T' && sep != 't' && sep != ' ' then (none : Option Date)
+    let hh ← digits (t.take 2)
+    if t.getD 2 ' ' != ':' || t.getD 5 ' ' != ':' then (none : Option Date)
+    let mi ← digits ((t.drop 3).take 2)
+    let ss ← digits ((t.drop 6).take 2)
+    let after := t.drop 8
+    let (fracDs, zone) := splitFrac after
+    let nanos := match digits ((fracDs ++ List.replicate 9 '0').take 9) with
+      | some n => n
+      | none => 0
+    let off ← offset zone
+    let local_ : Date := ⟨Int.ofNat y, m, dd, hh, mi, ss, nanos⟩
+    if !local_.valid then (none : Option Date)
+    return ofUnixSecs (local_.unixSecs - off) nanos
+
+/-- Adds a duration. -/
+def add (d : Date) (dur : Duration) : Date :=
+  let ns := d.nanos + dur.nanos
+  ofUnixSecs (d.unixSecs + Int.ofNat (ns / 1000000000)) (ns % 1000000000)
+
+end Date
+
+end Time

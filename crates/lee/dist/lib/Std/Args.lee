@@ -1,0 +1,136 @@
+/-!
+Command-line arguments: options described once, parsed into flags,
+option values and positional arguments, with a usage text.
+`import Std.Args`.
+
+```
+def specs : List Args.Spec :=
+  [Args.flag "verbose" 'v' "print more",
+   Args.option "out" 'o' "FILE" "where to write"]
+
+def main : IO Unit := do
+  let a ← IO.ofExcept (Args.parse specs (← IO.getArgs))
+  if a.flag "verbose" then IO.println s!"files: {a.positional}"
+  let out := a.getD "out" "a.out"
+```
+
+Accepted forms: `--name`, `--name=value`, `--name value`, `-v`, `-abc`
+(several short flags), `-o value`, `-ovalue`, and `--` (everything after
+it is positional). A flag may be given more than once (`count`).
+-/
+
+namespace Args
+
+/-- One option: its long name, an optional short letter, and the name of
+its value (`none` for a flag). -/
+structure Spec where
+  name : String
+  short : Option Char
+  value : Option String
+  help : String
+
+def flag (name : String) (short : Char) (help : String) : Spec := ⟨name, some short, none, help⟩
+def flagLong (name : String) (help : String) : Spec := ⟨name, none, none, help⟩
+def option (name : String) (short : Char) (value help : String) : Spec := ⟨name, some short, some value, help⟩
+def optionLong (name : String) (value help : String) : Spec := ⟨name, none, some value, help⟩
+
+/-- What the arguments said, in order. -/
+structure Parsed where
+  flags : List String
+  values : List (String × String)
+  positional : List String
+
+instance : Inhabited Parsed := ⟨⟨[], [], []⟩⟩
+
+/-- Whether the flag was given. -/
+def Parsed.flag (p : Parsed) (name : String) : Bool := p.flags.contains name
+
+/-- How many times the flag was given (`-vvv` is 3). -/
+def Parsed.count (p : Parsed) (name : String) : Nat := (p.flags.filter (· == name)).length
+
+/-- The option's last value. -/
+def Parsed.get? (p : Parsed) (name : String) : Option String :=
+  (p.values.reverse.find? (fun kv => kv.1 == name)).map (·.2)
+
+def Parsed.getD (p : Parsed) (name dflt : String) : String := (p.get? name).getD dflt
+
+/-- Every value given for the option. -/
+def Parsed.getAll (p : Parsed) (name : String) : List String :=
+  (p.values.filter (fun kv => kv.1 == name)).map (·.2)
+
+/-- The option's value as a number. -/
+def Parsed.getNat? (p : Parsed) (name : String) : Option Nat := (p.get? name).bind String.toNat?
+
+def byName (specs : List Spec) (n : String) : Option Spec := specs.find? (fun s => s.name == n)
+def byShort (specs : List Spec) (c : Char) : Option Spec := specs.find? (fun s => s.short == some c)
+
+def addSpec (p : Parsed) (s : Spec) (v : Option String) : Parsed :=
+  match v with
+  | some v => { p with values := p.values ++ [(s.name, v)] }
+  | none => { p with flags := p.flags ++ [s.name] }
+
+/-- Short flags `-abc` from the letters `cs`; the last may take a value. -/
+partial def shorts (specs : List Spec) (cs : List Char) (rest : List String) (p : Parsed) :
+    Except String (Parsed × List String) :=
+  match cs with
+  | [] => .ok (p, rest)
+  | c :: more =>
+    match byShort specs c with
+    | none => .error ("unknown option `-" ++ String.mk [c] ++ "`")
+    | some s =>
+      match s.value with
+      | none => shorts specs more rest (addSpec p s none)
+      | some _ =>
+        if !more.isEmpty then .ok (addSpec p s (some (String.mk more)), rest)
+        else match rest with
+          | v :: rest' => .ok (addSpec p s (some v), rest')
+          | [] => .error ("option `-" ++ String.mk [c] ++ "` needs a value")
+
+partial def go (specs : List Spec) (args : List String) (p : Parsed) : Except String Parsed :=
+  match args with
+  | [] => .ok { p with positional := p.positional }
+  | a :: rest =>
+    if a == "--" then .ok { p with positional := p.positional ++ rest }
+    else if a.startsWith "--" then
+      let body := a.drop 2
+      let (n, v) := match body.data.findIdx? (· == '=') with
+        | some i => (body.take i, some (body.drop (i + 1)))
+        | none => (body, none)
+      match byName specs n with
+      | none => .error ("unknown option `--" ++ n ++ "`")
+      | some s =>
+        match s.value, v with
+        | none, none => go specs rest (addSpec p s none)
+        | none, some _ => .error ("option `--" ++ n ++ "` takes no value")
+        | some _, some v => go specs rest (addSpec p s (some v))
+        | some _, none =>
+          match rest with
+          | v :: rest' => go specs rest' (addSpec p s (some v))
+          | [] => .error ("option `--" ++ n ++ "` needs a value")
+    else if a.startsWith "-" && a.length > 1 then
+      match shorts specs (a.drop 1).data rest p with
+      | .error e => .error e
+      | .ok (p, rest) => go specs rest p
+    else go specs rest { p with positional := p.positional ++ [a] }
+
+/-- Parses the arguments (without the program name). -/
+def parse (specs : List Spec) (args : List String) : Except String Parsed := go specs args default
+
+/-- `-o, --out FILE`: an option as the usage text shows it. -/
+def Spec.left (s : Spec) : String :=
+  let sh := match s.short with
+    | some c => "-" ++ String.mk [c] ++ ", "
+    | none => "    "
+  let v := match s.value with
+    | some v => " " ++ v
+    | none => ""
+  sh ++ "--" ++ s.name ++ v
+
+/-- A usage line and one line per option, its help aligned. -/
+def usage (prog : String) (synopsis : String) (specs : List Spec) : String :=
+  let w := specs.foldl (fun m s => Nat.max m s.left.length) 0
+  "usage: " ++ prog ++ " " ++ synopsis ++ "\n" ++
+    String.join (specs.map (fun s =>
+      "  " ++ s.left ++ String.mk (List.replicate (w - s.left.length + 2) ' ') ++ s.help ++ "\n"))
+
+end Args

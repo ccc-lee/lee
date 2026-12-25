@@ -1577,6 +1577,22 @@ impl Parser {
                 while i < cs.len() {
                     let d = cs[i];
                     i += 1;
+                    if d == '"' {
+                        // A string literal of the term: its braces do not count.
+                        inner.push(d);
+                        while i < cs.len() {
+                            let e = cs[i];
+                            i += 1;
+                            inner.push(e);
+                            if e == '\\' && i < cs.len() {
+                                inner.push(cs[i]);
+                                i += 1;
+                            } else if e == '"' {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                     if d == '{' {
                         depth += 1;
                     }
@@ -1597,8 +1613,6 @@ impl Parser {
                 if !cur.is_empty() {
                     parts.push(InterpPart::Str(std::mem::take(&mut cur)));
                 }
-                // The expression's own escapes (string literals in it).
-                let inner = unescape_inner(&inner);
                 let mut p = Parser::new(&inner).map_err(|e| ParseError { pos, msg: e.msg })?;
                 let e = p.term().map_err(|e| ParseError {
                     pos,
@@ -4171,10 +4185,6 @@ fn tok_text(t: &Tok) -> Option<String> {
 
 /// The text of an interpolated expression is source as written, except
 /// that inside the outer string a `\"` stands for `"`.
-fn unescape_inner(s: &str) -> String {
-    s.replace("\\\"", "\"")
-}
-
 /// A tactic sequence written as text (what `run_tac` evaluates to).
 pub fn parse_tactics(src: &str) -> PResult<Vec<Tactic>> {
     let mut p = Parser::new(src)?;

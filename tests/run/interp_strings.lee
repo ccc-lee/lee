@@ -1,0 +1,12 @@
+-- v1.4: string literals inside `s!` interpolation (and the older `\"`).
+def greet (s : String) : String := "hi " ++ s
+def main : IO Unit := do
+  IO.println s!"{greet "lee"} and {greet \"old\"}"
+  IO.println s!"{"{braces}" ++ "}"} \{literal} {[1, 2].map (· + 1)}"
+  IO.println s!"{"quote \" inside"} {'x'} {"a\nb".length}"
+  IO.println s!"nested {s!"inner {greet "x"}"} done"
+
+-- expect: hi lee and hi old
+-- expect: {braces}} {literal} [2, 3]
+-- expect: quote " inside x 3
+-- expect: nested inner hi x done

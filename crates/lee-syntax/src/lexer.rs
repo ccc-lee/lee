@@ -272,6 +272,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
         } else if c == '"' {
             bump!();
             let mut s = String::new();
+            // After `s!`: the depth of `{…}`. Inside braces a `"` starts a
+            // string literal of the interpolated term, kept as written.
+            let interp = matches!(out.last(), Some(Token { tok: Tok::Ident(w), .. }) if w == "s!");
+            let mut depth = 0u32;
             loop {
                 if i >= cs.len() {
                     return Err(LexError {
@@ -280,9 +284,43 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                     });
                 }
                 let d = cs[i];
+                if d == '"' && depth > 0 {
+                    s.push('"');
+                    bump!();
+                    loop {
+                        if i >= cs.len() {
+                            return Err(LexError {
+                                pos,
+                                msg: "unterminated string".into(),
+                            });
+                        }
+                        let e = cs[i];
+                        s.push(e);
+                        bump!();
+                        if e == '\\' && i < cs.len() {
+                            s.push(cs[i]);
+                            bump!();
+                        } else if e == '"' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 if d == '"' {
                     bump!();
                     break;
+                }
+                if interp && d == '{' {
+                    depth += 1;
+                } else if interp && d == '}' && depth > 0 {
+                    depth -= 1;
+                }
+                if d == '\\' && depth > 0 && cs.get(i + 1) == Some(&'"') {
+                    // The older `\"` for a quote inside `{…}`.
+                    s.push('"');
+                    bump!();
+                    bump!();
+                    continue;
                 }
                 if d == '\\' {
                     bump!();
@@ -292,8 +330,6 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                     })?;
                     // After `s!` the text stays as written: the parser
                     // splits out `{…}` and then unescapes (`\{` is a brace).
-                    let interp =
-                        matches!(out.last(), Some(Token { tok: Tok::Ident(w), .. }) if w == "s!");
                     let (c, n) = if interp && e == '{' {
                         ('{', 1)
                     } else {

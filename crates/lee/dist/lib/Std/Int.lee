@@ -305,6 +305,20 @@ instance : Inhabited Int := ⟨.ofNat 0⟩
 instance {n : Nat} : OfNat Int n := ⟨.ofNat n⟩
 instance : ToString Int := ⟨Int.toString⟩
 
+/-- Euclidean division, as Lean's `Int` `/`: `a = b * ediv a b + emod a b`
+with `0 ≤ emod a b < |b|` (`b = 0` gives 0). -/
+def Int.ediv : Int → Int → Int
+  | .ofNat m, .ofNat n => .ofNat (m / n)
+  | .ofNat m, .negSucc n => Int.neg (.ofNat (m / (n + 1)))
+  | .negSucc m, .ofNat n => if n == 0 then .ofNat 0 else .negSucc (m / n)
+  | .negSucc m, .negSucc n => .ofNat (m / (n + 1) + 1)
+
+/-- The remainder of `Int.ediv`: never negative. -/
+def Int.emod (a b : Int) : Int := a - b * Int.ediv a b
+
+instance : Div Int := ⟨Int.ediv⟩
+instance : Mod Int := ⟨Int.emod⟩
+
 /-- An optional `-` (or `+`) and decimal digits. -/
 def String.toInt? (s : String) : Option Int :=
   if s.startsWith "-" then (s.drop 1).toNat?.map (fun n => Int.neg (Int.ofNat n))

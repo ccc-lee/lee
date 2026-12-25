@@ -165,11 +165,11 @@ interp = "s!" STR      -- STR 中 { term } 是要插入的項
 
 - 先在原文中找 `{ … }`，再處理其餘部分的跳脫；大括號可以巢狀計數，`{` 到對應的 `}` 之間的文字以**新的剖析器**讀成一個項（不受外層縮排影響）。沒有對應 `}` 的 `{` 是錯誤。
 - 字面的 `{` 寫成 `\{`（`\u{7b}` 也是字面的 `{`）。單獨的 `}` 是普通字元。
-- 項裡需要字串時，用 `\"`：`s!"{f \"x\"}"`。
+- 項裡可以直接寫字串字面量（v1.4 起）：`s!"{f "x"}"`、`s!"{"{" ++ "}"}"`。在 `{ … }` 之內，`"` 開始的是項的字串，不會結束外層字串，裡面的大括號也不計數。舊寫法 `\"`（`s!"{f \"x\"}"`）仍然接受。
 
 ```lee
 def name : String := "Lee"
-def greet : String := s!"hello, {name}! {1 + 2} {String.length \"ab\"} \{braces}"
+def greet : String := s!"hello, {name}! {1 + 2} {String.length "ab"} {String.length \"cd\"} \{braces}"
 def tab : Char := '\t'
 def lines : String := "a\nb\\c \"q\""
 def esc : String := "\x41\u{3b1}\u{1F600}"
