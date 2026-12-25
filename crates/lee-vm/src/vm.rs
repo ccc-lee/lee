@@ -1102,9 +1102,21 @@ impl Machine {
                     }
                 }
             }
-            Prim::FsReadBytes | Prim::FsWriteBytes => {
+            Prim::FsReadBytes | Prim::FsWriteBytes | Prim::FsReadRange => {
                 let path = self.str_arg(base, 0)?;
-                let r: std::io::Result<Value> = if p == Prim::FsReadBytes {
+                let r: std::io::Result<Value> = if p == Prim::FsReadRange {
+                    use std::io::{Read as _, Seek as _};
+                    let off = self.u64_arg(base, 1)?;
+                    let len = self.u64_arg(base, 2)?;
+                    std::fs::File::open(&path).and_then(|mut f| {
+                        f.seek(std::io::SeekFrom::Start(off))?;
+                        let mut b = Vec::new();
+                        f.take(len).read_to_end(&mut b)?;
+                        Ok(Value::Array(Rc::new(
+                            b.into_iter().map(|x| Value::Nat(x as u64)).collect(),
+                        )))
+                    })
+                } else if p == Prim::FsReadBytes {
                     std::fs::read(&path).map(|b| {
                         Value::Array(Rc::new(
                             b.into_iter().map(|x| Value::Nat(x as u64)).collect(),
@@ -1132,7 +1144,7 @@ impl Machine {
                             text.truncate(i);
                         }
                         self.io_err = (io_code(&e), text);
-                        if p == Prim::FsReadBytes {
+                        if p != Prim::FsWriteBytes {
                             Value::Array(Rc::new(Vec::new()))
                         } else {
                             Value::Tag(0)

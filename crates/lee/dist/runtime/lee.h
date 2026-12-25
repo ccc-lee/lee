@@ -129,6 +129,7 @@ rv lee_IO_errmsg(rv w);
 rv lee_IO_fsRead(rv path, rv w);
 rv lee_IO_fsReadBytes(rv path, rv w);
 rv lee_IO_fsWriteBytes(rv path, rv b, rv w);
+rv lee_IO_fsReadRange(rv path, rv off, rv len, rv w);
 rv lee_IO_refNew(rv ty, rv a, rv w);
 rv lee_IO_refGet(rv ty, rv r, rv w);
 rv lee_IO_refSet(rv ty, rv r, rv v, rv w);

@@ -2405,6 +2405,52 @@ impl Parser {
             "try" => k(TacticKind::Try(self.tactic_seq()?)),
             "repeat" => k(TacticKind::Repeat(self.tactic_seq()?)),
             "all_goals" => k(TacticKind::AllGoals(self.tactic_seq()?)),
+            "conv" => {
+                if !self.is_fatarrow() {
+                    return self.err("expected `=>` after `conv`");
+                }
+                self.next();
+                k(TacticKind::Conv(self.tactic_seq()?))
+            }
+            "lhs" => k(TacticKind::ConvPath(ConvStep::Lhs)),
+            "rhs" => k(TacticKind::ConvPath(ConvStep::Rhs)),
+            "arg" => match self.peek().clone() {
+                Tok::Num(n) => {
+                    self.next();
+                    let i: usize = n.to_string().parse().unwrap_or(0);
+                    if i == 0 {
+                        return self.err("`arg` counts from 1");
+                    }
+                    k(TacticKind::ConvPath(ConvStep::Arg(i)))
+                }
+                _ => self.err("expected a number after `arg`"),
+            },
+            // `enter [1, 2]` is `arg 1; arg 2`.
+            "enter" => {
+                self.expect_sym("[")?;
+                let mut steps = Vec::new();
+                loop {
+                    match self.peek().clone() {
+                        Tok::Num(n) => {
+                            self.next();
+                            let i: usize = n.to_string().parse().unwrap_or(0);
+                            if i == 0 {
+                                return self.err("`enter` counts from 1");
+                            }
+                            steps.push(Tactic {
+                                kind: TacticKind::ConvPath(ConvStep::Arg(i)),
+                                pos,
+                            });
+                        }
+                        _ => return self.err("expected a number in `enter [...]`"),
+                    }
+                    if !self.eat_sym(",") {
+                        break;
+                    }
+                }
+                self.expect_sym("]")?;
+                k(TacticKind::Paren(steps))
+            }
             "next" => {
                 let names = self.tac_names();
                 if !self.is_fatarrow() {

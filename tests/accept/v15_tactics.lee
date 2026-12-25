@@ -47,3 +47,26 @@ theorem q2 (a b : Rat) (h : a ≤ b) (ha : 0 ≤ a) : a * a ≤ b * b := by nlin
 theorem q3 (x : Rat) (h : 1 < x) : x < x * x := by nlinarith
 theorem q4 (a b : Int) (ha : 0 < a) (hb : 0 < b) : 0 < a * b + a := by nlinarith
 theorem q5 (x y : Rat) (h1 : x ≤ 0) (h2 : y ≤ 0) : 0 ≤ x * y := by nlinarith
+
+-- conv: lhs, rhs, arg i, enter [i, …]; ends with a syntactic rfl
+theorem c1 (x : Rat) : x = x * 1 := by
+  conv => rhs; rw [Rat.mul_one]
+theorem c2 (a b : Nat) (h : b = a) : a + b = a + a := by
+  conv =>
+    lhs
+    arg 2
+    rw [h]
+theorem c3 (a b c : Nat) : a + (b + c) = a + (c + b) := by
+  conv => lhs; enter [2]; rw [Nat.add_comm]
+-- the rewritten variable is also in the context (`rw` must not rewrite
+-- inside the hole for the new right side)
+theorem c4 (f : Nat → Nat) (a b : Nat) (e : a = b + 0) : f a = f (b + 0) := by
+  conv => lhs; rw [e]
+
+-- split names its hypotheses with `next`
+def rabs' (x : Rat) : Rat := if 0 ≤ x then x else -x
+theorem sp (x : Rat) : 0 ≤ rabs' x := by
+  unfold rabs'
+  split
+  next h => exact h
+  next h => linarith

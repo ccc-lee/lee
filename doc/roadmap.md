@@ -605,6 +605,7 @@ flowchart LR
 | v1.4.1 ✅ | 原生程式的 `IO` 迴圈只用固定的堆疊（leeos lee-requests #16：裸機上每圈約 300 位元組，閒置的 shell 幾萬次 trap 後壓過程式碼）：IR 最佳化加上傳遞 world（回傳 `IO` 的函式多一個 world 參數，`Monad IO` 實例與 `IO.bind` 內聯，`for` 迴圈對 `IO` 特化），C 後端把尾端自我呼叫編成 `goto`、尾呼叫前先做 `lee_dec`；`tests/virt/io_loop.lee` 在 QEMU 上跑四種迴圈各兩百萬圈。`s!"{← e}"` | v1.4.1 |
 | v1.4.2 ✅ | leeos lee-requests #16 的後半：`←` 之後接以可判定命題為條件的 `else if` 鏈（或 `else do if`）時，續接函式是個大的 `fun`，超過單次使用內聯的大小上限，於是 `if` 裡的遞迴呼叫沒有轉成傳遞 world，每圈仍吃約 576 位元組堆疊。現在只要那個 `fun` 在任何 `fun` 之外被直接呼叫一次，就不論大小都內聯；`tests/virt/io_loop.lee` 加上這兩種形狀。v1.5 的部分 tactic：`positivity`（`Rat`）、`ac_rfl`、`norm_num`、`simp_all`；`Rat.mul_self_nonneg` 等引理 | v1.4.2 |
 | v1.4.3 ✅ | v1.5 的證明工具（續）：`linarith` 支援 `Int`（`Int.lin_*`，嚴格不等式依整數取整）與 `Nat`（交給 `omega`）；`nlinarith`（事實兩兩相乘）；`grind [f, …]`（展開定義、拆 `if` 與 `∧`/`↔`、以各決策程序收尾），`EpsilonDelta.lee` 四處 `-- Lean: grind` 改用 `grind`。`Zip.writeAligned 64`（leeai lee-requests #10：資料對齊 64 位元組，`torch.load (mmap=True)` 需要） | v1.4.3 |
+| v1.4.4 ✅ | `conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`），`Bridge.lee` 的 `-- Lean: conv` 改用它；`rw` 不再改寫洞的脈絡參數（否則 `conv` 的新右邊被改寫兩次，kernel 擋下）；`split` 後 `next h => …` 已可用。`IO.FS.readBinFileRange path off len`（leeai lee-requests #11：只讀檔案的一段，VM 與原生） | v1.4.4 |
 
 ### M0：專案骨架
 

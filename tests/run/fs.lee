@@ -41,6 +41,17 @@ def main : IO Unit := do
   IO.println (res (← IO.FS.removeAll dir))
   IO.println (toString (← IO.FS.exists (Path.join keep "k.txt"), ← IO.FS.exists dir))
   let _ ← IO.FS.removeAll keep
+  -- A range of a binary file (leeai lee-requests #11).
+  let bf := "target/lee-fs-range.bin"
+  let _ ← IO.FS.writeBinFile bf (Array.ofList ((List.range 300).map (·.toUInt8)))
+  let sh := fun (r : Except IO.Error (Array UInt8)) => match r with
+    | .ok b => toString (b.toList.map (·.toNat))
+    | .error e => repr e.kind
+  IO.println (sh (← IO.FS.readBinFileRange bf 254 4))
+  IO.println (sh (← IO.FS.readBinFileRange bf 297 10))
+  IO.println (sh (← IO.FS.readBinFileRange bf 1000 3))
+  IO.println (sh (← IO.FS.readBinFileRange "target/lee-fs-nope.bin" 0 3))
+  let _ ← IO.FS.removeFile bf
   -- Paths.
   IO.println (Path.join "a/b" "c.txt")
   IO.println (Path.join "a/" "/etc")
@@ -74,6 +85,10 @@ def main : IO Unit := do
 -- expect: (true, true)
 -- expect: ok
 -- expect: (true, false)
+-- expect: [254, 255, 0, 1]
+-- expect: [41, 42, 43]
+-- expect: []
+-- expect: IO.ErrorKind.notFound
 -- expect: a/b/c.txt
 -- expect: /etc
 -- expect: /usr/lib

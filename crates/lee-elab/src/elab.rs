@@ -2732,6 +2732,35 @@ pub fn binder_info(k: ast::BinderKind) -> BinderInfo {
 }
 
 /// Replaces occurrences of `from` (syntactically) by `to`.
+/// `replace_term` that leaves holes (`?m Γ`) alone: their spines are
+/// their context, not occurrences (Lean's holes are not applied to their
+/// context, so its `rw` never rewrites in them).
+pub fn replace_term_skip_holes(e: &Expr, from: &Expr, to: &Expr) -> Expr {
+    if e == from {
+        return to.clone();
+    }
+    if matches!(e.head().kind(), Kind::MVar(_)) {
+        return e.clone();
+    }
+    match e.kind() {
+        Kind::App(f, a) => Expr::app(
+            replace_term_skip_holes(f, from, to),
+            replace_term_skip_holes(a, from, to),
+        ),
+        Kind::Lam(b, t, body) if from.is_closed() => Expr::lam(
+            b.clone(),
+            replace_term_skip_holes(t, from, to),
+            replace_term_skip_holes(body, from, to),
+        ),
+        Kind::Pi(b, t, body) if from.is_closed() => Expr::pi(
+            b.clone(),
+            replace_term_skip_holes(t, from, to),
+            replace_term_skip_holes(body, from, to),
+        ),
+        _ => e.clone(),
+    }
+}
+
 pub fn replace_term(e: &Expr, from: &Expr, to: &Expr) -> Expr {
     if e == from {
         return to.clone();

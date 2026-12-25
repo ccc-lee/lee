@@ -123,7 +123,8 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] `linarith` 支援 `Int`（同一套證明憑證，`Int.lin_*` 引理；嚴格不等式依整數取整：`a < b` 即 `a + 1 ≤ b`）與 `Nat`（交給 `omega`）
 - [ ] `linarith` 支援一般有序體；`simp` 的算術化簡（像 Lean 的 simproc：`n < n`、`n < n + 1`）
 - [x] `simp_all`：`simp at *` 之後以 `rfl`、`assumption`、`contradiction`、`cc`、`omega`、`decide` 收尾（還不會用一個假設改寫另一個，例如由 `hp : p` 與 `hq : p → q` 得到 `q`）
-- [ ] `split` 與 `next h => …`；`conv`（`lhs`、`rhs`、`arg i`、`ext x`）；`rw` 支援 `@f R _ _` 的實例洞
+- [x] `split` 與 `next h => …`（已可用）；`conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`，裡面可用任何 tactic，最後語法上的 `rfl`）；`rw` 不再改寫洞的脈絡參數（`conv` 用 `?u` 時會遇到）
+- [ ] `conv` 的 `ext x`、`in pat`；`rw` 支援 `@f R _ _` 的實例洞
 - [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
 - [ ] v1.4 標準函式庫留下的往返定理：`Std.Utf8`（`decode (encode s) = some s`）、`Std.Csv`（`parse (render rows) = some rows`）、`Std.Url`、`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
 - [ ] elaborator：`match` 的判別式是 `let` 綁定的區域變數（`let after := …; match after with …`）而結果型別未知時失敗（`do` 區塊中顯示為「internal: postponed argument」）。原因：洞（metavariable）的 spine 含 `let` 變數，`match` 把它一般化後 spine 不再是 pattern（`?m t (List.drop 1 t)`）。在 spine 去掉 `let` 變數、或一階近似都會破壞 prelude（結構遞迴的 `_below`、`pure`），需要像 Lean 一樣把洞的脈絡與 spine 分開。暫時的寫法：標註型別或改用輔助函式

@@ -368,6 +368,14 @@ impl Decl {
     }
 }
 
+/// A step of a `conv` path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvStep {
+    Lhs,
+    Rhs,
+    Arg(usize),
+}
+
 /// A tactic (M8). Tactics build proof terms; the kernel checks the result.
 #[derive(Clone, Debug)]
 pub struct Tactic {
@@ -418,6 +426,10 @@ pub enum TacticKind {
     Ring,
     /// `positivity`: `0 < e`, `0 ≤ e` from sign facts about products
     Positivity,
+    /// `conv => path… tactics`: rewrite only at the subterm the path picks
+    Conv(Vec<Tactic>),
+    /// Inside `conv`: `lhs`, `rhs`, `arg i` (explicit arguments, from 1)
+    ConvPath(ConvStep),
     /// `nlinarith [facts]`: `linarith` with products of pairs of facts
     Nlinarith(Vec<Expr>),
     Exists(Vec<Expr>),

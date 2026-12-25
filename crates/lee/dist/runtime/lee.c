@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 /* Bare metal (newlib without an OS) has no file system: the file system
    primitives then fail with "no file system". */
@@ -1350,6 +1351,45 @@ rv lee_IO_fsReadBytes(rv path, rv w) {
     return (rv)a;
 }
 
+rv lee_IO_fsReadRange(rv path, rv off, rv len, rv w) {
+    lee_dec(w);
+    char *p = c_path(path);
+    lee_dec(path);
+    /* A bound past any file is as good as "to the end". */
+    uint64_t o = LEE_IS_SMALL(off) ? (uint64_t)((off) >> 2) : UINT64_MAX;
+    uint64_t n = LEE_IS_SMALL(len) ? (uint64_t)((len) >> 2) : UINT64_MAX;
+    lee_dec(off);
+    lee_dec(len);
+    FILE *f = fopen(p, "rb");
+    free(p);
+    arr_t *a = mk_arr(n < 65536 ? (size_t)n + 1 : 65536);
+    if (!f) {
+        io_fail(errno, NULL);
+        return (rv)a;
+    }
+    if (o != 0 && fseek(f, (long)(o > (uint64_t)LONG_MAX ? LONG_MAX : o), SEEK_SET) != 0) {
+        fclose(f);
+        io_ok();
+        return (rv)a;
+    }
+    unsigned char buf[65536];
+    while (n > 0) {
+        size_t want = n < sizeof buf ? (size_t)n : sizeof buf;
+        size_t got = fread(buf, 1, want, f);
+        if (got == 0) break;
+        if (a->size + got > a->cap) {
+            while (a->size + got > a->cap) a->cap *= 2;
+            a->a = xrealloc(a->a, a->cap * sizeof(rv));
+        }
+        for (size_t i = 0; i < got; i++) a->a[a->size++] = LEE_NAT(buf[i]);
+        n -= got;
+    }
+    int bad = ferror(f) ? errno : 0;
+    fclose(f);
+    if (bad) io_fail(bad, NULL); else io_ok();
+    return (rv)a;
+}
+
 rv lee_IO_fsWriteBytes(rv path, rv b, rv w) {
     lee_dec(w);
     char *p = c_path(path);
@@ -1480,6 +1520,7 @@ static rv fs_none(rv w) {
 }
 rv lee_IO_fsRead(rv path, rv w) { lee_dec(path); fs_none(w); return mk_str("", 0); }
 rv lee_IO_fsReadBytes(rv path, rv w) { lee_dec(path); fs_none(w); return (rv)mk_arr(0); }
+rv lee_IO_fsReadRange(rv path, rv off, rv len, rv w) { lee_dec(path); lee_dec(off); lee_dec(len); fs_none(w); return (rv)mk_arr(0); }
 rv lee_IO_fsWriteBytes(rv path, rv b, rv w) { lee_dec(path); lee_dec(b); fs_none(w); return LEE_UNIT; }
 rv lee_IO_fsWrite(rv path, rv s, rv w) { lee_dec(path); lee_dec(s); return fs_none(w); }
 rv lee_IO_fsAppend(rv path, rv s, rv w) { lee_dec(path); lee_dec(s); return fs_none(w); }

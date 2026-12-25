@@ -195,8 +195,7 @@ theorem measure_split {E A : Set α} (hE : S.Meas E) (hA : S.Meas A) :
       · exact Or.inl ⟨he, ha⟩
       · exact Or.inr ⟨he, ha⟩
     · rintro (⟨he, _⟩ | ⟨he, _⟩) <;> exact he
-  -- Lean: `conv => lhs; rw [e]`（Lee 沒有 `conv`）
-  rw [congrArg m.μ e]
+  conv => lhs; rw [e]
   exact m.additive (S.meas_inter hE hA) (S.meas_diff hE hA)
     (fun x ⟨⟨_, ha⟩, ⟨_, hna⟩⟩ => hna ha)
 

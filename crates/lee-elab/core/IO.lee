@@ -65,6 +65,8 @@ def ofExcept {ε α : Type} [ToString ε] [Inhabited α] (r : Except ε α) : IO
 
 @[extern "IO.fsReadBytes"]
 opaque fsReadBytes (path : String) : IO (Array UInt8)
+@[extern "IO.fsReadRange"]
+opaque fsReadRange (path : String) (off len : Nat) : IO (Array UInt8)
 @[extern "IO.fsWriteBytes"]
 opaque fsWriteBytes (path : String) (b : Array UInt8) : IO Unit
 
@@ -149,6 +151,12 @@ def readFile (path : String) : IO (Except Error String) := do
 /-- The whole file, as bytes. -/
 def readBinFile (path : String) : IO (Except Error (Array UInt8)) := do
   let b ← fsReadBytes path
+  result "read" path b
+
+/-- At most `len` bytes of the file from byte `off` (fewer at its end;
+none past it), without reading the rest. -/
+def readBinFileRange (path : String) (off len : Nat) : IO (Except Error (Array UInt8)) := do
+  let b ← fsReadRange path off len
   result "read" path b
 
 /-- Replaces the file's contents with bytes (creating it). -/

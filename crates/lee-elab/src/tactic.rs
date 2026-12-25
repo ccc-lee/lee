@@ -1058,6 +1058,25 @@ impl<'a> Elab<'a> {
             }
             TacticKind::Ring => self.tac_ring(g, pos).map(|_| vec![]),
             TacticKind::Positivity => self.tac_positivity(g, pos).map(|_| vec![]),
+            TacticKind::Conv(seq) => {
+                let ng = self.tac_conv(g, seq, pos)?;
+                // As in Lean, `conv` ends with `try rfl`, at reducible
+                // transparency: here, both sides the same term.
+                let t = self.m.instantiate(&ng.ty);
+                let (h, a) = t.unfold_apps();
+                let same =
+                    h.const_name().map(|n| &**n) == Some("Eq") && a.len() == 3 && a[1] == a[2];
+                let mk = self.m.mark();
+                if same && self.tac_rfl(&ng, pos).is_ok() {
+                    Ok(vec![])
+                } else {
+                    self.m.rollback(mk);
+                    Ok(vec![ng])
+                }
+            }
+            TacticKind::ConvPath(_) => {
+                err(pos, "`lhs`, `rhs`, `arg` and `enter` work inside `conv`")
+            }
             TacticKind::Nlinarith(extra) => {
                 self.lin_nl = true;
                 let r = self.tac_linarith(g, extra, pos);
@@ -3822,7 +3841,7 @@ impl<'a> Elab<'a> {
         let z = self
             .m
             .push_local("z✝", alpha.clone(), None, BinderInfo::Default);
-        let body = crate::elab::replace_term(&target, &lhs, &z);
+        let body = crate::elab::replace_term_skip_holes(&target, &lhs, &z);
         let motive = self.m.mk_lam(std::slice::from_ref(&z), body.clone());
         let new_target = body.abstract_fvars(&[Meta::fvar_id(&z)]).instantiate1(&rhs);
         self.m.pop_locals(1);
@@ -4999,6 +5018,145 @@ impl<'a> Elab<'a> {
     /// nonnegative combination of them that is a contradiction `0 ≤ -k`
     /// (`k > 0`) or `0 < -k` (found by Fourier–Motzkin elimination; products
     /// of atoms are atoms), checked with `ring` (`Rat.lin_false_le`, …).
+    /// `conv => path… tactics`: the tactics prove `t = ?u` for the subterm
+    /// `t` the path picks; the goal becomes the one with `t` replaced by
+    /// `?u` (Lean's conversion mode, for `lhs`, `rhs`, `arg i`, `enter`).
+    fn tac_conv(&mut self, g: &Goal, seq: &[Tactic], pos: Pos) -> EResult<Goal> {
+        fn path(ts: &[Tactic], out: &mut Vec<ast::ConvStep>) -> usize {
+            let mut n = 0;
+            for t in ts {
+                match &t.kind {
+                    TacticKind::ConvPath(c) => out.push(*c),
+                    TacticKind::Paren(inner)
+                        if inner
+                            .iter()
+                            .all(|x| matches!(x.kind, TacticKind::ConvPath(_))) =>
+                    {
+                        path(inner, out);
+                    }
+                    _ => break,
+                }
+                n += 1;
+            }
+            n
+        }
+        let mut steps = Vec::new();
+        let n = path(seq, &mut steps);
+        let rest = &seq[n..];
+        self.enter(g);
+        let target = self.m.instantiate(&self.goal_ty(g));
+        // The argument positions the path goes through.
+        let mut idxs = Vec::new();
+        let mut cur = target.clone();
+        for st in &steps {
+            let (h, args) = cur.unfold_apps();
+            let na = args.len();
+            let i = match st {
+                ast::ConvStep::Lhs if na >= 2 => na - 2,
+                ast::ConvStep::Rhs if na >= 1 => na - 1,
+                ast::ConvStep::Arg(k) => {
+                    let mut ty = self.infer(&h, pos)?;
+                    let mut found = None;
+                    let mut seen = 0;
+                    for (j, a) in args.iter().enumerate() {
+                        let w = self.whnf(&ty, pos)?;
+                        let Kind::Pi(b, _, body) = w.kind() else {
+                            break;
+                        };
+                        if b.info == BinderInfo::Default {
+                            seen += 1;
+                            if seen == *k {
+                                found = Some(j);
+                                break;
+                            }
+                        }
+                        ty = body.instantiate1(a);
+                    }
+                    match found {
+                        Some(j) => j,
+                        None => {
+                            return err(
+                                pos,
+                                format!("`conv`: `arg {k}` does not exist in {}", self.show(&cur)),
+                            )
+                        }
+                    }
+                }
+                _ => {
+                    return err(
+                        pos,
+                        format!(
+                            "`conv`: {} is not an application of a relation",
+                            self.show(&cur)
+                        ),
+                    )
+                }
+            };
+            idxs.push(i);
+            cur = args[i].clone();
+        }
+        fn rebuild(e: &Expr, idxs: &[usize], x: &Expr) -> Expr {
+            let Some((&i, more)) = idxs.split_first() else {
+                return x.clone();
+            };
+            let (h, mut args) = e.unfold_apps();
+            args[i] = rebuild(&args[i], more, x);
+            Expr::apps(h, args)
+        }
+        let sub = cur;
+        let alpha = self.infer(&sub, pos)?;
+        let alpha = self.m.instantiate(&alpha);
+        let al = merr(pos, self.m.sort_level(&alpha))?;
+        let u = self.m.new_mvar(alpha.clone(), MOrigin::Natural);
+        let eqty = self.mk_app_const(
+            "Eq",
+            vec![al.clone()],
+            vec![alpha.clone(), sub.clone(), u.clone()],
+        );
+        let sg = self.new_goal(eqty);
+        let mut goals = vec![sg.clone()];
+        self.run_tacs(rest, &mut goals)?;
+        // What is left is closed by `rfl`, which fixes `?u`.
+        for rg in goals {
+            let r = self.tac_rfl(&rg, pos);
+            if r.is_err() {
+                return err(
+                    pos,
+                    format!("`conv`: unsolved goals\n{}", self.show_goal(&rg)),
+                );
+            }
+        }
+        self.enter(g);
+        let new_sub = self.m.instantiate(&u);
+        let heq = self.m.instantiate(&sg.hole);
+        let z = self
+            .m
+            .push_local("z✝", alpha.clone(), None, BinderInfo::Default);
+        let body = rebuild(&target, &idxs, &z);
+        let motive = self.m.mk_lam(std::slice::from_ref(&z), body.clone());
+        let new_target = body
+            .abstract_fvars(&[Meta::fvar_id(&z)])
+            .instantiate1(&new_sub);
+        self.m.pop_locals(1);
+        if self.infer(&motive, pos).is_err() {
+            return err(pos, "`conv`: the motive is not type correct");
+        }
+        let tl = merr(pos, self.m.sort_level(&target))?;
+        let cong = self.mk_app_const(
+            "congrArg",
+            vec![al, Level::succ(tl.clone())],
+            vec![alpha, Expr::sort(tl.clone()), sub, new_sub, motive, heq],
+        );
+        let ng = self.new_goal(new_target.clone());
+        let v = self.mk_app_const(
+            "Eq.mpr",
+            vec![tl],
+            vec![target, new_target, cong, ng.hole.clone()],
+        );
+        self.close(g, &v, pos)?;
+        Ok(ng)
+    }
+
     /// `positivity` over `Rat`: each product in the goal gets a sign fact
     /// (`a * a ≥ 0`; else from the factors' signs, which `linarith`
     /// proves from the hypotheses and the facts so far), then `linarith`
