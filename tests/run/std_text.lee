@@ -1,0 +1,30 @@
+-- v1.4: CSV, URLs, formatting.
+import Std.Csv
+import Std.Url
+import Std.Format
+
+def main : IO Unit := do
+  IO.println (toString (Csv.parse "name,age\n\"Lee, Ann\",30\n\"say \"\"hi\"\"\",\n"))
+  IO.println (Csv.render [["a", "b,c"], ["q\"x", ""]])
+  IO.println (toString ((Csv.parse (Csv.render [["a", "b,c"], ["q\"x", "line\nbreak"]])) == some [["a", "b,c"], ["q\"x", "line\nbreak"]]))
+  let u := (Url.parse "HTTPS://Lee.dev:8080/a/b?x=1&y=two+words&z=%E2%82%AC#top").get!
+  IO.println s!"{u.scheme} {u.host} {u.port} {u.path} {u.fragment}"
+  IO.println (toString u.queryParams)
+  IO.println (Url.encode "a b&c/é")
+  IO.println (toString (Url.decode "a%20b%26c%2F%C3%A9"))
+  IO.println (toString u)
+  IO.println (Format.format "{:<6}|{:>5}|{:^7}|{:05}|{{}}" ["ab", "cd", "mid", "42"])
+  IO.println s!"{Format.hex 255} {Format.bin 5} {Format.thousands 1234567} {Format.fixed 3.14159 2} {Format.fixed (0.0 - 2.5) 0}"
+
+-- expect: (some [[name, age], [Lee, Ann, 30], [say "hi", ]])
+-- expect: a,"b,c"
+-- expect: "q""x",
+-- expect: 
+-- expect: true
+-- expect: https lee.dev (some 8080) /a/b (some top)
+-- expect: [(x, 1), (y, two words), (z, €)]
+-- expect: a%20b%26c%2F%C3%A9
+-- expect: (some a b&c/é)
+-- expect: https://lee.dev:8080/a/b?x=1&y=two+words&z=%E2%82%AC#top
+-- expect: ab    |   cd|  mid  |00042|{}
+-- expect: ff 101 1,234,567 3.14 -3

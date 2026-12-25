@@ -1,0 +1,123 @@
+/-!
+URLs: parsing (`scheme://user@host:port/path?query#fragment`) and
+percent-encoding. `import Std.Url`.
+
+```
+let u := (Url.parse "https://lee.dev:8080/a/b?x=1&y=two#top").get!
+u.host        -- "lee.dev"
+u.port        -- some 8080
+u.queryParams -- [("x", "1"), ("y", "two")]
+Url.encode "a b&c"   -- "a%20b%26c"
+```
+-/
+
+import Std.Utf8
+import Std.Hex
+
+structure Url where
+  scheme : String
+  user : Option String
+  host : String
+  port : Option Nat
+  path : String
+  query : Option String
+  fragment : Option String
+
+namespace Url
+
+instance : Inhabited Url := ⟨⟨"", none, "", none, "/", none, none⟩⟩
+
+/-- Characters that need no percent-encoding (RFC 3986 unreserved). -/
+def unreserved (c : Char) : Bool := c.isAlphanum || c == '-' || c == '.' || c == '_' || c == '~'
+
+def hexUpper (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (55 + n)
+
+/-- Percent-encodes everything but unreserved characters (as UTF-8). -/
+def encode (s : String) : String :=
+  String.mk (s.data.foldr (fun c acc =>
+    if unreserved c then c :: acc
+    else (Utf8.encodeChar c).foldr (fun b acc =>
+      '%' :: hexUpper (b.toNat / 16) :: hexUpper (b.toNat % 16) :: acc) acc) [])
+
+/-- The bytes of percent-encoded text. -/
+def pctBytes (plus : Bool) : List Char → Option (List UInt8)
+  | [] => some []
+  | '%' :: a :: b :: rest =>
+    match Hex.val? a, Hex.val? b, pctBytes plus rest with
+    | some x, some y, some r => some ((x * 16 + y).toUInt8 :: r)
+    | _, _, _ => none
+  | '%' :: _ => none
+  | c :: rest =>
+    let c := if plus && c == '+' then ' ' else c
+    (pctBytes plus rest).map (fun r => Utf8.encodeChar c ++ r)
+
+/-- Undoes percent-encoding (and `+` as space when `plus`); `none` on a
+bad escape or bytes that are not UTF-8. -/
+def decodeWith (plus : Bool) (s : String) : Option String :=
+  (pctBytes plus s.data).bind (fun bs => Utf8.decode (Array.ofList bs))
+
+def decode (s : String) : Option String := decodeWith false s
+
+/-- Splits at the first `c`. -/
+def splitFirst (s : String) (c : Char) : String × Option String :=
+  match s.data.findIdx? (· == c) with
+  | some i => (s.take i, some (s.drop (i + 1)))
+  | none => (s, none)
+
+def validScheme (s : String) : Bool :=
+  !s.isEmpty && s.all (fun c => c.isAlphanum || c == '+' || c == '-' || c == '.')
+
+/-- The authority part `user@host:port` and the path after it. -/
+def parseAuthority (scheme rest : String) (query fragment : Option String) : Option Url :=
+  let (auth, path) := match rest.data.findIdx? (· == '/') with
+    | some i => (rest.take i, rest.drop i)
+    | none => (rest, "")
+  let (user, hostport) := match auth.data.findIdx? (· == '@') with
+    | some i => (some (auth.take i), auth.drop (i + 1))
+    | none => (none, auth)
+  let (host, port) := splitFirst hostport ':'
+  let mk (p : Option Nat) : Url :=
+    ⟨scheme.toLower, user, host.toLower, p, if path.isEmpty then "/" else path, query, fragment⟩
+  match port with
+  | none => some (mk none)
+  | some p => p.toNat?.map (fun n => mk (some n))
+
+/-- Parses an absolute URL; `none` if it has no `scheme:`. -/
+def parse (s : String) : Option Url :=
+  match splitFirst s ':' with
+  | (_, none) => none
+  | (scheme, some rest) =>
+    if !validScheme scheme then none else
+    let (rest, fragment) := splitFirst rest '#'
+    let (rest, query) := splitFirst rest '?'
+    if rest.startsWith "//" then parseAuthority scheme (rest.drop 2) query fragment
+    else some ⟨scheme.toLower, none, "", none, rest, query, fragment⟩
+
+/-- The query as decoded `key=value` pairs (`+` is a space). -/
+def queryParams (u : Url) : List (String × String) :=
+  match u.query with
+  | none => []
+  | some q =>
+    (q.splitOn "&").filterMap (fun kv =>
+      if kv.isEmpty then none else
+      let (k, v) := splitFirst kv '='
+      some ((decodeWith true k).getD k, (decodeWith true (v.getD "")).getD (v.getD "")))
+
+/-- The port, or the scheme's default (http 80, https 443). -/
+def portOrDefault (u : Url) : Nat :=
+  u.port.getD (if u.scheme == "https" then 443 else if u.scheme == "http" then 80 else 0)
+
+def toString (u : Url) : String :=
+  let auth := if u.host.isEmpty then "" else
+    "//" ++ (match u.user with | some x => x ++ "@" | none => "") ++ u.host ++
+      (match u.port with | some p => ":" ++ Nat.repr p | none => "")
+  u.scheme ++ ":" ++ auth ++ u.path ++ (match u.query with | some q => "?" ++ q | none => "") ++
+    (match u.fragment with | some f => "#" ++ f | none => "")
+
+instance : ToString Url := ⟨Url.toString⟩
+
+/-- `key=value&…` with both sides encoded. -/
+def renderQuery (ps : List (String × String)) : String :=
+  "&".intercalate (ps.map (fun p => encode p.1 ++ "=" ++ encode p.2))
+
+end Url

@@ -1,0 +1,71 @@
+/-!
+A priority queue: a binary heap in an array. `import Std.PriorityQueue`.
+
+```
+let q := PriorityQueue.ofList (fun a b => a < b) [5, 1, 4]
+q.min?                  -- some 1
+let (x, q) := q.pop?.get!
+```
+
+`lt` decides the order: the smallest by `lt` comes out first (for a max
+heap give `fun a b => b < a`).
+-/
+
+structure PriorityQueue (α : Type) where
+  lt : α → α → Bool
+  heap : Array α
+
+namespace PriorityQueue
+
+def empty {α : Type} (lt : α → α → Bool) : PriorityQueue α := ⟨lt, Array.empty⟩
+
+def size {α : Type} (q : PriorityQueue α) : Nat := q.heap.size
+
+def isEmpty {α : Type} (q : PriorityQueue α) : Bool := q.heap.size == 0
+
+/-- The smallest element. -/
+def min? {α : Type} (q : PriorityQueue α) : Option α := q.heap.get? 0
+
+def swap {α : Type} [Inhabited α] (a : Array α) (i j : Nat) : Array α :=
+  let x := a.get! i
+  let y := a.get! j
+  (a.set! i y).set! j x
+
+/-- Moves the element at `i` up to its place. -/
+partial def siftUp {α : Type} [Inhabited α] (lt : α → α → Bool) (a : Array α) (i : Nat) : Array α :=
+  if i == 0 then a else
+  let p := (i - 1) / 2
+  if lt (a.get! i) (a.get! p) then siftUp lt (swap a i p) p else a
+
+/-- Moves the element at `i` down to its place. -/
+partial def siftDown {α : Type} [Inhabited α] (lt : α → α → Bool) (a : Array α) (i : Nat) : Array α :=
+  let l := 2 * i + 1
+  let r := l + 1
+  let m := if l < a.size && lt (a.get! l) (a.get! i) then l else i
+  let m := if r < a.size && lt (a.get! r) (a.get! m) then r else m
+  if m == i then a else siftDown lt (swap a i m) m
+
+/-- Adds an element. -/
+def push {α : Type} [Inhabited α] (q : PriorityQueue α) (x : α) : PriorityQueue α :=
+  let a := q.heap.push x
+  ⟨q.lt, siftUp q.lt a (a.size - 1)⟩
+
+/-- The smallest element and the rest. -/
+def pop? {α : Type} [Inhabited α] (q : PriorityQueue α) : Option (α × PriorityQueue α) :=
+  if q.heap.size == 0 then none else
+  let top := q.heap.get! 0
+  let last := q.heap.back!
+  let a := q.heap.pop
+  if a.size == 0 then some (top, ⟨q.lt, a⟩)
+  else some (top, ⟨q.lt, siftDown q.lt (a.set! 0 last) 0⟩)
+
+def ofList {α : Type} [Inhabited α] (lt : α → α → Bool) (xs : List α) : PriorityQueue α :=
+  xs.foldl push (empty lt)
+
+/-- All elements, smallest first (heap sort). -/
+partial def toSortedList {α : Type} [Inhabited α] (q : PriorityQueue α) : List α :=
+  match q.pop? with
+  | none => []
+  | some (x, q') => x :: toSortedList q'
+
+end PriorityQueue

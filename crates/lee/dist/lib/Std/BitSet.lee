@@ -1,0 +1,51 @@
+/-!
+A set of natural numbers stored as the bits of a `Nat`. `import Std.BitSet`.
+
+```
+let s := BitSet.ofList [1, 5, 64]
+s.contains 5     -- true
+(s.union (BitSet.ofList [2])).toList   -- [1, 2, 5, 64]
+```
+-/
+
+structure BitSet where
+  bits : Nat
+
+namespace BitSet
+
+def empty : BitSet := ⟨0⟩
+
+def contains (s : BitSet) (i : Nat) : Bool := (s.bits >>> i) % 2 == 1
+
+def insert (s : BitSet) (i : Nat) : BitSet := ⟨s.bits ||| (1 <<< i)⟩
+
+def erase (s : BitSet) (i : Nat) : BitSet :=
+  if s.contains i then ⟨s.bits - (1 <<< i)⟩ else s
+
+def union (s t : BitSet) : BitSet := ⟨s.bits ||| t.bits⟩
+
+def inter (s t : BitSet) : BitSet := ⟨s.bits &&& t.bits⟩
+
+def diff (s t : BitSet) : BitSet := ⟨s.bits - (s.bits &&& t.bits)⟩
+
+def isEmpty (s : BitSet) : Bool := s.bits == 0
+
+def ofList (xs : List Nat) : BitSet := xs.foldl insert empty
+
+/-- The number of elements. -/
+partial def countFrom (n acc : Nat) : Nat := if n == 0 then acc else countFrom (n / 2) (acc + n % 2)
+
+def size (s : BitSet) : Nat := countFrom s.bits 0
+
+partial def listFrom (n i : Nat) (acc : List Nat) : List Nat :=
+  if n == 0 then acc.reverse else listFrom (n / 2) (i + 1) (if n % 2 == 1 then i :: acc else acc)
+
+/-- The elements, smallest first. -/
+def toList (s : BitSet) : List Nat := listFrom s.bits 0 []
+
+def subset (s t : BitSet) : Bool := (s.bits &&& t.bits) == s.bits
+
+instance : BEq BitSet := ⟨fun s t => s.bits == t.bits⟩
+instance : Repr BitSet := ⟨fun s => "BitSet.ofList " ++ repr s.toList⟩
+
+end BitSet

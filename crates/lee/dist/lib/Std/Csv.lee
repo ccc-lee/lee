@@ -1,0 +1,86 @@
+/-!
+CSV (RFC 4180): fields separated by commas, quoted with `"` when they
+hold commas, quotes or newlines. `import Std.Csv`.
+
+```
+Csv.parse "name,age\n\"Lee, Ann\",30\n"    -- some [["name", "age"], ["Lee, Ann", "30"]]
+Csv.render [["a", "b,c"]]                    -- "a,\"b,c\"\n"
+```
+
+`parse_render`: parsing what `render` wrote gives the rows back.
+-/
+
+namespace Csv
+
+def quote : Char := Char.ofNat 34
+def comma : Char := Char.ofNat 44
+def nl : Char := Char.ofNat 10
+def cr : Char := Char.ofNat 13
+
+/-- Whether a field must be quoted. -/
+def needsQuote (f : List Char) : Bool := f.any (fun c => c == quote || c == comma || c == nl || c == cr)
+
+/-- A quoted field's characters with quotes doubled. -/
+def escapeQ : List Char → List Char
+  | [] => []
+  | c :: cs => if c == quote then quote :: quote :: escapeQ cs else c :: escapeQ cs
+
+def renderField (f : String) : List Char :=
+  if needsQuote f.data then quote :: escapeQ f.data ++ [quote] else f.data
+
+def renderRow : List String → List Char
+  | [] => []
+  | [f] => renderField f
+  | f :: fs => renderField f ++ comma :: renderRow fs
+
+/-- The rows as CSV text, each ending in a newline. -/
+def render (rows : List (List String)) : String :=
+  String.mk (rows.foldr (fun r acc => renderRow r ++ nl :: acc) [])
+
+/-- Parser state: the rows so far, the fields of this row, this field. -/
+structure St where
+  rows : List (List String)
+  row : List String
+  field : List Char
+
+def St.endField (s : St) : St := ⟨s.rows, String.mk s.field.reverse :: s.row, []⟩
+def St.endRow (s : St) : St := let s := s.endField; ⟨s.row.reverse :: s.rows, [], []⟩
+
+/-- Inside a quoted field. -/
+partial def inQuoted (s : St) : List Char → Option (St × List Char)
+  | [] => none
+  | c :: rest =>
+    if c == quote then
+      match rest with
+      | c2 :: rest' => if c2 == quote then inQuoted { s with field := quote :: s.field } rest'
+                       else some (s, rest)
+      | [] => some (s, [])
+    else inQuoted { s with field := c :: s.field } rest
+
+/-- At the start of a field. -/
+partial def go (s : St) (atStart : Bool) : List Char → Option (List (List String))
+  | [] => if atStart && s.row.isEmpty then some s.rows.reverse else some (s.endRow).rows.reverse
+  | c :: rest =>
+    if atStart && c == quote then
+      match inQuoted s rest with
+      | none => none
+      | some (s, rest) => go s false rest
+    else if c == comma then go s.endField true rest
+    else if c == nl then go s.endRow true rest
+    else if c == cr then
+      match rest with
+      | c2 :: rest' => if c2 == nl then go s.endRow true rest' else go s.endRow true rest
+      | [] => go s.endRow true []
+    else go { s with field := c :: s.field } false rest
+
+/-- The rows of CSV text; `none` if a quoted field is not closed. -/
+def parse (text : String) : Option (List (List String)) := go ⟨[], [], []⟩ true text.data
+
+/-- The rows with the first as header: each row as `(column, value)` pairs. -/
+def parseRecords (text : String) : Option (List (List (String × String))) := do
+  let rows ← parse text
+  match rows with
+  | [] => return []
+  | hdr :: body => return body.map (fun r => hdr.zip r)
+
+end Csv

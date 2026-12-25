@@ -1,0 +1,438 @@
+/-!
+Regular expressions, matched in linear time (a Thompson NFA run as a Pike
+VM, so no backtracking). `import Std.Regex`.
+
+```
+let r := (Regex.compile "(\\w+)@(\\w+)\\.com").get!
+r.isMatch "mail bob@example.com now"           -- true
+(r.find? "bob@example.com").map (·.groups)      -- [some "bob", some "example"]
+r.replaceAll "a@b.com, c@d.com" "<$1>"          -- "<a>, <c>"
+```
+
+Syntax: literals, `.`, classes `[a-z0-9_]` and `[^…]`, escapes `\d \w \s
+\D \W \S \. \\ \n \t`, groups `( … )` (capturing) and `(?: … )`,
+alternation `|`, repetition `* + ?` and `{m}`, `{m,}`, `{m,n}` (greedy;
+add `?` for lazy), anchors `^ $` and `\b`.
+-/
+
+namespace Regex
+
+/-- A set of characters: ranges, possibly negated. -/
+structure CharClass where
+  ranges : List (Nat × Nat)
+  negated : Bool
+
+def CharClass.test (c : CharClass) (ch : Char) : Bool :=
+  let n := ch.toNat
+  let hit := c.ranges.any (fun r => r.1 ≤ n && n ≤ r.2)
+  if c.negated then !hit else hit
+
+/-- The syntax tree. -/
+inductive Re where
+  | empty                       -- matches nothing
+  | eps                         -- the empty string
+  | chr (c : Nat)
+  | cls (c : CharClass)
+  | any                         -- `.`: any character but newline
+  | seq (a b : Re)
+  | alt (a b : Re)
+  | star (a : Re) (lazy : Bool)
+  | group (i : Nat) (a : Re)   -- capturing group `i`
+  | bol | eol | wordB
+
+/-! ### Parsing -/
+
+structure PState where
+  cs : List Char
+  ngroups : Nat
+
+def digitClass : CharClass := ⟨[(48, 57)], false⟩
+def wordClass : CharClass := ⟨[(48, 57), (65, 90), (97, 122), (95, 95)], false⟩
+def spaceClass : CharClass := ⟨[(32, 32), (9, 13)], false⟩
+
+def neg (c : CharClass) : CharClass := ⟨c.ranges, !c.negated⟩
+
+def escapeChar (c : Char) : Nat :=
+  if c == 'n' then 10 else if c == 't' then 9 else if c == 'r' then 13 else c.toNat
+
+/-- The escape after a backslash, outside a class. -/
+def escape (c : Char) : Re :=
+  if c == 'd' then .cls digitClass
+  else if c == 'D' then .cls (neg digitClass)
+  else if c == 'w' then .cls wordClass
+  else if c == 'W' then .cls (neg wordClass)
+  else if c == 's' then .cls spaceClass
+  else if c == 'S' then .cls (neg spaceClass)
+  else if c == 'b' then .wordB
+  else .chr (escapeChar c)
+
+/-- The ranges of a class body, up to `]`. -/
+partial def parseClass (cs : List Char) (acc : List (Nat × Nat)) : Option (List (Nat × Nat) × List Char) :=
+  match cs with
+  | [] => none
+  | ']' :: rest => if acc.isEmpty then parseClass rest ((93, 93) :: acc) else some (acc, rest)
+  | '\\' :: c :: rest =>
+    let rs :=
+      if c == 'd' then digitClass.ranges
+      else if c == 'w' then wordClass.ranges
+      else if c == 's' then spaceClass.ranges
+      else [(escapeChar c, escapeChar c)]
+    parseClass rest (rs ++ acc)
+  | a :: '-' :: b :: rest =>
+    if b == ']' then parseClass (']' :: rest) ((45, 45) :: (a.toNat, a.toNat) :: acc)
+    else parseClass rest ((a.toNat, b.toNat) :: acc)
+  | a :: rest => parseClass rest ((a.toNat, a.toNat) :: acc)
+
+/-- Digits at the front, as a number. -/
+def number (cs : List Char) : Option (Nat × List Char) :=
+  let ds := cs.takeWhile Char.isDigit
+  if ds.isEmpty then none
+  else some (ds.foldl (fun n d => n * 10 + (d.toNat - 48)) 0, cs.drop ds.length)
+
+def repeatN (r : Re) : Nat → Re
+  | 0 => .eps
+  | n + 1 => .seq r (repeatN r n)
+
+/-- `r` at most `n` times. -/
+def upTo (r : Re) (lazy : Bool) : Nat → Re
+  | 0 => .eps
+  | n + 1 => if lazy then .alt .eps (.seq r (upTo r lazy n)) else .alt (.seq r (upTo r lazy n)) .eps
+
+/-- A `{…}` bound and the rest: `(min, max?)`. -/
+def bound (cs : List Char) : Option (Nat × Option Nat × List Char) :=
+  match number cs with
+  | none => none
+  | some (m, '}' :: rest) => some (m, some m, rest)
+  | some (m, ',' :: '}' :: rest) => some (m, none, rest)
+  | some (m, ',' :: rest) =>
+    match number rest with
+    | some (n, '}' :: rest') => if m ≤ n then some (m, some n, rest') else none
+    | _ => none
+  | _ => none
+
+/-- A `?` after a repetition makes it lazy. -/
+def lazyAfter (cs : List Char) : Bool × List Char :=
+  match cs with
+  | '?' :: rest => (true, rest)
+  | _ => (false, cs)
+
+mutual
+  /-- alternation: `a|b|…` -/
+  partial def parseAlt (s : PState) : Option (Re × PState) := do
+    let (a, s) ← parseSeq s .eps
+    match s.cs with
+    | '|' :: rest =>
+      let (b, s) ← parseAlt { s with cs := rest }
+      return (.alt a b, s)
+    | _ => return (a, s)
+
+  /-- a sequence, up to `|` or `)` -/
+  partial def parseSeq (s : PState) (acc : Re) : Option (Re × PState) := do
+    match s.cs with
+    | [] => return (acc, s)
+    | '|' :: _ => return (acc, s)
+    | ')' :: _ => return (acc, s)
+    | _ =>
+      let (a, s) ← parseAtom s
+      let (a, s) ← parsePost a s
+      parseSeq s (match acc with | .eps => a | _ => .seq acc a)
+
+  /-- `*`, `+`, `?`, `{…}` after an atom -/
+  partial def parsePost (a : Re) (s : PState) : Option (Re × PState) := do
+    match s.cs with
+    | '*' :: rest =>
+      let (lz, rest) := lazyAfter rest
+      parsePost (.star a lz) { s with cs := rest }
+    | '+' :: rest =>
+      let (lz, rest) := lazyAfter rest
+      parsePost (.seq a (.star a lz)) { s with cs := rest }
+    | '?' :: rest =>
+      let (lz, rest) := lazyAfter rest
+      parsePost (if lz then .alt .eps a else .alt a .eps) { s with cs := rest }
+    | '{' :: rest =>
+      match bound rest with
+      | none => return (a, s)
+      | some (m, mx, rest) =>
+        let (lz, rest) := lazyAfter rest
+        let r : Re := match mx with
+          | none => .seq (repeatN a m) (.star a lz)
+          | some n => .seq (repeatN a m) (upTo a lz (n - m))
+        parsePost r { s with cs := rest }
+    | _ => return (a, s)
+
+  /-- one atom -/
+  partial def parseAtom (s : PState) : Option (Re × PState) := do
+    match s.cs with
+    | '(' :: '?' :: ':' :: rest =>
+      let (a, s) ← parseAlt { s with cs := rest }
+      match s.cs with
+      | ')' :: rest => return (a, { s with cs := rest })
+      | _ => none
+    | '(' :: rest =>
+      let i := s.ngroups + 1
+      let (a, s) ← parseAlt { cs := rest, ngroups := i }
+      match s.cs with
+      | ')' :: rest => return (.group i a, { s with cs := rest })
+      | _ => none
+    | '[' :: '^' :: rest =>
+      let (rs, rest) ← parseClass rest []
+      return (.cls ⟨rs, true⟩, { s with cs := rest })
+    | '[' :: rest =>
+      let (rs, rest) ← parseClass rest []
+      return (.cls ⟨rs, false⟩, { s with cs := rest })
+    | '.' :: rest => return (.any, { s with cs := rest })
+    | '^' :: rest => return (.bol, { s with cs := rest })
+    | '$' :: rest => return (.eol, { s with cs := rest })
+    | '\\' :: c :: rest => return (escape c, { s with cs := rest })
+    | '*' :: _ => none
+    | '+' :: _ => none
+    | '?' :: _ => none
+    | c :: rest => return (.chr c.toNat, { s with cs := rest })
+    | [] => none
+end
+
+/-! ### Compiling to a Pike VM program -/
+
+inductive Inst where
+  | chr (c : Nat)
+  | cls (c : CharClass)
+  | any
+  | split (x y : Nat)          -- try `x` first
+  | jmp (x : Nat)
+  | save (slot : Nat)
+  | bol | eol | wordB
+  | matched
+
+instance : Inhabited Inst := ⟨.matched⟩
+
+/-- Appends the code of `r` at `pc = prog.size`. -/
+def emit (prog : Array Inst) : Re → Array Inst
+  | .empty => (prog.push (.cls ⟨[], false⟩))
+  | .eps => prog
+  | .chr c => prog.push (.chr c)
+  | .cls c => prog.push (.cls c)
+  | .any => prog.push .any
+  | .bol => prog.push .bol
+  | .eol => prog.push .eol
+  | .wordB => prog.push .wordB
+  | .seq a b => emit (emit prog a) b
+  | .alt a b =>
+    let at0 := prog.size
+    let p1 := emit (prog.push (.split 0 0)) a
+    let jat := p1.size
+    let p2 := emit (p1.push (.jmp 0)) b
+    let p2 := p2.set! at0 (.split (at0 + 1) (jat + 1))
+    p2.set! jat (.jmp p2.size)
+  | .star a lazy =>
+    let at0 := prog.size
+    let p1 := emit (prog.push (.split 0 0)) a
+    let p2 := p1.push (.jmp at0)
+    let out := p2.size
+    p2.set! at0 (if lazy then .split out (at0 + 1) else .split (at0 + 1) out)
+  | .group i a =>
+    let p1 := emit (prog.push (.save (2 * i))) a
+    p1.push (.save (2 * i + 1))
+
+end Regex
+
+/-- A compiled regular expression. -/
+structure Regex where
+  source : String
+  prog : Array Regex.Inst
+  ngroups : Nat
+
+namespace Regex
+
+/-- One match: the span and each group's span (`none` if it took no part). -/
+structure Match where
+  text : String
+  start : Nat
+  stop : Nat
+  spans : List (Option (Nat × Nat))
+
+def Match.str (m : Match) : String := m.text.extract m.start m.stop
+
+/-- The text of each capturing group. -/
+def Match.groups (m : Match) : List (Option String) :=
+  m.spans.map (fun s => s.map (fun p => m.text.extract p.1 p.2))
+
+/-- Group `i` (0 is the whole match). -/
+def Match.group? (m : Match) (i : Nat) : Option String :=
+  if i == 0 then some m.str else (m.groups.get? (i - 1)).bind id
+
+/-! ### Running -/
+
+/-- A thread: its pc and capture slots. -/
+structure Thread where
+  pc : Nat
+  caps : Array Nat
+
+def isWord (c : Option Char) : Bool :=
+  match c with
+  | some c => c.isAlphanum || c == '_'
+  | none => false
+
+/-- Follows the non-consuming instructions from `pc`, adding threads in
+priority order (a pc is added once per step). -/
+partial def addThread (prog : Array Inst) (seen : Array Bool) (list : Array Thread) (pc : Nat)
+    (caps : Array Nat) (pos : Nat) (prev cur : Option Char) : Array Bool × Array Thread :=
+  if seen.getD pc true then (seen, list) else
+  let seen := seen.set! pc true
+  match prog.get! pc with
+  | .jmp x => addThread prog seen list x caps pos prev cur
+  | .split x y =>
+    let (seen, list) := addThread prog seen list x caps pos prev cur
+    addThread prog seen list y caps pos prev cur
+  | .save k => addThread prog seen list (pc + 1) (caps.set! k pos) pos prev cur
+  | .bol => if prev.isNone || prev == some '\n' then addThread prog seen list (pc + 1) caps pos prev cur
+            else (seen, list)
+  | .eol => if cur.isNone || cur == some '\n' then addThread prog seen list (pc + 1) caps pos prev cur
+            else (seen, list)
+  | .wordB => if isWord prev != isWord cur then addThread prog seen list (pc + 1) caps pos prev cur
+              else (seen, list)
+  | _ => (seen, list.push ⟨pc, caps⟩)
+
+def noSlot : Nat := 1000000000000
+
+def charAt (cs : Array Char) (i : Nat) : Option Char := cs.get? i
+
+def charBefore (cs : Array Char) (i : Nat) : Option Char := if i == 0 then none else cs.get? (i - 1)
+
+abbrev StepAcc := Array Bool × Array Thread × Option (Array Nat) × Bool
+
+/-- Moves thread `t` past the character at `pos`. -/
+def advance (r : Regex) (cs : Array Char) (pos : Nat) (c : Option Char) (acc : StepAcc)
+    (t : Thread) : StepAcc :=
+  match acc with
+  | (seen, nlist, best, stop) =>
+    let (seen, nlist) := addThread r.prog seen nlist (t.pc + 1) t.caps (pos + 1) c (charAt cs (pos + 1))
+    (seen, nlist, best, stop)
+
+/-- Advances the threads that consume the character at `pos`. -/
+def stepOne (r : Regex) (cs : Array Char) (pos : Nat) (c : Option Char) (acc : StepAcc)
+    (t : Thread) : StepAcc :=
+  match acc with
+  | (seen, nlist, _, stop) =>
+    if stop then acc
+    else
+      match r.prog.get! t.pc with
+      | .matched => (seen, nlist, some (t.caps.set! 1 pos), true)
+      | .chr k => if c.map Char.toNat == some k then advance r cs pos c acc t else acc
+      | .cls k =>
+        match c with
+        | some ch => if k.test ch then advance r cs pos c acc t else acc
+        | none => acc
+      | .any =>
+        match c with
+        | some ch => if ch != '\n' then advance r cs pos c acc t else acc
+        | none => acc
+      | _ => acc
+
+def stepThreads (r : Regex) (cs : Array Char) (pos : Nat) (clist : Array Thread)
+    (best : Option (Array Nat)) : Array Thread × Option (Array Nat) :=
+  let fresh := Array.mkArray r.prog.size false
+  let c := charAt cs pos
+  match clist.foldl (stepOne r cs pos c) (fresh, Array.empty, best, false) with
+  | (_, nlist, best, _) => (nlist, best)
+
+/-- The Pike VM loop from `pos`. -/
+partial def runFrom (r : Regex) (cs : Array Char) (start : Nat) (anchored : Bool) (pos : Nat)
+    (clist : Array Thread) (best : Option (Array Nat)) : Option (Array Nat) :=
+  let fresh := Array.mkArray r.prog.size false
+  let caps0 := (Array.mkArray (2 * (r.ngroups + 1)) noSlot).set! 0 pos
+  -- A new thread here, unless anchored or a match was found (lowest priority).
+  let clist :=
+    if best.isNone && (!anchored || pos == start) then
+      let seen := clist.foldl (fun s t => s.set! t.pc true) fresh
+      (addThread r.prog seen clist 0 caps0 pos (charBefore cs pos) (charAt cs pos)).2
+    else clist
+  if clist.size == 0 then
+    -- Nothing alive: done, unless a later start may still match.
+    if best.isSome || anchored || pos ≥ cs.size then best
+    else runFrom r cs start anchored (pos + 1) clist best
+  else
+  let (nlist, best) := stepThreads r cs pos clist best
+  if pos ≥ cs.size then best else runFrom r cs start anchored (pos + 1) nlist best
+
+/-- Runs from `start`; the capture slots of the best match, if any. -/
+def run (r : Regex) (cs : Array Char) (start : Nat) (anchored : Bool) : Option (Array Nat) :=
+  runFrom r cs start anchored start Array.empty none
+
+/-- Compiles a pattern; `none` if it is not a valid regular expression. -/
+def compile (src : String) : Option Regex :=
+  match parseAlt ⟨src.data, 0⟩ with
+  | some (re, s) =>
+    if s.cs.isEmpty then
+      let body := Re.group 0 re
+      let prog := (emit Array.empty body).push .matched
+      some ⟨src, prog, s.ngroups⟩
+    else none
+  | none => none
+
+instance : Inhabited Regex := ⟨⟨"", Array.ofList [.matched], 0⟩⟩
+
+def toMatch (r : Regex) (text : String) (caps : Array Nat) : Match :=
+  let spans : List (Option (Nat × Nat)) := (List.range r.ngroups).map (fun i =>
+    let a := caps.getD (2 * (i + 1)) noSlot
+    let b := caps.getD (2 * (i + 1) + 1) noSlot
+    if a == noSlot || b == noSlot then none else some (a, b))
+  ⟨text, caps.getD 0 0, caps.getD 1 0, spans⟩
+
+/-- The leftmost match at or after character position `from`. -/
+def findFrom? (r : Regex) (text : String) (at0 : Nat) : Option Match :=
+  (run r (Array.ofList text.data) at0 false).map (toMatch r text)
+
+/-- The leftmost match. -/
+def find? (r : Regex) (text : String) : Option Match := r.findFrom? text 0
+
+/-- Whether the regular expression matches somewhere in `text`. -/
+def isMatch (r : Regex) (text : String) : Bool := (r.find? text).isSome
+
+/-- Whether it matches the whole text. -/
+def fullMatch (r : Regex) (text : String) : Bool :=
+  match run r (Array.ofList text.data) 0 true with
+  | some caps => caps.getD 1 0 == text.length
+  | none => false
+
+/-- All non-overlapping matches, left to right. -/
+partial def findAllFrom (r : Regex) (text : String) (at0 : Nat) (acc : List Match) : List Match :=
+  if at0 > text.length then acc.reverse else
+  match r.findFrom? text at0 with
+  | none => acc.reverse
+  | some m =>
+    let next := if m.stop == m.start then m.stop + 1 else m.stop
+    findAllFrom r text next (m :: acc)
+
+def findAll (r : Regex) (text : String) : List Match := r.findAllFrom text 0 []
+
+/-- The replacement text: `$0`…`$9` stand for groups. -/
+def expand (m : Match) : List Char → List Char
+  | [] => []
+  | '$' :: d :: rest =>
+    if d.isDigit then ((m.group? (d.toNat - 48)).getD "").data ++ expand m rest
+    else '$' :: expand m (d :: rest)
+  | c :: rest => c :: expand m rest
+
+/-- Replaces every match. -/
+def replaceAll (r : Regex) (text : String) (repl : String) : String :=
+  let ms := r.findAll text
+  let (out, last) := ms.foldl (fun (acc : List Char × Nat) m =>
+    let (out, last) := acc
+    (out ++ (text.extract last m.start).data ++ expand m repl.data, m.stop)) ([], 0)
+  String.mk (out ++ (text.drop last).data)
+
+/-- Replaces the first match. -/
+def replace (r : Regex) (text : String) (repl : String) : String :=
+  match r.find? text with
+  | none => text
+  | some m => text.take m.start ++ String.mk (expand m repl.data) ++ text.drop m.stop
+
+/-- The pieces between matches. -/
+def split (r : Regex) (text : String) : List String :=
+  let ms := (r.findAll text).filter (fun m => m.stop > m.start)
+  let (parts, last) := ms.foldl (fun (acc : List String × Nat) m =>
+    let (parts, last) := acc
+    (parts ++ [text.extract last m.start], m.stop)) ([], 0)
+  parts ++ [text.drop last]
+
+end Regex

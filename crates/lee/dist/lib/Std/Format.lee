@@ -1,0 +1,88 @@
+/-!
+Formatting text: `{}` templates with alignment and padding, and number
+helpers. `import Std.Format`.
+
+```
+Format.format "{:<6}|{:>5}|{:^7}|{:05}" ["ab", "cd", "mid", "42"]
+-- "ab    |   cd|  mid  |00042"
+Format.hex 255            -- "ff"
+Format.thousands 1234567  -- "1,234,567"
+Format.fixed 3.14159 2    -- "3.14"
+```
+
+A spec is `{:[fill][align][width]}` with align `<` (left), `>` (right) or
+`^` (center); a width starting with `0` pads with zeros on the left.
+`{{` and `}}` are literal braces.
+-/
+
+namespace Format
+
+/-- Pads `s` to `w` characters. -/
+def align (s : String) (fill : Char) (how : Char) (w : Nat) : String :=
+  let n := s.length
+  if n ≥ w then s else
+  let k := w - n
+  if how == '<' then s ++ String.replicate k fill
+  else if how == '^' then String.replicate (k / 2) fill ++ s ++ String.replicate (k - k / 2) fill
+  else String.replicate k fill ++ s
+
+/-- Applies a spec (the text between `:` and `}`). -/
+def applySpec (spec : List Char) (s : String) : String :=
+  let digits (cs : List Char) : Nat := cs.foldl (fun n d => n * 10 + (d.toNat - 48)) 0
+  match spec with
+  | [] => s
+  | '0' :: ds => align s '0' '>' (digits ds)
+  | f :: a :: ds =>
+    if (a == '<' || a == '>' || a == '^') then align s f a (digits ds)
+    else if f == '<' || f == '>' || f == '^' then align s ' ' f (digits (a :: ds))
+    else align s ' ' (if s.all Char.isDigit then '>' else '<') (digits (f :: a :: ds))
+  | [f] =>
+    if f.isDigit then align s ' ' (if s.all Char.isDigit then '>' else '<') (digits [f]) else s
+
+/-- Fills `{}` placeholders in order. -/
+partial def go : List Char → List String → List Char
+  | [], _ => []
+  | '{' :: '{' :: rest, args => '{' :: go rest args
+  | '}' :: '}' :: rest, args => '}' :: go rest args
+  | '{' :: rest, args =>
+    let body := rest.takeWhile (· != '}')
+    let rest := rest.drop (body.length + 1)
+    let spec : List Char := match body with
+      | ':' :: sp => sp
+      | _ => []
+    match args with
+    | a :: more => (applySpec spec a).data ++ go rest more
+    | [] => go rest []
+  | c :: rest, args => c :: go rest args
+
+def format (template : String) (args : List String) : String := String.mk (go template.data args)
+
+/-- `n` in base 16 (lowercase). -/
+def hex (n : Nat) : String := String.mk (Nat.toDigits 16 n)
+
+/-- `n` in base 2. -/
+def bin (n : Nat) : String := String.mk (Nat.toDigits 2 n)
+
+/-- `n` in base 8. -/
+def oct (n : Nat) : String := String.mk (Nat.toDigits 8 n)
+
+/-- Reversed digits with a `,` after every third. -/
+def grp : List Char → Nat → List Char
+  | [], _ => []
+  | d :: rest, i => (if i > 0 && i % 3 == 0 then [',', d] else [d]) ++ grp rest (i + 1)
+
+/-- `n` with `,` between groups of three digits. -/
+def thousands (n : Nat) : String := String.mk (grp (toString n).data.reverse 0).reverse
+
+/-- `x` with `d` digits after the point (rounded half away from zero). -/
+def fixed (x : Float) (d : Nat) : String :=
+  let neg := x < 0.0
+  let ax := if neg then 0.0 - x else x
+  let scale := (10 ^ d).toFloat
+  let n := (ax * scale + 0.5).floor.toNat
+  let ip := n / 10 ^ d
+  let fp := n % 10 ^ d
+  let fs := if d == 0 then "" else "." ++ String.leftpad d '0' (toString fp)
+  (if neg && n != 0 then "-" else "") ++ toString ip ++ fs
+
+end Format

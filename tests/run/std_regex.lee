@@ -1,0 +1,50 @@
+-- v1.4: regular expressions (Pike VM, linear time).
+import Std.Regex
+
+def t (pat text : String) : String :=
+  match Regex.compile pat with
+  | none => "bad pattern"
+  | some r =>
+    match r.find? text with
+    | none => "no"
+    | some m => m.str ++ " " ++ toString m.groups
+
+def main : IO Unit := do
+  IO.println (t "a+b" "xaaab")
+  IO.println (t "(\\w+)@(\\w+)\\.com" "mail bob@example.com now")
+  IO.println (t "^\\d{3}-\\d{4}$" "555-1234")
+  IO.println (t "^\\d{3}-\\d{4}$" "555-12345")
+  IO.println (t "colou?r" "the color red")
+  IO.println (t "(a|b)*c" "zzababc")
+  IO.println (t "<.+?>" "<a><b>")
+  IO.println (t "<.+>" "<a><b>")
+  IO.println (t "[^aeiou ]+" "  queue strength")
+  IO.println (t "\\bcat\\b" "concat cat")
+  IO.println (t "(x)?y" "y")
+  IO.println (t "a{2,3}" "aaaa")
+  IO.println (t "(a*)*b" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac")
+  IO.println (t "(" "x")
+  let r := (Regex.compile "(\\w+)@(\\w+)\\.com").get!
+  IO.println (r.replaceAll "a@b.com, c@d.com" "<$1 at $2>")
+  IO.println (toString ((Regex.compile ",\\s*").get!.split "a, b,c ,  d"))
+  IO.println (toString (((Regex.compile "\\d+").get!.findAll "1 22 333").map Regex.Match.str))
+  IO.println (toString ((Regex.compile "[a-c]+").get!.fullMatch "abcab"))
+
+-- expect: aaab []
+-- expect: bob@example.com [(some bob), (some example)]
+-- expect: 555-1234 []
+-- expect: no
+-- expect: color []
+-- expect: ababc [(some b)]
+-- expect: <a> []
+-- expect: <a><b> []
+-- expect: q []
+-- expect: cat []
+-- expect: y [none]
+-- expect: aaa []
+-- expect: no
+-- expect: bad pattern
+-- expect: <a at b>, <c at d>
+-- expect: [a, b, c , d]
+-- expect: [1, 22, 333]
+-- expect: true

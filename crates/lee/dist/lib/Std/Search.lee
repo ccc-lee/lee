@@ -1,0 +1,40 @@
+/-!
+Searching sorted arrays. `import Std.Search`.
+
+```
+let a := Array.ofList [1, 3, 5, 7]
+a.binSearch 5 (· < ·)       -- some 2
+a.lowerBound 4 (· < ·)      -- 2 (the first index whose element is not below 4)
+```
+-/
+
+namespace Array
+
+/-- The first index `i` in `[lo, hi)` with `¬ lt a[i] x` (the array is
+sorted by `lt`). -/
+partial def lowerBoundIn {α : Type} [Inhabited α] (a : Array α) (x : α) (lt : α → α → Bool)
+    (lo hi : Nat) : Nat :=
+  if lo < hi then
+    let mid := (lo + hi) / 2
+    if lt (a.get! mid) x then lowerBoundIn a x lt (mid + 1) hi else lowerBoundIn a x lt lo mid
+  else lo
+
+/-- The first index whose element is not below `x`. -/
+def lowerBound {α : Type} [Inhabited α] (a : Array α) (x : α) (lt : α → α → Bool) : Nat :=
+  a.lowerBoundIn x lt 0 a.size
+
+/-- The first index whose element is above `x`. -/
+def upperBound {α : Type} [Inhabited α] (a : Array α) (x : α) (lt : α → α → Bool) : Nat :=
+  a.lowerBoundIn x (fun y z => !lt z y) 0 a.size
+
+/-- An index holding `x`, if any. -/
+def binSearch {α : Type} [Inhabited α] (a : Array α) (x : α) (lt : α → α → Bool) : Option Nat :=
+  let i := a.lowerBound x lt
+  if i < a.size && !lt x (a.get! i) then some i else none
+
+/-- Inserts `x` keeping the array sorted. -/
+def insertSorted {α : Type} [Inhabited α] (a : Array α) (x : α) (lt : α → α → Bool) : Array α :=
+  let i := a.upperBound x lt
+  Array.ofList (a.toList.take i ++ [x] ++ a.toList.drop i)
+
+end Array

@@ -1,0 +1,25 @@
+-- v1.4: priority queue, bit set, binary search.
+import Std.PriorityQueue
+import Std.BitSet
+import Std.Search
+
+def main : IO Unit := do
+  let q := PriorityQueue.ofList (fun (a b : Nat) => a < b) [5, 1, 4, 9, 2, 8]
+  IO.println (toString q.min?)
+  IO.println (toString q.toSortedList)
+  let mq := PriorityQueue.ofList (fun (a b : Nat) => b < a) [5, 1, 4]
+  IO.println (toString mq.toSortedList)
+  let s := BitSet.ofList [1, 5, 64]
+  IO.println s!"{s.contains 5} {s.contains 6} {s.size}"
+  IO.println (toString ((s.union (BitSet.ofList [2])).erase 5).toList)
+  let a := Array.ofList [1, 3, 5, 7]
+  IO.println s!"{a.binSearch 5 (fun x y => x < y)} {a.binSearch 4 (fun x y => x < y)} {a.lowerBound 4 (fun x y => x < y)}"
+  IO.println (toString (a.insertSorted 4 (fun x y => x < y)).toList)
+
+-- expect: (some 1)
+-- expect: [1, 2, 4, 5, 8, 9]
+-- expect: [5, 4, 1]
+-- expect: true false 3
+-- expect: [1, 2, 64]
+-- expect: (some 2) none 2
+-- expect: [1, 3, 4, 5, 7]
