@@ -237,15 +237,39 @@ pub fn resolve(p: &Project, update: Option<&[String]>) -> Result<Vec<Resolved>, 
 }
 
 /// Sets `LEE_PACKAGES` for the project around the current directory.
+/// The `[ffi]` entries of the project and its dependencies (`build`,
+/// `run`), set by `setup`.
+static FFI: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
+
+/// What `lee build` adds to the C compiler's command line from `lee.toml`.
+pub fn ffi_build() -> Vec<String> {
+    FFI.get().map(|f| f.0.clone()).unwrap_or_default()
+}
+
+/// The libraries `lee run` loads from `lee.toml`.
+pub fn ffi_run() -> Vec<String> {
+    FFI.get().map(|f| f.1.clone()).unwrap_or_default()
+}
+
 pub fn setup() -> Result<(), String> {
     let Some(p) = project::find() else {
         return Ok(());
     };
     let p = p?;
+    let (mut fb, mut fr) = (p.ffi_paths(&p.ffi_build), p.ffi_paths(&p.ffi_run));
     if p.deps.is_empty() {
+        let _ = FFI.set((fb, fr));
         return Ok(());
     }
     let rs = resolve(&p, None)?;
+    // A dependency's `[ffi]` comes along (`lee add leegui`, then `lee build`).
+    for r in &rs {
+        if let Ok(d) = project::load_at(&r.root) {
+            fb.extend(d.ffi_paths(&d.ffi_build));
+            fr.extend(d.ffi_paths(&d.ffi_run));
+        }
+    }
+    let _ = FFI.set((fb, fr));
     let v: Vec<String> = rs
         .iter()
         .map(|r| {

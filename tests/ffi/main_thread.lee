@@ -1,0 +1,15 @@
+-- A `--ffi` library that defines `lee_platform_main` gets the process main
+-- thread; the Lee program runs on another thread when it calls `run_lee`
+-- (tests/ffi/main_thread.c), under `lee build` and `lee run` alike.
+-- expect: hook on the main thread: 1
+-- expect: Lee main on the main thread: 0
+
+@[extern_c "lee_test_hook_on_main"]
+opaque hookOnMain : IO UInt64
+
+@[extern_c "lee_test_lee_on_main"]
+opaque leeOnMain : IO UInt64
+
+def main : IO Unit := do
+  IO.println s!"hook on the main thread: {(← hookOnMain).toNat}"
+  IO.println s!"Lee main on the main thread: {(← leeOnMain).toNat}"

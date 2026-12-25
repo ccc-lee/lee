@@ -183,6 +183,22 @@ fn load_libs(t: &mut Table) -> Result<(), String> {
     Ok(())
 }
 
+/// The `lee_platform_main` hook of the `--ffi` libraries, if one defines
+/// it: `int lee_platform_main(int argc, char **argv, void (*run_lee)(void))`
+/// takes the process main thread and runs the program through `run_lee`.
+/// Loads the libraries.
+pub fn platform_main() -> Result<Option<usize>, String> {
+    let mut t = TABLE.lock().unwrap();
+    if t.libs.is_empty() && std::env::var_os("LEE_FFI_LIBS").is_none() {
+        return Ok(None);
+    }
+    load_libs(&mut t)?;
+    let c = CString::new("lee_platform_main").unwrap();
+    // SAFETY: as in `resolve`.
+    let p = unsafe { dlsym(dlopen(std::ptr::null(), RTLD_NOW), c.as_ptr()) };
+    Ok(if p.is_null() { None } else { Some(p as usize) })
+}
+
 fn resolve(i: u32) -> Result<usize, String> {
     let mut t = TABLE.lock().unwrap();
     if let Some(p) = t.ptrs[i as usize] {

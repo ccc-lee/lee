@@ -61,6 +61,8 @@ _Noreturn void lee_panic(const char *msg);
 
 /* Program entry: runs `run` on a large stack. */
 int lee_main(int argc, char **argv, rv (*run)(void));
+/* The hook for the process main thread (see lee.c); a `--ffi` library may define it. */
+int lee_platform_main(int argc, char **argv, void (*run_lee)(void));
 
 /* `@[extern_c]` and `@[export_c]`: a `Nat` below 2^64 as a `uint64_t`
    (consumed; panics if it is larger) and back. */

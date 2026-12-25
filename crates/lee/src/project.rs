@@ -28,6 +28,44 @@ pub struct Project {
     pub repository: Option<String>,
     /// `[dependencies]`, in file order.
     pub deps: Vec<Dep>,
+    /// `[ffi]`: `build`, what `lee build` adds to the C compiler's command
+    /// line (`--ffi`: libraries, `-framework X`, `-Wl,…`), and `run`, the
+    /// libraries or `.c` files `lee run` loads; paths relative to `root`.
+    pub ffi_build: Vec<String>,
+    pub ffi_run: Vec<String>,
+}
+
+impl Project {
+    /// `[ffi]` entries with relative paths made absolute: an entry that
+    /// is not an option (`-…`) and names a file or directory under `root`.
+    pub fn ffi_paths(&self, entries: &[String]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|e| {
+                let p = self.root.join(e);
+                if !e.starts_with('-') && !Path::new(e).is_absolute() && p.exists() {
+                    p.to_string_lossy().into_owned()
+                } else {
+                    e.clone()
+                }
+            })
+            .collect()
+    }
+}
+
+/// `["a", "b"]`: the strings.
+fn string_array(v: &str) -> Option<Vec<String>> {
+    let v = v.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut out = Vec::new();
+    let mut rest = v.trim();
+    while !rest.is_empty() {
+        let r = rest.strip_prefix('"')?;
+        let end = r.find('"')?;
+        out.push(r[..end].to_string());
+        rest = r[end + 1..].trim_start();
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    }
+    Some(out)
 }
 
 /// A dependency: `name = { path = "..." }` or
@@ -227,6 +265,7 @@ fn load(root: &Path) -> Result<Project, String> {
     let (mut name, mut main, mut version, mut description, mut repository) =
         (None, None, None, None, None);
     let mut deps = Vec::new();
+    let (mut ffi_build, mut ffi_run) = (Vec::new(), Vec::new());
     for (i, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -246,6 +285,34 @@ fn load(root: &Path) -> Result<Project, String> {
                 return Err(format!("{}:{}: `{}` twice", path.display(), i + 1, d.name));
             }
             deps.push(d);
+            continue;
+        }
+        if section == "ffi" {
+            let (k, v) = line.split_once('=').ok_or_else(|| {
+                format!(
+                    "{}:{}: expected `build = [\"...\"]` or `run = [\"...\"]`",
+                    path.display(),
+                    i + 1
+                )
+            })?;
+            let v = string_array(v).ok_or_else(|| {
+                format!(
+                    "{}:{}: expected a list of strings on one line",
+                    path.display(),
+                    i + 1
+                )
+            })?;
+            match k.trim() {
+                "build" => ffi_build = v,
+                "run" => ffi_run = v,
+                k => {
+                    return Err(format!(
+                        "{}:{}: unknown key `{k}` under [ffi] (`build`, `run`)",
+                        path.display(),
+                        i + 1
+                    ))
+                }
+            }
             continue;
         }
         if section != "package" {
@@ -276,6 +343,8 @@ fn load(root: &Path) -> Result<Project, String> {
         description: description.unwrap_or_default(),
         repository,
         deps,
+        ffi_build,
+        ffi_run,
     })
 }
 

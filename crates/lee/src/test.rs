@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: lee test [-j N] [FILTER] [FILE|DIR...]";
+const USAGE: &str = "usage: lee test [-j N] [--ffi LIB]... [FILTER] [FILE|DIR...]";
 
 fn collect(p: &Path, out: &mut Vec<PathBuf>) {
     if p.is_dir() {
@@ -49,13 +49,23 @@ fn show(p: &Path) -> String {
 }
 
 /// `None` when the test passes; else what went wrong.
-fn run_one(exe: &Path, f: &Path) -> Option<String> {
+fn run_one(exe: &Path, f: &Path, ffi: &[String]) -> Option<String> {
     let src = match std::fs::read_to_string(f) {
         Ok(s) => s,
         Err(e) => return Some(format!("cannot read: {e}")),
     };
     let errors = directives(&src, "error");
-    let lee = |cmd: &str| Command::new(exe).arg(cmd).arg(f).output();
+    // `--ffi` goes to `lee run` (as `[ffi]` in `lee.toml` does by itself).
+    let lee = |cmd: &str| {
+        let mut c = Command::new(exe);
+        c.arg(cmd);
+        if cmd == "run" {
+            for l in ffi {
+                c.arg("--ffi").arg(l);
+            }
+        }
+        c.arg(f).output()
+    };
     if !errors.is_empty() {
         let o = match lee("check") {
             Ok(o) => o,
@@ -136,6 +146,7 @@ pub fn main(args: &[String]) -> ExitCode {
         });
     let mut paths = Vec::new();
     let mut filter = None;
+    let mut ffi: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -143,6 +154,18 @@ pub fn main(args: &[String]) -> ExitCode {
                 Some(n) if n > 0 => jobs = n,
                 _ => {
                     eprintln!("lee test: `-j` needs a positive number\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            "--ffi" => match it.next() {
+                // Absolute, as each test runs in its own directory's terms.
+                Some(l) => ffi.push(
+                    std::fs::canonicalize(l)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|_| l.clone()),
+                ),
+                None => {
+                    eprintln!("lee test: `--ffi` needs a file\n{USAGE}");
                     return ExitCode::from(2);
                 }
             },
@@ -207,7 +230,7 @@ pub fn main(args: &[String]) -> ExitCode {
             sc.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let Some(f) = files.get(i) else { break };
-                let r = run_one(&exe, f);
+                let r = run_one(&exe, f, &ffi);
                 {
                     let _g = print.lock().unwrap();
                     let verdict = if r.is_none() { "ok" } else { "FAILED" };

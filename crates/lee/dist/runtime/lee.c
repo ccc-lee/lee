@@ -2294,15 +2294,11 @@ static void *run_thread(void *arg) {
     return NULL;
 }
 
-int lee_main(int argc, char **argv, rv (*run)(void)) {
-    g_argc = argc;
-    g_argv = argv;
-    g_run = run;
-    static char outbuf[1 << 16];
-    setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+/* Runs the Lee program's `main` and returns when it ends: on a new thread
+   with a 1 GiB stack (on bare targets, `LEE_NO_THREADS`: no threads, the
+   main stack). */
+static void lee_run_program(void) {
 #ifdef LEE_NO_THREADS
-    /* Bare targets (newlib, `riscv64-unknown-elf`): no threads, the main
-       stack. */
     run_thread(NULL);
 #else
     pthread_attr_t attr;
@@ -2313,7 +2309,30 @@ int lee_main(int argc, char **argv, rv (*run)(void)) {
     pthread_join(t, NULL);
 #endif
     fflush(stdout);
+}
+
+/* What the process main thread does. A library linked in (`--ffi`) may
+   define `lee_platform_main` to keep the main thread for itself (a GUI
+   event loop must run there on macOS) and call `run_lee` from another
+   thread; `run_lee` returns when the Lee program's `main` ends, and the
+   hook's result is the exit status. This weak default just runs the
+   program. `lee run` calls the same hook from the VM. */
+__attribute__((weak)) int lee_platform_main(int argc, char **argv, void (*run_lee)(void)) {
+    (void)argc;
+    (void)argv;
+    run_lee();
     return 0;
+}
+
+int lee_main(int argc, char **argv, rv (*run)(void)) {
+    g_argc = argc;
+    g_argv = argv;
+    g_run = run;
+    static char outbuf[1 << 16];
+    setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+    int r = lee_platform_main(argc, argv, lee_run_program);
+    fflush(stdout);
+    return r;
 }
 
 /* `@[extern_c]` strings. */

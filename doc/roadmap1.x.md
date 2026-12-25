@@ -149,6 +149,8 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] Freestanding 模式：不連結 libc、`#[no_alloc]` 子集（編譯期檢查不配置）、自訂 allocator
 - [ ] `volatile` 存取、inline assembly、`repr(C)`、section、linker script
 - [ ] FFI 的結構參數
+- [x] FFI 函式庫取得行程主執行緒的掛鉤 `lee_platform_main`（GUI 事件迴圈，leegui #1、#2；原生與 `lee run`）；`lee.toml` 的 `[ffi]` 連結參數，依賴套件一併帶上（leegui #3）；`lee test --ffi`（leeai #3）
+- [ ] `@[export_c]` 的 `String` 參數與結果、把 Lee 閉包交給 C 當回呼（leegui #4，低優先）
 - [ ] effect 追蹤：`Alloc`、`Unsafe`（`Ptr` 的使用不再完全由使用者負責）
 - [ ] 在 QEMU 上執行 Lee 編譯出的 RISC-V 64 程式（freestanding，沒有 newlib）
 

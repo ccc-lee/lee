@@ -4,6 +4,7 @@ mod deps;
 mod doc;
 mod fmt;
 mod lsp;
+mod mainthread;
 mod project;
 mod registry;
 mod selfupdate;
@@ -502,6 +503,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         .arg(&c_path)
         .arg(rt.join("lee.c"))
         .args(&o.ffi)
+        .args(deps::ffi_build())
         .args(&virt)
         .args(["-o", &out])
         .args(if bare {
@@ -527,7 +529,8 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
 /// The shared libraries for `run --ffi`: `.c` files are compiled first.
 fn ffi_libs(o: &Opts) -> Result<Vec<String>, String> {
     let mut libs = Vec::new();
-    for (i, f) in o.ffi.iter().enumerate() {
+    let all: Vec<String> = o.ffi.iter().cloned().chain(deps::ffi_run()).collect();
+    for (i, f) in all.iter().enumerate() {
         if !f.ends_with(".c") {
             libs.push(f.clone());
             continue;
@@ -616,16 +619,38 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
         }
     }
     if el.env().get("main").is_some() {
-        let r = prog
-            .eval(&lee_core::Expr::cnst("main".into(), vec![]))
-            .and_then(|v| prog.run_io(v));
-        if let Err(e) = r {
+        // `main`: `None` on success, else the exit status.
+        let run_main = |prog: &mut lee_vm::Program| -> Option<u8> {
+            let r = prog
+                .eval(&lee_core::Expr::cnst("main".into(), vec![]))
+                .and_then(|v| prog.run_io(v));
             prog.flush();
-            if let Some(c) = lee_vm::vm::exit_code(&e) {
-                return ExitCode::from(c);
+            match r {
+                Ok(_) => None,
+                Err(e) => {
+                    if let Some(c) = lee_vm::vm::exit_code(&e) {
+                        return Some(c);
+                    }
+                    eprintln!("{file}: {e}");
+                    Some(1)
+                }
             }
-            eprintln!("{file}: {e}");
-            return ExitCode::from(1);
+        };
+        // A `--ffi` library's `lee_platform_main` takes the main thread.
+        let hook = match lee_vm::ffi::platform_main() {
+            Ok(h) => h,
+            Err(e) => {
+                eprintln!("lee run: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        if let Some(h) = hook {
+            let mut argv = vec![file.clone()];
+            argv.extend(prog.m.args.iter().cloned());
+            mainthread::run_with_hook(h, argv, || run_main(&mut prog));
+        }
+        if let Some(c) = run_main(&mut prog) {
+            return ExitCode::from(c);
         }
     }
     prog.flush();
@@ -674,16 +699,17 @@ fn main() -> ExitCode {
     // Elaboration recurses deeply (evaluation in `decide` and `run_tac`):
     // every command gets a larger stack. 256 MiB is reserved, not used:
     // evaluation stops at 20000 levels, about 70 MB in all.
-    std::thread::Builder::new()
+    // The main thread serves `lee_platform_main` hooks (`mainthread`).
+    let rx = mainthread::init();
+    let worker = std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(|| {
             let c = real_main();
             cache_stats();
             c
         })
-        .expect("spawn")
-        .join()
-        .unwrap_or(ExitCode::from(3))
+        .expect("spawn");
+    mainthread::serve(rx, worker).unwrap_or(ExitCode::from(3))
 }
 
 fn real_main() -> ExitCode {

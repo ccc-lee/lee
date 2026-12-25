@@ -564,3 +564,51 @@ fn exit_codes() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// `[ffi]` in a dependency's `lee.toml`: its C code comes along to
+/// `lee build` and `lee run` of a project that depends on it, and its
+/// `lee_platform_main` takes the process main thread.
+#[test]
+fn ffi_from_dependency() {
+    if Command::new("cc").arg("--version").output().is_err() {
+        return;
+    }
+    let tmp = scratch("ffi");
+    ok(&lee(&tmp, &["new", "--lib", "mtlib"]));
+    ok(&lee(&tmp, &["new", "app"]));
+    let lib = tmp.join("mtlib");
+    std::fs::create_dir_all(lib.join("native")).unwrap();
+    let c = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ffi/main_thread.c");
+    std::fs::copy(c, lib.join("native/hook.c")).unwrap();
+    let toml = std::fs::read_to_string(lib.join("lee.toml")).unwrap();
+    std::fs::write(
+        lib.join("lee.toml"),
+        toml + "\n[ffi]\nbuild = [\"native/hook.c\"]\nrun = [\"native/hook.c\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("src/Lib.lee"),
+        "@[extern_c \"lee_test_hook_on_main\"]\nopaque hookOnMain : IO UInt64\n",
+    )
+    .unwrap();
+    let app = tmp.join("app");
+    ok(&lee(&app, &["add", "mtlib", "--path", "../mtlib"]));
+    std::fs::write(
+        app.join("src/Main.lee"),
+        "import mtlib\n\ndef main : IO Unit := do\n  IO.println s!\"hook on main: {(← hookOnMain).toNat}\"\n",
+    )
+    .unwrap();
+    assert_eq!(ok(&lee(&app, &["run"])), "hook on main: 1\n");
+    ok(&lee(&app, &["build"]));
+    let out = Command::new(app.join("build/app")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hook on main: 1\n");
+    // A key `[ffi]` does not know.
+    std::fs::write(
+        app.join("lee.toml"),
+        "[package]\nname = \"app\"\n\n[ffi]\nlink = [\"x\"]\n",
+    )
+    .unwrap();
+    let bad = lee(&app, &["check"]);
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown key `link`"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
