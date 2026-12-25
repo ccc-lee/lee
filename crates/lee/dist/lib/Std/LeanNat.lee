@@ -30,7 +30,7 @@ theorem lean_div_zero (x : Nat) : Lean.Nat.div x 0 = 0 := rfl
 theorem div_eq (x y : Nat) : Lean.Nat.div x y = x / y := by
   cases y with
   | zero =>
-    rw [div_zero]
+    rw [div_zero]; rfl
   | succ k =>
     have lo := Nat.div_mul_le x (k + 1) (by omega)
     have hi := Nat.lt_div_mul_add x (k + 1) (by omega)

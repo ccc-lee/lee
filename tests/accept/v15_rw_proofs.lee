@@ -7,7 +7,7 @@ def F (n : Nat) (h : n < 0 + 5) : Nat := n
 
 theorem rw_outside_proof (n : Nat) (h : n < 5) :
     F n (Eq.mpr (congrArg (fun x => n < x) (Nat.zero_add 5)) h) + (0 + 1) = n + 1 unfolding F := by
-  rw [Nat.zero_add]
+  rw [Nat.zero_add]; rfl
 
 theorem rw_at_outside_proof (n m : Nat) (h : n < 5)
     (e : F n (Eq.mpr (congrArg (fun x => n < x) (Nat.zero_add 5)) h) + (0 + 1) = m) : n + 1 = m unfolding F := by

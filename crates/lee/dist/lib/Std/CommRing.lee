@@ -225,7 +225,7 @@ theorem rclean_sound (ctx : List R) : (p : List ((Nat × Nat) × List Nat)) → 
         exact h
       have z' : (rc t.1 : R) = ((0 : Int) : R) := by
         show ((cval t.1 : Int) : R) = ((0 : Int) : R)
-        rw [z]
+        rw [z]; rfl
       rw [z', CommRing.zero_mul, CommRing.zero_add]
     · show rpden ctx (cond (Nat.beq t.1.1 t.1.2) (iclean p) (t :: iclean p)) = rc t.1 * rmden ctx t.2 + rpden ctx p
       rw [Nat.bool_eq_false (Nat.beq t.1.1 t.1.2) h]

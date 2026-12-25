@@ -544,7 +544,7 @@ theorem step_ecall_mem (m : Machine) (ppc : Nat) (i : RiscV.Instr)
             else some { m with cpu := memExec m.cpu pa i, time := m.time + 1 }
         | none => plainStep m i)
   have hm : memAccess m.cpu i = none := by
-    rw [he]
+    rw [he]; rfl
   rw [hm]
   show Happens (fun (m' : Machine) => m'.cpu.mem = m.cpu.mem) (plainStep m i)
   rw [he]

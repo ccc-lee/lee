@@ -108,11 +108,11 @@ theorem subNatNat_of_lt {a b : Nat} (h : a < b) : subNatNat a b = .negSucc (b - 
 theorem eta : (i : Int) → subNatNat (posPart i) (negPart i) = i unfolding posPart negPart
   | .ofNat n => by
     show subNatNat n 0 = .ofNat n
-    rw [subNatNat_of_le (Nat.zero_le n)]
+    rw [subNatNat_of_le (Nat.zero_le n)]; rfl
   | .negSucc n => by
     show subNatNat 0 (n + 1) = .negSucc n
     have l : 0 < n + 1 := by omega
-    rw [subNatNat_of_lt l]
+    rw [subNatNat_of_lt l]; rfl
 
 theorem part_zero : (i : Int) → posPart i = 0 ∨ negPart i = 0 unfolding posPart negPart
   | .ofNat _ => Or.inr rfl
@@ -508,7 +508,7 @@ theorem part_sound (ctx : List Int) : (t : ITerm) →
     unfolding ITerm.denote ITerm.part Term.denote Int.sub
   | .num n => by
     show Int.ofNat n = Int.subNatNat n 0
-    rw [Int.subNatNat_of_le (Nat.zero_le n)]
+    rw [Int.subNatNat_of_le (Nat.zero_le n)]; rfl
   | .var i => by
     show iget ctx i = Int.subNatNat (Omega.get (parts ctx) (2 * i)) (Omega.get (parts ctx) (2 * i + 1))
     rw [get_parts_pos, get_parts_neg, Int.eta]
@@ -553,13 +553,13 @@ theorem natCast_eq (n : Nat) : (n : Int) = ofNat n := rfl
 theorem natCast_add (a b : Nat) : ((a + b : Nat) : Int) = (a : Int) + (b : Int)
     unfolding add posPart negPart := by
   show ofNat (a + b) = subNatNat (a + b) (0 + 0)
-  rw [subNatNat_of_le (Nat.zero_le _)]
+  rw [subNatNat_of_le (Nat.zero_le _)]; rfl
 
 theorem natCast_mul (a b : Nat) : ((a * b : Nat) : Int) = (a : Int) * (b : Int)
     unfolding mul posPart negPart := by
   show ofNat (a * b) = subNatNat (a * b + 0 * 0) (a * 0 + 0 * b)
   rw [Nat.zero_mul, Nat.mul_zero, Nat.zero_mul, Nat.add_zero, Nat.add_zero]
-  rw [subNatNat_of_le (Nat.zero_le _)]
+  rw [subNatNat_of_le (Nat.zero_le _)]; rfl
 
 theorem natCast_le {a b : Nat} : (a : Int) ≤ (b : Int) ↔ a ≤ b unfolding le posPart negPart := by
   show a + 0 ≤ b + 0 ↔ a ≤ b
@@ -733,7 +733,7 @@ theorem natAbs_zero_iff {a : Int} : natAbs a = 0 ↔ a = 0 unfolding natAbs posP
     unfold natAbs at h
     omega
   · intro h
-    rw [h]
+    rw [h]; rfl
 
 /-! ## Division by a natural number that divides -/
 
@@ -772,7 +772,7 @@ theorem divNat_mul {a : Int} {g : Nat} (hg : 0 < g) (h : Nat.dvd g (natAbs a)) :
     rw [m, ← natCast_eq, ← natCast_eq, ← natCast_mul, Nat.mul_comm, ← hc']
     have z : neg (ofNat (n + 1)) = subNatNat 0 (n + 1) := rfl
     show neg (ofNat (n + 1)) = negSucc n
-    rw [z, subNatNat_of_lt (show 0 < n + 1 by omega)]
+    rw [z, subNatNat_of_lt (show 0 < n + 1 by omega)]; rfl
 
 theorem natAbs_divNat (a : Int) (g : Nat) : natAbs (divNat a g) = natAbs a / g
     unfolding divNat natAbs posPart negPart := by
@@ -780,7 +780,7 @@ theorem natAbs_divNat (a : Int) (g : Nat) : natAbs (divNat a g) = natAbs a / g
   | ofNat n => rfl
   | negSucc n =>
     show natAbs (neg (ofNat ((n + 1) / g))) = (0 + (n + 1)) / g
-    rw [natAbs_neg, Nat.zero_add]
+    rw [natAbs_neg, Nat.zero_add]; rfl
 
 end Int
 
@@ -930,7 +930,7 @@ theorem ipden_mul (ctx : List Int) : (p q : List ((Nat × Nat) × List Nat)) →
 
 theorem cval_num (n : Nat) : cval (n, 0) = Int.ofNat n := by
   show Int.subNatNat n 0 = Int.ofNat n
-  rw [Int.subNatNat_of_le (Nat.zero_le n)]
+  rw [Int.subNatNat_of_le (Nat.zero_le n)]; rfl
 
 theorem cval_neg_one : cval (0, 1) = -(Int.ofNat 1) unfolding Int.neg Int.posPart Int.negPart := rfl
 
@@ -1165,7 +1165,7 @@ def sgn : Int → Int
 
 theorem negSucc_eq (k : Nat) : Int.negSucc k = -((k + 1 : Nat) : Int) unfolding neg subNatNat posPart negPart := by
   show negSucc k = subNatNat 0 (k + 1)
-  rw [subNatNat_of_lt (show 0 < k + 1 by omega)]
+  rw [subNatNat_of_lt (show 0 < k + 1 by omega)]; rfl
 
 theorem mul_sgn (a : Int) : a * sgn a = (natAbs a : Int) unfolding sgn natAbs posPart negPart mul subNatNat := by
   cases a with
@@ -1174,7 +1174,7 @@ theorem mul_sgn (a : Int) : a * sgn a = (natAbs a : Int) unfolding sgn natAbs po
     | zero => rfl
     | succ k =>
       show ofNat (k + 1) * 1 = ofNat (k + 1 + 0)
-      rw [Int.mul_one']
+      rw [Int.mul_one']; rfl
   | negSucc k =>
     show negSucc k * -1 = ofNat (0 + (k + 1))
     rw [negSucc_eq, Nat.zero_add]

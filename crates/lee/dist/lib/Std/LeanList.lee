@@ -18,7 +18,7 @@ theorem length_eq {α : Type} (l : List α) : Lean.List.length l = l.length
   | nil => rfl
   | cons a as ih =>
     have e : Lean.List.length (a :: as) = Lean.List.length as + 1 := Lean.List.length_cons
-    rw [e, ih]
+    rw [e, ih]; rfl
 
 theorem append_eq {α : Type} (as bs : List α) : Lean.List.append as bs = as ++ bs
     unfolding List.append := by
@@ -26,7 +26,7 @@ theorem append_eq {α : Type} (as bs : List α) : Lean.List.append as bs = as ++
   | nil => rfl
   | cons a as ih =>
     have e : Lean.List.append (a :: as) bs = a :: Lean.List.append as bs := Lean.List.cons_append
-    rw [e, ih]
+    rw [e, ih]; rfl
 
 theorem map_eq {α β : Type} (f : α → β) (l : List α) : Lean.List.map f l = l.map f
     unfolding List.map := by
@@ -34,7 +34,7 @@ theorem map_eq {α β : Type} (f : α → β) (l : List α) : Lean.List.map f l 
   | nil => rfl
   | cons a as ih =>
     have e : Lean.List.map f (a :: as) = f a :: Lean.List.map f as := Lean.List.map_cons
-    rw [e, ih]
+    rw [e, ih]; rfl
 
 theorem reverseAux_eq {α : Type} (as acc : List α) :
     Lean.List.reverseAux as acc = List.reverseAux as acc unfolding List.reverseAux := by
@@ -45,7 +45,7 @@ theorem reverseAux_eq {α : Type} (as acc : List α) :
     intro acc
     have e : Lean.List.reverseAux (a :: as) acc = Lean.List.reverseAux as (a :: acc) :=
       Lean.List.reverseAux_cons
-    rw [e, ih]
+    rw [e, ih]; rfl
 
 theorem reverse_eq {α : Type} (l : List α) : Lean.List.reverse l = l.reverse
     unfolding List.reverse :=

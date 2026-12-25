@@ -740,7 +740,7 @@ theorem step_store (m : Machine) (ppc pa : Nat) (wd : Width) (rs1 rs2 off : Nat)
       | none => some (Machine.trap { m with time := m.time + 1 } 15 (add (m.cpu.reg rs1) off))
       | some pa => some { m with time := m.time + 1,
           cpu := memExec m.cpu pa (.store wd rs1 rs2 off) }) = _
-  rw [ht]
+  rw [ht]; rfl
 
 /-- Isolation for a machine step: a store whose bytes lie in pages `P`
 rejects keeps every address space whose tables lie in pages `P` accepts
@@ -841,7 +841,7 @@ theorem step_load (m : Machine) (ppc pa : Nat) (wd : Width) (u : Bool) (rd rs1 o
       | none => some (Machine.trap { m with time := m.time + 1 } 13 (add (m.cpu.reg rs1) off))
       | some pa => some { m with time := m.time + 1,
           cpu := memExec m.cpu pa (.load wd u rd rs1 off) }) = _
-  rw [ht]
+  rw [ht]; rfl
 
 /-- A load step leaves memory as it was, and the value it loads depends
 only on the bytes it reads: memory that agrees on the loaded page gives

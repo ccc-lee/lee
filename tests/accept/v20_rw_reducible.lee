@@ -1,0 +1,32 @@
+-- v2.0: the `rfl` that `rw` tries at the end works at reducible
+-- transparency, as in Lean: nothing is computed, and definitions do not
+-- unfold (leemath #10).
+import Std.Arith
+import Std.Int
+
+theorem t1 (l : List Nat) (h : l.length = 3) : l.length + 1 - 1 = 3 := by
+  rw [h]
+  omega
+
+theorem t2 (a b : Nat) (h : a = b) : a + 1 = b + 1 := by
+  rw [h]
+
+theorem t3 {α : Type} (a b : α) (s t : List α) :
+    b :: (s ++ a :: t) = b :: s ++ a :: t unfolding List.append := by
+  rfl
+
+-- `apply e ?_`: the `?_` is a goal (leemath #23)
+theorem congrT {f g : Nat → Nat} (h : ∀ x, f x = g x) (hf : f 0 = 1) : g 0 = 1 := by
+  rw [← h 0]
+  exact hf
+example : (fun x : Nat => x * 0 + 1) 0 = 1 := by
+  apply congrT (f := fun _ => 1) (g := fun x => x * 0 + 1) ?_ rfl
+  intro x
+  show 1 = x * 0 + 1
+  rfl
+
+-- `linarith` with goal `False` takes the carrier from the latest
+-- hypotheses it can work over (leemath #20)
+example (w : Int) (hw : w ≠ 0) (n : Nat) (hn : n ≤ 3) (M : Int)
+    (h7 : 4 * M ≤ 2 * M) (hpos : 0 < M) : False := by
+  linarith

@@ -221,12 +221,14 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 
 **v2.x 的主題是數學證明（2026-12-26 使用者決定：「要改什麼都可以，在 v2.x 把數學證明都搞定」）。** 以 leemath（移植 lean-minilib）為驗收：它的需求清單 `leemath/doc/lee-requests.md` 全部處理完，約 170 個依賴 Real 的模組能順利移植。
 
-- [ ] v2.0：`rw` 收尾的 `rfl` 改用 reducible 透明度（只展開 abbrev 與 instance、不計算數字），與 Lean 相同（leemath #10）；修好依賴舊行為的證明；移除 v1.x 標記淘汰的模組（`Std.Tensor`、`Std.TensorAD`、`Std.Nn`）
+- [x] v2.0：`rw` 收尾的 `rfl` 改用 reducible 透明度（只展開 abbrev 與 instance、不計算數字），與 Lean 相同（leemath #10）；修好依賴舊行為的證明（標準函式庫 76 處、測試與範例 10 處，各補一個 `rfl`），移植工具 `LEE_FIXRW` + `scripts/fixrw.py`；移除 v1.x 標記淘汰的模組（`Std.Tensor`、`Std.TensorAD`、`Std.Nn`）；`apply e ?_` 的 `?_` 成為目標（#23）
 - [ ] `omega`：代入等式後收緊整數上下界（Omega test 的 exact elimination），解 `p - 1 = 2m, m % 2 = 0 ⊢ p % 4 = 1` 這類（leemath #18）
-- [ ] 長上下文裡 `linarith` 失敗、同一式子單獨寫成引理卻能過（leemath 在 GaussInt 遇到，尚無重現檔）
+- [x] 長上下文裡 `linarith` 失敗（#20，v2.0）：目標是 `False` 時依序試各假設的型別（最新的先），Fourier–Motzkin 放棄時改用最近的幾個事實
+- [ ] 具名引數指定模式綁定的隱式參數（#21）
+- [ ] `variable` 的 instance binder 只在它的變數都用到時才加（#24，與 Lean 相同）
 - [ ] 語法：`induction … with | @step x y z …` 命名隱式欄位（#11）、`obtain ⟨a, -, b⟩`（#12）、多行 structure instance 不用逗號（#13）、`instance : DecidableEq T`（#14）
 - [ ] elaborator 的 structure eta（#15）
-- [ ] 函式庫：`Subtype`（`{x // p x}`）、`NeZero`、`List.Sublist`、`List.Nodup`／`Perm`／`Subset` 的引理、`LawfulBEq`、`Decidable (a ∈ l)`、`List.sum` 不限 `Nat`、`Nat.log2`（#16 與 leemath 移植時自行補上的項目）
+- [ ] 函式庫：`Subtype`（`{x // p x}`）、`NeZero`、`List.Sublist`、`List.Nodup`／`Perm`／`Subset` 的引理、`LawfulBEq`、`Decidable (a ∈ l)`、`List.sum` 不限 `Nat`、`Nat.log2`、`List.filter`／`flatMap`／`range` 的引理（#16、#22 與 leemath 移植時自行補上的項目）
 - [ ] `decide` 能跑過 `Fin n` 與有界的 `∀ x < n`（#17）
 
 ## 修改紀錄

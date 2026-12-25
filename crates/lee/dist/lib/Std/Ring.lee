@@ -180,7 +180,7 @@ theorem pden_pow (ctx : List Nat) (p : List (Nat × List Nat)) :
     (k : Nat) → pden ctx (ppow p k) = pden ctx p ^ k
   | 0 => by
     show 1 * 1 + 0 = pden ctx p ^ 0
-    rw [pow_zero]
+    rw [pow_zero]; rfl
   | k + 1 => by
     show pden ctx (pmul (ppow p k) p) = pden ctx p ^ (k + 1)
     rw [pden_mul, pden_pow ctx p k, pow_succ]
@@ -193,10 +193,10 @@ theorem norm_sound (ctx : List Nat) : (t : Term) → pden ctx (norm t) = Term.de
     · show pden ctx (cond (Nat.beq n 0) [] [(n, [])]) = n
       rw [Nat.bool_eq_false (Nat.beq n 0) h]
       show n * 1 + 0 = n
-      rw [Nat.mul_one]
+      rw [Nat.mul_one]; rfl
   | .var i => by
     show 1 * (Omega.get ctx i * 1) + 0 = Omega.get ctx i
-    rw [Nat.one_mul, Nat.mul_one]
+    rw [Nat.one_mul, Nat.mul_one]; rfl
   | .add a b => by
     show pden ctx (padd (norm a) (norm b)) = Term.denote ctx a + Term.denote ctx b
     rw [pden_add, norm_sound ctx a, norm_sound ctx b]

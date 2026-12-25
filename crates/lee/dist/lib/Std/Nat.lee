@@ -37,7 +37,7 @@ theorem sub_add_cancel' {n m : Nat} (h : m ≤ n) : n - m + m = n := by omega
 theorem one_pow (n : Nat) : 1 ^ n = 1 := by
   induction n with
   | zero => exact pow_zero 1
-  | succ n ih => rw [pow_succ, ih]
+  | succ n ih => rw [pow_succ, ih]; rfl
 
 theorem zero_pow {n : Nat} (h : 0 < n) : 0 ^ n = 0 := by
   cases n with
@@ -56,7 +56,7 @@ theorem pow_mul (a m n : Nat) : a ^ (m * n) = (a ^ m) ^ n := by
 
 theorem mul_pow (a b n : Nat) : (a * b) ^ n = a ^ n * b ^ n := by
   induction n with
-  | zero => rw [pow_zero, pow_zero, pow_zero]
+  | zero => rw [pow_zero, pow_zero, pow_zero]; rfl
   | succ n ih =>
     rw [pow_succ, pow_succ, pow_succ, ih]
     ring
@@ -74,7 +74,7 @@ theorem pow_le_pow_left {a b : Nat} (h : a ≤ b) (n : Nat) : a ^ n ≤ b ^ n :=
 
 theorem mod_self (n : Nat) : n % n = 0 := by
   cases n with
-  | zero => rw [Nat.mod_eq_sub]
+  | zero => rw [Nat.mod_eq_sub]; rfl
   | succ k =>
     have h := Nat.mul_mod_self 1 (k + 1) (by omega)
     rw [Nat.mul_one] at h

@@ -463,7 +463,7 @@ theorem append_of_mem {α : Type u} {a : α} {l : List α} (h : a ∈ l) : ∃ s
   | head as => exact ⟨[], as, rfl⟩
   | tail b _ ih =>
       obtain ⟨s, t, e⟩ := ih
-      exact ⟨b :: s, t, by rw [e]⟩
+      exact ⟨b :: s, t, by rw [e]; rfl⟩
 
 theorem mem_map_of_mem {α : Type u} {β : Type v} {f : α → β} {a : α} {as : List α} (h : a ∈ as) :
     f a ∈ as.map f unfolding List.map := by

@@ -89,7 +89,7 @@ theorem reverseAux_eq {α : Type u} : (as acc : List α) → reverseAux as acc =
   | [], acc => rfl
   | a :: as, acc => by
     show reverseAux as (a :: acc) = reverseAux as [a] ++ acc
-    rw [reverseAux_eq as (a :: acc), reverseAux_eq as [a], append_assoc]
+    rw [reverseAux_eq as (a :: acc), reverseAux_eq as [a], append_assoc]; rfl
 
 theorem reverse_nil {α : Type u} : reverse ([] : List α) = [] unfolding reverse reverseAux := rfl
 
@@ -106,12 +106,12 @@ theorem reverse_reverse {α : Type u} : (as : List α) → reverse (reverse as) 
     unfolding reverse reverseAux List.append
   | [] => rfl
   | a :: as => by
-    rw [reverse_cons, reverse_append, reverse_reverse as]
+    rw [reverse_cons, reverse_append, reverse_reverse as]; rfl
 
 theorem length_reverse {α : Type u} : (as : List α) → (reverse as).length = as.length
     unfolding List.length reverse reverseAux
   | [] => rfl
   | a :: as => by
-    rw [reverse_cons, length_append, length_reverse as]
+    rw [reverse_cons, length_append, length_reverse as]; rfl
 
 end List

@@ -80,7 +80,7 @@ theorem val_zeros : (n : Nat) → val (zeros n : List Bool) = 0 unfolding zeros 
   | n + 1 => by
       have ih := val_zeros n
       show val (false :: (zeros n : List Bool)) = 0
-      rw [val_cons, ih, bit_false]
+      rw [val_cons, ih, bit_false]; rfl
 
 theorem length_zeros : (n : Nat) → (zeros n : List Bool).length = n unfolding zeros List.replicate List.length
   | 0 => rfl

@@ -41,7 +41,7 @@ theorem decode_code : (a : Action) → decode a.code = a
     have h1 : 4 * v % 4 = 0 := by omega
     have h2 : 4 * v / 4 = v := by omega
     show (if 4 * v % 4 == 0 then Action.resume (4 * v / 4) else _) = Action.resume v
-    rw [h1, h2]
+    rw [h1, h2]; rfl
   | .exit => rfl
   | .yield => rfl
   | .kill => rfl

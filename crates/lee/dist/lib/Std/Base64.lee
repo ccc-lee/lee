@@ -120,10 +120,10 @@ theorem valNat_code (n : Nat) (h : n < 64) : valNat? (code n) = some n := by
           if_pos (show 48 ≤ n - 4 ∧ n - 4 ≤ 57 by omega), show n - 4 + 4 = n by omega]
       · rw [if_neg h3]
         by_cases h4 : n = 62
-        · rw [if_pos h4, h4]
+        · rw [if_pos h4, h4]; rfl
         · rw [if_neg h4]
           have h5 : n = 63 := by omega
-          rw [h5]
+          rw [h5]; rfl
 
 theorem val_char (n : Nat) (h : n < 64) : val? (char n) = some n := by
   rw [char_eq]; unfold val?; rw [toNat_ofNat, valNat_code n h]
@@ -151,7 +151,7 @@ theorem char_ne_pad (n : Nat) : ((char n).toNat == 61) = false := by
   exact Nat.beq_eq_false_of_ne (code_ne n)
 
 theorem pad_eq_pad : (pad.toNat == 61) = true unfolding pad := by
-  rw [toNat_ofNat]
+  rw [toNat_ofNat]; rfl
 
 theorem toUInt8_val (b : UInt8) (h : b.toNat < 256) : b.toNat.toUInt8 = b
     unfolding Nat.toUInt8 UInt8.ofNat UInt8.toNat := by

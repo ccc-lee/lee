@@ -120,11 +120,11 @@ decreasing_by
   omega
 
 theorem gcd_zero_left (b : Nat) : gcd 0 b = b := by
-  rw [gcd.eq_def]
+  rw [gcd.eq_def]; rfl
   try rfl
 
 theorem gcd_succ (a b : Nat) : gcd (a + 1) b = gcd (b % (a + 1)) (a + 1) := by
-  rw [gcd.eq_def]
+  rw [gcd.eq_def]; rfl
   try rfl
 
 /-- The common divisors of `a` and `b` are those of `gcd a b`. -/

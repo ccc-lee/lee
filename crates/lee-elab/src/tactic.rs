@@ -590,9 +590,20 @@ impl<'a> Elab<'a> {
                 Ok(self.open_goals(holes.into_iter().map(|(_, g)| g).collect()))
             }
             TacticKind::Apply(e) => {
-                let (f, fty) = self.elab(e, None)?;
+                // `?_` in the term become goals too (as with `refine`).
+                let saved = self.tac_holes.replace(Vec::new());
+                let r = self.elab(e, None);
+                let named = std::mem::replace(&mut self.tac_holes, saved).unwrap_or_default();
+                let (f, fty) = r?;
                 self.synthesize(false)?;
                 let mut goals = self.apply_term(g, f.clone(), fty, pos)?;
+                let named: Vec<Goal> = named.into_iter().map(|(_, g)| g).collect();
+                let named = self.open_goals(named);
+                let mut goals = {
+                    let mut v = named;
+                    v.append(&mut goals);
+                    v
+                };
                 // A `_` that `apply` did not solve is a new goal, as in Lean.
                 let f = self.m.instantiate(&f);
                 let mut seen = Vec::new();
@@ -763,17 +774,54 @@ impl<'a> Elab<'a> {
                 if at.is_none() && literal_eq {
                     self.enter(&cur);
                     let mk = self.m.mark();
-                    // A cheap `rfl` (Lean tries it at reducible
-                    // transparency): give up rather than compute.
+                    // As Lean (v2.0): `rfl` at reducible transparency, so
+                    // only abbreviations and instances unfold and nothing is
+                    // computed (`3 + 1 - 1 = 3` stays a goal).
                     let saved = self.m.fuel_left();
                     self.m.set_fuel(saved.min(RW_RFL_BUDGET));
+                    let red = std::mem::replace(&mut self.m.reducible_only, true);
                     let ok = self.tac_rfl(&cur, pos).is_ok();
+                    self.m.reducible_only = red;
                     let used = saved.min(RW_RFL_BUDGET) - self.m.fuel_left();
                     self.m.set_fuel(saved - used);
                     if ok {
                         return Ok(side);
                     }
                     self.m.rollback(mk);
+                    // Porting to v2.0: `LEE_FIXRW=<file>` lists the `rw`s
+                    // whose goal v1's closing `rfl` (any transparency, a
+                    // budget of steps) closed, and still closes them.
+                    let in_lib = {
+                        let f = format!("/{}", self.st.file);
+                        [
+                            "/lib/Std/",
+                            "/lib/core/",
+                            "/lib/Models/",
+                            "/lib/Os/",
+                            "/lib/Lean/",
+                        ]
+                        .iter()
+                        .any(|d| f.contains(d))
+                    };
+                    if let Some(out) = std::env::var_os("LEE_FIXRW").filter(|_| !in_lib) {
+                        let saved = self.m.fuel_left();
+                        self.m.set_fuel(saved.min(RW_RFL_BUDGET));
+                        let ok = self.tac_rfl(&cur, pos).is_ok();
+                        let used = saved.min(RW_RFL_BUDGET) - self.m.fuel_left();
+                        self.m.set_fuel(saved - used);
+                        if ok {
+                            use std::io::Write;
+                            if let Ok(mut f) = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(out)
+                            {
+                                let _ = writeln!(f, "{}\t{}\t{}", self.st.file, pos.line, pos.col);
+                            }
+                            return Ok(side);
+                        }
+                        self.m.rollback(mk);
+                    }
                 }
                 let mut out = vec![cur];
                 out.extend(side);
@@ -6504,20 +6552,30 @@ impl<'a> Elab<'a> {
         self.lin_ty = "Rat";
         self.lin_rty = Expr::cnst("Rat".into(), vec![]);
         self.lin_pre = Vec::new();
-        let Some(c) = self.lin_carrier_expr(gty, g) else {
-            return Ok(());
-        };
+        // The goal's carrier; for `False`, the hypotheses', latest first,
+        // the first that `linarith` works over.
+        for c in self.lin_carriers(gty, g) {
+            if self.lin_setup_at(c, pos)? {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// `linarith` over `c`, if it can: `Int`, `Rat`, or a type with a
+    /// `LinOrdRing` instance.
+    fn lin_setup_at(&mut self, c: Expr, pos: Pos) -> EResult<bool> {
         match c.const_name().map(|n| &**n) {
             Some("Int") => {
                 self.lin_ty = "Int";
                 self.lin_rty = c;
-                return Ok(());
+                return Ok(true);
             }
-            Some("Rat") => return Ok(()),
+            Some("Rat") => return Ok(true),
             _ => {}
         }
         if self.st.env.get("LinOrdRing").is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let live = self.m.live.clone();
         let mut pre = vec![c.clone()];
@@ -6525,7 +6583,7 @@ impl<'a> Elab<'a> {
             let goal = Expr::app(Expr::cnst(class.into(), vec![Level::Zero]), c.clone());
             match self.synth(&goal, &live, 0, pos)? {
                 Some(i) => pre.push(i),
-                None => return Ok(()),
+                None => return Ok(false),
             }
         }
         let cr = Expr::apps(
@@ -6533,18 +6591,18 @@ impl<'a> Elab<'a> {
             pre[..6].iter().cloned(),
         );
         let Some(cri) = self.synth(&cr, &live, 0, pos)? else {
-            return Ok(());
+            return Ok(false);
         };
         pre.push(cri);
         let lo = Expr::apps(Expr::cnst("LinOrdRing".into(), vec![]), pre.iter().cloned());
         let Some(loi) = self.synth(&lo, &live, 0, pos)? else {
-            return Ok(());
+            return Ok(false);
         };
         pre.push(loi);
         self.lin_ty = "LinOrdRing";
         self.lin_rty = c;
         self.lin_pre = pre;
-        Ok(())
+        Ok(true)
     }
 
     /// The carrier type of a `<`, `≤`, `=` or `¬` goal; for `False`, of the
@@ -6566,13 +6624,38 @@ impl<'a> Elab<'a> {
         if let Some(t) = of(gty) {
             return Some(t);
         }
-        for id in g.live.clone() {
+        for id in g.live.clone().into_iter().rev() {
             let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
             if let Some(t) = of(&ty) {
                 return Some(t);
             }
         }
         None
+    }
+
+    /// The candidate carriers: the goal's, else each hypothesis's (latest
+    /// first), without repeats.
+    fn lin_carriers(&mut self, gty: &Expr, g: &Goal) -> Vec<Expr> {
+        let mut out: Vec<Expr> = Vec::new();
+        if let Some(t) = self.lin_carrier_expr(gty, g) {
+            if gty.const_name().map(|n| &**n) != Some("False") {
+                return vec![t];
+            }
+        }
+        let fls = Expr::cnst("False".into(), vec![]);
+        for id in g.live.clone().into_iter().rev() {
+            let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
+            let one = Goal {
+                live: vec![],
+                ..g.clone()
+            };
+            if let Some(t) = self.lin_carrier_expr(&ty, &one).filter(|_| ty != fls) {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+        out
     }
 
     fn tac_linarith(&mut self, g: &Goal, extra: &[ast::Expr], pos: Pos) -> EResult<()> {
@@ -6984,10 +7067,20 @@ impl<'a> Elab<'a> {
             row.combo[i] = 1;
             rows.push(row);
         }
-        let Some(found) = lin_fm(rows) else {
+        // Fourier–Motzkin can blow up with many facts (a long proof's
+        // context) and give up: then the latest facts alone, which are
+        // usually the ones that matter, in growing sets.
+        let mut found = lin_fm(rows.clone());
+        let mut k = 4;
+        while found.is_none() && k < rows.len() {
+            found = lin_fm(rows[rows.len() - k..].to_vec());
+            k *= 2;
+        }
+        let Some(found) = found else {
+            let carrier = self.show(&self.lin_rty.clone());
             return err(
                 pos,
-                "`linarith`: no contradiction from the linear facts (over `Rat`; products of variables are atoms, `/` and `⁻¹` too)",
+                format!("`linarith`: no contradiction from the linear facts (over `{carrier}`; products of variables are atoms, `/` and `⁻¹` too)"),
             );
         };
         // Σ mᵢ·eᵢ, with its proof of `0 ≤ _` or `0 < _`.

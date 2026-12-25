@@ -19,7 +19,7 @@ example (s : State) (v satp va qa : Nat) (acc : Access) (user : Bool)
       Nat.le_trans (show 1048592 + k + 1 ≤ 1048600 by omega) (by decide)
     have w : wrap (1048592 + k) = 1048592 + k := Nat.mod_eq_of_lt _ _ lt
     have pg : (1048592 + k) / 4096 = 256 := by omega
-    rw [w, pg]) hin qa hq hqa
+    rw [w, pg]; rfl) hin qa hq hqa
 
 -- The same for a whole machine step: a store to process 1's page leaves
 -- process 2's address space as it was.
@@ -39,7 +39,7 @@ example (m : Machine) (ppc v satp va qa : Nat) (wd : Width) (rs1 rs2 off : Nat) 
       Nat.le_trans (show 1048592 + k + 1 ≤ 1048600 by omega) (by decide)
     have w : wrap (1048592 + k) = 1048592 + k := Nat.mod_eq_of_lt _ _ lt
     have pg : (1048592 + k) / 4096 = 256 := by omega
-    rw [w, pg]) satp va qa acc user hin hq hqa
+    rw [w, pg]; rfl) satp va qa acc user hin hq hqa
 
 -- A timer interrupt step changes no memory.
 example (m : Machine) (hi : Machine.interrupt { m with time := m.time + 1 } = true) :

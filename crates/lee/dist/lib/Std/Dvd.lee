@@ -38,7 +38,7 @@ theorem dvd_iff_mod_eq_zero {a b : Nat} : a ∣ b ↔ b % a = 0 := by
     obtain ⟨c, hc⟩ := dvd_def.mp h
     cases a with
     | zero =>
-      rw [hc, Nat.zero_mul]
+      rw [hc, Nat.zero_mul]; rfl
     | succ k =>
       rw [hc]
       exact Nat.mul_mod_self c (k + 1) (by omega)

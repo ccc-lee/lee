@@ -218,7 +218,7 @@ theorem outs_ok : (gs : List Gate) → (n m : Nat) → (emitOuts gs [.rp]).lengt
       | _ => none) = some (g :: gs)
     rw [hg]
     show (parseOuts n m (emitOuts gs [.rp])).map (fun gs => g :: gs) = some (g :: gs)
-    rw [ht]
+    rw [ht]; rfl
 
 theorem regs_nil : (os : List Gate) → (n m : Nat) →
     parseRegs n (m + 1) (emitOuts os [.rp]) = some ([], emitOuts os [.rp])
@@ -285,7 +285,7 @@ theorem parse_print (c : Circuit) : parseToks (toks c) = some c
     unfolding toks parseToks Option.map := by
   have hL : (toks c).length = (emitRegs c.regs (emitOuts c.outs [.rp])).length + 3 := by
     show (Tok.lp :: Tok.kCircuit :: Tok.num c.nin :: emitRegs c.regs (emitOuts c.outs [.rp])).length = _
-    rw [len_cons, len_cons, len_cons]
+    rw [len_cons, len_cons, len_cons]; rfl
   have hr := regs_ok c.outs c.regs (toks c).length (toks c).length (by omega) (by omega)
   have ho := outs_ok c.outs (toks c).length (toks c).length
     (by have := len_regs (emitOuts c.outs [.rp]) c.regs; omega)

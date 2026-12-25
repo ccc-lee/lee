@@ -201,7 +201,7 @@ theorem pct_bytes (bs : List UInt8) (hs : Small bs) :
     simp only [pctStep]
     rw [val_hexUpper (b.toNat % 16) (by omega)]
     try simp only []
-    rw [ih hs.2 acc, map_map, Hex.byte_split b hb]
+    rw [ih hs.2 acc, map_map, Hex.byte_split b hb]; rfl
 
 theorem toUInt8_lt (k : Nat) : k.toUInt8.toNat < 256 unfolding Nat.toUInt8 UInt8.ofNat UInt8.toNat :=
   Nat.mod_lt k 256 (by decide)
@@ -249,10 +249,10 @@ theorem pct_chars (cs : List Char) : pctGo false (encChars cs) PState.plain = so
       simp only [pctStep]
       rw [unres_ne c hu]
       simp only [cond]
-      rw [ih]
+      rw [ih]; rfl
     | false =>
       simp only [cond]
-      rw [pct_bytes (Utf8.encodeChar c) (small_enc c) (encChars cs), ih]
+      rw [pct_bytes (Utf8.encodeChar c) (small_enc c) (encChars cs), ih]; rfl
 
 /-- Decoding the percent-encoding of a string of scalar values gives it back. -/
 theorem decode_encode (s : String) (h : ∀ c, c ∈ s.data → Utf8.Valid c) : decode (encode s) = some s

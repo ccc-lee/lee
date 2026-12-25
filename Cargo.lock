@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "lee"
-version = "1.4.17"
+version = "2.0.0"
 dependencies = [
  "lee-core",
  "lee-elab",
@@ -47,18 +47,18 @@ dependencies = [
 
 [[package]]
 name = "lee-check"
-version = "1.4.17"
+version = "2.0.0"
 dependencies = [
  "lee-core",
 ]
 
 [[package]]
 name = "lee-core"
-version = "1.4.17"
+version = "2.0.0"
 
 [[package]]
 name = "lee-elab"
-version = "1.4.17"
+version = "2.0.0"
 dependencies = [
  "lee-core",
  "lee-lean",
@@ -68,18 +68,18 @@ dependencies = [
 
 [[package]]
 name = "lee-lean"
-version = "1.4.17"
+version = "2.0.0"
 dependencies = [
  "lee-core",
 ]
 
 [[package]]
 name = "lee-syntax"
-version = "1.4.17"
+version = "2.0.0"
 
 [[package]]
 name = "lee-vm"
-version = "1.4.17"
+version = "2.0.0"
 dependencies = [
  "lee-core",
  "rustls",

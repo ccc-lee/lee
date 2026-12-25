@@ -213,7 +213,7 @@ theorem loopback (d : Nat) :
     link_cell d _ 1 (by decide) (by decide), link_cell d _ 2 (by decide) (by decide),
     link_cell d _ 3 (by decide) (by decide), link_cell d _ 4 (by decide) (by decide),
     link_cell d _ 5 (by decide) (by decide), link_cell d _ 6 (by decide) (by decide),
-    link_cell d _ 7 (by decide) (by decide), link_cell d _ 8 (by decide) (by decide), link_stop]
+    link_cell d _ 7 (by decide) (by decide), link_cell d _ 8 (by decide) (by decide), link_stop]; rfl
 
 
 -- ---- the circuit: busy (1 bit), index (4), counter (2), data (8) ----

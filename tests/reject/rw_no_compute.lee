@@ -1,0 +1,4 @@
+-- error: unsolved goals
+-- v2.0: `rw` does not close `3 + 1 - 1 = 3` by computing.
+theorem t (l : List Nat) (h : l.length = 3) : l.length + 1 - 1 = 3 := by
+  rw [h]

@@ -78,6 +78,9 @@ pub struct Meta<'e> {
     pub unfold: Vec<Name>,
     /// Every definition unfolds (evaluating a `run_tac` program).
     pub unfold_all: bool,
+    /// Lean's reducible transparency: only abbreviations and instances
+    /// unfold, and `Nat` literals are not computed (the `rfl` after `rw`).
+    pub reducible_only: bool,
     /// With `unfold_all`: the definitions unfolded only because of it.
     pub unfold_log: std::cell::RefCell<Vec<Name>>,
     whnf_depth: u32,
@@ -117,6 +120,7 @@ impl<'e> Meta<'e> {
             trail: Vec::new(),
             unfold,
             unfold_all: false,
+            reducible_only: false,
             unfold_log: std::cell::RefCell::new(Vec::new()),
             whnf_depth: 0,
             opaque: HashSet::new(),
@@ -772,7 +776,15 @@ impl<'e> Meta<'e> {
                 transparency,
                 ..
             } => {
-                if *transparency == Transparency::Abbrev || self.unfold.contains(n) {
+                if self.reducible_only && d.builtin {
+                    // The prelude's `Nat` arithmetic computes on literals:
+                    // not at reducible transparency.
+                    None
+                } else if *transparency == Transparency::Abbrev {
+                    Some((value.clone(), d.lparams.clone()))
+                } else if self.reducible_only {
+                    None
+                } else if self.unfold.contains(n) {
                     Some((value.clone(), d.lparams.clone()))
                 } else if self.unfold_all {
                     let mut log = self.unfold_log.borrow_mut();
@@ -1062,6 +1074,7 @@ impl<'e> Meta<'e> {
         }
         // `unfold_all` logs what it unfolds: not cached.
         let cache = !self.unfold_all
+            && !self.reducible_only
             && !e.has_mvar()
             && !matches!(e.kind(), Kind::Sort(_) | Kind::Pi(..) | Kind::Lam(..));
         if cache {
@@ -1092,6 +1105,15 @@ impl<'e> Meta<'e> {
     fn whnf_go(&mut self, e: &Expr) -> MResult<Expr> {
         let mut e = self.whnf_core(e)?;
         loop {
+            if self.reducible_only {
+                match self.unfold_head(&e) {
+                    Some(u) => {
+                        e = self.whnf_core(&u)?;
+                        continue;
+                    }
+                    None => return Ok(e),
+                }
+            }
             if let Some(r) = self.reduce_nat(&e)? {
                 return Ok(r);
             }
@@ -1464,11 +1486,13 @@ impl<'e> Meta<'e> {
                     self.rollback(m);
                 }
             }
-            if let Some(r) = self.reduce_nat(&a)? {
-                return self.is_def_eq(&r, &b);
-            }
-            if let Some(r) = self.reduce_nat(&b)? {
-                return self.is_def_eq(&a, &r);
+            if !self.reducible_only {
+                if let Some(r) = self.reduce_nat(&a)? {
+                    return self.is_def_eq(&r, &b);
+                }
+                if let Some(r) = self.reduce_nat(&b)? {
+                    return self.is_def_eq(&a, &r);
+                }
             }
             let da = self.height(&a).filter(|_| !self.big_nat_op(&a));
             let db = self.height(&b).filter(|_| !self.big_nat_op(&b));

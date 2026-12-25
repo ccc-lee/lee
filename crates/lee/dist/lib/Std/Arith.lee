@@ -10,17 +10,17 @@ namespace Nat
 theorem succ_add (n m : Nat) : (n + 1) + m = (n + m) + 1 := by
   induction m with
   | zero => rfl
-  | succ k ih => rw [add_succ, ih, add_succ]
+  | succ k ih => rw [add_succ, ih, add_succ]; rfl
 
 theorem add_comm (n m : Nat) : n + m = m + n := by
   induction m with
-  | zero => rw [zero_add]
+  | zero => rw [zero_add]; rfl
   | succ k ih => rw [add_succ, ih, succ_add]
 
 theorem add_assoc (a b c : Nat) : a + b + c = a + (b + c) := by
   induction c with
   | zero => rfl
-  | succ k ih => rw [add_succ, add_succ, ih, add_succ]
+  | succ k ih => rw [add_succ, add_succ, ih, add_succ]; rfl
 
 theorem add_left_comm (a b c : Nat) : a + (b + c) = b + (a + c) := by
   rw [← add_assoc, ← add_assoc, add_comm a b]
@@ -34,7 +34,7 @@ theorem mul_succ (n m : Nat) : n * (m + 1) = n * m + n := rfl
 theorem zero_mul (n : Nat) : 0 * n = 0 := by
   induction n with
   | zero => rfl
-  | succ k ih => rw [mul_succ, ih]
+  | succ k ih => rw [mul_succ, ih]; rfl
 
 theorem succ_mul (n m : Nat) : (n + 1) * m = n * m + m := by
   induction m with
@@ -44,7 +44,7 @@ theorem succ_mul (n m : Nat) : (n + 1) * m = n * m + m := by
 
 theorem mul_comm (n m : Nat) : n * m = m * n := by
   induction m with
-  | zero => rw [zero_mul]
+  | zero => rw [zero_mul]; rfl
   | succ k ih => rw [mul_succ, ih, succ_mul]
 
 theorem mul_one (n : Nat) : n * 1 = n := by
@@ -140,7 +140,7 @@ theorem zero_sub (n : Nat) : 0 - n = 0 := by
   | zero => rfl
   | succ k ih =>
     show Nat.pred (0 - k) = 0
-    rw [ih]
+    rw [ih]; rfl
 
 theorem succ_sub_succ (a b : Nat) : (a + 1) - (b + 1) = a - b := by
   induction b with
@@ -257,7 +257,7 @@ theorem eval_scale (k : Nat) : (vs p : List Nat) → eval vs (scale k p) = k * e
 theorem eval_mono : (vs : List Nat) → (i : Nat) → eval vs (mono i) = get vs i
   | vs, 0 => by
     show 1 * hd vs + 0 = hd vs
-    rw [Nat.one_mul]
+    rw [Nat.one_mul]; rfl
   | vs, i + 1 => by
     show 0 * hd vs + eval (tl vs) (mono i) = get (tl vs) i
     rw [Nat.zero_mul, Nat.zero_add, eval_mono (tl vs) i]
@@ -265,7 +265,7 @@ theorem eval_mono : (vs : List Nat) → (i : Nat) → eval vs (mono i) = get vs 
 theorem eval_toPoly (ctx : List Nat) : (t : Term) → eval (1 :: ctx) (toPoly t) = Term.denote ctx t
   | .num n => by
     show n * 1 + 0 = n
-    rw [Nat.mul_one]
+    rw [Nat.mul_one]; rfl
   | .var i => by
     show 0 * 1 + eval ctx (mono i) = get ctx i
     rw [Nat.zero_mul, Nat.zero_add, eval_mono]
@@ -444,7 +444,7 @@ theorem quot_zero_of_lt (x y : Nat) : (q : Nat) → y * q ≤ x → x < y → q 
 
 /-- A number below the modulus is its own remainder. -/
 theorem mod_eq_of_lt (x y : Nat) (h : x < y) : x % y = x := by
-  rw [mod_eq_sub, quot_zero_of_lt x y (x / y) (div_mul_le x y (by omega)) h]
+  rw [mod_eq_sub, quot_zero_of_lt x y (x / y) (div_mul_le x y (by omega)) h]; rfl
 
 /-- The quotient is the one `q` with `y * q ≤ x < y * q + y`. -/
 theorem div_unique (x y q : Nat) (hy : 1 ≤ y) (h1 : y * q ≤ x) (h2 : x < y * q + y) :
@@ -504,7 +504,7 @@ theorem mod_mod_of_dvd (x a k : Nat) (hk : 1 ≤ k) (h : a % k = 0) : x % a % k 
     rw [a0, mod_eq_sub x 0]
     have z : x - 0 * (x / 0) = x := by
       have z0 : 0 * (x / 0) = 0 := Nat.zero_mul _
-      rw [z0]
+      rw [z0]; rfl
     rw [z]
 
 /-- Adding a multiple of `k` keeps the remainder modulo `k`. -/
@@ -562,7 +562,7 @@ theorem peq_sound (vs p q : List Nat) (h : peq p q = true) : eval vs p = eval vs
 
 theorem eval_const (ctx : List Nat) (r : Nat) : eval (1 :: ctx) [r] = r := by
   show r * 1 + 0 = r
-  rw [Nat.mul_one]
+  rw [Nat.mul_one]; rfl
 
 /-- The certificate for an equation with no solution: each side is a
 remainder below `g` plus `g` times a polynomial, and the remainders differ. -/

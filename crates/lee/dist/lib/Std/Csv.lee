@@ -134,7 +134,7 @@ theorem run_plain (f : List Char) (h : f.any special = false) :
     simp only [run]
     simp only [step]
     rw [stepOut_plain false s c h2.1]
-    rw [ih h2.2 (s.add c) r, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append]
+    rw [ih h2.2 (s.add c) r, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append]; rfl
 
 theorem beq_quote : (quote == quote) = true unfolding quote Char.beq Char.ofNat := Nat.beq_refl 34
 
@@ -164,7 +164,7 @@ theorem run_escape (d : List Char) :
       simp only [step]
       rw [beq_quote]
       simp only [cond]
-      rw [ih (s.add quote) Y, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append, e]
+      rw [ih (s.add quote) Y, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append, e]; rfl
     | false =>
       have hn : ¬ ((c == quote) = true) := by rw [hq]; intro h; cases h
       simp only [escapeQ]
@@ -175,7 +175,7 @@ theorem run_escape (d : List Char) :
       simp only [step]
       rw [hq]
       simp only [cond]
-      rw [ih (s.add c) Y, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append]
+      rw [ih (s.add c) Y, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append]; rfl
 
 theorem stepOut_quote_start (s : St) : stepOut true s quote = (Mode.quoted, s)
     unfolding special quote comma nl cr Char.beq Char.ofNat := by
@@ -227,7 +227,7 @@ theorem run_field (f : String) (t : Char) (ht : (t == quote) = false) (R : List 
       rw [List.cons_append]
       simp only [run]
       simp only [step]
-      rw [stepOut_plain true _ c h2.1, run_plain cs h2.2, List.reverse_cons]
+      rw [stepOut_plain true _ c h2.1, run_plain cs h2.2, List.reverse_cons]; rfl
 
 theorem stepOut_comma (b : Bool) (s : St) : stepOut b s comma = (Mode.start, s.endField)
     unfolding special quote comma nl cr Char.beq Char.ofNat := by

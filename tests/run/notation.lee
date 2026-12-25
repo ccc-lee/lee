@@ -14,7 +14,7 @@ example : 1 ⊞ 2 = 12 := rfl
 example : 1 ⊞ 2 ⊞ 3 = 123 := rfl
 example : 1 ⊞ 2 + 5 = 17 := rfl
 example (a b : Nat) (h : a = 4) (h2 : b = 5) : b ⊞ a = 54 := by
-  rw [h, h2]
+  rw [h, h2]; rfl
 example : 8 ≈≈ 1 := rfl
 -- The goal shows the substituted body.
 example (n : Nat) : n ⊞ 0 = n * 10 := by

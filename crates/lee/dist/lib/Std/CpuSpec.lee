@@ -53,7 +53,7 @@ theorem val_notN : (xs : List Bool) → val (Cpu.notN xs) + val xs + 1 = 2 ^ xs.
     unfolding Cpu.notN List.map List.length
   | [] => by
     show val [] + val [] + 1 = 1
-    rw [val_nil]
+    rw [val_nil]; rfl
   | x :: xs => by
     have ih := val_notN xs
     have hb := bit_not x
@@ -303,7 +303,7 @@ theorem val_xorN : (xs ys : List Bool) → xs.length = ys.length →
     unfolding Cpu.xorN List.zip List.map List.length
   | [], [], _ => by
     show val [] = Nat.xor (val []) (val [])
-    rw [val_nil]
+    rw [val_nil]; rfl
   | [], _ :: ys, h => by
     have h2 : 0 = ys.length + 1 := h
     exact absurd h2 (by omega)
@@ -327,7 +327,7 @@ theorem val_orN : (xs ys : List Bool) → xs.length = ys.length →
     unfolding Cpu.orN List.zip List.map List.length
   | [], [], _ => by
     show val [] = Nat.lor (val []) (val [])
-    rw [val_nil]
+    rw [val_nil]; rfl
   | [], _ :: ys, h => by
     have h2 : 0 = ys.length + 1 := h
     exact absurd h2 (by omega)
@@ -351,7 +351,7 @@ theorem val_andN : (xs ys : List Bool) → xs.length = ys.length →
     unfolding Cpu.andN List.zip List.map List.length
   | [], [], _ => by
     show val [] = Nat.land (val []) (val [])
-    rw [val_nil]
+    rw [val_nil]; rfl
   | [], _ :: ys, h => by
     have h2 : 0 = ys.length + 1 := h
     exact absurd h2 (by omega)

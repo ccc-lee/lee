@@ -215,7 +215,7 @@ theorem neg_n {n : Int} {d : Nat} (hd : d ≠ 0) : -(normalize n d hd) = normali
     _ = -n * ((normalize n d hd).den : Int) := by ring
 
 theorem ofInt_eq (n : Int) : ofInt n = normalize n 1 one_ne_zero' unfolding ofInt := by
-  rw [eta (ofInt n)]
+  rw [eta (ofInt n)]; rfl
 
 theorem zero_eq : (0 : Rat) = normalize 0 1 one_ne_zero' := ofInt_eq 0
 
@@ -342,7 +342,7 @@ theorem intCast_add (m n : Int) : ((m + n : Int) : Rat) = (m : Rat) + (n : Rat) 
   ring
 
 theorem intCast_mul (m n : Int) : ((m * n : Int) : Rat) = (m : Rat) * (n : Rat) := by
-  rw [intCast_eq, intCast_eq, intCast_eq, mul_nn]
+  rw [intCast_eq, intCast_eq, intCast_eq, mul_nn]; rfl
 
 theorem neg_eq (r : Rat) : -r = normalize (-r.num) r.den r.den_nz unfolding neg := eta (-r)
 

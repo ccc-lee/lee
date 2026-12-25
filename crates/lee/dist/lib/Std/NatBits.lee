@@ -55,7 +55,7 @@ theorem go_fuel (f : Bool → Bool → Bool) : (k x y : Nat) → x + y < k → g
     by_cases hz : x + y = 0
     · have hx : x = 0 := by omega
       have hy : y = 0 := by omega
-      rw [hx, hy]
+      rw [hx, hy]; rfl
     · rw [not_both_zero x y hz]
       have ih := go_fuel f k (x / 2) (y / 2) (by omega)
       rw [ih]
@@ -88,10 +88,10 @@ theorem bit_odd (p : Bool) (a : Nat) : ((bit p + 2 * a) % 2 == 1) = p unfolding 
   cases p
   · have e : (0 + 2 * a) % 2 = 0 := by omega
     show ((0 + 2 * a) % 2 == 1) = false
-    rw [e]
+    rw [e]; rfl
   · have e : (1 + 2 * a) % 2 = 1 := by omega
     show ((1 + 2 * a) % 2 == 1) = true
-    rw [e]
+    rw [e]; rfl
 
 theorem if_bit (b : Bool) : (if b then 1 else 0) = bit b unfolding bit := by
   cases b <;> rfl
@@ -115,8 +115,8 @@ theorem bitwise_low (f : Bool → Bool → Bool) (hf : f false false = false) (p
     have hb : b = 0 := by omega
     have hp : p = false := bit_zero (by omega)
     have hq : q = false := bit_zero (by omega)
-    have h0 : bit (f false false) = 0 := by rw [hf]
-    rw [ha, hb, hp, hq, h0]
+    have h0 : bit (f false false) = 0 := by rw [hf]; rfl
+    rw [ha, hb, hp, hq, h0]; rfl
   · rw [not_both_zero _ _ hz, bit_odd, bit_odd, if_bit]
     have d1 : (bit p + 2 * a) / 2 = a := by omega
     have d2 : (bit q + 2 * b) / 2 = b := by omega

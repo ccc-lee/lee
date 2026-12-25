@@ -426,7 +426,7 @@ theorem step_ecall_user (m : Machine) (hp : pending m = false) (hv : paged m = f
         | _ => Step.next (execute m.cpu i)
       | none => Step.illegal (m.cpu.read m.cpu.pc 4)) = _
     rw [hd]
-  rw [hs, hu]
+  rw [hs, hu]; rfl
 
 /-- With paging on, an instruction whose page does not translate is not
 run: the hart takes a page fault (cause 12) with the pc in `mtval`. -/

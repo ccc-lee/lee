@@ -124,7 +124,7 @@ theorem step_spawn (s : Sys) (r : Nat) (h : s.cur ≠ s.next) :
 /-- `exit` ends the running process. -/
 theorem step_exit (s : Sys) : ((step s .exit).procs s.cur).alive = false unfolding step Proc.exec := by
   show (upd s.procs s.cur ((s.procs s.cur).exec .exit) s.cur).alive = false
-  rw [upd_same]
+  rw [upd_same]; rfl
 
 /-- Running `ops` in order. -/
 def run : Sys → List Op → Sys

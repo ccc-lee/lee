@@ -294,13 +294,13 @@ def set : Mem → Nat → Nat → Nat → Mem
 theorem get_node_even {l r : Mem} {d a : Nat} (h : a % 2 = 0) :
     get (node l r) (d + 1) a = get l d (a / 2) unfolding get := by
   show (if a % 2 == 0 then get l d (a / 2) else get r d (a / 2)) = get l d (a / 2)
-  have e : (a % 2 == 0) = true := by rw [h]
+  have e : (a % 2 == 0) = true := by rw [h]; rfl
   rw [e]
 
 theorem get_node_odd {l r : Mem} {d a : Nat} (h : a % 2 = 1) :
     get (node l r) (d + 1) a = get r d (a / 2) unfolding get := by
   show (if a % 2 == 0 then get l d (a / 2) else get r d (a / 2)) = get r d (a / 2)
-  have e : (a % 2 == 0) = false := by rw [h]
+  have e : (a % 2 == 0) = false := by rw [h]; rfl
   rw [e]
 
 theorem get_left (m : Mem) (d a : Nat) (h : a % 2 = 0) : get m (d + 1) a = get (left m) d (a / 2)
@@ -318,13 +318,13 @@ theorem get_right (m : Mem) (d a : Nat) (h : a % 2 = 1) : get m (d + 1) a = get 
 theorem set_even {m : Mem} {d a v : Nat} (h : a % 2 = 0) :
     set m (d + 1) a v = node (set (left m) d (a / 2) v) (right m) unfolding set := by
   show (if a % 2 == 0 then node (set (left m) d (a / 2) v) (right m) else node (left m) (set (right m) d (a / 2) v)) = _
-  have e : (a % 2 == 0) = true := by rw [h]
+  have e : (a % 2 == 0) = true := by rw [h]; rfl
   rw [e]
 
 theorem set_odd {m : Mem} {d a v : Nat} (h : a % 2 = 1) :
     set m (d + 1) a v = node (left m) (set (right m) d (a / 2) v) unfolding set := by
   show (if a % 2 == 0 then node (set (left m) d (a / 2) v) (right m) else node (left m) (set (right m) d (a / 2) v)) = _
-  have e : (a % 2 == 0) = false := by rw [h]
+  have e : (a % 2 == 0) = false := by rw [h]; rfl
   rw [e]
 
 theorem mod_two (a : Nat) : a % 2 = 0 ∨ a % 2 = 1 := by

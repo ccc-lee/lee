@@ -34,4 +34,4 @@ theorem spawn_alive (s : Sys) (h : s.cur ≠ s.next) :
     ((step s (.spawn 5)).procs s.next).alive = true unfolding Proc.child := by
   have hs := step_spawn s 5 h
   refine ⟨hs.2.1, ?_⟩
-  rw [hs.1]
+  rw [hs.1]; rfl

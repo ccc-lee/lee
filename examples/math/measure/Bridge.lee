@@ -91,7 +91,7 @@ noncomputable def measureOfDaniell (D : Daniell.DaniellSpace α) (S : SigmaAlg �
       induction n with
       | zero =>
           have e : finUnion A 0 = empty := set_ext fun x => ⟨fun ⟨_, hi, _⟩ => by omega, False.elim⟩
-          rw [e, ind_empty, D.I_zero]
+          rw [e, ind_empty, D.I_zero]; rfl
       | succ n ih =>
           rw [psum, ih, ind_finUnion_succ hd n, D.I_add (hB n) (hS _ (hA n))]
     have e : (psum fun i => D.I (ind (A i))) = fun n => D.I (ind (finUnion A n)) := funext hp
