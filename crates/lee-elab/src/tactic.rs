@@ -1023,6 +1023,7 @@ impl<'a> Elab<'a> {
             TacticKind::Omega => self.tac_omega(g, pos).map(|_| vec![]),
             TacticKind::Linarith(extra) => self.tac_linarith(g, extra, pos).map(|_| vec![]),
             TacticKind::Ring => self.tac_ring(g, pos).map(|_| vec![]),
+            TacticKind::Positivity => self.tac_positivity(g, pos).map(|_| vec![]),
             TacticKind::Focus(_)
             | TacticKind::Paren(_)
             | TacticKind::Then(..)
@@ -4958,6 +4959,68 @@ impl<'a> Elab<'a> {
     /// nonnegative combination of them that is a contradiction `0 ≤ -k`
     /// (`k > 0`) or `0 < -k` (found by Fourier–Motzkin elimination; products
     /// of atoms are atoms), checked with `ring` (`Rat.lin_false_le`, …).
+    /// `positivity` over `Rat`: each product in the goal gets a sign fact
+    /// (`a * a ≥ 0`; else from the factors' signs, which `linarith`
+    /// proves from the hypotheses and the facts so far), then `linarith`
+    /// proves the goal from the hypotheses and those facts.
+    fn tac_positivity(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        if self.st.env.get("Rat.mul_self_nonneg").is_none() {
+            return err(pos, "`positivity` needs `import Std.Rat`");
+        }
+        self.enter(g);
+        let gty = self.m.instantiate(&self.goal_ty(g));
+        let mut prods = Vec::new();
+        collect_rat_products(&gty, &mut prods);
+        let mut facts: Vec<(Expr, Expr)> = Vec::new();
+        for p in prods {
+            let (_, args) = p.unfold_apps();
+            let n = args.len();
+            let (a, b) = (args[n - 2].clone(), args[n - 1].clone());
+            if a == b {
+                let pf = Expr::app(Expr::cnst("Rat.mul_self_nonneg".into(), vec![]), a);
+                let ty = self.infer(&pf, pos)?;
+                facts.push((pf, ty));
+                continue;
+            }
+            for lemma in [
+                "Rat.mul_pos",
+                "Rat.mul_pos_of_neg_of_neg",
+                "Rat.mul_nonneg",
+                "Rat.mul_nonneg_of_nonpos_of_nonpos",
+            ] {
+                let f = Expr::apps(Expr::cnst(lemma.into(), vec![]), [a.clone(), b.clone()]);
+                let fty = self.infer(&f, pos)?;
+                let fty = self.whnf(&fty, pos)?;
+                let Kind::Pi(_, p1, rest) = fty.kind() else {
+                    continue;
+                };
+                let Kind::Pi(_, p2, concl) = rest.kind() else {
+                    continue;
+                };
+                let (p1, p2, concl) = (p1.clone(), p2.clone(), concl.clone());
+                let mk = self.m.mark();
+                let r1 = self.lin_prove(&p1, &facts, pos);
+                let Ok(h1) = r1 else {
+                    self.m.rollback(mk);
+                    continue;
+                };
+                let Ok(h2) = self.lin_prove(&p2, &facts, pos) else {
+                    self.m.rollback(mk);
+                    continue;
+                };
+                facts.push((Expr::apps(f, [h1, h2]), concl));
+                break;
+            }
+        }
+        match self.lin_prove(&gty, &facts, pos) {
+            Ok(pf) => self.close(g, &pf, pos),
+            Err(_) => err(
+                pos,
+                format!("`positivity` failed to prove {}", self.m.show(&gty)),
+            ),
+        }
+    }
+
     fn tac_linarith(&mut self, g: &Goal, extra: &[ast::Expr], pos: Pos) -> EResult<()> {
         if self.st.env.get("Rat.lin_false_lt").is_none() {
             return err(pos, "`linarith` needs `import Std.Rat`");
@@ -7825,5 +7888,27 @@ fn collect_fvars(e: &Expr, out: &mut std::collections::HashSet<u64>) {
         }
         Kind::Proj(_, _, x) => collect_fvars(x, out),
         _ => {}
+    }
+}
+
+/// Products `a * b` over `Rat` in `e`, inner ones first, without repeats.
+fn collect_rat_products(e: &Expr, out: &mut Vec<Expr>) {
+    let (h, args) = e.unfold_apps();
+    for a in &args {
+        collect_rat_products(a, out);
+    }
+    if let Kind::App(..) = e.kind() {
+    } else if let Kind::Lam(_, t, b) | Kind::Pi(_, t, b) = e.kind() {
+        collect_rat_products(t, out);
+        collect_rat_products(b, out);
+        return;
+    }
+    let mul = match h.const_name().map(|n| &**n) {
+        Some("HMul.hMul") => args.len() == 6,
+        Some("Mul.mul") => args.len() == 4,
+        _ => false,
+    };
+    if mul && args[0].const_name().map(|n| &**n) == Some("Rat") && !out.contains(e) {
+        out.push(e.clone());
     }
 }

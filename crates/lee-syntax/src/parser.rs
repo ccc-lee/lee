@@ -2051,6 +2051,70 @@ impl Parser {
                 k(TacticKind::Linarith(extra))
             }
             "ring" => k(TacticKind::Ring),
+            "positivity" => k(TacticKind::Positivity),
+            // `simp_all`: `simp` at every hypothesis and the goal, then the
+            // hypotheses close it (congruence closure, contradiction,
+            // linear arithmetic).
+            "simp_all" => {
+                let rules = if self.is_sym("[") {
+                    self.rw_rules()?
+                } else {
+                    vec![]
+                };
+                let t = |kind| Tactic { kind, pos };
+                let simp = self.at_each(vec![Some("*".into())], true, pos, |at| TacticKind::Simp {
+                    only: false,
+                    rules: rules.clone(),
+                    at,
+                });
+                k(TacticKind::Paren(vec![
+                    t(TacticKind::Try(vec![t(simp)])),
+                    t(TacticKind::First(vec![
+                        vec![t(TacticKind::Rfl)],
+                        vec![t(TacticKind::Assumption)],
+                        vec![t(TacticKind::Contradiction)],
+                        vec![t(TacticKind::Cc)],
+                        vec![t(TacticKind::Omega)],
+                        vec![t(TacticKind::Decide)],
+                    ])),
+                ]))
+            }
+            // `ac_rfl`: equal up to associativity and commutativity; `ring`
+            // and `omega` decide that for the number types.
+            "ac_rfl" => {
+                let t = |kind| Tactic { kind, pos };
+                k(TacticKind::First(vec![
+                    vec![t(TacticKind::Rfl)],
+                    vec![t(TacticKind::Ring)],
+                    vec![t(TacticKind::Omega)],
+                ]))
+            }
+            // `norm_num [rules]`: closes numeric goals by evaluation or the
+            // arithmetic deciders, else simplifies with the rules.
+            "norm_num" => {
+                let rules = if self.is_sym("[") {
+                    self.rw_rules()?
+                } else {
+                    vec![]
+                };
+                let t = |kind| Tactic { kind, pos };
+                // Cheap deciders first: `decide` on a goal with variables
+                // can spend the whole step budget.
+                let mut alts = vec![
+                    vec![t(TacticKind::Omega)],
+                    vec![t(TacticKind::Linarith(vec![]))],
+                    vec![t(TacticKind::Positivity)],
+                    vec![t(TacticKind::Ring)],
+                    vec![t(TacticKind::Decide)],
+                    vec![t(TacticKind::Rfl)],
+                ];
+                alts.push(vec![t(TacticKind::Simp {
+                    only: false,
+                    rules,
+                    at: None,
+                })]);
+                k(TacticKind::First(alts))
+            }
             "skip" => k(TacticKind::Skip),
             "sat_decide" => k(TacticKind::SatDecide),
             "bool_decide" => k(TacticKind::BoolDecide),

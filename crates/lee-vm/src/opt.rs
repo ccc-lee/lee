@@ -316,7 +316,10 @@ impl Opt {
                 // A value (a function or a partial application) used once
                 // moves to its use: building it has no effect.
                 let value = match &x {
-                    Ir::Lam(..) => size(&x) <= 4 * INLINE_SIZE,
+                    // Any size when it is called right away, not under a
+                    // `fun`: beta reduction then removes it (the continuation
+                    // of a `←` whose body is a large `if` chain).
+                    Ir::Lam(..) => size(&x) <= 4 * INLINE_SIZE || head_use(b, *v),
                     Ir::App(g, a0) => self.is_partial(g, a0),
                     _ => false,
                 };
@@ -793,5 +796,19 @@ fn redirect(ir: &Ir, g: &Name, i: usize, n: usize, spec: &Name, extra: &[Ir]) ->
             arms.iter().map(|(fs, b)| (fs.clone(), r(b))).collect(),
         ),
         other => other.clone(),
+    }
+}
+
+/// `v` occurs as the head of an application outside every `fun`.
+fn head_use(ir: &Ir, v: Var) -> bool {
+    match ir {
+        Ir::App(f, a) => {
+            matches!(&**f, Ir::Var(w) if *w == v)
+                || head_use(f, v)
+                || a.iter().any(|x| head_use(x, v))
+        }
+        Ir::Let(_, x, b) => head_use(x, v) || head_use(b, v),
+        Ir::Case(s, arms) => head_use(s, v) || arms.iter().any(|(_, b)| head_use(b, v)),
+        _ => false,
     }
 }

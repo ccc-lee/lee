@@ -116,17 +116,19 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 補齊 v1.3 移植時記下的工具缺口，並讓使用者用 Lee 擴充證明工具（不做完整自舉，2026-12-23 決定）。
 
 - [ ] `grind` 式的自動化：同餘閉包（congruence closure）加上 `linarith`、`ring`、`omega` 與情形分析
-- [ ] `ac_rfl`、`field_simp`（體的正規化，處理 `⁻¹` 與 `/`）、`positivity`、`nlinarith`（乘積項）、`norm_num`
-- [ ] `linarith` 支援 `Int`、`Nat` 與一般有序體；`simp` 的算術化簡（像 Lean 的 simproc：`n < n`、`n < n + 1`）與 `simp_all`
+- [x] `ac_rfl`（`rfl`、`ring`、`omega` 依序嘗試）、`positivity`（`Rat`：乘積與平方的符號事實交給 `linarith`）、`norm_num`（`omega`、`linarith`、`positivity`、`ring`、`decide`、`rfl`，最後 `simp`）；`tests/accept/v15_tactics.lee`
+- [ ] `field_simp`（體的正規化，處理 `⁻¹` 與 `/`）、`nlinarith`（乘積項）；`positivity` 支援 `Int`、`Nat`、`/`、`^`
+- [ ] `linarith` 支援 `Int`、`Nat` 與一般有序體；`simp` 的算術化簡（像 Lean 的 simproc：`n < n`、`n < n + 1`）
+- [x] `simp_all`：`simp at *` 之後以 `rfl`、`assumption`、`contradiction`、`cc`、`omega`、`decide` 收尾（還不會用一個假設改寫另一個，例如由 `hp : p` 與 `hq : p → q` 得到 `q`）
 - [ ] `split` 與 `next h => …`；`conv`（`lhs`、`rhs`、`arg i`、`ext x`）；`rw` 支援 `@f R _ _` 的實例洞
 - [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
 - [ ] v1.4 標準函式庫留下的往返定理：`Std.Utf8`（`decode (encode s) = some s`）、`Std.Csv`（`parse (render rows) = some rows`）、`Std.Url`、`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
-- [ ] elaborator：`let (a, b) := match … with …` 在 `Option` 的 do 區塊中報「internal: postponed argument」（v1.4 以輔助函式繞過）
+- [ ] elaborator：`match` 的判別式是 `let` 綁定的區域變數（`let after := …; match after with …`）而結果型別未知時失敗（`do` 區塊中顯示為「internal: postponed argument」）。原因：洞（metavariable）的 spine 含 `let` 變數，`match` 把它一般化後 spine 不再是 pattern（`?m t (List.drop 1 t)`）。在 spine 去掉 `let` 變數、或一階近似都會破壞 prelude（結構遞迴的 `_below`、`pure`），需要像 Lean 一樣把洞的脈絡與 spine 分開。暫時的寫法：標註型別或改用輔助函式
 
-- [ ] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic
-- [ ] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任
-- [ ] 把一兩個 Rust 寫的 tactic 改寫成 Lee，作為範例與測試
-- [ ] 巨集可以執行 Lee 程式（elaboration 期的計算）
+- [x] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic（`run_tac f`，`f : Meta.Goal → String`，`Std.Meta`）
+- [x] 用 Lee 寫的 tactic 由 VM 執行；產生的證明照舊由 kernel 檢查，所以不影響信任
+- [x] 把一兩個 Rust 寫的 tactic 改寫成 Lee，作為範例與測試（`split_if` 即 `split`、`fin_cases`；`tests/accept/meta_tactic.lee`）
+- [x] 巨集可以執行 Lee 程式（elaboration 期的計算；`fin_cases` 是展開成 `run_tac` 的巨集）
 
 **驗收**：v1.3 的範例拿掉「`-- Lean: grind`」等手寫替代後仍能通過（至少大部分）；`ring` 或 `omega` 的一部分用 Lee 寫，在函式庫中與 Rust 版本結果相同。
 

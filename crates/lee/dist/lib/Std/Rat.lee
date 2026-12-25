@@ -870,4 +870,25 @@ theorem ofNat_ne_zero (k : Nat) (hk : 0 < k) : (@OfNat.ofNat Rat k _) ≠ 0 := b
 theorem div_lit_mul (t : Rat) (k : Nat) (hk : 0 < k) : t / (@OfNat.ofNat Rat k _) * (@OfNat.ofNat Rat k _) = t :=
   div_mul_cancel (ofNat_ne_zero k hk)
 
+/-! Sign facts for products (used by `positivity`). -/
+
+theorem mul_self_nonneg (a : Rat) : 0 ≤ a * a := by
+  cases le_total (a := 0) (b := a) with
+  | inl h => exact mul_nonneg h h
+  | inr h =>
+    have h' : 0 ≤ -a := by linarith
+    have e : -a * -a = a * a := by rw [neg_mul, mul_neg, neg_neg]
+    rw [← e]
+    exact mul_nonneg h' h'
+
+theorem mul_pos_of_neg_of_neg {a b : Rat} (ha : a < 0) (hb : b < 0) : 0 < a * b := by
+  have e : -a * -b = a * b := by rw [neg_mul, mul_neg, neg_neg]
+  rw [← e]
+  exact mul_pos (by linarith) (by linarith)
+
+theorem mul_nonneg_of_nonpos_of_nonpos {a b : Rat} (ha : a ≤ 0) (hb : b ≤ 0) : 0 ≤ a * b := by
+  have e : -a * -b = a * b := by rw [neg_mul, mul_neg, neg_neg]
+  rw [← e]
+  exact mul_nonneg (by linarith) (by linarith)
+
 end Rat

@@ -1,0 +1,25 @@
+-- v1.5: positivity, ac_rfl, norm_num, simp_all.
+import Std.Rat
+
+-- positivity: products get sign facts, linarith does the rest.
+theorem p1 (x : Rat) : 0 ≤ x * x := by positivity
+theorem p2 (x : Rat) : 0 < x * x + 1 := by positivity
+theorem p3 (x y : Rat) (hx : 0 < x) (hy : 0 < y) : 0 < x * y + x := by positivity
+theorem p4 (x y : Rat) (hx : x < 0) (hy : y < 0) : 0 < x * y := by positivity
+theorem p5 (x y : Rat) : 0 ≤ x * x + y * y := by positivity
+theorem p6 (x y z : Rat) (hx : 0 < x) (hy : 0 < y) (hz : 0 < z) : 0 < x * y * z := by positivity
+theorem p7 (x y : Rat) (hx : 0 ≤ x) (hy : 0 ≤ y) : 0 ≤ x * y + 2 * x := by positivity
+
+-- ac_rfl
+theorem a1 (a b c : Nat) : a + b + c = c + (b + a) := by ac_rfl
+theorem a2 (a b c d : Rat) : (a + c) + (b + d) = (a + b) + (c + d) := by ac_rfl
+theorem a3 (a b c : Int) : a * (b * c) = c * b * a := by ac_rfl
+
+-- norm_num
+theorem n1 : (2 : Nat) ^ 10 = 1024 := by norm_num
+theorem n2 (x : Rat) (h : 1 < x) : 0 < x := by norm_num
+theorem n3 (x : Rat) : 0 ≤ x * x + 3 := by norm_num
+
+-- simp_all
+theorem s1 (a b : Nat) (h : a = b) : b + 0 = a := by simp_all
+theorem s2 (n : Nat) (h : n + 1 = 3) : n = 2 := by simp_all

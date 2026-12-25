@@ -45,18 +45,15 @@ theorem div_two_pos {ε : Rat} (h : 0 < ε) : 0 < ε / 2 := by
 theorem add_sub_add (a b c d : Rat) :
     (a - c) + (b - d) = (a + b) - (c + d) := by
   rw [Rat.sub_eq_add_neg, Rat.sub_eq_add_neg, Rat.sub_eq_add_neg, Rat.neg_add]
-  -- Lean: `ac_rfl`
-  rw [Rat.add_assoc, ← Rat.add_assoc (-c), Rat.add_comm (-c) b, Rat.add_assoc b, ← Rat.add_assoc a]
+  ac_rfl
 
 theorem add_add_add (a b c d : Rat) :
     (a + c) + (b + d) = (a + b) + (c + d) := by
-  -- Lean: `ac_rfl`
-  rw [Rat.add_assoc, ← Rat.add_assoc c, Rat.add_comm c b, Rat.add_assoc b, ← Rat.add_assoc a]
+  ac_rfl
 
 theorem add_sub_rat (a b c : Rat) : (a + b) - c = a + (b - c) := by
   rw [Rat.sub_eq_add_neg, Rat.sub_eq_add_neg]
-  -- Lean: `ac_rfl`
-  rw [Rat.add_assoc]
+  ac_rfl
 
 theorem sub_self_half (d : Rat) : d - d / 2 = d / 2 := by
   have h : d / 2 + d / 2 = d := div_two_add_div_two d

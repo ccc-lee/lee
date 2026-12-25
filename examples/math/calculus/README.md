@@ -357,7 +357,7 @@ $`\left|\frac1{g(x)}\right|<\frac1{m/2}`$
   - 線性不等式（`rabs` 拆成情形之後）用 `linarith`；
   - 多項式恆等式用 `ring`；
   - 含 `⁻¹` 的恆等式（`(g x)⁻¹ - M⁻¹ = (M - g x) * ((g x)⁻¹ * M⁻¹)` 等）先用 `ring` 整理成含 `a * a⁻¹` 的形式，再以 `Rat.mul_inv_cancel` 消去。Lean 的 `grind` 會做這種體（field）上的正規化，Lee 的 `ring` 只做交換環。
-- **`ac_rfl` 換成明確的 `rw`。** 三處加法結合／交換律的等式，改用 `Rat.add_assoc`、`Rat.add_comm` 逐步改寫（留有 `-- Lean: ac_rfl` 註解）。
+- **`ac_rfl`。** v1.3 時 Lee 沒有 `ac_rfl`，三處加法結合／交換律的等式用 `Rat.add_assoc`、`Rat.add_comm` 逐步改寫；v1.5 起直接寫 `ac_rfl`。
 - **`simp [rabs]` 換成 `if_pos`／`if_neg`。** 改寫 `rabs` 的條件分支時直接指名分支。
 - **`next h => …` 換成 `by_cases`。** Lee 的 `split` 產生的假設不能用 `next` 命名。
 - **`Std.lt_of_le_of_lt` 等換成 `Rat.` 版本。** Lee 的 `Std.Rat` 把有理數的序關係引理放在 `Rat` 名稱空間。

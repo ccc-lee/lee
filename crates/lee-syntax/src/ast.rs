@@ -416,6 +416,8 @@ pub enum TacticKind {
     Linarith(Vec<Expr>),
     /// An equation of commutative semiring terms over `Nat` (`Std.Ring`).
     Ring,
+    /// `positivity`: `0 < e`, `0 ≤ e` from sign facts about products
+    Positivity,
     Exists(Vec<Expr>),
     Cases(Expr, Vec<TacAlt>),
     Induction(String, Vec<TacAlt>),

@@ -1,5 +1,5 @@
 -- Bare metal on QEMU `virt`: long `IO` loops run in constant stack (leeos
--- lee-requests #16: before v1.5 each iteration cost ~300 bytes of stack,
+-- lee-requests #16: before v1.4.1 each iteration cost ~300 bytes of stack,
 -- so a few hundred thousand iterations overran it). Two million
 -- iterations of each shape: a tail-recursive `partial def`, a structural
 -- recursion, and a `for` loop over `List.range` updating a reference.
@@ -7,6 +7,8 @@
 -- expect: structural: 2000001000000
 -- expect: for: 2000001000000
 -- expect: mutual: 2000000
+-- expect: else-if after bind: 2000001
+-- expect: else do if: 2000001
 import Os.Virt
 
 partial def spin (r : IO.Ref Nat) (n : Nat) : IO Unit := do
@@ -31,6 +33,26 @@ partial def pong (r : IO.Ref Nat) (n : Nat) : IO Unit := do
   ping r (n - 1)
 end
 
+def tick (r : IO.Ref Nat) : IO Nat := do
+  r.modify (· + 1)
+  r.get
+
+-- An `else if` chain on decidable propositions after a `←` (leeos's trap
+-- loop): the continuation is a large `fun`, inlined since it is called once.
+partial def chain (r : IO.Ref Nat) (n : Nat) : IO Unit := do
+  let c ← tick r
+  if n = 0 then pure ()
+  else if c % 3 < 1 then chain r (n - 1)
+  else if c % 3 = 1 then chain r (n - 1)
+  else chain r (n - 1)
+
+partial def chain2 (r : IO.Ref Nat) (n : Nat) : IO Unit := do
+  let c ← tick r
+  if n = 0 then pure ()
+  else do
+    if c % 2 = 0 then chain2 r (n - 1)
+    else chain2 r (n - 1)
+
 def main : IO Unit := do
   let r ← IO.mkRef 0
   spin r 2000000
@@ -45,3 +67,9 @@ def main : IO Unit := do
   r.set 0
   ping r 2000000
   IO.println s!"mutual: {← r.get}"
+  r.set 0
+  chain r 2000000
+  IO.println s!"else-if after bind: {← r.get}"
+  r.set 0
+  chain2 r 2000000
+  IO.println s!"else do if: {← r.get}"
