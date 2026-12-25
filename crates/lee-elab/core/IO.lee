@@ -136,6 +136,19 @@ opaque udpSendTo (sock : Nat) (host : String) (port : Nat) (b : Array UInt8) : I
 @[extern "IO.udpRecvFrom"]
 opaque udpRecvFrom (sock : Nat) (max : Nat) : IO (Array UInt8)
 /-- The peer of the last `netAccept` or `udpRecvFrom`, as `ip:port`. -/
+/-- Whether `sock` is readable within `ms` milliseconds (data, end of
+stream, or a connection to accept). -/
+@[extern "IO.netPoll"]
+opaque netPoll (sock : Nat) (ms : Nat) : IO Bool
+/-- A TLS connection to `host:port` (the certificate checked against
+`host`); `caPem` lists the CA certificates to trust, `""` the built-in
+roots. Used like a `netConnect` socket. `lee run` only. -/
+@[extern "IO.tlsConnect"]
+opaque tlsConnect (host : String) (port : Nat) (caPem : String) : IO Nat
+/-- A listener whose connections speak TLS, with a certificate chain and
+private key (PEM text). `lee run` only. -/
+@[extern "IO.tlsListen"]
+opaque tlsListen (host : String) (port : Nat) (certPem keyPem : String) : IO Nat
 @[extern "IO.netPeer"]
 opaque netPeer : IO String
 @[extern "IO.dnsResolve"]

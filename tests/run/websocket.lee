@@ -1,0 +1,102 @@
+-- Std.WebSocket: the RFC 6455 accept key and masking examples, frame sizes,
+-- and connections over loopback in one process: stepped by hand (client and
+-- server sides interleaved), then the fiber server (`serveOn`) with a
+-- client fiber.
+-- sem: sockets (Sem.lee has no socket primitives)
+-- expect: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+-- expect: [129, 5, 104, 101, 108, 108, 111]
+-- expect: [129, 133, 55, 250, 33, 61, 127, 159, 77, 81, 88]
+-- expect: Hello true 11
+-- expect: 300 304
+-- expect: 70000 70010
+-- expect: none
+-- expect: upgrade /chat?room=1
+-- expect: server got: hi
+-- expect: client got 3 bytes
+-- expect: server got: abcd
+-- expect: server got close 1000
+-- expect: fiber client got: echo: ping
+-- expect: fiber server done
+import Std.WebSocket
+
+def bytes (xs : List Nat) : Array UInt8 := Array.ofList (xs.map UInt8.ofNat)
+
+def showMsg (m : Option WebSocket.Message) : String :=
+  match m with
+  | some (.text s) => s
+  | some (.binary b) => s!"{b.size} bytes"
+  | some (.close c _) => s!"close {c}"
+  | none => "none"
+
+def echo (_ : Http.Request) (c : WebSocket.Conn) : Thread.Co Unit := do
+  match ← c.recvCo with
+  | some (.text s) => Thread.io (c.sendText s!"echo: {s}")
+  | _ => pure ()
+  let _ ← c.recvCo
+  Thread.io (IO.println "fiber server done")
+
+def page (_ : Http.Request) : IO Http.Response := pure (Http.Response.text 200 "page\n")
+
+def client (port : Nat) : Thread.Co Unit := do
+  let (s, c, key) ← Thread.io (do
+    let s ← IO.ofExcept (← Net.connect "127.0.0.1" port)
+    let (c, key, req) ← WebSocket.clientHandshake s s!"127.0.0.1:{port}" "/"
+    let _ ← s.sendString req
+    pure (s, c, key))
+  Thread.waitUntil (s.readable 0)
+  match ← Thread.io (WebSocket.finishConnect c key) with
+  | .error e => Thread.io (IO.println e)
+  | .ok c =>
+    Thread.io (c.sendText "ping")
+    let m ← c.recvCo
+    Thread.io (IO.println s!"fiber client got: {showMsg m}")
+    Thread.io c.close
+
+def main : IO Unit := do
+  IO.println (WebSocket.acceptKey "dGhlIHNhbXBsZSBub25jZQ==")
+  let f : WebSocket.Frame := ⟨true, WebSocket.opText, Utf8.encode "hello"⟩
+  IO.println (toString ((f.encode none).toList.map (·.toNat)))
+  -- RFC 6455 §5.7: a masked "Hello".
+  let m := (WebSocket.Frame.mk true 1 (Utf8.encode "Hello")).encode (some (bytes [0x37, 0xfa, 0x21, 0x3d]))
+  IO.println (toString (m.toList.map (·.toNat)))
+  match WebSocket.Frame.decode m with
+  | some (g, n) => IO.println s!"{Utf8.decodeLossy g.payload} {g.fin} {n}"
+  | none => IO.println "no frame"
+  for n in [300, 70000] do
+    let big := (WebSocket.Frame.mk true 2 (Array.mkArray n (UInt8.ofNat 7))).encode none
+    match WebSocket.Frame.decode big with
+    | some (g, k) => IO.println s!"{g.payload.size} {k}"
+    | none => IO.println "no frame"
+  -- An incomplete frame is not decoded yet.
+  IO.println (match WebSocket.Frame.decode (m.extract 0 6) with | some _ => "some" | none => "none")
+  -- By hand over loopback.
+  let l ← IO.ofExcept (← Net.listen "127.0.0.1" 0)
+  let port ← l.port
+  let s ← IO.ofExcept (← Net.connect "127.0.0.1" port)
+  let (c, key, req) ← WebSocket.clientHandshake s s!"127.0.0.1:{port}" "/chat?room=1"
+  let _ ← s.sendString req
+  let (ss, _) ← IO.ofExcept (← l.accept)
+  let req? ← Http.readRequest ss
+  let r : Http.Request ← match req? with
+    | some r => pure r
+    | none => IO.throw (IO.userError "no request")
+  if WebSocket.isUpgrade r then IO.println s!"upgrade {r.path}?{r.query.getD ""}"
+  let sc ← IO.ofExcept (← WebSocket.accept ss r)
+  let c ← IO.ofExcept (← WebSocket.finishConnect c key)
+  c.sendText "hi"
+  IO.println s!"server got: {showMsg (← sc.recv)}"
+  sc.sendBinary (bytes [1, 2, 3])
+  IO.println s!"client got {showMsg (← c.recv)}"
+  -- A message in two fragments with a ping between them.
+  let k ← c.maskKey
+  let _ ← s.send ((WebSocket.Frame.mk false 1 (Utf8.encode "ab")).encode (some k))
+  let _ ← s.send ((WebSocket.Frame.mk true 9 (Utf8.encode "p")).encode (some k))
+  let _ ← s.send ((WebSocket.Frame.mk true 0 (Utf8.encode "cd")).encode (some k))
+  IO.println s!"server got: {showMsg (← sc.recv)}"
+  c.close
+  IO.println s!"server got {showMsg (← sc.recv)}"
+  sc.sock.close
+  -- The fiber server and a client fiber.
+  Thread.runServer do
+    Thread.spawn (WebSocket.serveOn l page echo (some 1))
+    client port

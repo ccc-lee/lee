@@ -614,6 +614,7 @@ flowchart LR
 | v1.4.10 ✅ | elaborator：`let x := …; match x with …` 在結果型別未知時不再失敗（「postponed argument」、step limit） | v1.4.10 |
 | v1.4.11 ✅ | `Std.MetaRing`：`ring`（`Nat`）的前端用 Lee 寫（`run_tac Meta.ringNat`），與 Rust 的 `ring` 結果相同；v1.5 的兩項驗收都達成 | v1.4.11 |
 | v1.4.12 ✅ | leeai 的請求：`do` 裡的 `if c then throw e`（`throw` 敘述的型別是 `Unit`）、`IO.throw`/`IO.userError`；`do` 裡的區域函數 `let f (x : T) : R := e`；`intercalate`/`String.join` 改為線性時間；README 分成英文 `README.md` 與繁體中文 `README.tw.md` | v1.4.12 |
+| v1.4.13 ✅ | `Std.WebSocket`（`ws://`、`wss://`，用戶端與伺服器）；TLS 用 rustls（`Net.connectTls`、`listenTls`，`Http` 支援 `https://`、`serveTls`；`lee run` 限定）；`IO.netPoll`、`Thread.runServer`、`Http.serveConcurrent`；`localhost` 連線依序嘗試每個位址；`rw` 不改寫證明參數，motive 逐一檢查參數型別 | v1.4.13 |
 
 ### M0：專案骨架
 

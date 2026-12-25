@@ -9,3 +9,6 @@ description = "The bytecode VM and IR of Lee, a dependently typed functional lan
 
 [dependencies]
 lee-core.workspace = true
+# TLS for `IO.tlsConnect`/`IO.tlsListen` (lee-core stays dependency-free).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"

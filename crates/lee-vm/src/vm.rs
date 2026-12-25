@@ -37,6 +37,8 @@ pub struct Machine {
     proc: (u64, String),
     /// Open sockets by handle, the next handle, and the last peer address.
     socks: std::collections::HashMap<u64, Sock>,
+    /// Connections `IO.netPoll` accepted on a listener, for its next `netAccept`.
+    pending: std::collections::HashMap<u64, (std::net::TcpStream, std::net::SocketAddr)>,
     next_sock: u64,
     peer: String,
 }
@@ -46,6 +48,9 @@ enum Sock {
     Listener(std::net::TcpListener),
     Stream(std::net::TcpStream),
     Udp(std::net::UdpSocket),
+    /// A listener whose connections speak TLS.
+    TlsListener(std::net::TcpListener, std::sync::Arc<rustls::ServerConfig>),
+    Tls(crate::tls::Stream),
 }
 
 /// A float's bits, with every NaN the same (runtime/lee.c does the same),
@@ -281,6 +286,7 @@ impl Machine {
             io_err: (0, String::new()),
             proc: (0, String::new()),
             socks: std::collections::HashMap::new(),
+            pending: std::collections::HashMap::new(),
             next_sock: 3,
             peer: String::new(),
         }
@@ -313,21 +319,49 @@ impl Machine {
                 let port = self.u64_arg(base, 1).map_err(arg_err)?;
                 let a = addr(&h, port).map_err(|e| (e, Value::Nat(0)))?;
                 let sk = match p {
-                    Prim::NetConnect => std::net::TcpStream::connect(a).map(Sock::Stream),
+                    // Every address of the host in turn (`localhost` may
+                    // resolve to ::1 first while the server is on 127.0.0.1).
+                    Prim::NetConnect => {
+                        std::net::TcpStream::connect((h.as_str(), port as u16)).map(Sock::Stream)
+                    }
                     Prim::NetListen => std::net::TcpListener::bind(a).map(Sock::Listener),
                     _ => std::net::UdpSocket::bind(a).map(Sock::Udp),
                 }
                 .map_err(|e| (e, Value::Nat(0)))?;
                 Ok(self.new_sock(sk))
             }
+            Prim::TlsConnect => {
+                let h = self.str_arg(base, 0).map_err(arg_err)?;
+                let port = self.u64_arg(base, 1).map_err(arg_err)?;
+                let ca = self.str_arg(base, 2).map_err(arg_err)?;
+                let port =
+                    u16::try_from(port).map_err(|_| (bad("port out of range"), Value::Nat(0)))?;
+                let s = crate::tls::connect(&h, port, &ca).map_err(|e| (e, Value::Nat(0)))?;
+                Ok(self.new_sock(Sock::Tls(crate::tls::Stream::Client(Box::new(s)))))
+            }
+            Prim::TlsListen => {
+                let h = self.str_arg(base, 0).map_err(arg_err)?;
+                let port = self.u64_arg(base, 1).map_err(arg_err)?;
+                let cert = self.str_arg(base, 2).map_err(arg_err)?;
+                let key = self.str_arg(base, 3).map_err(arg_err)?;
+                let cfg = crate::tls::server_config(&cert, &key).map_err(|e| (e, Value::Nat(0)))?;
+                let a = addr(&h, port).map_err(|e| (e, Value::Nat(0)))?;
+                let l = std::net::TcpListener::bind(a).map_err(|e| (e, Value::Nat(0)))?;
+                Ok(self.new_sock(Sock::TlsListener(l, cfg)))
+            }
             Prim::NetAccept => {
                 let id = self.u64_arg(base, 0).map_err(arg_err)?;
-                let r = match self.socks.get(&id) {
-                    Some(Sock::Listener(l)) => l.accept(),
+                let r = match (self.pending.remove(&id), self.socks.get(&id)) {
+                    (Some(c), _) => Ok(c),
+                    (None, Some(Sock::Listener(l) | Sock::TlsListener(l, _))) => l.accept(),
                     _ => Err(bad("not a listening socket")),
                 };
                 let (st, a) = r.map_err(|e| (e, Value::Nat(0)))?;
                 self.peer = a.to_string();
+                if let Some(Sock::TlsListener(_, cfg)) = self.socks.get(&id) {
+                    let s = crate::tls::accept(cfg, st).map_err(|e| (e, Value::Nat(0)))?;
+                    return Ok(self.new_sock(Sock::Tls(crate::tls::Stream::Server(Box::new(s)))));
+                }
                 Ok(self.new_sock(Sock::Stream(st)))
             }
             Prim::NetSend | Prim::UdpSendTo => {
@@ -341,6 +375,7 @@ impl Machine {
                 let r = if p == Prim::NetSend {
                     match self.socks.get_mut(&id) {
                         Some(Sock::Stream(st)) => st.write_all(&bytes).map(|_| bytes.len()),
+                        Some(Sock::Tls(t)) => t.send(&bytes).map(|_| bytes.len()),
                         _ => Err(bad("not a connected socket")),
                     }
                 } else {
@@ -361,6 +396,7 @@ impl Machine {
                 let mut buf = vec![0u8; max];
                 let r = match (p, self.socks.get_mut(&id)) {
                     (Prim::NetRecv, Some(Sock::Stream(st))) => st.read(&mut buf),
+                    (Prim::NetRecv, Some(Sock::Tls(t))) => t.recv(&mut buf),
                     (Prim::UdpRecvFrom, Some(Sock::Udp(u))) => {
                         u.recv_from(&mut buf).map(|(n, a)| {
                             self.peer = a.to_string();
@@ -376,16 +412,22 @@ impl Machine {
             }
             Prim::NetClose => {
                 let id = self.u64_arg(base, 0).map_err(arg_err)?;
-                if let Some(Sock::Stream(st)) = self.socks.remove(&id) {
-                    let _ = st.shutdown(std::net::Shutdown::Both);
+                self.pending.remove(&id);
+                match self.socks.remove(&id) {
+                    Some(Sock::Stream(st)) => {
+                        let _ = st.shutdown(std::net::Shutdown::Both);
+                    }
+                    Some(Sock::Tls(mut t)) => t.close(),
+                    _ => {}
                 }
                 Ok(Value::Tag(0))
             }
             Prim::NetLocalPort => {
                 let id = self.u64_arg(base, 0).map_err(arg_err)?;
                 let a = match self.socks.get(&id) {
-                    Some(Sock::Listener(l)) => l.local_addr(),
+                    Some(Sock::Listener(l) | Sock::TlsListener(l, _)) => l.local_addr(),
                     Some(Sock::Stream(st)) => st.local_addr(),
+                    Some(Sock::Tls(t)) => t.tcp().local_addr(),
                     Some(Sock::Udp(u)) => u.local_addr(),
                     None => Err(bad("not a socket")),
                 };
@@ -393,6 +435,64 @@ impl Machine {
                     .map_err(|e| (e, Value::Nat(0)))
             }
             Prim::NetPeer => Ok(Value::string(&self.peer)),
+            Prim::NetPoll => {
+                // Readable within `ms` milliseconds: data, the end of the
+                // stream, an error, or (a listener) a connection to accept.
+                let id = self.u64_arg(base, 0).map_err(arg_err)?;
+                let ms = self.u64_arg(base, 1).map_err(arg_err)?;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                loop {
+                    if self.pending.contains_key(&id) {
+                        return Ok(Value::bool(true));
+                    }
+                    let mut one = [0u8; 1];
+                    let ready = match self.socks.get_mut(&id) {
+                        Some(Sock::Tls(t)) => {
+                            t.buffered()
+                                || {
+                                    let st = t.tcp();
+                                    let _ = st.set_nonblocking(true);
+                                    let r = st.peek(&mut one);
+                                    let _ = st.set_nonblocking(false);
+                                    !matches!(r, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
+                                }
+                        }
+                        Some(Sock::Stream(st)) => {
+                            let _ = st.set_nonblocking(true);
+                            let r = st.peek(&mut one);
+                            let _ = st.set_nonblocking(false);
+                            !matches!(r, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
+                        }
+                        Some(Sock::Udp(u)) => {
+                            let _ = u.set_nonblocking(true);
+                            let r = u.peek_from(&mut one);
+                            let _ = u.set_nonblocking(false);
+                            !matches!(r, Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
+                        }
+                        Some(Sock::Listener(l) | Sock::TlsListener(l, _)) => {
+                            let _ = l.set_nonblocking(true);
+                            let r = l.accept();
+                            let _ = l.set_nonblocking(false);
+                            match r {
+                                Ok((st, a)) => {
+                                    let _ = st.set_nonblocking(false);
+                                    self.pending.insert(id, (st, a));
+                                    true
+                                }
+                                Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+                            }
+                        }
+                        None => return Err((bad("not a socket"), Value::bool(false))),
+                    };
+                    if ready {
+                        return Ok(Value::bool(true));
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Ok(Value::bool(false));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
             _ => {
                 let h = self.str_arg(base, 0).map_err(arg_err)?;
                 let addrs = (h.as_str(), 0u16)
@@ -1085,6 +1185,9 @@ impl Machine {
             | Prim::UdpSendTo
             | Prim::UdpRecvFrom
             | Prim::NetPeer
+            | Prim::NetPoll
+            | Prim::TlsConnect
+            | Prim::TlsListen
             | Prim::DnsResolve => {
                 let r = self.net_prim(p, base);
                 match r {

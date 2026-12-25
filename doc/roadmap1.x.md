@@ -105,7 +105,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
   - 數學：`Std.BigInt`（數論：`modPow`、`isqrt`、Miller–Rabin、Pollard rho、任意進位）、`Std.Complex`（含 FFT）、`Std.Float` 的數學函數（三角、指數、對數）、`Std.Matrix`（`Mat`：行列式、解線性方程、反矩陣）
   - 系統：`Std.FS`（檔案、目錄、路徑 `Std.Path`）、`Std.Env`（環境變數、命令列參數與 `Std.Args` 解析）、`Std.Process`（啟動子行程、管線）、`Std.Time`（時鐘、時間長度、日期與格式）
   - 並行：`Std.Thread`（協作式執行緒 `Thread.Co`、`spawn`、`yield`，以及 `Thread.Chan`、`Mutex`、`Atomic`、`WaitGroup`；底層是新的 `IO.Ref`）
-  - 網路（託管模式，經 FFI 呼叫 POSIX socket）：`Std.Net`（位址、DNS、`IO (Except NetError α)`）、`Std.Tcp`（`listen`、`accept`、`connect`、`send`、`recv`）、`Std.Udp`（`bind`、`sendTo`、`recvFrom`）、`Std.Http`（HTTP/1.1 請求與回應解析為純 Lee，可證明往返；簡單的用戶端與伺服器）
+  - 網路（託管模式，經 FFI 呼叫 POSIX socket）：`Std.Net`（位址、DNS、`IO (Except NetError α)`）、`Std.Tcp`（`listen`、`accept`、`connect`、`send`、`recv`）、`Std.Udp`（`bind`、`sendTo`、`recvFrom`）、`Std.Http`（HTTP/1.1 請求與回應解析為純 Lee，可證明往返；簡單的用戶端與伺服器）；v1.4.13 加上 `Std.WebSocket`（RFC 6455 握手、frame、分段、ping/close，用戶端與伺服器）、TLS（VM 以 rustls 實作：`Net.connectTls`、`listenTls`，`https://` 與 `wss://`；原生執行檔尚未支援）、`IO.netPoll`（`s.readable`）、`Thread.runServer` 與以 fiber 同時服務多個連線的 `Http.serveConcurrent`、`serveTls`
   - 其他：`Std.Log`、`Std.Test`（單元測試與性質測試）
   - 每個套件有範例、測試與 `doc/` 中的說明；`lee doc` 產生 API 文件
 
@@ -230,6 +230,7 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-25 | v1.1.0 的量測：list 為主的程式（mapfold、quicksort）瓶頸是鏈結串列的記憶體存取，不經融合（fusion）或改用陣列，$1.5\times$ 的驗收在這兩項上達不到；$1.5\times$ 仍是目標，`bench/README.md` 逐版記錄每項與 Rust 的比值；v1.1 的其他項目完成時不以這兩項為阻擋 |
 | 2026-12-25 | v1.1 先發布 v1.1.0、v1.1.1（表頭、unboxing、證明欄位、IR 化簡）；單態化、Float 放進暫存器、借用推論與 JIT（Cranelift 是新的外部相依，下載前要先問使用者）留到 v1.x 完成後的效能階段，先做 v1.2 |
 | 2026-12-25 | v1.4 加入網路套件 `Std.Net`、`Std.Tcp`、`Std.Udp`、`Std.Http`（使用者要求：標準函式庫原本沒有 socket、TCP、UDP、HTTP） |
+| 2026-12-25 | 標準函式庫加入 WebSocket 與 TLS（使用者要求 http client/server、websocket；加解密交給 Rust：VM 用 rustls + ring，`lee-core` 與 `lee-check` 仍無外部依賴；原生後端的 TLS 之後再做） |
 | 2026-12-25 | v1.4 的網路套件擴大成完整的標準函式庫（使用者要求，參考其他語言：regex、zip 等都要有）：文字、編碼、壓縮與封存、雜湊與亂數、資料結構、數學、系統、並行、網路 |
 | 2026-12-25 | 作業系統移到 v2.x（使用者要求：v1.x 先完成其他主題）：原 v1.5 Lee 寫的核心、v1.6 驗證作業系統、v1.10 端到端定理移到[作業系統交給 leeos](#作業系統交給-leeos)；其餘依序重新編號為 v1.5 HLS、v1.6 驗證 CPU、v1.7 驗證後端、v1.8 MLIR、v1.9 神經網路、v1.10 tactic、v1.11 收尾 |
 | 2026-12-25 | 證明能力與標準函式庫優先（使用者要求）：v1.4 只做標準函式庫；新 v1.5 證明能力（v1.3 記下的缺口：`grind` 式自動化、`ac_rfl`、`field_simp` 等，加上原 v1.10 的 Lee 寫的 tactic）；系統程式改為 v1.6，其後 v1.7 HLS、v1.8 驗證 CPU、v1.9 驗證後端、v1.10 MLIR、v1.11 神經網路、v1.12 收尾 |

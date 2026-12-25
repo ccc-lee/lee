@@ -104,6 +104,38 @@ def runExcept (main : Co Unit) : IO (Except String Unit) unfolding Co := do
   let first ← main finish
   loop [first] 0
 
+/-- `loop` for servers: when every thread waits (on a socket, say), it
+sleeps a millisecond and tries again instead of reporting a deadlock. -/
+partial def loopServer (queue : List Fiber) (stalled : Nat) : IO Unit := do
+  match queue with
+  | [] => pure ()
+  | f :: rest =>
+    match f with
+    | .done => loopServer rest 0
+    | .step k => do
+      let next ← asIO k
+      loopServer (rest ++ [next]) 0
+    | .fork child k => do
+      let next ← asIO k
+      loopServer (rest ++ [Fiber.ofIO (asIO child), next]) 0
+    | .wait ready k => do
+      let ok ← asIOBool ready
+      if ok then
+        let next ← asIO k
+        loopServer (rest ++ [next]) 0
+      else if stalled ≥ queue.length then
+        IO.sleep 1
+        loopServer (rest ++ [f]) 0
+      else
+        loopServer (rest ++ [f]) (stalled + 1)
+
+/-- Runs `main` and the threads it spawns, for network servers: threads
+waiting on sockets (`Thread.waitUntil (s.readable 0)`) are not a
+deadlock; the program idles until one is ready. -/
+def runServer (main : Co Unit) : IO Unit unfolding Co := do
+  let first ← main finish
+  loopServer [first] 0
+
 /-- Runs `main` and the threads it spawns; a deadlock ends the program
 (`IO.ofExcept`). -/
 def run (main : Co Unit) : IO Unit := do

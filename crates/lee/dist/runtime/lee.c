@@ -1609,6 +1609,25 @@ static rv net_open(rv host, rv port, rv w, int kind, int listen_) {
     signal(SIGPIPE, SIG_IGN);
     struct addrinfo *res = net_addr(host, port, kind, listen_ || kind == SOCK_DGRAM);
     if (!res) return LEE_NAT(0);
+    if (kind == SOCK_STREAM && !listen_) {
+        /* Every address of the host in turn (`localhost` may resolve to ::1
+           first while the server is on 127.0.0.1). */
+        int e = ECONNREFUSED;
+        for (struct addrinfo *r = res; r; r = r->ai_next) {
+            int fd = socket(r->ai_family, r->ai_socktype, r->ai_protocol);
+            if (fd < 0) { e = errno; continue; }
+            if (connect(fd, r->ai_addr, r->ai_addrlen) == 0) {
+                freeaddrinfo(res);
+                io_ok();
+                return LEE_NAT((uint64_t)fd);
+            }
+            e = errno;
+            close(fd);
+        }
+        freeaddrinfo(res);
+        io_fail(e, NULL);
+        return LEE_NAT(0);
+    }
     int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (fd < 0) {
         io_fail(errno, NULL);
@@ -1756,6 +1775,17 @@ rv lee_IO_netLocalPort(rv sock, rv w) {
     return LEE_NAT(ntohs(((struct sockaddr_in6 *)&sa)->sin6_port));
 }
 
+rv lee_IO_netPoll(rv sock, rv ms, rv w) {
+    lee_dec(w);
+    struct pollfd p = {(int)low64(sock), POLLIN, 0};
+    uint64_t m = low64(ms);
+    int k;
+    do k = poll(&p, 1, m > 2147483647u ? 2147483647 : (int)m);
+    while (k < 0 && errno == EINTR);
+    io_ok();
+    return LEE_TAG(k > 0 ? 1 : 0);
+}
+
 rv lee_IO_dnsResolve(rv host, rv w) {
     lee_dec(w);
     char *h = c_path(host);
@@ -1806,7 +1836,17 @@ rv lee_IO_udpRecvFrom(rv s, rv m, rv w) { lee_dec(s); lee_dec(m); net_none(w); r
 rv lee_IO_netClose(rv s, rv w) { lee_dec(s); net_none(w); return LEE_UNIT; }
 rv lee_IO_netLocalPort(rv s, rv w) { lee_dec(s); return net_none(w); }
 rv lee_IO_dnsResolve(rv h, rv w) { lee_dec(h); net_none(w); return NIL; }
+rv lee_IO_netPoll(rv s, rv m, rv w) { lee_dec(s); lee_dec(m); net_none(w); return LEE_TAG(0); }
 #endif
+
+/* TLS runs in the VM (`lee run`, rustls); native programs do not have it yet. */
+static rv tls_none(rv w) {
+    lee_dec(w);
+    io_fail(ENOSYS, "TLS is available under `lee run` only");
+    return LEE_NAT(0);
+}
+rv lee_IO_tlsConnect(rv h, rv p, rv c, rv w) { lee_dec(h); lee_dec(p); lee_dec(c); return tls_none(w); }
+rv lee_IO_tlsListen(rv h, rv p, rv c, rv k, rv w) { lee_dec(h); lee_dec(p); lee_dec(c); lee_dec(k); return tls_none(w); }
 
 rv lee_IO_netPeer(rv w) {
     lee_dec(w);

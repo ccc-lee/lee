@@ -10,14 +10,18 @@ def main : IO Unit := Http.serve "127.0.0.1" 8080 handler none
 ```
 
 The server answers one request per connection (`Connection: close`);
-`serve` takes how many connections to answer (`none`: forever). The
-client (`get`, `request`) speaks plain `http://` and reads `Content-Length`
-and chunked bodies.
+`serve` takes how many connections to answer (`none`: forever) and answers
+them one at a time; `serveConcurrent` runs each connection in a
+`Std.Thread` fiber, and `serveTls` serves HTTPS. The client (`get`,
+`post`, `request`) speaks `http://` and `https://` (TLS under `lee run`;
+`requestWith` trusts a given CA) and reads `Content-Length` and chunked
+bodies. WebSocket: `Std.WebSocket`.
 -/
 
 import Std.Net
 import Std.Url
 import Std.Utf8
+import Std.Thread
 
 namespace Http
 
@@ -191,6 +195,37 @@ def serve (host : String) (port : Nat) (handler : Request → IO Response) (coun
   let l ← IO.ofExcept (← Net.listen host port)
   loop l handler count
 
+/-- Answers a connection in a fiber, once its request has arrived. -/
+def answerCo (c : Net.Socket) (handler : Request → IO Response) : Thread.Co Unit := do
+  Thread.waitUntil (c.readable 0)
+  Thread.io (answer c handler)
+
+/-- Accepts `left` connections (`none`: forever), each in its own fiber. -/
+partial def loopCo (l : Net.Listener) (handler : Request → IO Response) (left : Option Nat) :
+    Thread.Co Unit := do
+  match left with
+  | some 0 => Thread.io l.close
+  | _ =>
+    Thread.waitUntil (l.readable 0)
+    match ← Thread.io l.accept with
+    | .ok (c, _) => Thread.spawn (answerCo c handler)
+    | .error e => Thread.io (IO.eprintln (toString e))
+    loopCo l handler (left.map (· - 1))
+
+/-- `serve`, each connection in a `Std.Thread` fiber: a client that is
+slow to send its request does not hold up the others. -/
+def serveConcurrent (host : String) (port : Nat) (handler : Request → IO Response)
+    (count : Option Nat) : IO Unit := do
+  let l ← IO.ofExcept (← Net.listen host port)
+  Thread.runServer (loopCo l handler count)
+
+/-- HTTPS: `serveConcurrent` over TLS with a certificate chain and its
+private key (PEM text; `lee run` only). -/
+def serveTls (host : String) (port : Nat) (certPem keyPem : String)
+    (handler : Request → IO Response) (count : Option Nat) : IO Unit := do
+  let l ← IO.ofExcept (← Net.listenTls host port certPem keyPem)
+  Thread.runServer (loopCo l handler count)
+
 /-! ### Client -/
 
 /-- A response body: chunked, `Content-Length` bytes, or the rest. -/
@@ -215,18 +250,23 @@ def parseResponse (b : Array UInt8) : Option Response := do
   let body ← bodyOf chunked ((header? hs "content-length").bind String.toNat?) rest
   return ⟨status, hs, body⟩
 
-/-- Sends a request to an `http://` URL. -/
-def request (method url : String) (headers : List (String × String)) (body : Array UInt8) :
-    IO (Except String Response) := do
+/-- Sends a request to an `http://` or `https://` URL; for `https://`,
+`caPem` (PEM text) lists the CA certificates to trust, `none` the
+built-in roots. -/
+def requestWith (caPem : Option String) (method url : String) (headers : List (String × String))
+    (body : Array UInt8) : IO (Except String Response) := do
   match Url.parse url with
   | none => return .error s!"bad URL: {url}"
   | some u =>
-    if u.scheme != "http" then return .error s!"only http:// is supported: {url}"
+    if u.scheme != "http" && u.scheme != "https" then
+      return .error s!"only http:// and https:// are supported: {url}"
     let port := u.portOrDefault
-    match ← Net.connect u.host port with
+    let conn ← Net.connectMaybeTls (u.scheme == "https") caPem u.host port
+    let dflt := if u.scheme == "https" then 443 else 80
+    match conn with
     | .error e => return .error (toString e)
     | .ok s =>
-      let hostHdr := if port == 80 then u.host else u.host ++ ":" ++ toString port
+      let hostHdr := if port == dflt then u.host else u.host ++ ":" ++ toString port
       let _ ← s.send (Request.render ⟨method, u.path, u.query, headers, body⟩ hostHdr)
       let all ← s.recvAll
       s.close
@@ -236,6 +276,11 @@ def request (method url : String) (headers : List (String × String)) (body : Ar
         match parseResponse b with
         | some r => return .ok r
         | none => return .error "malformed response"
+
+/-- Sends a request to an `http://` or `https://` URL. -/
+def request (method url : String) (headers : List (String × String)) (body : Array UInt8) :
+    IO (Except String Response) :=
+  requestWith none method url headers body
 
 def get (url : String) : IO (Except String Response) := request "GET" url [] Array.empty
 

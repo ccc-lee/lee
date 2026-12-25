@@ -1,0 +1,384 @@
+/-!
+WebSocket (RFC 6455) over `Std.Net`: the opening handshake, frames, and
+messages, for clients (`connect`) and servers (`accept`, `serve`).
+`import Std.WebSocket`.
+
+```
+-- An echo server: plain HTTP for other requests, WebSocket on upgrade.
+def page (_ : Http.Request) : IO Http.Response :=
+  pure (Http.Response.html 200 "<script>…new WebSocket('ws://'+location.host)…</script>")
+
+def echo (_ : Http.Request) (c : WebSocket.Conn) : Thread.Co Unit := do
+  let mut open := true
+  while open do
+    match ← c.recvCo with
+    | some (.text s) => Thread.io (c.sendText s!"echo: {s}")
+    | some (.binary b) => Thread.io (c.sendBinary b)
+    | _ => open := false
+
+def main : IO Unit := WebSocket.serve "127.0.0.1" 8080 page echo none
+```
+
+`serve` runs every connection as a `Std.Thread` fiber, so one slow client
+does not hold up the others. A client:
+
+```
+let c ← IO.ofExcept (← WebSocket.connect "ws://127.0.0.1:8080/")
+c.sendText "hi"
+match ← c.recv with
+| some (.text s) => IO.println s
+| _ => pure ()
+c.close
+```
+
+`recv` answers pings, joins fragmented messages and replies to a close.
+`wss://` (TLS) works under `lee run`: `connect "wss://…"`, `serveTls`.
+-/
+
+import Std.Http
+import Std.Sha1
+import Std.Base64
+import Std.Random
+import Std.Thread
+
+namespace WebSocket
+
+/-! ### Handshake -/
+
+/-- The GUID of RFC 6455 §1.3. -/
+def guid : String := "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+/-- `Sec-WebSocket-Accept` for a client's `Sec-WebSocket-Key`. -/
+def acceptKey (key : String) : String :=
+  Base64.encode (Sha1.hash (Utf8.encode (key.trim ++ guid)))
+
+/-- Whether a header value lists `token` (comma separated, any case). -/
+def hasToken (v : String) (token : String) : Bool :=
+  (v.splitOn ",").any (fun t => t.trim.toLower == token.toLower)
+
+/-- Whether `r` asks to open a WebSocket. -/
+def isUpgrade (r : Http.Request) : Bool :=
+  r.method == "GET" &&
+  ((r.header? "upgrade").map (hasToken · "websocket")).getD false &&
+  ((r.header? "connection").map (hasToken · "upgrade")).getD false &&
+  (r.header? "sec-websocket-key").isSome
+
+/-! ### Frames -/
+
+/-- Opcodes (RFC 6455 §5.2). -/
+def opCont : Nat := 0
+def opText : Nat := 1
+def opBinary : Nat := 2
+def opClose : Nat := 8
+def opPing : Nat := 9
+def opPong : Nat := 10
+
+structure Frame where
+  fin : Bool
+  opcode : Nat
+  payload : Array UInt8
+
+/-- `n` as `k` big-endian bytes. -/
+def beBytes (n : Nat) : Nat → List UInt8
+  | 0 => []
+  | k + 1 => beBytes (n / 256) k ++ [UInt8.ofNat (n % 256)]
+
+/-- The big-endian number in `b[i:i+k]`. -/
+def beNat (b : Array UInt8) (i : Nat) : Nat → Nat
+  | 0 => 0
+  | k + 1 => beNat b i k * 256 + (b.getD (i + k) 0).toNat
+
+/-- `p` XOR the 4-byte `mask`, repeated (masking and unmasking alike). -/
+def applyMask (mask : Array UInt8) (p : Array UInt8) : Array UInt8 :=
+  p.mapIdx (fun i x => x ^^^ mask.getD (i % 4) 0)
+
+/-- A frame's bytes; `mask` (4 bytes) for a frame a client sends. -/
+def Frame.encode (f : Frame) (mask : Option (Array UInt8)) : Array UInt8 :=
+  let b0 := UInt8.ofNat ((if f.fin then 128 else 0) + f.opcode % 16)
+  let m := if mask.isSome then 128 else 0
+  let n := f.payload.size
+  let len : List UInt8 :=
+    if n < 126 then [UInt8.ofNat (m + n)]
+    else if n < 65536 then UInt8.ofNat (m + 126) :: beBytes n 2
+    else UInt8.ofNat (m + 127) :: beBytes n 8
+  let head := Array.ofList (b0 :: len)
+  match mask with
+  | some k => (head.append k).append (applyMask k f.payload)
+  | none => head.append f.payload
+
+/-- The frame at the start of `b` and its length in bytes; `none` until
+all of it has arrived. -/
+def Frame.decode (b : Array UInt8) : Option (Frame × Nat) :=
+  if b.size < 2 then none else
+  let b0 := (b.getD 0 0).toNat
+  let b1 := (b.getD 1 0).toNat
+  let masked := b1 ≥ 128
+  let l7 := b1 % 128
+  let (n, at) :=
+    if l7 == 126 then (beNat b 2 2, 4)
+    else if l7 == 127 then (beNat b 2 8, 10)
+    else (l7, 2)
+  let start := if masked then at + 4 else at
+  if l7 == 126 && b.size < 4 then none
+  else if l7 == 127 && b.size < 10 then none
+  else if b.size < start + n then none
+  else
+    let body := b.extract start (start + n)
+    let payload := if masked then applyMask (b.extract at (at + 4)) body else body
+    some (⟨b0 ≥ 128, b0 % 16, payload⟩, start + n)
+
+/-! ### Messages and connections -/
+
+inductive Message where
+  | text (s : String)
+  | binary (b : Array UInt8)
+  /-- The peer closed the connection (status code, reason). -/
+  | close (code : Nat) (reason : String)
+
+instance : Inhabited Message := ⟨.close 1005 ""⟩
+
+/-- An open WebSocket. -/
+structure Conn where
+  sock : Net.Socket
+  /-- A client masks what it sends; a server does not. -/
+  client : Bool
+  /-- Bytes received but not yet used. -/
+  buf : IO.Ref (Array UInt8)
+  /-- A message being assembled from fragments: opcode and bytes. -/
+  frag : IO.Ref (Option (Nat × Array UInt8))
+  rng : IO.Ref Random.Pcg
+  /-- Whether this side has sent a close frame. -/
+  closed : IO.Ref Bool
+
+instance : Inhabited Conn :=
+  ⟨⟨default, false, default, default, @IO.Ref.placeholder _ ⟨Random.Pcg.seed 0⟩, default⟩⟩
+
+def Conn.new (s : Net.Socket) (client : Bool) (rest : Array UInt8) : IO Conn := do
+  let seed ← IO.monoNanos
+  let buf ← IO.mkRef rest
+  let frag ← IO.mkRef none
+  let rng ← IO.mkRef (Random.Pcg.seed (seed + s.fd))
+  let closed ← IO.mkRef false
+  return ⟨s, client, buf, frag, rng, closed⟩
+
+/-- 4 random bytes. -/
+def Conn.maskKey (c : Conn) : IO (Array UInt8) := do
+  let (x, g) := (← c.rng.get).next
+  c.rng.set g
+  let n := x.toNat
+  return Array.ofList (beBytes n 4)
+
+/-- Sends one frame. -/
+def Conn.sendFrame (c : Conn) (op : Nat) (payload : Array UInt8) : IO (Except IO.Error Unit) := do
+  let mask ← if c.client then some <$> c.maskKey else pure none
+  c.sock.send ((Frame.mk true op payload).encode mask)
+
+def Conn.sendText (c : Conn) (s : String) : IO Unit := do
+  let _ ← c.sendFrame opText (Utf8.encode s)
+  pure ()
+
+def Conn.sendBinary (c : Conn) (b : Array UInt8) : IO Unit := do
+  let _ ← c.sendFrame opBinary b
+  pure ()
+
+def Conn.ping (c : Conn) (b : Array UInt8) : IO Unit := do
+  let _ ← c.sendFrame opPing b
+  pure ()
+
+/-- The payload of a close frame. -/
+def closePayload (code : Nat) (reason : String) : Array UInt8 :=
+  (Array.ofList (beBytes code 2)).append (Utf8.encode reason)
+
+/-- Sends a close frame (once). -/
+def Conn.sendClose (c : Conn) (code : Nat) (reason : String) : IO Unit := do
+  if !(← c.closed.get) then
+    c.closed.set true
+    let _ ← c.sendFrame opClose (closePayload code reason)
+    pure ()
+
+/-- Closes the connection: a close frame (1000), then the socket. -/
+def Conn.close (c : Conn) : IO Unit := do
+  c.sendClose 1000 ""
+  c.sock.close
+
+/-- Receives once into the buffer; `false` when the stream has ended. -/
+def Conn.fill (c : Conn) : IO Bool := do
+  match ← c.sock.recv 65536 with
+  | .ok b =>
+    if b.size == 0 then return false
+    c.buf.modify (·.append b)
+    return true
+  | .error _ => return false
+
+/-- What one frame means for the message being assembled. -/
+def Conn.onFrame (c : Conn) (f : Frame) : IO (Option Message) := do
+  if f.opcode == opPing then
+    let _ ← c.sendFrame opPong f.payload
+    return none
+  else if f.opcode == opPong then return none
+  else if f.opcode == opClose then
+    let code := if f.payload.size ≥ 2 then beNat f.payload 0 2 else 1005
+    let reason := Utf8.decodeLossy (f.payload.extract 2 f.payload.size)
+    c.sendClose (if code == 1005 then 1000 else code) ""
+    return some (.close code reason)
+  else
+    let cur ← c.frag.get
+    let (op, acc) := match cur with
+      | some (op, acc) => (op, acc.append f.payload)
+      | none => (f.opcode, f.payload)
+    if !f.fin then
+      c.frag.set (some (op, acc))
+      return none
+    c.frag.set none
+    return some (if op == opText then .text (Utf8.decodeLossy acc) else .binary acc)
+
+/-- The next message from the frames already received, if one is complete. -/
+partial def Conn.next? (c : Conn) : IO (Option Message) := do
+  match Frame.decode (← c.buf.get) with
+  | none => return none
+  | some (f, n) =>
+    c.buf.modify (fun b => b.extract n b.size)
+    match ← c.onFrame f with
+    | some m => return some m
+    | none => c.next?
+
+/-- The next message, waiting for it; `none` when the connection ended
+without a close frame. -/
+partial def Conn.recv (c : Conn) : IO (Option Message) := do
+  match ← c.next? with
+  | some m => return some m
+  | none => if (← c.fill) then c.recv else return none
+
+/-- Whether data is waiting on the socket. -/
+def Conn.readable (c : Conn) : IO Bool := c.sock.readable 0
+
+/-- `recv` for a `Std.Thread` fiber: other fibers run while it waits. -/
+partial def Conn.recvCo (c : Conn) : Thread.Co (Option Message) := do
+  match ← Thread.io c.next? with
+  | some m => return some m
+  | none =>
+    Thread.waitUntil c.readable
+    if (← Thread.io c.fill) then c.recvCo else return none
+
+/-! ### Opening -/
+
+/-- Answers the upgrade request `r` on `s` (server side). -/
+def accept (s : Net.Socket) (r : Http.Request) : IO (Except String Conn) := do
+  if !isUpgrade r then return .error "not a WebSocket upgrade request"
+  let key := (r.header? "sec-websocket-key").getD ""
+  let head := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" ++
+    s!"Sec-WebSocket-Accept: {acceptKey key}\r\n\r\n"
+  match ← s.sendString head with
+  | .error e => return .error (toString e)
+  | .ok () => return .ok (← Conn.new s false Array.empty)
+
+/-- The client's half of the handshake on a connected socket: a new
+`Sec-WebSocket-Key` and the upgrade request to send (`host` as the `Host`
+header, `path` with any query). -/
+def clientHandshake (s : Net.Socket) (host path : String) : IO (Conn × String × String) := do
+  let c ← Conn.new s true Array.empty
+  let mut kb : Array UInt8 := Array.empty
+  for _ in [0, 1, 2, 3] do
+    kb := kb.append (← c.maskKey)
+  let key := Base64.encode kb
+  let req := s!"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\n" ++
+    s!"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+  return (c, key, req)
+
+/-- Reads the server's answer to the upgrade request sent with `key`: the
+open connection, or why it was refused. -/
+def finishConnect (c : Conn) (key : String) : IO (Except String Conn) := do
+  match ← Http.readHead c.sock Array.empty with
+  | none =>
+    c.sock.close
+    return .error "no handshake response"
+  | some (buf, e) =>
+    let head := Utf8.decodeLossy (buf.extract 0 e)
+    let lines := head.splitOn "\n"
+    let ok101 := match lines.head? with
+      | some l => ((Http.trimCR l).splitOn " ").getD 1 "" == "101"
+      | none => false
+    let hs := Http.parseHeaders lines.tail
+    if !ok101 || Http.header? hs "sec-websocket-accept" != some (acceptKey key) then
+      c.sock.close
+      return .error s!"handshake refused: {(lines.head?.map Http.trimCR).getD ""}"
+    c.buf.set (buf.extract e buf.size)
+    return .ok c
+
+/-- Opens a WebSocket to a `ws://` or `wss://` URL (client side); for
+`wss://`, `caPem` lists the CA certificates to trust (`none`: the
+built-in roots). -/
+def connectWith (caPem : Option String) (url : String) : IO (Except String Conn) := do
+  match Url.parse url with
+  | none => return .error s!"bad URL: {url}"
+  | some u =>
+    if u.scheme != "ws" && u.scheme != "wss" then
+      return .error s!"only ws:// and wss:// are supported: {url}"
+    let dflt := if u.scheme == "wss" then 443 else 80
+    let port := u.port.getD dflt
+    let conn ← Net.connectMaybeTls (u.scheme == "wss") caPem u.host port
+    match conn with
+    | .error e => return .error (toString e)
+    | .ok s =>
+      let hostHdr := if port == dflt then u.host else u.host ++ ":" ++ toString port
+      let path := (if u.path.isEmpty then "/" else u.path) ++
+        (match u.query with | some q => "?" ++ q | none => "")
+      let (c, key, req) ← clientHandshake s hostHdr path
+      let _ ← s.sendString req
+      finishConnect c key
+
+/-- Opens a WebSocket to a `ws://` or `wss://` URL. -/
+def connect (url : String) : IO (Except String Conn) := connectWith none url
+
+/-! ### Server -/
+
+/-- One connection: a WebSocket on upgrade, else a plain HTTP answer. -/
+def handle (s : Net.Socket) (http : Http.Request → IO Http.Response)
+    (ws : Http.Request → Conn → Thread.Co Unit) : Thread.Co Unit := do
+  Thread.waitUntil (s.readable 0)
+  match ← Thread.io (Http.readRequest s) with
+  | none =>
+    Thread.io (do let _ ← s.send (Http.Response.text 400 "bad request\n").render; s.close)
+  | some r =>
+    if isUpgrade r then
+      match ← Thread.io (accept s r) with
+      | .ok c =>
+        ws r c
+        Thread.io c.close
+      | .error _ => Thread.io s.close
+    else
+      Thread.io (do let resp ← http r; let _ ← s.send resp.render; s.close)
+
+/-- Accepts `left` connections (`none`: forever), each in its own fiber. -/
+partial def acceptLoop (l : Net.Listener) (http : Http.Request → IO Http.Response)
+    (ws : Http.Request → Conn → Thread.Co Unit) (left : Option Nat) : Thread.Co Unit := do
+  match left with
+  | some 0 => Thread.io l.close
+  | _ =>
+    Thread.waitUntil (l.readable 0)
+    match ← Thread.io l.accept with
+    | .ok (c, _) => Thread.spawn (handle c http ws)
+    | .error e => Thread.io (IO.eprintln (toString e))
+    acceptLoop l http ws (left.map (· - 1))
+
+/-- Serves HTTP and WebSocket on `host:port`, answering `count`
+connections (`none`: forever). -/
+def serve (host : String) (port : Nat) (http : Http.Request → IO Http.Response)
+    (ws : Http.Request → Conn → Thread.Co Unit) (count : Option Nat) : IO Unit := do
+  let l ← IO.ofExcept (← Net.listen host port)
+  Thread.runServer (acceptLoop l http ws count)
+
+/-- `serve` over TLS (`wss://`, and `https://` for the plain requests),
+with a certificate chain and its private key (PEM text; `lee run` only). -/
+def serveTls (host : String) (port : Nat) (certPem keyPem : String)
+    (http : Http.Request → IO Http.Response) (ws : Http.Request → Conn → Thread.Co Unit)
+    (count : Option Nat) : IO Unit := do
+  let l ← IO.ofExcept (← Net.listenTls host port certPem keyPem)
+  Thread.runServer (acceptLoop l http ws count)
+
+/-- `serve` on a listener already open (port 0 picks a free port). -/
+def serveOn (l : Net.Listener) (http : Http.Request → IO Http.Response)
+    (ws : Http.Request → Conn → Thread.Co Unit) (count : Option Nat) : Thread.Co Unit :=
+  acceptLoop l http ws count
+
+end WebSocket

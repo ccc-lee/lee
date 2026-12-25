@@ -9,6 +9,7 @@ pub mod erase;
 pub mod export;
 pub mod ffi;
 pub mod opt;
+mod tls;
 pub mod value;
 pub mod vm;
 

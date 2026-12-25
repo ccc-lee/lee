@@ -48,6 +48,34 @@ def listen (host : String) (port : Nat) : IO (Except IO.Error Listener) := do
   let fd ← IO.netListen host port
   IO.FS.result "listen on" (addr host port) ⟨fd⟩
 
+/-- A TLS connection to `host:port`, the server's certificate checked
+against `host` with the built-in roots (`lee run` only). The socket is
+used as any other: `send`, `recv`, `readable`, `close`. -/
+def connectTls (host : String) (port : Nat) : IO (Except IO.Error Socket) := do
+  let fd ← IO.tlsConnect host port ""
+  IO.FS.result "TLS connect to" (addr host port) ⟨fd⟩
+
+/-- `connectTls` trusting the CA certificates in `caPem` (PEM text)
+instead of the built-in roots: a private CA or a self-signed server. -/
+def connectTlsWith (host : String) (port : Nat) (caPem : String) : IO (Except IO.Error Socket) := do
+  let fd ← IO.tlsConnect host port caPem
+  IO.FS.result "TLS connect to" (addr host port) ⟨fd⟩
+
+/-- Listens on `host:port` for TLS connections, with a certificate chain
+and its private key (PEM text); `accept` completes each handshake. -/
+def listenTls (host : String) (port : Nat) (certPem keyPem : String) : IO (Except IO.Error Listener) := do
+  let fd ← IO.tlsListen host port certPem keyPem
+  IO.FS.result "TLS listen on" (addr host port) ⟨fd⟩
+
+/-- Connects to `host:port`, over TLS when `tls` (trusting `caPem`, or
+the built-in roots for `none`). -/
+def connectMaybeTls (tls : Bool) (caPem : Option String) (host : String) (port : Nat) :
+    IO (Except IO.Error Socket) :=
+  if !tls then connect host port
+  else match caPem with
+    | some ca => connectTlsWith host port ca
+    | none => connectTls host port
+
 /-- Waits for a connection: the socket and the peer's `ip:port`. -/
 def Listener.accept (l : Listener) : IO (Except IO.Error (Socket × String)) := do
   let fd ← IO.netAccept l.fd
@@ -80,6 +108,14 @@ def Socket.recvAll (s : Socket) : IO (Except IO.Error (Array UInt8)) := recvAllG
 
 def Socket.close (s : Socket) : IO Unit := IO.netClose s.fd
 def Socket.localPort (s : Socket) : IO Nat := IO.netLocalPort s.fd
+
+/-- Whether `recv` would not wait: data (or the end of the stream) arrives
+within `ms` milliseconds. -/
+def Socket.readable (s : Socket) (ms : Nat) : IO Bool := IO.netPoll s.fd ms
+/-- Whether `accept` would not wait, within `ms` milliseconds. -/
+def Listener.readable (l : Listener) (ms : Nat) : IO Bool := IO.netPoll l.fd ms
+/-- Whether `recvFrom` would not wait, within `ms` milliseconds. -/
+def Udp.readable (u : Udp) (ms : Nat) : IO Bool := IO.netPoll u.fd ms
 
 /-- A UDP socket bound to `host:port` (port 0: any free port). -/
 def bindUdp (host : String) (port : Nat) : IO (Except IO.Error Udp) := do
