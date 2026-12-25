@@ -1252,4 +1252,23 @@ theorem lt_or_gt_of_ne (a b : Int) (h : a ≠ b) : a < b ∨ b < a := by
   | inl hab => exact Or.inl hab
   | inr hba => exact Or.inr (lt_iff_le_and_ne.mpr ⟨hba, fun e => h e.symm⟩)
 
+/-! Sign facts for products (used by `positivity`). -/
+
+theorem mul_pos_of_neg_of_neg {a b : Int} (ha : a < 0) (hb : b < 0) : 0 < a * b := by
+  have h := mul_pos (show 0 < -a by linarith) (show 0 < -b by linarith)
+  have e : -a * -b = a * b := by ring
+  rw [e] at h
+  exact h
+
+theorem mul_nonneg_of_nonpos_of_nonpos {a b : Int} (ha : a ≤ 0) (hb : b ≤ 0) : 0 ≤ a * b := by
+  have h := mul_nonneg (show 0 ≤ -a by linarith) (show 0 ≤ -b by linarith)
+  have e : -a * -b = a * b := by ring
+  rw [e] at h
+  exact h
+
+theorem mul_self_nonneg (a : Int) : 0 ≤ a * a := by
+  cases lt_or_ge a 0 with
+  | inl h => exact mul_nonneg_of_nonpos_of_nonpos (by linarith) (by linarith)
+  | inr h => exact mul_nonneg h h
+
 end Int

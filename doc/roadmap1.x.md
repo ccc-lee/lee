@@ -120,13 +120,14 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] `ac_rfl`（`rfl`、`ring`、`omega` 依序嘗試）、`positivity`（`Rat`：乘積與平方的符號事實交給 `linarith`）、`norm_num`（`omega`、`linarith`、`positivity`、`ring`、`decide`、`rfl`，最後 `simp`）；`tests/accept/v15_tactics.lee`
 - [x] `nlinarith [facts]`：`linarith` 加上事實兩兩相乘（含平方；否定的目標也算一個事實，最多前 8 個），`Rat` 與 `Int`
 - [x] `field_simp`：`Rat` 上的等式，用假設中的 `a ≠ 0` 消去 `a * a⁻¹`（把兩邊的差對 `a * a⁻¹ - 1` 做多項式除法），留下給 `ring` 的恆等式，`field_simp; ring` 和 Lean 一樣；`linarith` 會把 `a ≠ b` 假設拆成 `a < b` 或 `b < a`（`Rat`、`Int`）；`grind` 最後試 `nlinarith`
-- [ ] `field_simp` 處理 `/`（目前只處理 `⁻¹`）；`positivity` 支援 `Int`、`Nat`、`/`、`^`
+- [x] `field_simp` 處理 `/`（改寫成 `* ⁻¹`），先把 `(a * b)⁻¹`、`(-a)⁻¹` 拆開，並自己推出乘積、負號、正數字面值、非零乘積的因子 `≠ 0`；`positivity` 支援 `Nat`（乘積、`^`、和，其餘交給 `omega`）、`Int`（乘積的符號事實）與 `Rat` 的 `/`、`⁻¹`
 - [x] `linarith` 支援 `Int`（同一套證明憑證，`Int.lin_*` 引理；嚴格不等式依整數取整：`a < b` 即 `a + 1 ≤ b`）與 `Nat`（交給 `omega`）
 - [x] `simp` 自己判定 `if` 的條件 `n < n`、`n ≤ n`、`n < n + 1`（`Nat`），並有 `Nat.lt_self_iff_false` 等 `@[simp]` 引理
 - [ ] `linarith` 支援一般有序體
 - [x] `simp_all`：`simp at *` 之後以 `rfl`、`assumption`、`contradiction`、`cc`、`omega`、`decide` 收尾（還不會用一個假設改寫另一個，例如由 `hp : p` 與 `hq : p → q` 得到 `q`）
 - [x] `split` 與 `next h => …`（已可用）；`conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`，裡面可用任何 tactic，最後語法上的 `rfl`）；`rw` 不再改寫洞的脈絡參數（`conv` 用 `?u` 時會遇到）
-- [ ] `conv` 的 `ext x`、`in pat`；`rw` 支援 `@f R _ _` 的實例洞
+- [x] `conv` 的 `ext x`（用 `funext` 進入 `fun`）、`pattern p` 與 `conv in p => …`；`conv` 外的 `ext x` 就是 `funext x`；`tests/accept/v15_conv_ext.lee`
+- [ ] `rw` 支援 `@f R _ _` 的實例洞
 - [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
 - [x] `Std.Utf8` 的往返定理：`Utf8.decode_encode`（字元都是 Unicode 純量值時 `decode (encode s) = some s`）。為了好證明，解碼器改成非遞迴的 `decodeOne` 加上以長度為燃料的 `decodeGo`（結果不變）
 - [x] `Std.Csv` 的往返定理 `Csv.parse_render`（沒有空列時 `parse (render rows) = some rows`；parser 改成每次讀一個字元的狀態機，結構遞迴、可證明）；`Std.Url` 的 `Url.decode_encode`（字元都是純量值時 `decode (encode s) = some s`；百分比解碼同樣改成逐字元）

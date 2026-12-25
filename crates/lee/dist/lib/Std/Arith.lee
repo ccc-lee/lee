@@ -612,4 +612,28 @@ theorem succ_pos (n : Nat) : 0 < n + 1 := by omega
 
 theorem zero_lt_succ (n : Nat) : 0 < n + 1 := by omega
 
+/-! Sign facts (used by `positivity`). -/
+
+theorem pos_mul {a b : Nat} (ha : 0 < a) (hb : 0 < b) : 0 < a * b := by
+  have h := mul_le_mul_right b (show 1 ≤ a by omega)
+  rw [one_mul] at h
+  omega
+
+theorem pow_zero_eq (a : Nat) : a ^ 0 = 1 unfolding Nat.pow := rfl
+
+theorem pow_succ_eq (a k : Nat) : a ^ (k + 1) = a ^ k * a unfolding Nat.pow := rfl
+
+theorem pos_pow {a : Nat} (ha : 0 < a) (k : Nat) : 0 < a ^ k := by
+  induction k with
+  | zero => rw [pow_zero_eq]; decide
+  | succ k ih =>
+    rw [pow_succ_eq]
+    exact pos_mul ih ha
+
+theorem pos_goal (a : Nat) (h : 0 < a) : 0 < a := h
+
+theorem pos_add_left (a b : Nat) (h : 0 < a) : 0 < a + b := by omega
+
+theorem pos_add_right (a b : Nat) (h : 0 < b) : 0 < a + b := by omega
+
 end Nat

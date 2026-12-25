@@ -2421,12 +2421,37 @@ impl Parser {
             "repeat" => k(TacticKind::Repeat(self.tactic_seq()?)),
             "all_goals" => k(TacticKind::AllGoals(self.tactic_seq()?)),
             "conv" => {
+                // `conv in p => …` is `conv => pattern p; …`.
+                let pat = if self.is_kw("in") {
+                    self.next();
+                    Some(self.term()?)
+                } else {
+                    None
+                };
                 if !self.is_fatarrow() {
                     return self.err("expected `=>` after `conv`");
                 }
                 self.next();
-                k(TacticKind::Conv(self.tactic_seq()?))
+                let mut seq = self.tactic_seq()?;
+                if let Some(p) = pat {
+                    seq.insert(
+                        0,
+                        Tactic {
+                            kind: TacticKind::ConvPattern(p),
+                            pos,
+                        },
+                    );
+                }
+                k(TacticKind::Conv(seq))
             }
+            "ext" => {
+                let mut names = self.tac_names();
+                if names.is_empty() {
+                    names.push("x✝ext".into());
+                }
+                k(TacticKind::ConvExt(names))
+            }
+            "pattern" => k(TacticKind::ConvPattern(self.term()?)),
             "lhs" => k(TacticKind::ConvPath(ConvStep::Lhs)),
             "rhs" => k(TacticKind::ConvPath(ConvStep::Rhs)),
             "arg" => match self.peek().clone() {

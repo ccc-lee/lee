@@ -906,4 +906,33 @@ theorem fs_term (q a : Rat) (h : a ≠ 0) : q * (a * a⁻¹ - 1) = 0 := by
   rw [mul_inv_cancel a h]
   ring
 
+theorem fs_mul_ne (a b : Rat) (ha : a ≠ 0) (hb : b ≠ 0) : a * b ≠ 0 := by
+  intro e
+  have k := congrArg (fun x => x * b⁻¹ * a⁻¹) e
+  have e1 : a * b * b⁻¹ * a⁻¹ = (a * a⁻¹) * (b * b⁻¹) := by ring
+  rw [e1, mul_inv_cancel a ha, mul_inv_cancel b hb, zero_mul, zero_mul, mul_one] at k
+  exact absurd k (ne_of_gt zero_lt_one)
+
+theorem fs_lit_ne (k : Nat) : (@OfNat.ofNat Rat (k + 1) _) ≠ 0 := ofNat_ne_zero (k + 1) (by omega)
+
+theorem fs_left_ne (a b : Rat) (h : a * b ≠ 0) : a ≠ 0 := by
+  intro e
+  rw [e, zero_mul] at h
+  exact h rfl
+
+theorem fs_right_ne (a b : Rat) (h : a * b ≠ 0) : b ≠ 0 := by
+  intro e
+  rw [e, mul_zero] at h
+  exact h rfl
+
+theorem pos_inv {a : Rat} (ha : 0 < a) : 0 < a⁻¹ := inv_pos.mpr ha
+
+theorem pos_div {a b : Rat} (ha : 0 < a) (hb : 0 < b) : 0 < a / b := by
+  rw [div_def]
+  exact mul_pos ha (inv_pos.mpr hb)
+
+theorem nonneg_div {a b : Rat} (ha : 0 ≤ a) (hb : 0 < b) : 0 ≤ a / b := by
+  rw [div_def]
+  exact mul_nonneg ha (le_of_lt (inv_pos.mpr hb))
+
 end Rat

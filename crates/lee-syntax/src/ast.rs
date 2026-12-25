@@ -433,6 +433,11 @@ pub enum TacticKind {
     Conv(Vec<Tactic>),
     /// Inside `conv`: `lhs`, `rhs`, `arg i` (explicit arguments, from 1)
     ConvPath(ConvStep),
+    /// In `conv`: `ext x` goes under `fun x => …` (outside `conv`: `funext x`).
+    ConvExt(Vec<String>),
+    /// In `conv`: `pattern p` (and `conv in p => …`) goes to the first
+    /// subterm that `p` matches.
+    ConvPattern(Expr),
     /// `nlinarith [facts]`: `linarith` with products of pairs of facts
     Nlinarith(Vec<Expr>),
     Exists(Vec<Expr>),

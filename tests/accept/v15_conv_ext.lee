@@ -1,0 +1,28 @@
+-- v1.5: `conv` with `ext x` (under `fun`), `pattern p` and `conv in p => …`;
+-- `ext x` outside `conv` is `funext x`.
+import Std.Arith
+import Std.List
+theorem c1 (a b c : Nat) : a + b + c = c + (b + a) := by
+  conv in b + a => rw [Nat.add_comm]
+  omega
+theorem c2 (xs : List Nat) : xs.map (fun x => x + 0) = xs.map (fun x => x) := by
+  conv =>
+    lhs
+    arg 1
+    ext y
+    rw [Nat.add_zero]
+theorem c3 (f : Nat → Nat) (h : ∀ x, f x = x) : (fun x => f x + 1) = (fun x => x + 1) := by
+  conv =>
+    lhs
+    ext z
+    rw [h z]
+theorem c4 (a b : Nat) : a * (b + 0) = a * b := by
+  conv =>
+    lhs
+    pattern b + 0
+    rw [Nat.add_zero]
+theorem c5 (f g : Nat → Nat) (h : ∀ x, f x = g x) : f = g := by
+  ext x
+  exact h x
+theorem c6 (a b : Nat) (h : a = b) : a + a = b + b := by
+  conv => lhs; rw [h]

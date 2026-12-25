@@ -28,3 +28,29 @@ theorem rabs_mul (x y : Rat) : rabs (x * y) = rabs x * rabs y := by
 
 theorem rabs_pos {x : Rat} (h : x ≠ 0) : 0 < rabs x := by
   grind [rabs]
+
+-- `/`, and nonzero facts for products, negations and numerals.
+theorem fs_div (a b c : Rat) (hb : b ≠ 0) (hc : c ≠ 0) : a / b + a / c = a * (b + c) / (b * c) := by
+  field_simp
+  ring
+
+theorem fs_half (m : Rat) : m / 2 + m / 2 = m := by
+  field_simp
+  ring
+
+theorem fs_neg (x : Rat) (hx : x ≠ 0) : (-x)⁻¹ * x = -1 := by
+  field_simp
+  ring
+
+-- `positivity` over Nat (products, powers, sums), Int, and Rat `/`, `⁻¹`.
+theorem pos_n1 (a b : Nat) (ha : 0 < a) (hb : 0 < b) : 0 < a * b := by positivity
+theorem pos_n2 (a k : Nat) (ha : 0 < a) : 0 < a ^ k + 0 := by positivity
+theorem pos_n3 (a b : Nat) : 0 < a * b + 1 := by positivity
+theorem pos_n4 (a : Nat) : 0 < (a + 1) ^ 3 := by positivity
+theorem pos_n5 (a : Nat) : 0 ≤ a * a := by positivity
+theorem pos_i1 (x : Int) : 0 ≤ x * x := by positivity
+theorem pos_i2 (x y : Int) (hx : x < 0) (hy : y < 0) : 0 < x * y + 1 := by positivity
+theorem pos_r1 (x y : Rat) (hx : 0 < x) (hy : 0 < y) : 0 < x / y := by positivity
+theorem pos_r2 (x y : Rat) (hx : 0 ≤ x) (hy : 0 < y) : 0 ≤ x / y + x * x := by positivity
+theorem pos_r3 (x : Rat) (hx : 0 < x) : 0 < x⁻¹ := by positivity
+theorem pos_r4 (x : Rat) : 0 ≤ x * x := by positivity
