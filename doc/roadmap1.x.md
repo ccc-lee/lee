@@ -219,7 +219,15 @@ Lee 這邊只做：
 
 v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，不在 v1.x 做。
 
-（目前沒有）
+**v2.x 的主題是數學證明（2026-12-26 使用者決定：「要改什麼都可以，在 v2.x 把數學證明都搞定」）。** 以 leemath（移植 lean-minilib）為驗收：它的需求清單 `leemath/doc/lee-requests.md` 全部處理完，約 170 個依賴 Real 的模組能順利移植。
+
+- [ ] v2.0：`rw` 收尾的 `rfl` 改用 reducible 透明度（只展開 abbrev 與 instance、不計算數字），與 Lean 相同（leemath #10）；修好依賴舊行為的證明；移除 v1.x 標記淘汰的模組（`Std.Tensor`、`Std.TensorAD`、`Std.Nn`）
+- [ ] `omega`：代入等式後收緊整數上下界（Omega test 的 exact elimination），解 `p - 1 = 2m, m % 2 = 0 ⊢ p % 4 = 1` 這類（leemath #18）
+- [ ] 長上下文裡 `linarith` 失敗、同一式子單獨寫成引理卻能過（leemath 在 GaussInt 遇到，尚無重現檔）
+- [ ] 語法：`induction … with | @step x y z …` 命名隱式欄位（#11）、`obtain ⟨a, -, b⟩`（#12）、多行 structure instance 不用逗號（#13）、`instance : DecidableEq T`（#14）
+- [ ] elaborator 的 structure eta（#15）
+- [ ] 函式庫：`Subtype`（`{x // p x}`）、`NeZero`、`List.Sublist`、`List.Nodup`／`Perm`／`Subset` 的引理、`LawfulBEq`、`Decidable (a ∈ l)`、`List.sum` 不限 `Nat`、`Nat.log2`（#16 與 leemath 移植時自行補上的項目）
+- [ ] `decide` 能跑過 `Fin n` 與有界的 `∀ x < n`（#17）
 
 ## 修改紀錄
 
@@ -241,3 +249,4 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-25 | AI 交給新專案 leeai（使用者要求，<https://github.com/ccc-lee/leeai>）：v1.10 MLIR 後端與 v1.11 神經網路套件都在 leeai；Lee 只做它需要的語言與工具鏈改動 |
 | 2026-12-25 | `Std.Tensor`、`Std.TensorAD`、`Std.Nn` 交給 leeai 維護（使用者要求：Lee 本身沒用到 tensor）。v1.x 只能新增，所以 Lee 的這三個模組凍結不再修改、保留給現有程式，v2.0 移除；`Std.Matrix`、`Std.Complex` 是一般數學，留在 Lee |
 | 2026-12-25 | v1.4 的並行改為協作式執行緒（`Std.Thread`）：C runtime 的參照計數不是原子操作、VM 用 `Rc`，真正的 OS 執行緒要先改這兩者，留到 v1.x 完成後的效能階段；協作式執行緒的 API（`spawn`、`Chan`、`Mutex`、`Atomic`）之後改成真執行緒時不變。編碼與壓縮套件的往返定理只有 `Std.Hex`、`Std.Base64` 完成，其他（Utf8、Csv、Url、Toml、Deflate、Regex 語意）以測試驗證，定理移到 v1.5，作為證明自動化的試金石 |
+| 2026-12-26 | v2.x 主題定為數學證明（使用者要求：「要改什麼都可以，在 v2.x 把數學證明都搞定」）；leemath #10（`rw` 收尾的 `rfl`）在 v2.0 改成與 Lean 相同 |

@@ -5297,6 +5297,35 @@ impl<'a> Elab<'a> {
         let (l, r) = (self.zeta_locals(&l), self.zeta_locals(&r));
         let mut atoms: Vec<Expr> = Vec::new();
         let opaque = self.ring_opaque_nums(rty, &insts[4], &u, &[&l, &r], pos);
+        // A numeral that is `((k : Int) : R)` only by a theorem
+        // (`intCast_zero : ((0 : Int) : R) = 0`, in a ring whose `0` is its
+        // own): rewritten with it first.
+        if !opaque.is_empty() {
+            let before = self.m.instantiate(&self.goal_ty(g));
+            for name in self.ring_cast_lemmas() {
+                let mk = self.m.mark();
+                let (pi0, pb0) = (self.pending_inst.len(), self.pending_by.len());
+                let rule = ast::RwRule {
+                    rev: true,
+                    e: ident(&name, pos),
+                };
+                if let Ok(Some(ng)) = self.rewrite(g, &rule, None, pos) {
+                    let t = self.m.instantiate(&self.goal_ty(&ng));
+                    let (h, args) = t.unfold_apps();
+                    if t != before && h.const_name().map(|n| &**n) == Some("Eq") && args.len() == 3
+                    {
+                        if let Ok(Some(Ok(()))) =
+                            self.tac_ring_comm(&ng, rty, &args[1], &args[2], pos)
+                        {
+                            return Ok(Some(Ok(())));
+                        }
+                    }
+                }
+                self.m.rollback(mk);
+                self.pending_inst.truncate(pi0);
+                self.pending_by.truncate(pb0);
+            }
+        }
         let (tl, tr) = {
             let mut same = |a: &Expr, b: &Expr| a == b || self.omega_same(a, b, pos);
             let tl = comm_ring_reify(&l, rty, &opaque, &mut atoms, &mut same);
@@ -5342,6 +5371,42 @@ impl<'a> Elab<'a> {
         }
         self.m.rollback(mk);
         Ok(Some(self.read_logged(|s| s.close(g, &proof, pos))))
+    }
+
+    /// Theorems (or axioms) `((k : Int) : R) = n` with `n` a numeral of `R`'s own
+    /// (`Zero.zero`, `One.one`, `OfNat.ofNat`).
+    fn ring_cast_lemmas(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in self.st.env.order() {
+            let Some(d) = self.st.env.get(n) else {
+                continue;
+            };
+            if !matches!(
+                d.kind,
+                lee_core::env::DeclKind::Theorem { .. } | lee_core::env::DeclKind::Axiom
+            ) {
+                continue;
+            }
+            let mut t = &d.ty;
+            while let Kind::Pi(_, _, b) = t.kind() {
+                t = b;
+            }
+            let (h, args) = t.unfold_apps();
+            if h.const_name().map(|n| &**n) != Some("Eq") || args.len() != 3 {
+                continue;
+            }
+            let lh = args[1].unfold_apps().0;
+            let rh = args[2].unfold_apps().0;
+            if lh.const_name().map(|n| &**n) == Some("IntCast.intCast")
+                && matches!(
+                    rh.const_name().map(|n| &**n),
+                    Some("Zero.zero" | "One.one" | "OfNat.ofNat")
+                )
+            {
+                out.push(n.to_string());
+            }
+        }
+        out
     }
 
     /// The numerals over `rty` in `es` (`OfNat.ofNat`, `Zero.zero`,
@@ -5392,13 +5457,45 @@ impl<'a> Elab<'a> {
                 ],
             );
             let mk = self.m.mark();
-            let ok = matches!(self.defeq(&e, &cast, pos), Ok(true));
+            let mut ok = matches!(self.defeq(&e, &cast, pos), Ok(true));
             self.m.rollback(mk);
+            if !ok {
+                // A numeral that is `((k : Int) : R)` only through a
+                // definition (a cast defined by recursion, behind an
+                // instance): unfolded here, and recorded for the kernel.
+                ok = self.defeq_unfolding(&e, &cast, pos);
+            }
             if !ok {
                 opaque.push(e);
             }
         }
         opaque
+    }
+
+    /// `a =?= b` with every definition unfolding, within a step budget;
+    /// on success the definitions unfolded are recorded for the kernel.
+    fn defeq_unfolding(&mut self, a: &Expr, b: &Expr, pos: Pos) -> bool {
+        let mk = self.m.mark();
+        let saved_all = std::mem::replace(&mut self.m.unfold_all, true);
+        let saved_log = std::mem::take(&mut *self.m.unfold_log.borrow_mut());
+        let saved = self.m.fuel_left();
+        let budget = saved.min(RW_MATCH_BUDGET);
+        self.m.set_fuel(budget);
+        let ok = matches!(self.defeq(a, b, pos), Ok(true));
+        let used_fuel = budget.saturating_sub(self.m.fuel_left());
+        self.m.set_fuel(saved.saturating_sub(used_fuel));
+        self.m.unfold_all = saved_all;
+        let used: Vec<Name> = std::mem::replace(&mut *self.m.unfold_log.borrow_mut(), saved_log);
+        self.m.rollback(mk);
+        if ok {
+            for n in used {
+                if !self.m.unfold.contains(&n) {
+                    self.m.unfold.push(n.clone());
+                }
+                self.st.tac_unfold.borrow_mut().push(n);
+            }
+        }
+        ok
     }
 
     /// From `pf : s ≠ 0`, a proof of `a ≠ 0` when `a` is `s` or a factor of it.
@@ -5839,7 +5936,34 @@ impl<'a> Elab<'a> {
         } else {
             "Ring.iprove"
         };
-        let proof = self.mk_app_const(lemma, vec![], vec![ctx, tl, tr, refl]);
+        let proof = self.mk_app_const(lemma, vec![], vec![ctx, tl.clone(), tr.clone(), refl]);
+        // The goal is matched against the denotation in two cheap steps,
+        // through the same polynomial with `Int`'s own operations: a goal
+        // whose `*` comes through another instance (a `CommRing Int` of the
+        // user's) can otherwise take very long to match, the denotation
+        // being unfolded again and again.
+        let (el, er) = (int_ring_rebuild(&tl, &atoms), int_ring_rebuild(&tr, &atoms));
+        let eq = |a: &Expr, b: &Expr| {
+            Expr::apps(
+                Expr::cnst("Eq".into(), vec![Level::succ(Level::Zero)]),
+                [Expr::cnst("Int".into(), vec![]), a.clone(), b.clone()],
+            )
+        };
+        let canon = eq(&el, &er);
+        let goal = eq(&l, &r);
+        let as_ = |ty: Expr, p: Expr| {
+            let b = lee_core::expr::Binder {
+                name: "h".into(),
+                mult: lee_core::expr::Mult::Many,
+                info: lee_core::expr::BinderInfo::Default,
+            };
+            Expr::app(Expr::lam(b, ty, Expr::bvar(0)), p)
+        };
+        let proof = if self.defeq(&goal, &canon, pos)? {
+            as_(goal, as_(canon, proof))
+        } else {
+            proof
+        };
         self.close(g, &proof, pos)
     }
 
@@ -6356,6 +6480,8 @@ impl<'a> Elab<'a> {
                 "le_antisymm" | "mul_pos" | "mul_nonneg" => format!("LinOrdRing.{x}'"),
                 _ => format!("LinOrdRing.{x}"),
             }
+        } else if self.lin_ty == "Int" && x == "le_antisymm" {
+            "Int.lin_le_antisymm".to_string()
         } else {
             format!("{}.{x}", self.lin_ty)
         }
@@ -6429,6 +6555,7 @@ impl<'a> Elab<'a> {
             let ty = match (h.const_name().map(|n| &**n), args.len()) {
                 (Some("LT.lt" | "LE.le"), 4) | (Some("Eq"), 3) => &args[0],
                 (Some("Not"), 1) => return of(&args[0]),
+                (Some("Int.le" | "Int.lt"), 2) => return Some(Expr::cnst("Int".into(), vec![])),
                 _ => return None,
             };
             if ty.const_name().map(|n| &**n) == Some("Nat") || matches!(ty.kind(), Kind::Sort(_)) {
@@ -6574,8 +6701,38 @@ impl<'a> Elab<'a> {
         }
     }
 
+    /// `Int.le a b` and `Int.lt a b` (what `Int.le_total` and unfolded
+    /// lemmas give) as `a ≤ b` and `a < b`, also under `¬`; they are the
+    /// same by definition.
+    fn lin_norm_rel(&mut self, ty: &Expr, pos: Pos) -> Expr {
+        let (h, args) = ty.unfold_apps();
+        let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+        match (name.as_str(), args.len()) {
+            ("Not", 1) => {
+                let inner = self.lin_norm_rel(&args[0], pos);
+                self.mk_app_const("Not", vec![], vec![inner])
+            }
+            ("Int.le" | "Int.lt", 2) => {
+                let class = if name == "Int.le" { "LE" } else { "LT" };
+                let int = Expr::cnst("Int".into(), vec![]);
+                let goal = Expr::app(Expr::cnst(class.into(), vec![Level::Zero]), int.clone());
+                let live = self.m.live.clone();
+                match self.synth(&goal, &live, 0, pos) {
+                    Ok(Some(inst)) => self.mk_app_const(
+                        &format!("{class}.{}", if class == "LE" { "le" } else { "lt" }),
+                        vec![Level::Zero],
+                        vec![int, inst, args[0].clone(), args[1].clone()],
+                    ),
+                    _ => ty.clone(),
+                }
+            }
+            _ => ty.clone(),
+        }
+    }
+
     fn lin_prove(&mut self, gty: &Expr, ext: &[(Expr, Expr)], pos: Pos) -> EResult<Expr> {
-        let gty = &beta_deep(&self.m.instantiate(gty));
+        let gty = beta_deep(&self.m.instantiate(gty));
+        let gty = &self.lin_norm_rel(&gty, pos);
         let (h, args) = gty.unfold_apps();
         let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
         let rty = self.lin_rty.clone();
@@ -6652,6 +6809,7 @@ impl<'a> Elab<'a> {
         cands.reverse();
         while let Some((p, ty)) = cands.pop() {
             let ty = beta_deep(&self.m.instantiate(&ty));
+            let ty = self.lin_norm_rel(&ty, pos);
             let (h, args) = ty.unfold_apps();
             let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
             let mut proofs: Vec<(Expr, bool)> = Vec::new();
@@ -6679,13 +6837,9 @@ impl<'a> Elab<'a> {
                     true,
                 )),
                 ("Eq", 3) if is_rat(&args[0]) => {
-                    for l in [&self.lin_name("lin_eq"), &self.lin_name("lin_eq'")] {
+                    for l in ["lin_eq", "lin_eq'"] {
                         proofs.push((
-                            self.mk_app_const(
-                                l,
-                                vec![],
-                                vec![args[1].clone(), args[2].clone(), p.clone()],
-                            ),
+                            self.lin_app(l, vec![args[1].clone(), args[2].clone(), p.clone()]),
                             false,
                         ));
                     }
@@ -6726,6 +6880,24 @@ impl<'a> Elab<'a> {
         }
         // `nlinarith`: products of pairs of facts (squares included).
         if self.lin_nl {
+            // Squares in the facts (the negated goal among them): `0 ≤ a * a`.
+            if self.st.env.get(&self.lin_name("mul_self_nonneg")).is_some() {
+                let mut prods = Vec::new();
+                let rty = self.lin_rty.clone();
+                for (_, e, _) in &facts {
+                    let e = self.m.instantiate(e);
+                    collect_products(&e, &rty, false, &mut prods);
+                }
+                for p in prods {
+                    let (_, args) = p.unfold_apps();
+                    let n = args.len();
+                    if n >= 2 && args[n - 2] == args[n - 1] {
+                        let pf = self.lin_app("mul_self_nonneg", vec![args[n - 1].clone()]);
+                        let side = self.lin_side(&pf, pos)?;
+                        facts.push((pf, side, false));
+                    }
+                }
+            }
             let base: Vec<(Expr, Expr, bool)> = facts.iter().take(8).cloned().collect();
             for i in 0..base.len() {
                 for j in i..base.len() {
@@ -6783,12 +6955,8 @@ impl<'a> Elab<'a> {
                 let ty = self.infer(&pf, pos)?;
                 let ty = self.m.instantiate(&ty);
                 let (_, ea) = ty.unfold_apps();
-                for l in [&self.lin_name("lin_eq"), &self.lin_name("lin_eq'")] {
-                    let p2 = self.mk_app_const(
-                        l,
-                        vec![],
-                        vec![ea[1].clone(), ea[2].clone(), pf.clone()],
-                    );
+                for l in ["lin_eq", "lin_eq'"] {
+                    let p2 = self.lin_app(l, vec![ea[1].clone(), ea[2].clone(), pf.clone()]);
                     let side = self.lin_side(&p2, pos)?;
                     facts.push((p2, side, false));
                 }
@@ -7725,26 +7893,54 @@ impl<'a> Elab<'a> {
             .iter()
             .map(|(l, r, p)| (self.m.instantiate(l), self.m.instantiate(r), p.clone()))
             .collect();
-        let mut eqs: Vec<(usize, usize)> = Vec::new();
-        for (i, (l, r, _)) in facts.iter().enumerate() {
-            if eqs.iter().any(|(a, b)| *a == i || *b == i) {
-                continue;
-            }
-            if let Some(j) = (i + 1..facts.len()).find(|&j| {
-                &facts[j].0 == r && &facts[j].1 == l && !eqs.iter().any(|(_, b)| *b == j)
-            }) {
-                eqs.push((i, j));
-            }
-        }
-        if eqs.len() < 2 {
-            return None;
-        }
         let mut atoms: Vec<Expr> = Vec::new();
         let mut same = |a: &Expr, b: &Expr| a == b;
         let mut reified: Vec<(Expr, Vec<i128>)> = Vec::new();
         for (l, r, _) in &facts {
             reified.push(omega_reify(l, &mut atoms, &mut same));
             reified.push(omega_reify(r, &mut atoms, &mut same));
+        }
+        let width = atoms.len() + 1;
+        let diff = |i: usize| -> Vec<i128> {
+            let mut d = vec![0i128; width];
+            for (t, c) in reified[2 * i].1.iter().enumerate() {
+                d[t] += c;
+            }
+            for (t, c) in reified[2 * i + 1].1.iter().enumerate() {
+                d[t] -= c;
+            }
+            d
+        };
+        // Equations: `l ≤ r` with `r ≤ l`, or with any fact whose `l - r`
+        // is the opposite (`a ≤ b` and `b + 1 ≤ a + 1`, from `¬ a < b`).
+        let mut eqs: Vec<(usize, usize)> = Vec::new();
+        let mut loose = false;
+        for (i, (l, r, _)) in facts.iter().enumerate() {
+            if eqs.iter().any(|(a, b)| *a == i || *b == i) {
+                continue;
+            }
+            let free = |j: &usize| !eqs.iter().any(|(a, b)| a == j || b == j);
+            if let Some(j) =
+                (i + 1..facts.len()).find(|&j| &facts[j].0 == r && &facts[j].1 == l && free(&j))
+            {
+                eqs.push((i, j));
+                continue;
+            }
+            if self.st.env.get("Omega.mod_contra_pair").is_none() {
+                continue;
+            }
+            let di = diff(i);
+            if di.iter().all(|c| *c == 0) {
+                continue;
+            }
+            let neg: Vec<i128> = di.iter().map(|c| -c).collect();
+            if let Some(j) = (i + 1..facts.len()).find(|&j| free(&j) && diff(j) == neg) {
+                eqs.push((i, j));
+                loose = true;
+            }
+        }
+        if eqs.len() < 2 {
+            return None;
         }
         let n = atoms.len();
         let pad = |v: &[i128]| {
@@ -7847,7 +8043,7 @@ impl<'a> Elab<'a> {
             }
         }
         let (_, _, ta, tb, p1) = self.omega_sum(items1);
-        let (_, _, _, _, p2) = self.omega_sum(items2);
+        let (_, _, tc, td, p2) = self.omega_sum(items2);
         let common: Vec<i128> = cl.iter().zip(&cr).map(|(a, b)| *a.min(b)).collect();
         let split = |c: &[i128]| {
             let rest: Vec<i128> = c.iter().zip(&common).map(|(a, b)| a - b).collect();
@@ -7885,6 +8081,33 @@ impl<'a> Elab<'a> {
             )
         };
         let (t, f) = (refl(self, "Bool.true"), refl(self, "Bool.false"));
+        if loose {
+            return Some(self.mk_app_const(
+                "Omega.mod_contra_pair",
+                vec![],
+                vec![
+                    ctx,
+                    ta,
+                    tb,
+                    tc,
+                    td,
+                    lit(g),
+                    lit(ra),
+                    lit(rb),
+                    list(&common),
+                    list(&pa),
+                    list(&qb),
+                    t.clone(),
+                    t.clone(),
+                    t.clone(),
+                    t.clone(),
+                    t,
+                    f,
+                    p1,
+                    p2,
+                ],
+            ));
+        }
         Some(self.mk_app_const(
             "Omega.mod_contra_common",
             vec![],
@@ -7920,6 +8143,16 @@ impl<'a> Elab<'a> {
         let (found, atoms) = self.omega_fm(facts, pos);
         if let Some(p) = found {
             return Ok(p);
+        }
+        // The facts a split added may make an equation with no solution
+        // in `Nat` (`s + 1 = 4 * (f - q)` once `s` is fixed).
+        if depth > 0 {
+            if let Some(p) = self.omega_mod(facts) {
+                return Ok(p);
+            }
+            if let Some(p) = self.omega_elim(facts) {
+                return Ok(p);
+            }
         }
         if depth > 6 {
             return err(
@@ -8419,6 +8652,27 @@ fn int_ring_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> Expr {
         }
     };
     Expr::app(c("Ring.ITerm.var"), lit(i as u64))
+}
+
+/// The `Int` expression a reified `Ring.ITerm` denotes, with `Int.add`,
+/// `Int.mul`, … and the atoms in place of `Ring.ITerm.var i`.
+fn int_ring_rebuild(t: &Expr, atoms: &[Expr]) -> Expr {
+    let (h, args) = t.unfold_apps();
+    let c = |n: &str| Expr::cnst(n.into(), vec![]);
+    let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+    let go = |a: &Expr| int_ring_rebuild(a, atoms);
+    match (name.as_str(), args.len()) {
+        ("Ring.ITerm.num", 1) => Expr::app(c("Int.ofNat"), args[0].clone()),
+        ("Ring.ITerm.var", 1) => match nat_lit(&args[0]) {
+            Some(i) if (i as usize) < atoms.len() => atoms[i as usize].clone(),
+            _ => t.clone(),
+        },
+        ("Ring.ITerm.add", 2) => Expr::apps(c("Int.add"), [go(&args[0]), go(&args[1])]),
+        ("Ring.ITerm.mul", 2) => Expr::apps(c("Int.mul"), [go(&args[0]), go(&args[1])]),
+        ("Ring.ITerm.sub", 2) => Expr::apps(c("Int.sub"), [go(&args[0]), go(&args[1])]),
+        ("Ring.ITerm.neg", 1) => Expr::app(c("Int.neg"), go(&args[0])),
+        _ => t.clone(),
+    }
 }
 
 /// `0 ≤ Σ c·m + k` (or `0 <`), as a nonnegative combination of the facts.

@@ -1,0 +1,59 @@
+-- leemath requests #3, #5, #6, #7, #8, #19 (v1.4.17).
+import Std.Int
+import Std.Rat
+import Std.OrderedField
+import Std.Nat
+import Std.Function
+import Std.Fin
+import Std.Dvd
+import Std.Perm
+
+-- #3: core names
+example (x : Fin 3) : x.val < 3 := x.isLt
+example (f : Nat → Nat) (h : Function.Injective f) : Function.Injective f := h
+example (a b : Nat) (h : a ∣ b) : a ∣ b := h
+example (n : Nat) : n - 0 = n := Nat.sub_zero n
+example (l : List Nat) : List.Perm l l := List.Perm.refl l
+
+-- #5a: `by decide` in an instance field; #5b: a field given by a theorem
+class R0 (R : Type) extends Zero R, One R where
+  zero_ne_one : (0 : R) ≠ 1
+instance : R0 Int where
+  zero := 0
+  one := 1
+  zero_ne_one := by decide
+example : (0 : Int) ≠ 1 := R0.zero_ne_one (R := Int)
+theorem int_zero_ne_one' : (0 : Int) ≠ 1 := by decide
+class R1 (R : Type) extends Zero R, One R where
+  zero_ne_one : (0 : R) ≠ 1
+instance : R1 Int where
+  zero := 0
+  one := 1
+  zero_ne_one := int_zero_ne_one'
+class Big (n : Nat) where
+  big : 2 ≤ n + 2
+  val : Nat
+instance {n : Nat} : Big n where
+  big := by decide
+  val := n + 1
+example : Big.val (n := 3) = 4 := rfl
+
+-- #6: `linarith` on `=` goals over `Int`, and `Int.le` hypotheses
+example (x y : Int) (h : x + y = 0) : x = 0 - y := by linarith
+example (x : Int) (h : Int.le x 0) (h2 : 0 < x) : False := by linarith
+example (x a y : Nat) (h : (x : Int) + (a : Int) = (y : Int)) :
+    (x : Int) = (y : Int) - (a : Int) := by linarith
+
+-- #7: `obtain` with a type
+example (x : Nat) (h : 1 ≤ x) : True := by
+  obtain ⟨z, hz⟩ : ∃ z, x = z + 1 := ⟨x - 1, by omega⟩
+  trivial
+
+-- `nlinarith` uses the squares in the facts
+example (a : Rat) : 0 ≤ a * a := by nlinarith
+example (a : Int) : 0 ≤ a * a := by nlinarith
+
+
+-- #9: parity with order; #18: halves of an even number
+example {a b : Nat} (h1 : a % 2 = 1) (h2 : b % 2 = 0) (h3 : a ≤ b) : a < b := by omega
+example {p : Nat} (h : p % 2 = 1) : (p - 1) / 2 + (p - 1) / 2 = p - 1 := by omega

@@ -1,0 +1,77 @@
+-- Injective, surjective and bijective functions, and inverses (Lean's
+-- `Function.Injective` and friends).
+
+namespace Function
+
+/-- `f a = f b` only when `a = b`. -/
+def Injective {α : Sort u} {β : Sort v} (f : α → β) : Prop := ∀ a b, f a = f b → a = b
+
+/-- Every `b` is some `f a`. -/
+def Surjective {α : Sort u} {β : Sort v} (f : α → β) : Prop := ∀ b, ∃ a, f a = b
+
+def Bijective {α : Sort u} {β : Sort v} (f : α → β) : Prop := Injective f ∧ Surjective f
+
+/-- `g (f x) = x`. -/
+def LeftInverse {α : Sort u} {β : Sort v} (g : β → α) (f : α → β) : Prop := ∀ x, g (f x) = x
+
+/-- `f (g y) = y`. -/
+def RightInverse {α : Sort u} {β : Sort v} (g : β → α) (f : α → β) : Prop := LeftInverse f g
+
+section
+variable {α : Sort u} {β : Sort v} {γ : Sort w}
+
+theorem injective_def {f : α → β} : Injective f ↔ ∀ a b, f a = f b → a = b
+    unfolding Injective := Iff.rfl
+
+theorem surjective_def {f : α → β} : Surjective f ↔ ∀ b, ∃ a, f a = b
+    unfolding Surjective := Iff.rfl
+
+theorem bijective_def {f : α → β} : Bijective f ↔ Injective f ∧ Surjective f
+    unfolding Bijective := Iff.rfl
+
+theorem leftInverse_def {g : β → α} {f : α → β} : LeftInverse g f ↔ ∀ x, g (f x) = x
+    unfolding LeftInverse := Iff.rfl
+
+theorem rightInverse_def {g : β → α} {f : α → β} : RightInverse g f ↔ ∀ y, f (g y) = y
+    unfolding RightInverse LeftInverse := Iff.rfl
+
+theorem Injective.eq {f : α → β} (h : Injective f) {a b : α} (e : f a = f b) : a = b :=
+  injective_def.mp h a b e
+
+theorem injective_id : Injective (fun x : α => x) := injective_def.mpr fun _ _ h => h
+
+theorem surjective_id : Surjective (fun x : α => x) := surjective_def.mpr fun b => ⟨b, rfl⟩
+
+theorem bijective_id : Bijective (fun x : α => x) := bijective_def.mpr ⟨injective_id, surjective_id⟩
+
+theorem Injective.comp {g : β → γ} {f : α → β} (hg : Injective g) (hf : Injective f) :
+    Injective (fun x => g (f x)) :=
+  injective_def.mpr fun a b h => hf.eq (hg.eq h)
+
+theorem Surjective.comp {g : β → γ} {f : α → β} (hg : Surjective g) (hf : Surjective f) :
+    Surjective (fun x => g (f x)) := by
+  apply surjective_def.mpr
+  intro c
+  obtain ⟨b, hb⟩ := surjective_def.mp hg c
+  obtain ⟨a, ha⟩ := surjective_def.mp hf b
+  exact ⟨a, by rw [ha, hb]⟩
+
+theorem Bijective.comp {g : β → γ} {f : α → β} (hg : Bijective g) (hf : Bijective f) :
+    Bijective (fun x => g (f x)) :=
+  bijective_def.mpr
+    ⟨(bijective_def.mp hg).1.comp (bijective_def.mp hf).1,
+     (bijective_def.mp hg).2.comp (bijective_def.mp hf).2⟩
+
+theorem LeftInverse.injective {g : β → α} {f : α → β} (h : LeftInverse g f) : Injective f :=
+  injective_def.mpr fun a b e => by
+    have k := congrArg g e
+    rw [leftInverse_def.mp h a, leftInverse_def.mp h b] at k
+    exact k
+
+theorem RightInverse.surjective {g : β → α} {f : α → β} (h : RightInverse g f) :
+    Surjective f :=
+  surjective_def.mpr fun y => ⟨g y, rightInverse_def.mp h y⟩
+
+end
+
+end Function

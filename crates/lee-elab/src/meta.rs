@@ -90,6 +90,12 @@ pub struct Meta<'e> {
     fuel: u64,
     /// Declaration order, for lazy delta: later definitions unfold first.
     height: HashMap<Name, usize>,
+    /// Weak head normal forms of terms without holes (and with none in
+    /// their result): valid while `unfold` and `opaque` are what they were
+    /// when it was filled (`whnf_cache_for`) and no assignment is undone.
+    /// Local ids are never reused, so open terms may be cached too.
+    whnf_cache: HashMap<Expr, Expr>,
+    whnf_cache_for: (Vec<Name>, usize),
 }
 
 impl<'e> Meta<'e> {
@@ -119,6 +125,8 @@ impl<'e> Meta<'e> {
             cur_pos: (0, 0),
             fuel: 20_000_000,
             height,
+            whnf_cache: HashMap::new(),
+            whnf_cache_for: (Vec::new(), 0),
         }
     }
 
@@ -260,6 +268,9 @@ impl<'e> Meta<'e> {
     }
 
     pub fn rollback(&mut self, m: Mark) {
+        if self.trail.len() > m.trail {
+            self.whnf_cache.clear();
+        }
         while self.trail.len() > m.trail {
             match self.trail.pop().unwrap() {
                 Trail::Term(id) => self.mvars[id as usize].val = None,
@@ -1049,9 +1060,32 @@ impl<'e> Meta<'e> {
         if self.whnf_depth >= 20_000 {
             return Err("evaluation nests too deeply (more than 20000 levels)".into());
         }
+        // `unfold_all` logs what it unfolds: not cached.
+        let cache = !self.unfold_all
+            && !e.has_mvar()
+            && !matches!(e.kind(), Kind::Sort(_) | Kind::Pi(..) | Kind::Lam(..));
+        if cache {
+            if self.whnf_cache_for.0 != self.unfold || self.whnf_cache_for.1 != self.opaque.len() {
+                self.whnf_cache.clear();
+                self.whnf_cache_for = (self.unfold.clone(), self.opaque.len());
+            }
+            if let Some(r) = self.whnf_cache.get(e) {
+                return Ok(r.clone());
+            }
+        }
         self.whnf_depth += 1;
         let r = self.whnf_go(e);
         self.whnf_depth -= 1;
+        if cache {
+            if let Ok(v) = &r {
+                if !v.has_mvar() {
+                    if self.whnf_cache.len() > 200_000 {
+                        self.whnf_cache.clear();
+                    }
+                    self.whnf_cache.insert(e.clone(), v.clone());
+                }
+            }
+        }
         r
     }
 

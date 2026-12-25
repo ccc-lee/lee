@@ -618,6 +618,7 @@ flowchart LR
 | v1.4.14 ✅ | leegui 的請求：`lee_platform_main` 掛鉤（FFI 函式庫取得行程的主執行緒，`run_lee` 在別的執行緒跑 Lee 的 `main`；原生與 `lee run` 相同）；`lee.toml` 的 `[ffi]`（`build`、`run`，依賴的套件一併帶上）；`lee test --ffi` | v1.4.14 |
 | v1.4.15 ✅ | kernel 的 whnf 快取也收含自由變數的項（`omega` 對乘以常數的目標由指數時間變成線性）；`rw [if_pos (by omega)]`；`omega` 拆 `¬(a ∧ b)` 假設 | v1.4.15 |
 | v1.4.16 ✅ | leemath 的請求：`Std.OrderedField`（`LinOrdRing`、`OrderedField`），`linarith`／`nlinarith`／`positivity` 用於任何有序環；`ring` 把非定義等同的數字當原子；`omega` 計算封閉的數字項 | v1.4.16 |
+| v1.4.17 ✅ | leemath 的請求：`Std.Nat`／`Function`／`Fin`／`Dvd`／`Perm`；instance 欄位可用 `by decide` 或定理；`linarith` 證 `Int` 上的 `=` 並讀 `Int.le`，`=` 假設用於一般有序體；`ring` 用 `((k : Int) : F) = 0` 之類的定理改寫數字，經別的 instance 的目標也很快；`nlinarith` 加入平方非負；`omega` 用 `a ≤ b` 與 `b + 1 ≤ a + 1` 這類等式做整數消去；`obtain … : T := e`；elaborator 的 whnf 快取 | v1.4.17 |
 
 ### M0：專案骨架
 

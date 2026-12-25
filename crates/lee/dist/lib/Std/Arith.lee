@@ -598,6 +598,20 @@ theorem mod_contra_common (ctx : List Nat) (a b : Term) (g ra rb : Nat) (C P Q :
   have e2 : ra + g * eval (1 :: ctx) P = rb + g * eval (1 :: ctx) Q := by omega
   exact mod_core g ra rb _ _ ha hb (Nat.ne_of_beq_eq_false hne) e2
 
+/-- `mod_contra_common` with the equation `a = b` given as `a ≤ b` and a
+fact `c ≤ d` with `a + c = b + d` as polynomials (`a ≤ b` and
+`b + 1 ≤ a + 1`). -/
+theorem mod_contra_pair (ctx : List Nat) (a b c d : Term) (g ra rb : Nat) (C P Q : List Nat)
+    (hp : peq (toPoly a) (padd C (padd [ra] (scale g P))) = true)
+    (hq : peq (toPoly b) (padd C (padd [rb] (scale g Q))) = true)
+    (hs : peq (padd (toPoly a) (toPoly c)) (padd (toPoly b) (toPoly d)) = true)
+    (ha : ra + 1 ≤ g) (hb : rb + 1 ≤ g) (hne : (ra == rb) = false)
+    (h1 : Term.denote ctx a ≤ Term.denote ctx b) (h2 : Term.denote ctx c ≤ Term.denote ctx d) :
+    False := by
+  have es := peq_sound (1 :: ctx) _ _ hs
+  rw [eval_padd, eval_padd, eval_toPoly, eval_toPoly, eval_toPoly, eval_toPoly] at es
+  exact mod_contra_common ctx a b g ra rb C P Q hp hq ha hb hne h1 (by omega)
+
 end Omega
 
 namespace Nat

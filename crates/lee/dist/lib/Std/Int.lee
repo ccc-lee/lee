@@ -1185,6 +1185,9 @@ theorem mul_sgn (a : Int) : a * sgn a = (natAbs a : Int) unfolding sgn natAbs po
 
 theorem lin_le (a b : Int) (h : a ≤ b) : 0 ≤ b - a := sub_nonneg.mpr h
 
+/-- `le_antisymm` stated with `≤`, the shape `linarith` reads. -/
+theorem lin_le_antisymm {a b : Int} (h1 : a ≤ b) (h2 : b ≤ a) : a = b := le_antisymm h1 h2
+
 theorem lin_lt (a b : Int) (h : a < b) : 0 < b - a := sub_pos.mpr h
 
 theorem lin_eq (a b : Int) (h : a = b) : 0 ≤ b - a := by

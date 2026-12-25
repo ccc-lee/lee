@@ -2329,8 +2329,22 @@ impl Parser {
             }
             "obtain" => {
                 let p = self.rpat()?;
+                // `obtain ⟨x, h⟩ : T := e` is `obtain ⟨x, h⟩ := (e : T)`.
+                let ty = if self.is_sym(":") {
+                    self.expect_sym(":")?;
+                    Some(self.term()?)
+                } else {
+                    None
+                };
                 self.expect_sym(":=")?;
                 let e = self.term()?;
+                let e = match ty {
+                    Some(t) => Expr {
+                        pos: e.pos,
+                        kind: ExprKind::Ascribe(Box::new(e), Box::new(t)),
+                    },
+                    None => e,
+                };
                 k(TacticKind::Obtain(p, e))
             }
             // `rwa [h] at h'`: `rw`, then `assumption`.

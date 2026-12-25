@@ -1,0 +1,50 @@
+-- `Fin n`: the natural numbers below `n`.
+
+import Std.Arith
+
+structure Fin (n : Nat) where
+  val : Nat
+  isLt : val < n
+
+namespace Fin
+
+theorem val_lt {n : Nat} (i : Fin n) : i.val < n := i.isLt
+
+theorem ext {n : Nat} : {a b : Fin n} → a.val = b.val → a = b
+  | ⟨_, _⟩, ⟨_, _⟩, rfl => rfl
+
+theorem ext_iff {n : Nat} {a b : Fin n} : a = b ↔ a.val = b.val :=
+  ⟨fun h => by rw [h], ext⟩
+
+instance decEq {n : Nat} (a b : Fin n) : Decidable (a = b) :=
+  if h : a.val = b.val then Decidable.isTrue (ext h) else Decidable.isFalse (fun e => h (by rw [e]))
+
+/-- `0` in `Fin (n + 1)`. -/
+def zero (n : Nat) : Fin (n + 1) := ⟨0, by omega⟩
+
+/-- The largest element of `Fin (n + 1)`. -/
+def last (n : Nat) : Fin (n + 1) := ⟨n, by omega⟩
+
+/-- `i` in `Fin (n + 1)`. -/
+def castSucc {n : Nat} (i : Fin n) : Fin (n + 1) := ⟨i.val, by have := i.isLt; omega⟩
+
+/-- `i + 1` in `Fin (n + 1)`. -/
+def succ {n : Nat} (i : Fin n) : Fin (n + 1) := ⟨i.val + 1, by have := i.isLt; omega⟩
+
+/-- `k % n` in `Fin n` (`n > 0`). -/
+def ofNat' {n : Nat} (k : Nat) (h : 0 < n) : Fin n := ⟨k % n, Nat.mod_lt k n h⟩
+
+theorem val_mk {n k : Nat} (h : k < n) : (Fin.mk k h).val = k := rfl
+
+theorem val_castSucc {n : Nat} (i : Fin n) : (castSucc i).val = i.val unfolding castSucc := rfl
+
+theorem val_succ {n : Nat} (i : Fin n) : (succ i).val = i.val + 1 unfolding succ := rfl
+
+theorem val_last (n : Nat) : (last n).val = n unfolding last := rfl
+
+/-- `Fin 0` is empty. -/
+theorem elim0 (i : Fin 0) : False := by
+  have := i.isLt
+  omega
+
+end Fin

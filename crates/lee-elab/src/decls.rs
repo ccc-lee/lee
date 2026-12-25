@@ -149,6 +149,105 @@ fn decl_text(src: &str, decls: &[ast::Decl], i: usize) -> String {
     slice(src, a, b)
 }
 
+/// `value` with each proof in it (a maximal subterm whose type is a `Prop`)
+/// replaced by a theorem `NAME.proof_k` that lists `unfold`, applied to the
+/// variables bound around it; and those theorems.
+fn lift_proofs(
+    st: &State,
+    name: &str,
+    lps: &[Name],
+    value: &Expr,
+    unfold: &[Name],
+) -> (Expr, Vec<Command>) {
+    use lee_core::expr::Kind;
+    struct Lift<'a, 'b> {
+        tc: lee_core::tc::TypeChecker<'a>,
+        locals: Vec<(u64, lee_core::expr::Binder, Expr)>,
+        out: Vec<Command>,
+        name: &'b str,
+        lps: &'b [Name],
+        unfold: &'b [Name],
+    }
+    impl Lift<'_, '_> {
+        fn is_proof(&mut self, e: &Expr) -> bool {
+            match self.tc.infer(e) {
+                Ok(t) => self.tc.is_prop(&t).unwrap_or(false),
+                Err(_) => false,
+            }
+        }
+        fn lift(&mut self, e: &Expr) -> Expr {
+            let Ok(ty) = self.tc.infer(e) else {
+                return e.clone();
+            };
+            let ids: Vec<u64> = self.locals.iter().map(|l| l.0).collect();
+            let mut t = ty.abstract_fvars(&ids);
+            let mut v = e.abstract_fvars(&ids);
+            for (i, (_, b, lty)) in self.locals.iter().enumerate().rev() {
+                let lty = lty.abstract_fvars(&ids[..i]);
+                t = Expr::pi(b.clone(), lty.clone(), t);
+                v = Expr::lam(b.clone(), lty, v);
+            }
+            let n = format!("{}.proof_{}", self.name, self.out.len() + 1);
+            self.out.push(Command::Theorem {
+                name: n.as_str().into(),
+                lparams: self.lps.to_vec(),
+                ty: t,
+                value: v,
+                unfold: self.unfold.to_vec(),
+            });
+            let ls = self.lps.iter().map(|p| Level::param(p)).collect();
+            Expr::apps(
+                Expr::cnst(n.as_str().into(), ls),
+                self.locals.iter().map(|l| Expr::fvar(l.0)),
+            )
+        }
+        fn go(&mut self, e: &Expr) -> Expr {
+            match e.kind() {
+                Kind::Lam(b, t, body) => {
+                    let fv = self.tc.push_local(b.clone(), t.clone(), None);
+                    let Kind::FVar(id) = fv.kind() else {
+                        return e.clone();
+                    };
+                    let id = *id;
+                    self.locals.push((id, b.clone(), t.clone()));
+                    let r = self.go(&body.instantiate1(&fv));
+                    self.locals.pop();
+                    Expr::lam(b.clone(), t.clone(), r.abstract_fvars(&[id]))
+                }
+                Kind::App(..) => {
+                    let (h, args) = e.unfold_apps();
+                    let args: Vec<Expr> = args
+                        .iter()
+                        .map(|a| {
+                            if self.is_proof(a) {
+                                self.lift(a)
+                            } else {
+                                self.go(a)
+                            }
+                        })
+                        .collect();
+                    Expr::apps(h, args)
+                }
+                _ => e.clone(),
+            }
+        }
+    }
+    let mut l = Lift {
+        tc: lee_core::tc::TypeChecker::new(&st.env, lps.to_vec(), unfold.to_vec()),
+        locals: Vec::new(),
+        out: Vec::new(),
+        name,
+        lps,
+        unfold,
+    };
+    let v = if l.is_proof(value) {
+        l.lift(value)
+    } else {
+        l.go(value)
+    };
+    (v, l.out)
+}
+
 fn add(st: &mut State, cmd: &Command, pos: Pos) -> EResult<()> {
     lee_core::add_command(&mut st.env, cmd)
         .map(|_| ())
@@ -1634,6 +1733,20 @@ fn elab_def_main(
     } else {
         let mut tc = lee_core::tc::TypeChecker::new(&st.env, lps.clone(), vec![]);
         lee_core::usage::erase_unused_implicits(&mut tc, &kty, &kval)
+    };
+    // An instance (or other abbrev) may not list `unfolding`: its proofs
+    // that need it (`zero_ne_one := by decide`) become theorems of their
+    // own, `NAME.proof_k`, which list it instead.
+    let abbrev = !matches!(kind, DefKind::Theorem | DefKind::Partial | DefKind::Opaque)
+        && (matches!(kind, DefKind::Abbrev | DefKind::Instance) || reducible);
+    let (kval, unfold_n) = if abbrev && !unfold_n.is_empty() {
+        let (v, cmds) = lift_proofs(st, full, &lps, &kval, &unfold_n);
+        for c in &cmds {
+            add(st, c, pos)?;
+        }
+        (v, Vec::new())
+    } else {
+        (kval, unfold_n)
     };
     let cmd = match kind {
         DefKind::Theorem => Command::Theorem {

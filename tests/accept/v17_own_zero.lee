@@ -1,0 +1,34 @@
+-- leemath #2 / #19: `ring` and `linarith` over a type whose `0` and `1` are
+-- its own, equal to `((0 : Int) : R)` and `((1 : Int) : R)` by a theorem.
+import Std.OrderedField
+
+axiom R : Type
+axiom R.zero : R
+axiom R.one : R
+axiom R.add : R → R → R
+axiom R.mul : R → R → R
+axiom R.neg : R → R
+axiom R.ofInt : Int → R
+axiom R.le : R → R → Prop
+axiom R.lt : R → R → Prop
+instance : Zero R := ⟨R.zero⟩
+instance : One R := ⟨R.one⟩
+instance : Add R := ⟨R.add⟩
+instance : Mul R := ⟨R.mul⟩
+instance : Neg R := ⟨R.neg⟩
+instance : Sub R := ⟨fun a b => a + -b⟩
+instance : IntCast R := ⟨R.ofInt⟩
+instance : LE R := ⟨R.le⟩
+instance : LT R := ⟨R.lt⟩
+axiom R.commRing : CommRing R
+instance : CommRing R := R.commRing
+axiom R.linOrd : LinOrdRing R
+instance : LinOrdRing R := R.linOrd
+axiom R.intCast_zero : ((0 : Int) : R) = 0
+axiom R.intCast_one : ((1 : Int) : R) = 1
+
+example (a : R) : a * 1 + 0 = a := by ring
+example (a b : R) (h : 0 ≤ a) (hb : 0 < b) : 0 < a + b := by linarith
+example (a b : R) (h : a + b = ((1 : Int) : R)) (h2 : a - b = ((1 : Int) : R)) :
+    a ≤ ((1 : Int) : R) := by linarith
+example (a : R) : 0 ≤ a * a := by nlinarith

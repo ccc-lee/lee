@@ -1981,12 +1981,31 @@ impl<'a> Elab<'a> {
                 // An argument that will get implicit lambdas needs its type known.
                 let implicit_dom =
                     matches!(d.kind(), Kind::Pi(b, _, _) if b.info != BinderInfo::Default);
-                if (postponable(s) || implicit_dom) && self.m.first_unassigned(&d).is_some() {
+                let holes = self.m.first_unassigned(&d).is_some();
+                if (postponable(s) || implicit_dom) && holes {
                     let h = self.m.new_mvar(d.clone(), MOrigin::Natural);
                     postponed.push((h.clone(), s, d));
                     return Ok(h);
                 }
-                self.check(s, &d)
+                if !holes {
+                    return self.check(s, &d);
+                }
+                // Its type waits on holes that later arguments or the
+                // expected type fill (a structure instance's parent fields:
+                // `zero_ne_one := t` before `toZero` is built): if it does
+                // not fit yet, try it again after them.
+                let mk = self.m.mark();
+                let pb = self.pending_by.len();
+                match self.check(s, &d) {
+                    Ok(v) => Ok(v),
+                    Err(_) => {
+                        self.m.rollback(mk);
+                        self.pending_by.truncate(pb);
+                        let h = self.m.new_mvar(d.clone(), MOrigin::Natural);
+                        postponed.push((h.clone(), s, d));
+                        Ok(h)
+                    }
+                }
             }
         }
     }

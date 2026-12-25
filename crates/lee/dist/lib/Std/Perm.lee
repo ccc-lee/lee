@@ -1,0 +1,103 @@
+-- Permutations (`List.Perm`, Lean's inductive definition) and lists
+-- without duplicates (`List.Nodup`).
+
+import Std.List
+import Std.Arith
+
+namespace List
+
+/-- `l₁` and `l₂` hold the same elements, each as often. -/
+inductive Perm {α : Type u} : List α → List α → Prop where
+  | nil : Perm ([] : List α) []
+  | cons (x : α) {l₁ l₂ : List α} : Perm l₁ l₂ → Perm (x :: l₁) (x :: l₂)
+  | swap (x y : α) (l : List α) : Perm (y :: x :: l) (x :: y :: l)
+  | trans {l₁ l₂ l₃ : List α} : Perm l₁ l₂ → Perm l₂ l₃ → Perm l₁ l₃
+
+namespace Perm
+
+variable {α : Type u}
+
+theorem refl : (l : List α) → Perm l l
+  | [] => Perm.nil
+  | x :: l => Perm.cons x (refl l)
+
+theorem symm {l₁ l₂ : List α} (h : Perm l₁ l₂) : Perm l₂ l₁ := by
+  induction h with
+  | nil => exact Perm.nil
+  | cons x _ ih => exact Perm.cons x ih
+  | swap x y l => exact Perm.swap y x l
+  | trans _ _ ih1 ih2 => exact Perm.trans ih2 ih1
+
+theorem length_eq {l₁ l₂ : List α} (h : Perm l₁ l₂) : l₁.length = l₂.length
+    unfolding List.length := by
+  induction h with
+  | nil => rfl
+  | cons x _ ih => exact congrArg Nat.succ ih
+  | swap x y l => rfl
+  | trans _ _ ih1 ih2 => rw [ih1, ih2]
+
+theorem mem_iff {a : α} {l₁ l₂ : List α} (h : Perm l₁ l₂) : a ∈ l₁ ↔ a ∈ l₂ := by
+  induction h with
+  | nil => exact Iff.rfl
+  | cons x _ ih =>
+    constructor
+    · intro k
+      cases mem_cons.mp k with
+      | inl e => exact mem_cons.mpr (Or.inl e)
+      | inr m => exact mem_cons.mpr (Or.inr (ih.mp m))
+    · intro k
+      cases mem_cons.mp k with
+      | inl e => exact mem_cons.mpr (Or.inl e)
+      | inr m => exact mem_cons.mpr (Or.inr (ih.mpr m))
+  | swap x y l =>
+    constructor
+    · intro k
+      cases mem_cons.mp k with
+      | inl e => exact mem_cons.mpr (Or.inr (mem_cons.mpr (Or.inl e)))
+      | inr k2 =>
+        cases mem_cons.mp k2 with
+        | inl e => exact mem_cons.mpr (Or.inl e)
+        | inr m => exact mem_cons.mpr (Or.inr (mem_cons.mpr (Or.inr m)))
+    · intro k
+      cases mem_cons.mp k with
+      | inl e => exact mem_cons.mpr (Or.inr (mem_cons.mpr (Or.inl e)))
+      | inr k2 =>
+        cases mem_cons.mp k2 with
+        | inl e => exact mem_cons.mpr (Or.inl e)
+        | inr m => exact mem_cons.mpr (Or.inr (mem_cons.mpr (Or.inr m)))
+  | trans _ _ ih1 ih2 => exact Iff.trans ih1 ih2
+
+theorem mem {a : α} {l₁ l₂ : List α} (h : Perm l₁ l₂) (m : a ∈ l₁) : a ∈ l₂ := (mem_iff h).mp m
+
+/-- Moving the head into the middle. -/
+theorem middle (a : α) : (l₁ l₂ : List α) → Perm (a :: (l₁ ++ l₂)) (l₁ ++ a :: l₂)
+    unfolding List.append
+  | [], l₂ => refl (a :: l₂)
+  | b :: l₁, l₂ => Perm.trans (Perm.swap b a (l₁ ++ l₂)) (Perm.cons b (middle a l₁ l₂))
+
+theorem append_left : (l : List α) → {l₁ l₂ : List α} → Perm l₁ l₂ → Perm (l ++ l₁) (l ++ l₂)
+    unfolding List.append
+  | [], _, _, h => h
+  | x :: l, _, _, h => Perm.cons x (append_left l h)
+
+theorem nil_eq {l : List α} (h : Perm [] l) : l = [] unfolding List.length := by
+  have k := length_eq h
+  cases l with
+  | nil => rfl
+  | cons x l =>
+    have k2 : 0 = l.length + 1 := k
+    omega
+
+end Perm
+
+/-- No element occurs twice. -/
+def Nodup {α : Type u} : List α → Prop
+  | [] => True
+  | a :: l => ¬(a ∈ l) ∧ Nodup l
+
+theorem nodup_nil {α : Type u} : Nodup ([] : List α) unfolding Nodup := trivial
+
+theorem nodup_cons {α : Type u} {a : α} {l : List α} : Nodup (a :: l) ↔ ¬(a ∈ l) ∧ Nodup l
+    unfolding Nodup := Iff.rfl
+
+end List
