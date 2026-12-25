@@ -126,7 +126,9 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] `split` 與 `next h => …`（已可用）；`conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`，裡面可用任何 tactic，最後語法上的 `rfl`）；`rw` 不再改寫洞的脈絡參數（`conv` 用 `?u` 時會遇到）
 - [ ] `conv` 的 `ext x`、`in pat`；`rw` 支援 `@f R _ _` 的實例洞
 - [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
-- [ ] v1.4 標準函式庫留下的往返定理：`Std.Utf8`（`decode (encode s) = some s`）、`Std.Csv`（`parse (render rows) = some rows`）、`Std.Url`、`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
+- [x] `Std.Utf8` 的往返定理：`Utf8.decode_encode`（字元都是 Unicode 純量值時 `decode (encode s) = some s`）。為了好證明，解碼器改成非遞迴的 `decodeOne` 加上以長度為燃料的 `decodeGo`（結果不變）
+- [ ] v1.4 標準函式庫留下的往返定理：`Std.Csv`（`parse (render rows) = some rows`）、`Std.Url`、`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
+- [ ] 證明工具的缺口（寫 Utf8 證明時遇到）：`omega` 對含乘法與 `/`、`%` 的目標產生的證明超過 kernel 的步數上限（`(192 + n / 64 - 192) * 64 + n % 64 = n`）；`rw [if_pos (by omega)]` 在比對樣式前就展開 `by`；`simp [f]` 對遞迴呼叫在巢狀 `match` 裡的定義產生不了等式；`omega` 不會處理否定的合取假設
 - [ ] elaborator：`match` 的判別式是 `let` 綁定的區域變數（`let after := …; match after with …`）而結果型別未知時失敗（`do` 區塊中顯示為「internal: postponed argument」）。原因：洞（metavariable）的 spine 含 `let` 變數，`match` 把它一般化後 spine 不再是 pattern（`?m t (List.drop 1 t)`）。在 spine 去掉 `let` 變數、或一階近似都會破壞 prelude（結構遞迴的 `_below`、`pure`），需要像 Lean 一樣把洞的脈絡與 spine 分開。暫時的寫法：標註型別或改用輔助函式
 
 - [x] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic（`run_tac f`，`f : Meta.Goal → String`，`Std.Meta`）

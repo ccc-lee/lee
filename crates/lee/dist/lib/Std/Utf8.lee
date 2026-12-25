@@ -6,16 +6,18 @@ Utf8.encode "é€"                        -- #[195, 169, 226, 130, 172]
 Utf8.decode (Utf8.encode "é€")          -- some "é€"
 ```
 
-Decoding the encoding of a string gives it back (for characters that
-are Unicode scalar values): tested in `tests/run/`, not yet a theorem
-(planned for v1.5, see doc/roadmap1.x.md).
+Decoding the encoding of a string gives it back when its characters are
+Unicode scalar values: `Utf8.decode_encode`, a theorem.
 -/
+
+import Std.Arith
+import Std.List
+import Std.Base64
 
 namespace Utf8
 
-/-- The bytes of one code point. -/
-def encodeChar (c : Char) : List UInt8 :=
-  let n := c.toNat
+/-- The bytes of the code point `n`. -/
+def encodeNat (n : Nat) : List UInt8 :=
   if n < 0x80 then [n.toUInt8]
   else if n < 0x800 then [(0xC0 + n / 64).toUInt8, (0x80 + n % 64).toUInt8]
   else if n < 0x10000 then
@@ -23,6 +25,9 @@ def encodeChar (c : Char) : List UInt8 :=
   else
     [(0xF0 + n / 262144).toUInt8, (0x80 + n / 4096 % 64).toUInt8,
      (0x80 + n / 64 % 64).toUInt8, (0x80 + n % 64).toUInt8]
+
+/-- The bytes of one code point. -/
+def encodeChar (c : Char) : List UInt8 := encodeNat c.toNat
 
 def encodeList : List Char → List UInt8
   | [] => []
@@ -33,42 +38,57 @@ def encode (s : String) : Array UInt8 := Array.ofList (encodeList s.data)
 
 /-- A continuation byte's low 6 bits. -/
 def cont? (b : UInt8) : Option Nat :=
-  let n := b.toNat
-  if 0x80 ≤ n ∧ n < 0xC0 then some (n - 0x80) else none
+  if 0x80 ≤ b.toNat ∧ b.toNat < 0xC0 then some (b.toNat - 0x80) else none
 
-/-- Decodes a code point and the rest; `none` on malformed input
-(overlong forms, surrogates and values past U+10FFFF are refused). -/
-def decodeList : List UInt8 → Option (List Char)
-  | [] => some []
+/-- The first code point and the bytes after it; `none` on malformed
+input (overlong forms, surrogates and values past U+10FFFF are refused). -/
+def decodeOne : List UInt8 → Option (Char × List UInt8)
+  | [] => none
   | b :: rest =>
-    let n := b.toNat
-    if n < 0x80 then (decodeList rest).map (Char.ofNat n :: ·)
-    else if 0xC2 ≤ n ∧ n < 0xE0 then
+    if b.toNat < 0x80 then some (Char.ofNat b.toNat, rest)
+    else if 0xC2 ≤ b.toNat ∧ b.toNat < 0xE0 then
       match rest with
       | b1 :: rest' =>
-        match cont? b1, decodeList rest' with
-        | some x, some cs => some (Char.ofNat ((n - 0xC0) * 64 + x) :: cs)
-        | _, _ => none
+        match cont? b1 with
+        | some x => some (Char.ofNat ((b.toNat - 0xC0) * 64 + x), rest')
+        | none => none
       | [] => none
-    else if 0xE0 ≤ n ∧ n < 0xF0 then
+    else if 0xE0 ≤ b.toNat ∧ b.toNat < 0xF0 then
       match rest with
       | b1 :: b2 :: rest' =>
-        match cont? b1, cont? b2, decodeList rest' with
-        | some x, some y, some cs =>
-          let v := (n - 0xE0) * 4096 + x * 64 + y
-          if v < 0x800 ∨ (0xD800 ≤ v ∧ v < 0xE000) then none else some (Char.ofNat v :: cs)
-        | _, _, _ => none
+        match cont? b1, cont? b2 with
+        | some x, some y =>
+          if (b.toNat - 0xE0) * 4096 + x * 64 + y < 0x800 ∨
+              (0xD800 ≤ (b.toNat - 0xE0) * 4096 + x * 64 + y ∧ (b.toNat - 0xE0) * 4096 + x * 64 + y < 0xE000)
+          then none
+          else some (Char.ofNat ((b.toNat - 0xE0) * 4096 + x * 64 + y), rest')
+        | _, _ => none
       | _ => none
-    else if 0xF0 ≤ n ∧ n < 0xF5 then
+    else if 0xF0 ≤ b.toNat ∧ b.toNat < 0xF5 then
       match rest with
       | b1 :: b2 :: b3 :: rest' =>
-        match cont? b1, cont? b2, cont? b3, decodeList rest' with
-        | some x, some y, some z, some cs =>
-          let v := (n - 0xF0) * 262144 + x * 4096 + y * 64 + z
-          if v < 0x10000 ∨ v > 0x10FFFF then none else some (Char.ofNat v :: cs)
-        | _, _, _, _ => none
+        match cont? b1, cont? b2, cont? b3 with
+        | some x, some y, some z =>
+          if (b.toNat - 0xF0) * 262144 + x * 4096 + y * 64 + z < 0x10000 ∨
+              (b.toNat - 0xF0) * 262144 + x * 4096 + y * 64 + z > 0x10FFFF
+          then none
+          else some (Char.ofNat ((b.toNat - 0xF0) * 262144 + x * 4096 + y * 64 + z), rest')
+        | _, _, _ => none
       | _ => none
     else none
+
+/-- Decodes with at most `fuel` code points. -/
+def decodeGo : Nat → List UInt8 → Option (List Char)
+  | _, [] => some []
+  | 0, _ :: _ => none
+  | k + 1, b :: bs =>
+    match decodeOne (b :: bs) with
+    | some (c, r) => (decodeGo k r).map (c :: ·)
+    | none => none
+
+/-- The code points the bytes encode; `none` on malformed input. Each code
+point takes at least one byte, so the length is enough fuel. -/
+def decodeList (bs : List UInt8) : Option (List Char) := decodeGo bs.length bs
 
 /-- The string the bytes encode; `none` if they are not UTF-8. -/
 def decode (b : Array UInt8) : Option String := (decodeList b.toList).map String.mk
@@ -88,5 +108,229 @@ partial def lossyGo (bs : List UInt8) (acc : List Char) : List Char :=
 
 /-- The string the bytes encode, with U+FFFD for each malformed byte. -/
 def decodeLossy (b : Array UInt8) : String := String.mk (lossyGo b.toList [])
+
+/-! ## Round trip -/
+
+
+theorem toNat_toUInt8 {n : Nat} (h : n < 256) : n.toUInt8.toNat = n unfolding Nat.toUInt8 UInt8.ofNat UInt8.toNat := by
+  show n % 256 = n
+  omega
+
+theorem cont_byte {k : Nat} (h : k < 64) : cont? (0x80 + k).toUInt8 = some k := by
+  unfold cont?
+  rw [toNat_toUInt8 (n := 128 + k) (by omega)]
+  have c : 128 ≤ 128 + k ∧ 128 + k < 192 := by omega
+  rw [if_pos c]
+  have e : 128 + k - 128 = k := by omega
+  rw [e]
+
+theorem one_byte (n : Nat) (h : n < 0x80) (rest : List UInt8) :
+    decodeOne (encodeNat n ++ rest) = some (Char.ofNat n, rest) := by
+  unfold encodeNat
+  rw [if_pos h, List.cons_append, List.nil_append]
+  simp only [decodeOne]
+  rw [toNat_toUInt8 (n := n) (by omega), if_pos h]
+
+theorem decodeOne_two (b b1 : UInt8) (rest : List UInt8) (h0 : ¬ b.toNat < 128)
+    (hb : 194 ≤ b.toNat ∧ b.toNat < 224) {x : Nat} (hx : cont? b1 = some x) :
+    decodeOne (b :: b1 :: rest) = some (Char.ofNat ((b.toNat - 192) * 64 + x), rest) := by
+  simp only [decodeOne]
+  rw [if_neg h0, if_pos hb]
+  simp only []
+  rw [hx]
+
+theorem two_bytes (n : Nat) (h1 : 0x80 ≤ n) (h2 : n < 0x800) (rest : List UInt8) :
+    decodeOne (encodeNat n ++ rest) = some (Char.ofNat n, rest) := by
+  unfold encodeNat
+  have c1 : ¬ n < 128 := by omega
+  rw [if_neg c1, if_pos h2, List.cons_append, List.cons_append, List.nil_append]
+  have t0 := toNat_toUInt8 (n := 192 + n / 64) (by omega)
+  have c2 : ¬ (192 + n / 64).toUInt8.toNat < 128 := by rw [t0]; omega
+  have c3 : 194 ≤ (192 + n / 64).toUInt8.toNat ∧ (192 + n / 64).toUInt8.toNat < 224 := by rw [t0]; omega
+  rw [decodeOne_two _ _ rest c2 c3 (cont_byte (k := n % 64) (by omega)), t0]
+  have e1 : 192 + n / 64 - 192 = n / 64 := by omega
+  rw [e1, Nat.mul_comm, Nat.div_add_mod n 64]
+
+/-- The base-64 digits of `n`. -/
+theorem digits2 (n : Nat) : n / 64 * 64 + n % 64 = n := by
+  rw [Nat.mul_comm]
+  exact Nat.div_add_mod n 64
+
+theorem div_div64 (n : Nat) : n / 64 / 64 = n / 4096 := Base64.div_div_64 n 64 (by omega)
+
+theorem div_div4096 (n : Nat) : n / 4096 / 64 = n / 262144 := Base64.div_div_64 n 4096 (by omega)
+
+theorem digits3 (n : Nat) : n / 4096 * 4096 + n / 64 % 64 * 64 + n % 64 = n := by
+  have a := digits2 n
+  have b := digits2 (n / 64)
+  rw [div_div64] at b
+  omega
+
+theorem digits4 (n : Nat) :
+    n / 262144 * 262144 + n / 4096 % 64 * 4096 + n / 64 % 64 * 64 + n % 64 = n := by
+  have a := digits3 n
+  have b := digits2 (n / 4096)
+  rw [div_div4096] at b
+  omega
+
+theorem decodeOne_three (b b1 b2 : UInt8) (rest : List UInt8) (h0 : ¬ b.toNat < 128)
+    (h1 : ¬ (194 ≤ b.toNat ∧ b.toNat < 224)) (hb : 224 ≤ b.toNat ∧ b.toNat < 240)
+    {x y : Nat} (hx : cont? b1 = some x) (hy : cont? b2 = some y)
+    (hv : ¬ ((b.toNat - 224) * 4096 + x * 64 + y < 2048 ∨
+      (55296 ≤ (b.toNat - 224) * 4096 + x * 64 + y ∧ (b.toNat - 224) * 4096 + x * 64 + y < 57344))) :
+    decodeOne (b :: b1 :: b2 :: rest) = some (Char.ofNat ((b.toNat - 224) * 4096 + x * 64 + y), rest) := by
+  simp only [decodeOne]
+  rw [if_neg h0, if_neg h1, if_pos hb]
+  simp only []
+  rw [hx, hy]
+  simp only []
+  rw [if_neg hv]
+
+theorem decodeOne_four (b b1 b2 b3 : UInt8) (rest : List UInt8) (h0 : ¬ b.toNat < 128)
+    (h1 : ¬ (194 ≤ b.toNat ∧ b.toNat < 224)) (h2 : ¬ (224 ≤ b.toNat ∧ b.toNat < 240))
+    (hb : 240 ≤ b.toNat ∧ b.toNat < 245)
+    {x y z : Nat} (hx : cont? b1 = some x) (hy : cont? b2 = some y) (hz : cont? b3 = some z)
+    (hv : ¬ ((b.toNat - 240) * 262144 + x * 4096 + y * 64 + z < 65536 ∨
+      (b.toNat - 240) * 262144 + x * 4096 + y * 64 + z > 1114111)) :
+    decodeOne (b :: b1 :: b2 :: b3 :: rest) =
+      some (Char.ofNat ((b.toNat - 240) * 262144 + x * 4096 + y * 64 + z), rest) := by
+  simp only [decodeOne]
+  rw [if_neg h0, if_neg h1, if_neg h2, if_pos hb]
+  simp only []
+  rw [hx, hy, hz]
+  simp only []
+  rw [if_neg hv]
+
+theorem three_bytes (n : Nat) (h1 : 0x800 ≤ n) (h2 : n < 0x10000) (hs : ¬ (0xD800 ≤ n ∧ n < 0xE000))
+    (rest : List UInt8) : decodeOne (encodeNat n ++ rest) = some (Char.ofNat n, rest) := by
+  unfold encodeNat
+  have d1 : ¬ n < 128 := by omega
+  have d2 : ¬ n < 2048 := by omega
+  rw [if_neg d1, if_neg d2, if_pos h2, List.cons_append, List.cons_append, List.cons_append,
+    List.nil_append]
+  have t0 := toNat_toUInt8 (n := 224 + n / 4096) (by omega)
+  have c0 : ¬ (224 + n / 4096).toUInt8.toNat < 128 := by rw [t0]; omega
+  have c1 : ¬ (194 ≤ (224 + n / 4096).toUInt8.toNat ∧ (224 + n / 4096).toUInt8.toNat < 224) := by
+    rw [t0]; omega
+  have c2 : 224 ≤ (224 + n / 4096).toUInt8.toNat ∧ (224 + n / 4096).toUInt8.toNat < 240 := by
+    rw [t0]; omega
+  have hV : ((224 + n / 4096).toUInt8.toNat - 224) * 4096 + n / 64 % 64 * 64 + n % 64 = n := by
+    rw [t0]
+    have e1 : 224 + n / 4096 - 224 = n / 4096 := by omega
+    rw [e1]
+    exact digits3 n
+  have hv : ¬ (((224 + n / 4096).toUInt8.toNat - 224) * 4096 + n / 64 % 64 * 64 + n % 64 < 2048 ∨
+      (55296 ≤ ((224 + n / 4096).toUInt8.toNat - 224) * 4096 + n / 64 % 64 * 64 + n % 64 ∧
+        ((224 + n / 4096).toUInt8.toNat - 224) * 4096 + n / 64 % 64 * 64 + n % 64 < 57344)) := by
+    rw [hV]
+    intro hc
+    cases hc with
+    | inl a => omega
+    | inr b => exact hs b
+  rw [decodeOne_three _ _ _ rest c0 c1 c2 (cont_byte (k := n / 64 % 64) (by omega))
+    (cont_byte (k := n % 64) (by omega)) hv, hV]
+
+theorem four_bytes (n : Nat) (h1 : 0x10000 ≤ n) (h2 : n < 0x110000) (rest : List UInt8) :
+    decodeOne (encodeNat n ++ rest) = some (Char.ofNat n, rest) := by
+  unfold encodeNat
+  have d1 : ¬ n < 128 := by omega
+  have d2 : ¬ n < 2048 := by omega
+  have d3 : ¬ n < 65536 := by omega
+  rw [if_neg d1, if_neg d2, if_neg d3, List.cons_append, List.cons_append, List.cons_append,
+    List.cons_append, List.nil_append]
+  have t0 := toNat_toUInt8 (n := 240 + n / 262144) (by omega)
+  have c0 : ¬ (240 + n / 262144).toUInt8.toNat < 128 := by rw [t0]; omega
+  have c1 : ¬ (194 ≤ (240 + n / 262144).toUInt8.toNat ∧ (240 + n / 262144).toUInt8.toNat < 224) := by
+    rw [t0]; omega
+  have c2 : ¬ (224 ≤ (240 + n / 262144).toUInt8.toNat ∧ (240 + n / 262144).toUInt8.toNat < 240) := by
+    rw [t0]; omega
+  have c3 : 240 ≤ (240 + n / 262144).toUInt8.toNat ∧ (240 + n / 262144).toUInt8.toNat < 245 := by
+    rw [t0]; omega
+  have hV : ((240 + n / 262144).toUInt8.toNat - 240) * 262144 + n / 4096 % 64 * 4096 +
+      n / 64 % 64 * 64 + n % 64 = n := by
+    rw [t0]
+    have e1 : 240 + n / 262144 - 240 = n / 262144 := by omega
+    rw [e1]
+    exact digits4 n
+  have hv : ¬ (((240 + n / 262144).toUInt8.toNat - 240) * 262144 + n / 4096 % 64 * 4096 +
+      n / 64 % 64 * 64 + n % 64 < 65536 ∨
+      ((240 + n / 262144).toUInt8.toNat - 240) * 262144 + n / 4096 % 64 * 4096 +
+      n / 64 % 64 * 64 + n % 64 > 1114111) := by
+    rw [hV]
+    intro hc
+    cases hc with
+    | inl a => omega
+    | inr b => omega
+  rw [decodeOne_four _ _ _ _ rest c0 c1 c2 c3 (cont_byte (k := n / 4096 % 64) (by omega))
+    (cont_byte (k := n / 64 % 64) (by omega)) (cont_byte (k := n % 64) (by omega)) hv, hV]
+
+/-- A Unicode scalar value: below U+D800, or from U+E000 to U+10FFFF. -/
+def Valid (c : Char) : Prop := c.toNat < 0xD800 ∨ (0xE000 ≤ c.toNat ∧ c.toNat < 0x110000)
+
+theorem ofNat_toNat (c : Char) : Char.ofNat c.toNat = c unfolding Char.ofNat Char.toNat := by
+  cases c
+  rfl
+
+theorem decodeOne_encodeChar (c : Char) (hc : Valid c) (rest : List UInt8) :
+    decodeOne (encodeChar c ++ rest) = some (c, rest) := by
+  unfold encodeChar
+  unfold Valid at hc
+  have k : decodeOne (encodeNat c.toNat ++ rest) = some (Char.ofNat c.toNat, rest) := by
+    by_cases a : c.toNat < 0x80
+    · exact one_byte _ a rest
+    · by_cases b : c.toNat < 0x800
+      · exact two_bytes _ (by omega) b rest
+      · by_cases d : c.toNat < 0x10000
+        · exact three_bytes _ (by omega) d (by omega) rest
+        · exact four_bytes _ (by omega) (by omega) rest
+  rw [k, ofNat_toNat]
+
+theorem encodeChar_ne (c : Char) : ∃ b bs, encodeChar c = b :: bs := by
+  unfold encodeChar encodeNat
+  by_cases a : c.toNat < 0x80
+  · rw [if_pos a]; exact ⟨_, _, rfl⟩
+  · rw [if_neg a]
+    by_cases b : c.toNat < 0x800
+    · rw [if_pos b]; exact ⟨_, _, rfl⟩
+    · rw [if_neg b]
+      by_cases d : c.toNat < 0x10000
+      · rw [if_pos d]; exact ⟨_, _, rfl⟩
+      · rw [if_neg d]; exact ⟨_, _, rfl⟩
+
+theorem decodeGo_encodeList (cs : List Char) (h : ∀ c, c ∈ cs → Valid c) :
+    ∀ k, (encodeList cs).length ≤ k → decodeGo k (encodeList cs) = some cs := by
+  induction cs with
+  | nil => intro k _; cases k <;> simp only [encodeList, decodeGo]
+  | cons c cs ih =>
+    intro k hk
+    have hc : Valid c := h c (List.mem_cons_self c cs)
+    have hcs : ∀ d, d ∈ cs → Valid d := fun d hd => h d (List.mem_cons_of_mem c hd)
+    obtain ⟨b, bs, e⟩ := encodeChar_ne c
+    have len : (encodeList (c :: cs)).length = (b :: bs).length + (encodeList cs).length := by
+      simp only [encodeList]
+      rw [e, List.length_append]
+    have lc : (b :: bs).length = bs.length + 1 := by simp only [List.length]
+    cases k with
+    | zero => rw [len, lc] at hk; omega
+    | succ k =>
+      have one := decodeOne_encodeChar c hc (encodeList cs)
+      rw [e] at one
+      simp only [encodeList]
+      rw [e, List.cons_append]
+      simp only [decodeGo]
+      rw [← List.cons_append, one]
+      simp only []
+      rw [ih hcs k (by rw [len, lc] at hk; omega)]
+      simp only [Option.map]
+
+theorem toList_ofList (xs : List UInt8) : (Array.ofList xs).toList = xs unfolding Array.ofList := rfl
+
+/-- Decoding the encoding of a string of scalar values gives it back. -/
+theorem decode_encode (s : String) (h : ∀ c, c ∈ s.data → Valid c) :
+    decode (encode s) = some s := by
+  unfold decode encode decodeList
+  rw [toList_ofList, decodeGo_encodeList s.data h _ (Nat.le_refl _)]
+  cases s
+  simp only [Option.map]
 
 end Utf8

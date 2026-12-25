@@ -4213,6 +4213,25 @@ impl<'a> Elab<'a> {
             }
             all.push(r.clone());
         }
+        // Zeta first, as Lean's `simp` does: `let x := v; b` is `b[v/x]`
+        // (the goal changes to a definitionally equal one).
+        self.enter(g);
+        let zg;
+        let mut pre_changed = false;
+        let g = if at.is_none() {
+            let t = self.m.instantiate(&self.goal_ty(g));
+            let t2 = self.iota_all(&zeta_all(&t), pos)?;
+            if t2 != t {
+                zg = self.new_goal(t2);
+                self.close(g, &zg.hole.clone(), pos)?;
+                pre_changed = true;
+                &zg
+            } else {
+                g
+            }
+        } else {
+            g
+        };
         // An `if` whose condition a given hypothesis (or `rfl`) decides:
         // `if_pos h`/`if_neg h` first, before the condition is rewritten
         // to `True` under an instance that still decides the old one.
@@ -4272,7 +4291,11 @@ impl<'a> Elab<'a> {
         let r = self.simp_loop(g, &all, at, pos);
         self.eq_defs.truncate(n0);
         self.rw_discharge = saved;
-        r
+        match r {
+            // The zeta/iota pass alone changed the goal.
+            Err(e) if pre_changed && e.msg.contains("made no progress") => Ok(vec![g.clone()]),
+            r => r,
+        }
     }
 
     /// Replaces `S.f (S.mk xs)` by the field's value in the goal (or
@@ -4557,7 +4580,12 @@ impl<'a> Elab<'a> {
                         }
                     }
                     Ok(None) => return Ok(vec![]),
-                    Err(_) => self.m.rollback(mk),
+                    Err(e) => {
+                        if std::env::var_os("LEE_DEBUG_SIMP").is_some() {
+                            eprintln!("simp: rule failed: {}", e.msg);
+                        }
+                        self.m.rollback(mk)
+                    }
                 }
             }
             if !changed || rounds > 200 {
@@ -5018,6 +5046,56 @@ impl<'a> Elab<'a> {
     /// nonnegative combination of them that is a contradiction `0 ≤ -k`
     /// (`k > 0`) or `0 < -k` (found by Fourier–Motzkin elimination; products
     /// of atoms are atoms), checked with `ring` (`Rat.lin_false_le`, …).
+    /// Every `casesOn` (or other recursor) applied to a constructor
+    /// reduced, with the beta steps that follow (Lean's `dsimp`: iota).
+    fn iota_all(&mut self, e: &Expr, pos: Pos) -> EResult<Expr> {
+        let e = match e.kind() {
+            Kind::App(..) => {
+                let (h, args) = e.unfold_apps();
+                let h2 = self.iota_all(&h, pos)?;
+                let mut a2 = Vec::with_capacity(args.len());
+                for a in &args {
+                    a2.push(self.iota_all(a, pos)?);
+                }
+                Expr::apps(h2, a2)
+            }
+            Kind::Lam(b, d, body) => {
+                Expr::lam(b.clone(), self.iota_all(d, pos)?, self.iota_all(body, pos)?)
+            }
+            Kind::Pi(b, d, body) => {
+                Expr::pi(b.clone(), self.iota_all(d, pos)?, self.iota_all(body, pos)?)
+            }
+            _ => return Ok(e.clone()),
+        };
+        let (h, _) = e.unfold_apps();
+        let is_rec = h
+            .const_name()
+            .is_some_and(|n| n.ends_with(".casesOn") || n.ends_with(".rec"));
+        if !is_rec {
+            return Ok(e);
+        }
+        // `casesOn` is a definition over `rec`: unfold it once, then iota.
+        let start = if h.const_name().is_some_and(|n| n.ends_with(".casesOn")) {
+            match self.m.unfold_head(&e) {
+                Some(u) => u,
+                None => return Ok(e),
+            }
+        } else {
+            e.clone()
+        };
+        let w = merr(pos, self.m.whnf_core(&start))?;
+        if w.unfold_apps()
+            .0
+            .const_name()
+            .is_some_and(|n| n.ends_with(".rec"))
+        {
+            // Stuck (the major premise is not a constructor): keep it.
+            return Ok(e);
+        }
+        // Reduced: the result may hold more redexes.
+        self.iota_all(&w, pos)
+    }
+
     /// `conv => path… tactics`: the tactics prove `t = ?u` for the subterm
     /// `t` the path picks; the goal becomes the one with `t` replaced by
     /// `?u` (Lean's conversion mode, for `lhs`, `rhs`, `arg i`, `enter`).
@@ -8236,5 +8314,30 @@ fn collect_rat_products(e: &Expr, out: &mut Vec<Expr>) {
     };
     if mul && args[0].const_name().map(|n| &**n) == Some("Rat") && !out.contains(e) {
         out.push(e.clone());
+    }
+}
+
+fn has_let(e: &Expr) -> bool {
+    match e.kind() {
+        Kind::Let(..) => true,
+        Kind::App(f, a) => has_let(f) || has_let(a),
+        Kind::Lam(_, d, b) | Kind::Pi(_, d, b) => has_let(d) || has_let(b),
+        Kind::Proj(_, _, x) => has_let(x),
+        _ => false,
+    }
+}
+
+/// Every `let` substituted.
+fn zeta_all(e: &Expr) -> Expr {
+    if !has_let(e) {
+        return e.clone();
+    }
+    match e.kind() {
+        Kind::Let(_, _, v, b) => zeta_all(&b.instantiate1(&zeta_all(v))),
+        Kind::App(f, a) => Expr::app(zeta_all(f), zeta_all(a)),
+        Kind::Lam(bi, d, b) => Expr::lam(bi.clone(), zeta_all(d), zeta_all(b)),
+        Kind::Pi(bi, d, b) => Expr::pi(bi.clone(), zeta_all(d), zeta_all(b)),
+        Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, zeta_all(x)),
+        _ => e.clone(),
     }
 }
