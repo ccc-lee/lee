@@ -1,0 +1,85 @@
+/-!
+tar archives (POSIX ustar): reading and writing regular files and
+directories. `import Std.Tar`.
+
+```
+let t := Tar.write [Tar.file "a.txt" (Utf8.encode "hi")]
+(Tar.read t).map (·.map (·.name))     -- some ["a.txt"]
+```
+-/
+
+import Std.Utf8
+
+namespace Tar
+
+structure Entry where
+  name : String
+  data : Array UInt8
+  mode : Nat
+  isDir : Bool
+  mtime : Nat
+
+def file (name : String) (data : Array UInt8) : Entry := ⟨name, data, 0o644, false, 0⟩
+def dir (name : String) : Entry := ⟨name, Array.empty, 0o755, true, 0⟩
+
+/-- `n` in octal, `w - 1` digits and a NUL. -/
+def octal (n w : Nat) : List UInt8 :=
+  let ds := Nat.toDigits 8 n
+  let ds := List.replicate (w - 1 - Nat.min (w - 1) ds.length) '0' ++ ds
+  ds.map (fun c => c.toNat.toUInt8) ++ [0]
+
+def field (bs : List UInt8) (w : Nat) : List UInt8 := (bs ++ List.replicate w 0).take w
+
+def header (e : Entry) : Array UInt8 :=
+  let name := Utf8.encodeList e.name.data
+  let size := if e.isDir then 0 else e.data.size
+  let before : List UInt8 := field name 100 ++ octal e.mode 8 ++ octal 0 8 ++ octal 0 8 ++ octal size 12 ++
+    octal e.mtime 12
+  let after : List UInt8 := [if e.isDir then 53 else 48] ++ List.replicate 100 0 ++
+    [117, 115, 116, 97, 114, 0, 48, 48] ++ List.replicate 247 0
+  -- The checksum counts its own field as spaces.
+  let sum := (before ++ List.replicate 8 32 ++ after).foldl (fun s b => s + b.toNat) 0
+  let chk := (octal sum 7) ++ [32]
+  Array.ofList (before ++ chk ++ after)
+
+def padTo512 (n : Nat) : Nat := (512 - n % 512) % 512
+
+/-- The archive holding the entries. -/
+def write (es : List Entry) : Array UInt8 :=
+  let out := es.foldl (fun out e =>
+    let out := out.append (header e)
+    if e.isDir then out else (out.append e.data).append (Array.mkArray (padTo512 e.data.size) 0))
+    Array.empty
+  out.append (Array.mkArray 1024 0)
+
+def readOctal (d : Array UInt8) (i w : Nat) : Nat :=
+  (d.extract i (i + w)).foldl (fun n b =>
+    let c := b.toNat
+    if 48 ≤ c && c ≤ 55 then n * 8 + (c - 48) else n) 0
+
+def readStr (d : Array UInt8) (i w : Nat) : String :=
+  let bs := (d.extract i (i + w)).toList.takeWhile (· != 0)
+  (Utf8.decode (Array.ofList bs)).getD ""
+
+partial def readFrom (d : Array UInt8) (p : Nat) (acc : List Entry) : Option (List Entry) :=
+  if p + 512 > d.size then some acc.reverse
+  else if (d.extract p (p + 512)).all (· == 0) then some acc.reverse
+  else
+    let size := readOctal d (p + 124) 12
+    let chk := readOctal d (p + 148) 8
+    let sum := (List.range 512).foldl (fun s i =>
+      s + (if 148 ≤ i && i < 156 then 32 else (d.getD (p + i) 0).toNat)) 0
+    if sum != chk then none else
+    let prefix_ := readStr d (p + 345) 155
+    let base := readStr d p 100
+    let name := if prefix_.isEmpty then base else prefix_ ++ "/" ++ base
+    let typ := (d.getD (p + 156) 0).toNat
+    let e : Entry := ⟨name, d.extract (p + 512) (p + 512 + size), readOctal d (p + 100) 8, typ == 53,
+      readOctal d (p + 136) 12⟩
+    readFrom d (p + 512 + size + padTo512 size) (if typ == 48 || typ == 0 || typ == 53 then e :: acc else acc)
+
+/-- The entries (regular files and directories) of an archive; `none` if
+a header's checksum fails. -/
+def read (d : Array UInt8) : Option (List Entry) := readFrom d 0 []
+
+end Tar

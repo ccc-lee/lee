@@ -1,0 +1,65 @@
+/-!
+gzip files (RFC 1952). `import Std.Gzip`.
+
+```
+let gz := Gzip.compress data
+Gzip.decompress gz        -- some data
+```
+
+`decompress` checks the CRC-32 and length in the trailer and reads
+every member of a multi-member file.
+-/
+
+import Std.Deflate
+import Std.Crc32
+
+namespace Gzip
+
+def le32 (n : Nat) : List UInt8 :=
+  [(n % 256).toUInt8, (n / 256 % 256).toUInt8, (n / 65536 % 256).toUInt8, (n / 16777216 % 256).toUInt8]
+
+def readLe32 (d : Array UInt8) (i : Nat) : Nat :=
+  (d.getD i 0).toNat + (d.getD (i + 1) 0).toNat * 256 + (d.getD (i + 2) 0).toNat * 65536 +
+    (d.getD (i + 3) 0).toNat * 16777216
+
+/-- A gzip file holding `data` (`level` as in `Deflate.deflateLevel`). -/
+def compressLevel (level : Nat) (data : Array UInt8) : Array UInt8 :=
+  let header : List UInt8 := [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]
+  let body := Deflate.deflateLevel level data
+  let trailer := le32 (Crc32.ofBytes data).toNat ++ le32 (data.size % 4294967296)
+  (Array.ofList header).append body |>.append (Array.ofList trailer)
+
+def compress (data : Array UInt8) : Array UInt8 := compressLevel 6 data
+
+/-- Skips a zero-terminated field from `i`. -/
+partial def skipZ (d : Array UInt8) (i : Nat) : Nat :=
+  if i ≥ d.size then i else if d.get! i == 0 then i + 1 else skipZ d (i + 1)
+
+/-- One member from offset `i`: its data and where the next begins. -/
+def member (d : Array UInt8) (i : Nat) : Option (Array UInt8 × Nat) := do
+  if !(d.getD i 0 == 0x1f && d.getD (i + 1) 0 == 0x8b && d.getD (i + 2) 0 == 8) then none
+  else do
+    let flg := (d.getD (i + 3) 0).toNat
+    let p := i + 10
+    let p := if flg / 4 % 2 == 1 then p + 2 + (d.getD p 0).toNat + (d.getD (p + 1) 0).toNat * 256 else p
+    let p := if flg / 8 % 2 == 1 then skipZ d p else p
+    let p := if flg / 16 % 2 == 1 then skipZ d p else p
+    let p := if flg / 2 % 2 == 1 then p + 2 else p
+    let (out, used) ← Deflate.inflateUsed (d.extract p d.size)
+    let t := p + used
+    if t + 8 > d.size then none
+    else if readLe32 d t != (Crc32.ofBytes out).toNat then none
+    else if readLe32 d (t + 4) != out.size % 4294967296 then none
+    else some (out, t + 8)
+
+partial def members (d : Array UInt8) (i : Nat) (acc : Array UInt8) : Option (Array UInt8) :=
+  if i ≥ d.size then some acc
+  else match member d i with
+    | none => none
+    | some (out, next) => members d next (acc.append out)
+
+/-- The data in a gzip file; `none` if it is malformed or a checksum fails. -/
+def decompress (d : Array UInt8) : Option (Array UInt8) :=
+  if d.size == 0 then none else members d 0 Array.empty
+
+end Gzip

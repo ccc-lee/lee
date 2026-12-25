@@ -1,0 +1,99 @@
+/-!
+zip archives: reading and writing (deflate or stored entries).
+`import Std.Zip`.
+
+```
+let z := Zip.write [("hello.txt", Utf8.encode "hi"), ("dir/data.bin", bytes)]
+let _ ← IO.FS.writeBinFile "out.zip" z      -- `unzip out.zip` reads it
+(Zip.read z).map (·.map (·.name))           -- some ["hello.txt", "dir/data.bin"]
+```
+-/
+
+import Std.Deflate
+import Std.Crc32
+import Std.Utf8
+
+namespace Zip
+
+structure Entry where
+  name : String
+  data : Array UInt8
+
+def le16 (n : Nat) : List UInt8 := [(n % 256).toUInt8, (n / 256 % 256).toUInt8]
+def le32 (n : Nat) : List UInt8 := le16 (n % 65536) ++ le16 (n / 65536 % 65536)
+def rd16 (d : Array UInt8) (i : Nat) : Nat := (d.getD i 0).toNat + (d.getD (i + 1) 0).toNat * 256
+def rd32 (d : Array UInt8) (i : Nat) : Nat := rd16 d i + rd16 d (i + 2) * 65536
+
+/-- A file stored at `offset`: its central directory record. -/
+structure Placed where
+  name : List UInt8
+  crc : Nat
+  csize : Nat
+  usize : Nat
+  method : Nat
+  offset : Nat
+
+/-- The archive holding the files (each compressed when that is smaller). -/
+def writeLevel (level : Nat) (files : List (String × Array UInt8)) : Array UInt8 :=
+  -- DOS time 00:00, date 1980-01-01.
+  let dosTime : List UInt8 := [0, 0, 0x21, 0]
+  let (out, placed) := files.foldl (fun (acc : Array UInt8 × List Placed) f =>
+    let (out, placed) := acc
+    let name := Utf8.encodeList f.1.data
+    let crc := (Crc32.ofBytes f.2).toNat
+    let packed := if level == 0 then f.2 else Deflate.deflateLevel level f.2
+    let (method, body) := if level > 0 && packed.size < f.2.size then (8, packed) else (0, f.2)
+    let hdr := [0x50, 0x4b, 3, 4] ++ le16 20 ++ le16 0x0800 ++ le16 method ++ dosTime ++
+      le32 crc ++ le32 body.size ++ le32 f.2.size ++ le16 name.length ++ le16 0 ++ name
+    let p : Placed := ⟨name, crc, body.size, f.2.size, method, out.size⟩
+    ((out.append (Array.ofList hdr)).append body, placed ++ [p])) (Array.empty, [])
+  let cdStart := out.size
+  let cd := placed.foldl (fun (cd : List UInt8) p =>
+    cd ++ [0x50, 0x4b, 1, 2] ++ le16 20 ++ le16 20 ++ le16 0x0800 ++ le16 p.method ++ dosTime ++
+      le32 p.crc ++ le32 p.csize ++ le32 p.usize ++ le16 p.name.length ++ le16 0 ++ le16 0 ++
+      le16 0 ++ le16 0 ++ le32 0 ++ le32 p.offset ++ p.name) []
+  let eocd := [0x50, 0x4b, 5, 6] ++ le16 0 ++ le16 0 ++ le16 placed.length ++ le16 placed.length ++
+    le32 cd.length ++ le32 cdStart ++ le16 0
+  (out.append (Array.ofList cd)).append (Array.ofList eocd)
+
+def write (files : List (String × Array UInt8)) : Array UInt8 := writeLevel 6 files
+
+/-- The offset of the end-of-central-directory record. -/
+def findEocd (d : Array UInt8) : Option Nat :=
+  if d.size < 22 then none else
+  ((List.range (Nat.min (d.size - 21) 65558)).find? (fun k => rd32 d (d.size - 22 - k) == 0x06054b50)).map
+    (fun k => d.size - 22 - k)
+
+/-- One central directory record at `p`: the entry and the next record. -/
+def entryAt (d : Array UInt8) (p : Nat) : Option (Entry × Nat) := do
+  if rd32 d p != 0x02014b50 then none
+  else do
+    let method := rd16 d (p + 10)
+    let crc := rd32 d (p + 16)
+    let csize := rd32 d (p + 20)
+    let usize := rd32 d (p + 24)
+    let nlen := rd16 d (p + 28)
+    let elen := rd16 d (p + 30)
+    let clen := rd16 d (p + 32)
+    let off := rd32 d (p + 42)
+    let name ← Utf8.decode (d.extract (p + 46) (p + 46 + nlen))
+    if rd32 d off != 0x04034b50 then none
+    else do
+      let start := off + 30 + rd16 d (off + 26) + rd16 d (off + 28)
+      let raw := d.extract start (start + csize)
+      let data ← if method == 0 then some raw else if method == 8 then Deflate.inflate raw else none
+      if data.size != usize || (Crc32.ofBytes data).toNat != crc then none
+      else some (⟨name, data⟩, p + 46 + nlen + elen + clen)
+
+/-- The entries of an archive; `none` if it is malformed, uses an
+unsupported method, or a checksum fails. -/
+def read (d : Array UInt8) : Option (List Entry) := do
+  let e ← findEocd d
+  let n := rd16 d (e + 10)
+  let cd := rd32 d (e + 16)
+  let (entries, _) ← (List.range n).foldlM (fun (acc : List Entry × Nat) _ => do
+    let (en, next) ← entryAt d acc.2
+    return (acc.1 ++ [en], next)) ([], cd)
+  return entries
+
+end Zip

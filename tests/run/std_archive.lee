@@ -1,0 +1,28 @@
+-- v1.4: deflate, gzip, zip, tar (round trips; interop is checked by hand
+-- against gzip, unzip and tar).
+import Std.Gzip
+import Std.Zip
+import Std.Tar
+import Std.Utf8
+
+def text : Array UInt8 :=
+  Utf8.encode (String.join ((List.range 40).map (fun i => s!"line {i % 7}: hello hello world\n")))
+
+def main : IO Unit := do
+  let d := Deflate.deflate text
+  IO.println s!"{decide (d.size < text.size)} {(Deflate.inflate d).map (·.toList == text.toList)}"
+  IO.println s!"{(Deflate.inflate (Deflate.deflateLevel 0 text)).map (·.toList == text.toList)}"
+  IO.println s!"{(Gzip.decompress (Gzip.compress text)).map (·.toList == text.toList)}"
+  let bad := (Gzip.compress text).set! 20 0
+  IO.println s!"{(Gzip.decompress bad).isNone}"
+  let z := Zip.write [("a.txt", Utf8.encode "hi"), ("b/c.txt", text)]
+  IO.println s!"{(Zip.read z).map (·.map (fun e => (e.name, e.data.size)))}"
+  let t := Tar.write [Tar.dir "d/", Tar.file "d/a.txt" (Utf8.encode "tar me\n")]
+  IO.println s!"{(Tar.read t).map (·.map (fun e => (e.name, e.isDir, e.data.size)))}"
+
+-- expect: true (some true)
+-- expect: (some true)
+-- expect: (some true)
+-- expect: true
+-- expect: (some [(a.txt, 2), (b/c.txt, 1040)])
+-- expect: (some [(d/, true, 0), (d/a.txt, false, 7)])

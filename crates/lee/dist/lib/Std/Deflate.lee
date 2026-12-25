@@ -1,0 +1,272 @@
+/-!
+DEFLATE (RFC 1951): `inflate` reads every kind of block (stored, fixed
+and dynamic Huffman); `deflate` writes LZ77 matches with the fixed
+Huffman code (level 1+) or stored blocks (level 0). `import Std.Deflate`.
+
+```
+let packed := Deflate.deflate data
+Deflate.inflate packed      -- some data
+```
+
+`Gzip` and `Zip` build on it.
+-/
+
+namespace Deflate
+
+/-! ### Reading bits -/
+
+/-- The input and the position in bits. -/
+structure Reader where
+  data : Array UInt8
+  pos : Nat
+
+def Reader.bit (r : Reader) : Option (Nat × Reader) :=
+  let i := r.pos / 8
+  if i < r.data.size then
+    some ((r.data.get! i).toNat / 2 ^ (r.pos % 8) % 2, ⟨r.data, r.pos + 1⟩)
+  else none
+
+/-- `n` bits, least significant first. -/
+def Reader.bits (r : Reader) (n : Nat) : Option (Nat × Reader) :=
+  (List.range n).foldlM (fun (acc : Nat × Reader) i => do
+    let (b, r) ← acc.2.bit
+    return (acc.1 + b * 2 ^ i, r)) (0, r)
+
+/-- Skips to the next byte boundary. -/
+def Reader.align (r : Reader) : Reader := ⟨r.data, (r.pos + 7) / 8 * 8⟩
+
+/-! ### Canonical Huffman codes (as in zlib's `puff`) -/
+
+/-- `count[len]` codes of each length and the symbols in code order. -/
+structure Huffman where
+  count : Array Nat
+  symbol : Array Nat
+
+/-- The code for the given code lengths (0 = unused symbol). -/
+def Huffman.ofLengths (lens : Array Nat) : Huffman :=
+  let count := lens.foldl (fun c l => c.set! l (c.getD l 0 + 1)) (Array.mkArray 16 0)
+  let count := count.set! 0 0
+  -- Offsets of each length in the symbol table.
+  let offs := (List.range 15).foldl (fun o l => o.push (o.getD (l + 1) 0 + count.getD (l + 1) 0))
+    (Array.ofList [0, 0])
+  let (_, symbol) := (List.range lens.size).foldl (fun (acc : Array Nat × Array Nat) s =>
+    let (offs, sym) := acc
+    let l := lens.getD s 0
+    if l == 0 then acc else
+    let o := offs.getD l 0
+    (offs.set! l (o + 1), sym.set! o s)) (offs, Array.mkArray lens.size 0)
+  ⟨count, symbol⟩
+
+/-- One step of decoding per bit (puff's loop). -/
+def decodeGo (h : Huffman) (len code first index : Nat) (r : Reader) : Nat → Option (Nat × Reader)
+  | 0 => none
+  | fuel + 1 => do
+    let (b, r) ← r.bit
+    let code := code + b
+    let count := h.count.getD len 0
+    if code < first + count then return (h.symbol.getD (index + (code - first)) 0, r)
+    decodeGo h (len + 1) (code * 2) ((first + count) * 2) (index + count) r fuel
+
+/-- Decodes one symbol. -/
+def Huffman.decode (h : Huffman) (r : Reader) : Option (Nat × Reader) := decodeGo h 1 0 0 0 r 15
+
+/-! ### Tables -/
+
+def lenBase : Array Nat := Array.ofList [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+  35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+def lenExtra : Array Nat := Array.ofList [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+  3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+def distBase : Array Nat := Array.ofList [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+  257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+def distExtra : Array Nat := Array.ofList [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+  7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+def fixedLit : Huffman := Huffman.ofLengths (Array.ofList
+  (List.replicate 144 8 ++ List.replicate 112 9 ++ List.replicate 24 7 ++ List.replicate 8 8))
+def fixedDist : Huffman := Huffman.ofLengths (Array.mkArray 30 5)
+
+/-! ### Inflate -/
+
+/-- Copies `len` bytes from `dist` back. -/
+def copyBack (out : Array UInt8) (dist len : Nat) : Array UInt8 :=
+  (List.range len).foldl (fun o _ => o.push (o.getD (o.size - dist) 0)) out
+
+/-- The symbols of one Huffman-coded block. -/
+partial def codes (lit dist : Huffman) (r : Reader) (out : Array UInt8) : Option (Reader × Array UInt8) := do
+  let (sym, r) ← lit.decode r
+  if sym < 256 then codes lit dist r (out.push sym.toUInt8)
+  else if sym == 256 then return (r, out)
+  else if sym ≥ 286 then none
+  else do
+    let i := sym - 257
+    let (e, r) ← r.bits (lenExtra.getD i 0)
+    let len := lenBase.getD i 0 + e
+    let (ds, r) ← dist.decode r
+    if ds ≥ 30 then none
+    else do
+      let (e2, r) ← r.bits (distExtra.getD ds 0)
+      let d := distBase.getD ds 0 + e2
+      if d > out.size then none else codes lit dist r (copyBack out d len)
+
+/-- The order of the code length code lengths. -/
+def clOrder : List Nat := [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/-- Reads the code lengths of a dynamic block. -/
+partial def readLengths (h : Huffman) (r : Reader) (n : Nat) (acc : Array Nat) : Option (Array Nat × Reader) := do
+  if acc.size ≥ n then return (acc, r)
+  let (sym, r) ← h.decode r
+  if sym < 16 then readLengths h r n (acc.push sym)
+  else if sym == 16 then
+    if acc.size == 0 then none
+    else do
+      let (e, r) ← r.bits 2
+      readLengths h r n (acc.append (Array.mkArray (3 + e) acc.back!))
+  else if sym == 17 then do
+    let (e, r) ← r.bits 3
+    readLengths h r n (acc.append (Array.mkArray (3 + e) 0))
+  else do
+    let (e, r) ← r.bits 7
+    readLengths h r n (acc.append (Array.mkArray (11 + e) 0))
+
+def dynamic (r : Reader) (out : Array UInt8) : Option (Reader × Array UInt8) := do
+  let (nlen, r) ← r.bits 5
+  let (ndist, r) ← r.bits 5
+  let (ncode, r) ← r.bits 4
+  let (cl, r) ← (clOrder.take (ncode + 4)).foldlM (fun (acc : Array Nat × Reader) i => do
+    let (l, r) ← acc.2.bits 3
+    return (acc.1.set! i l, r)) (Array.mkArray 19 0, r)
+  let (lens, r) ← readLengths (Huffman.ofLengths cl) r (nlen + 257 + ndist + 1) Array.empty
+  let lit := Huffman.ofLengths (lens.extract 0 (nlen + 257))
+  let dist := Huffman.ofLengths (lens.extract (nlen + 257) (nlen + 257 + ndist + 1))
+  codes lit dist r out
+
+def stored (r : Reader) (out : Array UInt8) : Option (Reader × Array UInt8) :=
+  let r := r.align
+  let i := r.pos / 8
+  if i + 4 > r.data.size then none else
+  let len := (r.data.get! i).toNat + (r.data.get! (i + 1)).toNat * 256
+  let nlen := (r.data.get! (i + 2)).toNat + (r.data.get! (i + 3)).toNat * 256
+  if len + nlen != 65535 || i + 4 + len > r.data.size then none else
+  some (⟨r.data, (i + 4 + len) * 8⟩, out.append (r.data.extract (i + 4) (i + 4 + len)))
+
+/-- Inflates blocks until the last one; the reader after it. -/
+partial def blocks (r : Reader) (out : Array UInt8) : Option (Reader × Array UInt8) := do
+  let (final, r) ← r.bit
+  let (kind, r) ← r.bits 2
+  let (r, out) ← match kind with
+    | 0 => stored r out
+    | 1 => codes fixedLit fixedDist r out
+    | 2 => dynamic r out
+    | _ => none
+  if final == 1 then return (r, out) else blocks r out
+
+/-- The bytes a raw DEFLATE stream holds, and the bytes it used. -/
+def inflateUsed (data : Array UInt8) : Option (Array UInt8 × Nat) :=
+  (blocks ⟨data, 0⟩ Array.empty).map (fun p => (p.2, (p.1.pos + 7) / 8))
+
+/-- Inflates a raw DEFLATE stream; `none` if it is malformed. -/
+def inflate (data : Array UInt8) : Option (Array UInt8) := (inflateUsed data).map (·.1)
+
+/-! ### Deflate -/
+
+/-- Output bits: the bytes done and the bits pending. -/
+structure Writer where
+  out : Array UInt8
+  acc : Nat
+  n : Nat
+
+def Writer.empty : Writer := ⟨Array.empty, 0, 0⟩
+
+instance : Inhabited Writer := ⟨Writer.empty⟩
+
+/-- Moves whole bytes from the pending bits to the output. -/
+def flush (out : Array UInt8) (acc n : Nat) : Nat → Writer
+  | 0 => ⟨out, acc, n⟩
+  | fuel + 1 => if n ≥ 8 then flush (out.push (acc % 256).toUInt8) (acc / 256) (n - 8) fuel
+                else ⟨out, acc, n⟩
+
+/-- `n` bits of `v`, least significant first. -/
+def Writer.bits (w : Writer) (v n : Nat) : Writer :=
+  flush w.out (w.acc + v * 2 ^ w.n) (w.n + n) 8
+
+/-- A Huffman code `c` of `len` bits (sent most significant bit first). -/
+def Writer.code (w : Writer) (c len : Nat) : Writer :=
+  let rev := (List.range len).foldl (fun r i => r * 2 + c / 2 ^ i % 2) 0
+  w.bits rev len
+
+def Writer.finish (w : Writer) : Array UInt8 :=
+  if w.n > 0 then w.out.push (w.acc % 256).toUInt8 else w.out
+
+/-- The fixed code of a literal/length symbol. -/
+def Writer.lit (w : Writer) (s : Nat) : Writer :=
+  if s < 144 then w.code (0x30 + s) 8
+  else if s < 256 then w.code (0x190 + s - 144) 9
+  else if s < 280 then w.code (s - 256) 7
+  else w.code (0xC0 + s - 280) 8
+
+/-- The index `i` with `base[i] ≤ v < base[i+1]`. -/
+def findBase (base : Array Nat) (v : Nat) : Nat :=
+  (List.range base.size).foldl (fun i j => if base.getD j 0 ≤ v then j else i) 0
+
+def Writer.match_ (w : Writer) (len dist : Nat) : Writer :=
+  let li := findBase lenBase len
+  let w := w.lit (257 + li)
+  let w := w.bits (len - lenBase.getD li 0) (lenExtra.getD li 0)
+  let di := findBase distBase dist
+  let w := w.code di 5
+  w.bits (dist - distBase.getD di 0) (distExtra.getD di 0)
+
+/-- The common run at `i + k` and `j + k`. -/
+def matchGo (d : Array UInt8) (i j k : Nat) : Nat → Nat
+  | 0 => k
+  | fuel + 1 => if i + k < d.size && d.getD (i + k) 0 == d.getD (j + k) 0 then matchGo d i j (k + 1) fuel else k
+
+/-- The length of the common run at `i` and `j < i` (at most 258). -/
+def matchLen (d : Array UInt8) (i j : Nat) : Nat := matchGo d i j 0 258
+
+def hash3 (d : Array UInt8) (i : Nat) : Nat :=
+  ((d.getD i 0).toNat * 65536 + (d.getD (i + 1) 0).toNat * 256 + (d.getD (i + 2) 0).toNat) % 65521
+
+/-- Greedy LZ77 over the fixed Huffman code: one block. -/
+partial def lz (d : Array UInt8) (i : Nat) (heads : Array Nat) (w : Writer) : Writer :=
+  if i ≥ d.size then w.lit 256 else
+  if i + 3 > d.size then lz d (i + 1) heads (w.lit (d.get! i).toNat) else
+  let h := hash3 d i
+  let cand := heads.getD h 0
+  let heads := heads.set! h (i + 1)
+  if cand > 0 && i - (cand - 1) ≤ 32768 then
+    let j := cand - 1
+    let len := matchLen d i j
+    if len ≥ 3 then
+      -- Index the positions inside the match too.
+      let heads := (List.range (len - 1)).foldl (fun hs k =>
+        let p := i + 1 + k
+        if p + 3 ≤ d.size then hs.set! (hash3 d p) (p + 1) else hs) heads
+      lz d (i + len) heads (w.match_ len (i - j))
+    else lz d (i + 1) heads (w.lit (d.get! i).toNat)
+  else lz d (i + 1) heads (w.lit (d.get! i).toNat)
+
+/-- Stored blocks of at most 65535 bytes. -/
+def storedBlocks (d : Array UInt8) : Array UInt8 :=
+  let n := d.size
+  let nblocks := if n == 0 then 1 else (n + 65534) / 65535
+  (List.range nblocks).foldl (fun out b =>
+    let lo := b * 65535
+    let len := Nat.min 65535 (n - lo)
+    let final := if b + 1 == nblocks then 1 else 0
+    let out := out.push final.toUInt8
+    let out := ((out.push (len % 256).toUInt8).push (len / 256).toUInt8)
+    let nlen := 65535 - len
+    let out := (out.push (nlen % 256).toUInt8).push (nlen / 256).toUInt8
+    out.append (d.extract lo (lo + len))) Array.empty
+
+/-- Compresses (`level` 0: stored; otherwise LZ77 with fixed codes). -/
+def deflateLevel (level : Nat) (d : Array UInt8) : Array UInt8 :=
+  if level == 0 then storedBlocks d
+  else
+    let w := (Writer.empty.bits 1 1).bits 1 2
+    (lz d 0 (Array.mkArray 65521 0) w).finish
+
+def deflate (d : Array UInt8) : Array UInt8 := deflateLevel 6 d
+
+end Deflate
