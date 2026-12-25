@@ -17,9 +17,9 @@ use crate::project::{self, Project};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const DEFAULT: &str = "https://raw.githubusercontent.com/ccc2027/lee/main/registry/index.toml";
+pub const DEFAULT: &str = "https://raw.githubusercontent.com/ccc-lee/lee/main/registry/index.toml";
 /// Where to send a new entry for the default registry.
-const SUBMIT: &str = "https://github.com/ccc2027/lee/edit/main/registry/index.toml";
+const SUBMIT: &str = "https://github.com/ccc-lee/lee/edit/main/registry/index.toml";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {

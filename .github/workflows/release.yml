@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
-            --notes "See doc/roadmap.md for what changed. Install with: curl -fsSL https://raw.githubusercontent.com/ccc2027/lee/main/install.sh | sh" || true
+            --notes "See doc/roadmap.md for what changed. Install with: curl -fsSL https://raw.githubusercontent.com/ccc-lee/lee/main/install.sh | sh" || true
         env:
           GH_TOKEN: ${{ github.token }}
   build:

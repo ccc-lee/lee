@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "publisher": "ccc2027",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/ccc2027/lee" },
+  "repository": { "type": "git", "url": "https://github.com/ccc-lee/lee" },
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages"],
   "main": "./extension.js",

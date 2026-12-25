@@ -1,10 +1,10 @@
 #!/bin/sh
 # Installs the `lee` command from the latest GitHub release:
-#   curl -fsSL https://raw.githubusercontent.com/ccc2027/lee/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/ccc-lee/lee/main/install.sh | sh
 # LEE_VERSION=vX.Y.Z picks a release; LEE_INSTALL_DIR the directory
 # (default ~/.lee/bin). Needs curl and tar.
 set -eu
-repo="ccc2027/lee"
+repo="ccc-lee/lee"
 dir="${LEE_INSTALL_DIR:-$HOME/.lee/bin}"
 
 case "$(uname -s)" in

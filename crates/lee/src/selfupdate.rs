@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-const REPO: &str = "ccc2027/lee";
+const REPO: &str = "ccc-lee/lee";
 
 fn run(cmd: &mut Command) -> Result<Vec<u8>, String> {
     let o = cmd
