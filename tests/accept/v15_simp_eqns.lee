@@ -1,0 +1,49 @@
+-- v1.5: `simp [f]` uses the equations of a `def` with universe parameters
+-- (core `List.any`, `List.foldr`, …) and of overlapping patterns.
+universe u
+
+def myany {α : Type u} (p : α → Bool) : List α → Bool
+  | [] => false
+  | a :: as => p a || myany p as
+
+theorem b1 (p : Nat → Bool) (x : Nat) (xs : List Nat) (h : p x = true) : myany p (x :: xs) = true := by
+  simp only [myany]
+  rw [h]
+
+theorem a1 (f : Nat → Nat → Nat) (x : Nat) (xs : List Nat) (z : Nat) :
+    (x :: xs).foldr f z = f x (xs.foldr f z) := by
+  simp only [List.foldr]
+
+theorem a4 (p : Nat → Bool) (x : Nat) (xs : List Nat) (h : (x :: xs).any p = false) : p x = false := by
+  simp only [List.any] at h
+  cases e : p x
+  · rfl
+  · rw [e] at h
+    cases h
+
+theorem a5 (p : Nat → Bool) (x : Nat) (xs : List Nat) (h : p x = true) : (x :: xs).any p = true := by
+  simp only [List.any]
+  rw [h]
+
+def last? : List Nat → Option Nat
+  | [] => none
+  | [x] => some x
+  | _ :: xs => last? xs
+
+theorem l1 (x : Nat) : last? [x] = some x := by simp [last?]
+theorem l2 (a b : Nat) (xs : List Nat) : last? (a :: b :: xs) = last? (b :: xs) := by simp [last?]
+
+-- Overlapping arms are split where an earlier arm has a constructor.
+theorem ol2 (a b : Nat) (xs : List Nat) : last? (a :: b :: xs) = last? (b :: xs) := by simp only [last?]
+theorem ol4 (a b c : Nat) : last? [a, b, c] = some c := by simp only [last?]
+theorem ol5 (a b : Nat) (xs : List Nat) (h : last? (b :: xs) = some 3) : last? (a :: b :: xs) = some 3 := by
+  simp only [last?]
+  exact h
+
+def zipish : List Nat → List Nat → Nat
+  | a :: _, b :: _ => a + b
+  | _, _ => 0
+
+theorem z1 (ys : List Nat) : zipish [] ys = 0 := by simp only [zipish]
+theorem z2 (a : Nat) (xs : List Nat) : zipish (a :: xs) [] = 0 := by simp only [zipish]
+theorem z3 (a b : Nat) (xs ys : List Nat) : zipish (a :: xs) (b :: ys) = a + b := by simp only [zipish]

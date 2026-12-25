@@ -610,6 +610,7 @@ flowchart LR
 | v1.4.6 ✅ | `Csv.parse_render` 與 `Url.decode_encode` 往返定理（parser 與百分比解碼改為逐字元的狀態機，結果不變）。`simp [f]` / `rw [f]` 用別的命名空間的定義的等式時，名稱在定義所在的命名空間解析；`simp` 結束時也化簡作用在建構子上的 `casesOn` | v1.4.6 |
 | v1.4.7 ✅ | `field_simp`（`field_simp; ring` 證明含 `⁻¹` 的等式）；`linarith` 用 `≠` 假設（拆成兩種情形）；`grind` 最後試 `nlinarith`；`simp` 自己判定 `n < n`、`n ≤ n`、`n < n + 1`。範例中的 `-- Lean:` 手寫替代全部拿掉。`Std.Tensor`、`Std.TensorAD`、`Std.Nn` 改由 leeai 維護，Lee 的版本凍結 | v1.4.7 |
 | v1.4.8 ✅ | `field_simp` 處理 `/`，自己推出 `a * b ≠ 0`、`2 ≠ 0` 等；`positivity` 支援 `Nat`（乘積、`^`）、`Int`、`Rat` 的 `/` 與 `⁻¹`；`conv` 的 `ext x`、`pattern p`、`conv in p => …`，`conv` 外的 `ext x` 是 `funext x` | v1.4.8 |
+| v1.4.9 ✅ | `simp [f]`／`rw [f]` 的定義等式：重疊樣式的分支依前面分支的建構子拆開（像 Lean），帶宇宙參數的 def（核心的 `List.any`、`List.foldr` 等）也能用；`rw` 的等式可以包在 `let` 裡 | v1.4.9 |
 
 ### M0：專案骨架
 

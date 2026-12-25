@@ -134,6 +134,8 @@ pub struct Elab<'a> {
     pub split_inst: Option<String>,
     /// Definitions whose equations are in use (`simp [f]`, `rw [f]`).
     pub eq_defs: Vec<Name>,
+    /// `x@p` patterns met while building a `def`'s equations.
+    pub as_lets: std::cell::RefCell<Vec<(String, ast::Expr)>>,
     /// The rule being rewritten with is a `↔` used without `propext`: it
     /// applies only to a whole goal or hypothesis (`Iff.mpr`, `Iff.mp`).
     pub rw_iff: bool,
@@ -318,6 +320,7 @@ impl<'a> Elab<'a> {
             rw_discharge: false,
             split_inst: None,
             eq_defs: Vec::new(),
+            as_lets: std::cell::RefCell::new(Vec::new()),
             rw_iff: false,
             term_depth: 0,
             pending_by: Vec::new(),

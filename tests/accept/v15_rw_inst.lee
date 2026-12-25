@@ -1,0 +1,9 @@
+-- v1.5: `rw` with explicit instance holes (`@f R _ _`).
+import Std.CommRing
+import Std.Int
+theorem t1 (a b c : Int) : a + (b + c) = b + (a + c) := by
+  rw [@CommRing.add_left_comm Int _ _ _ _ _ _]
+theorem t2 (a b c : Int) : a + (b + c) = b + (a + c) := by
+  rw [@CommRing.add_left_comm Int]
+theorem t3 (a b c : Int) : a + (b + c) = b + (a + c) := by
+  rw [CommRing.add_left_comm]

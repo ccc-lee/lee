@@ -3493,6 +3493,11 @@ impl<'a> Elab<'a> {
         let mut premises = Vec::new();
         loop {
             ty = head_beta(&ty);
+            // `let x := v; …` (a `def` equation for an `x@p` pattern).
+            if let Kind::Let(_, _, val, body) = ty.kind() {
+                ty = body.instantiate1(val);
+                continue;
+            }
             let (h, args) = ty.unfold_apps();
             if h.const_name().map(|n| &**n) == Some("Eq") && args.len() == 3 {
                 break;
@@ -4450,11 +4455,37 @@ impl<'a> Elab<'a> {
     fn def_equations(&self, full: &Name, pos: Pos) -> Option<Vec<ast::Expr>> {
         let (binders, arms) = self.st.def_arms.get(full)?.clone();
         let mk = |kind| ast::Expr { pos, kind };
+        // Overlapping arms (`[x]` before `_ :: xs`): as in Lean, a later arm
+        // is split where an earlier one has a constructor, so that each
+        // equation holds; the cases an earlier arm takes fail `rfl` and drop.
+        let mut cases: Vec<(Vec<Pattern>, &ast::Arm)> = Vec::new();
+        for (i, arm) in arms.iter().enumerate() {
+            let earlier: Vec<&Vec<Pattern>> = arms[..i].iter().map(|a| &a.pats).collect();
+            let mut todo = vec![(arm.pats.clone(), 0u32)];
+            let mut done = Vec::new();
+            while let Some((ps, d)) = todo.pop() {
+                let split = if d < 3 && done.len() + todo.len() < 16 {
+                    self.pat_split(&ps, &earlier)
+                } else {
+                    None
+                };
+                match split {
+                    Some(more) => todo.extend(more.into_iter().rev().map(|q| (q, d + 1))),
+                    None => done.push(ps),
+                }
+            }
+            if done.len() > 1 {
+                // The unsplit equation too, in case it holds.
+                cases.push((arm.pats.clone(), arm));
+            }
+            cases.extend(done.into_iter().map(|ps| (ps, arm)));
+        }
         let mut out = Vec::new();
-        'arms: for arm in &arms {
+        'arms: for (pats, arm) in &cases {
+            self.as_lets.borrow_mut().clear();
             let mut vars: Vec<String> = Vec::new();
             let mut args = Vec::new();
-            for p in &arm.pats {
+            for p in pats {
                 match self.pat_expr(p, &mut vars, pos) {
                     Some(e) => args.push(e),
                     None => continue 'arms,
@@ -4472,12 +4503,39 @@ impl<'a> Elab<'a> {
             } else {
                 mk(ast::ExprKind::App(Box::new(head), fargs))
             };
-            let eq = mk(ast::ExprKind::BinOp(
+            let mut eq = mk(ast::ExprKind::BinOp(
                 "=",
                 Box::new(lhs),
                 Box::new(arm.rhs.clone()),
             ));
-            let mut bs = binders.clone();
+            for (x, e) in self.as_lets.borrow_mut().drain(..).rev() {
+                eq = mk(ast::ExprKind::Let(
+                    x,
+                    vec![],
+                    None,
+                    Box::new(e),
+                    Box::new(eq),
+                ));
+            }
+            // `{α : Type u}`: the use site has no `u` of its own (and a
+            // different universe), so the type is left to inference.
+            let mut bs: Vec<ast::Binder> = binders
+                .iter()
+                .map(|b| {
+                    let sort = matches!(
+                        b.ty.as_ref().map(|t| &t.kind),
+                        Some(ast::ExprKind::Sort(_) | ast::ExprKind::Type(_))
+                    );
+                    if sort && b.kind != ast::BinderKind::Explicit {
+                        ast::Binder {
+                            ty: None,
+                            ..b.clone()
+                        }
+                    } else {
+                        b.clone()
+                    }
+                })
+                .collect();
             for v in &vars {
                 bs.push(ast::Binder {
                     name: v.clone(),
@@ -4506,6 +4564,115 @@ impl<'a> Elab<'a> {
             out.push(mk(ast::ExprKind::Ascribe(Box::new(proof), Box::new(ty))));
         }
         Some(out)
+    }
+
+    /// The constructor a pattern starts with, by full name.
+    fn pat_ctor(&self, p: &Pattern) -> Option<Name> {
+        let n = match p {
+            Pattern::Ctor(c, _, _) => c,
+            Pattern::Var(n, _) => n,
+            _ => return None,
+        };
+        let f = self.st.resolve_global(n)?;
+        matches!(
+            self.st.env.get(&f).map(|d| &d.kind),
+            Some(DeclKind::Ctor { .. })
+        )
+        .then_some(f)
+    }
+
+    /// `ps` with its first variable (or `_`) that some earlier arm matches
+    /// with a constructor replaced by each constructor of that type.
+    fn pat_split(&self, ps: &[Pattern], earlier: &[&Vec<Pattern>]) -> Option<Vec<Vec<Pattern>>> {
+        // Paths: an argument index, then constructor-argument indices.
+        fn at<'a>(ps: &'a [Pattern], path: &[usize]) -> Option<&'a Pattern> {
+            let (&i, more) = path.split_first()?;
+            let p = ps.get(i)?;
+            if more.is_empty() {
+                return Some(p);
+            }
+            match p {
+                Pattern::Ctor(_, qs, _) => at(qs, more),
+                Pattern::As(_, q, _) => match &**q {
+                    Pattern::Ctor(_, qs, _) => at(qs, more),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        fn set(ps: &mut [Pattern], path: &[usize], new: Pattern) {
+            let (&i, more) = path.split_first().unwrap();
+            if more.is_empty() {
+                ps[i] = new;
+                return;
+            }
+            match &mut ps[i] {
+                Pattern::Ctor(_, qs, _) => set(qs, more, new),
+                Pattern::As(_, q, _) => {
+                    if let Pattern::Ctor(_, qs, _) = &mut **q {
+                        set(qs, more, new)
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn vars(ps: &[Pattern], path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+            for (i, p) in ps.iter().enumerate() {
+                path.push(i);
+                match p {
+                    Pattern::Var(..) | Pattern::Wild(_) => out.push(path.clone()),
+                    Pattern::Ctor(_, qs, _) => vars(qs, path, out),
+                    Pattern::As(_, q, _) => {
+                        if let Pattern::Ctor(_, qs, _) = &**q {
+                            vars(qs, path, out)
+                        }
+                    }
+                    _ => {}
+                }
+                path.pop();
+            }
+        }
+        let mut paths = Vec::new();
+        vars(ps, &mut Vec::new(), &mut paths);
+        for path in paths {
+            let p = at(ps, &path)?;
+            if self.pat_ctor(p).is_some() {
+                continue;
+            }
+            let Some(c) = earlier
+                .iter()
+                .filter_map(|e| at(e, &path))
+                .find_map(|q| self.pat_ctor(q))
+            else {
+                continue;
+            };
+            let Some(DeclKind::Ctor { induct, .. }) = self.st.env.get(&c).map(|d| &d.kind) else {
+                continue;
+            };
+            let Some(DeclKind::Inductive { ctors, .. }) = self.st.env.get(induct).map(|d| &d.kind)
+            else {
+                continue;
+            };
+            let pos = p.pos();
+            let mut out = Vec::new();
+            for k in ctors {
+                let Some(DeclKind::Ctor { nfields, .. }) = self.st.env.get(k).map(|d| &d.kind)
+                else {
+                    return None;
+                };
+                let mut q = ps.to_vec();
+                let args = (0..*nfields).map(|_| Pattern::Wild(pos)).collect();
+                let c = Pattern::Ctor(k.to_string(), args, pos);
+                let c = match p {
+                    Pattern::Var(x, _) => Pattern::As(x.clone(), Box::new(c), pos),
+                    _ => c,
+                };
+                set(&mut q, &path, c);
+                out.push(q);
+            }
+            return Some(out);
+        }
+        None
     }
 
     /// A pattern as a term; its variables are added to `vars`.
@@ -4568,7 +4735,13 @@ impl<'a> Elab<'a> {
                 mk(ast::ExprKind::Anon(es))
             }
             Pattern::Inaccessible(e) => (**e).clone(),
-            Pattern::As(..) => return None,
+            // `x@p`: `x` is bound by a `let` around the equation (recorded
+            // as `@x` followed by its value's variables).
+            Pattern::As(x, q, _) => {
+                let e = self.pat_expr(q, vars, pos)?;
+                self.as_lets.borrow_mut().push((x.clone(), e.clone()));
+                e
+            }
         })
     }
 
