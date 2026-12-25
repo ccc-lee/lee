@@ -15,7 +15,7 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   name="lee-$tag-$target"
   tmp=$(mktemp -d)
   mkdir "$tmp/$name"
-  cp "target/$target/release/lee" README.md LICENSE "$tmp/$name/"
+  cp "target/$target/release/lee" README.md README.tw.md LICENSE "$tmp/$name/"
   tar czf "$tmp/$name.tar.gz" -C "$tmp" "$name"
   gh release upload "$tag" "$tmp/$name.tar.gz" --clobber
   rm -rf "$tmp"
