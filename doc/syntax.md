@@ -6,6 +6,8 @@
 
 標成 `lee` 的程式碼區塊都是完整的原始檔，`lee check` 必須接受；片段或被拒絕的寫法標成 `text`。
 
+全部文法集中成一份 EBNF、以及哪些部分 EBNF 寫不出來，見 [grammar.md](grammar.md)。
+
 ## 目錄
 
 - [0. 記號](#0-記號)
@@ -108,13 +110,14 @@ decreasing_by         def         deriving    do          else
 end       ensures     ensures_by  example     export      extends
 for       from        fun         have        if          import
 in        inductive   instance    let         match       mut
-mutual    namespace   opaque      open        partial     private
-Prop      protected   requires    return      section     show
+mutual    namespace   noncomputable           opaque      open
+partial   private     Prop        protected   requires    return
+section   show
 Sort      termination_by          then        theorem     Type
 unfolding unless      universe    variable    where       with
 ```
 
-下列字只在特定位置有特殊意義，其他地方是普通名稱：`at`、`only`（tactic 中）、`rec`（`let` 之後，見 [4.9](#49-letshowhave)）、`max`、`imax`（universe 中）、`priority`、`low`、`mid`、`default`、`high`（`instance` 中）、`macro`、`macro_rules`、`syntax`、`declare_syntax_cat`、`notation`、`infix`、`infixl`、`infixr`、`prefix`、`postfix`（宣告開頭）、`result`（`ensures` 中，由 elaborator 處理）、所有 tactic 名稱。
+下列字只在特定位置有特殊意義，其他地方是普通名稱：`at`、`only`（tactic 中）、`rec`（`let` 之後，見 [4.9](#49-letshowhave)）、`max`、`imax`（universe 中）、`priority`、`low`、`mid`、`default`、`high`（`instance` 中）、`macro`、`macro_rules`、`syntax`、`declare_syntax_cat`、`notation`、`infix`、`infixl`、`infixr`、`prefix`、`postfix`（宣告開頭）、`result`（`ensures` 中，由 elaborator 處理）、`scoped`（`instance` 之前）、`generalizing`（`induction` 中）、所有 tactic 名稱。
 
 ### 1.5 數字
 
@@ -182,7 +185,7 @@ def bigA : Char := '\x41'
 ==   !=   <=   >=   &&   ||   ++   ::   ..  ⟨   ⟩   (   )   {   }   [   ]
 ,    :    ;    |    .    @    _    +    -   *   /   %   ^   <   >   =   !
 →    ←    ↔    ∧    ∨    ¬    ≠    ≤    ≥   ×   ∘   ∀   ∃   λ   ▸   $   #
-·    ?    &
+·    ?    &    ∈    ∉    ⊢
 ```
 
 - ASCII 寫法與 Unicode 寫法等價：`->` 即 `→`，`<-` 即 `←`，`<=` 即 `≤`，`>=` 即 `≥`，`$` 即 `<|`。
@@ -361,7 +364,8 @@ theorem t (p q : Prop) (hp : p) (hq : q) : p ∧ q := by
 file = { decl }                  -- 每個 decl 從第 1 欄開始
 decl = modifiers decl_body
      | command
-modifiers = { attributes | "private" | "protected" }
+modifiers = { attributes | "private" | "protected" | "noncomputable" | "scoped" }
+                                 -- scoped 只放在 instance 前；noncomputable 不影響意義
 ```
 
 宣告的種類：
@@ -596,7 +600,9 @@ end
 namespace = "namespace" NAME
 section   = "section" [ NAME ]
 end       = "end" [ NAME ]
-open      = "open" { NAME }
+open      = "open" NAME { NAME }
+          | "open" NAME "(" { NAME } ")"     -- 只開放這幾個名稱（同 export，但只在本檔）
+          | "open" NAME { NAME } "in" decl   -- 只對下一個宣告有效
 export    = "export" NAME "(" { NAME } ")"
 universe  = "universe" { NAME }
 variable  = "variable" { binder_group }
@@ -621,7 +627,7 @@ export Geo (unit)
 def total : Nat := unit + addN 1 2
 ```
 
-`open` 不接受 Lean 的 `open X in`、`open X (a b)`、`hiding`、`renaming`。
+`open` 不接受 Lean 的 `hiding`、`renaming`。
 
 ### 3.12 運算子與 notation
 
@@ -1223,7 +1229,14 @@ theorem t2 (p : Prop) (hp : p) : p := by skip; exact hp
 ```text
 tactic = ("·" | ".") tactic_seq                    -- 聚焦第一個目標
        | "(" tactic_seq ")"
-       | "intro" { NAME | "_" } | "intros"
+       | "intro" { NAME | "_" | "⟨" rpat ,* "⟩" } | "intros"
+       | "rintro" { NAME | "_" | rpat_atom }
+       | "funext" { NAME | "_" }
+       | "let" NAME { binder_group | NAME } [ ":" term ] ":=" term
+       | "linarith" [ "[" term ,* "]" ]
+       | "generalize" [ NAME ":" ] expr(51) "=" NAME [ at ]
+       | "match" term ,+ "with" { "|" pattern ,+ "=>" tactic_seq }
+       | "rwa" rules [ "at" NAME ]
        | "exact" term | "apply" term | "refine" term | "specialize" term | "show" term
        | "exists" term ,+
        | "rfl" | "assumption" | "constructor" | "trivial" | "contradiction" | "exfalso"
@@ -1232,13 +1245,14 @@ tactic = ("·" | ".") tactic_seq                    -- 聚焦第一個目標
        | "fail" [ STR ]
        | "by_cases" [ NAME ":" ] term
        | "cases" term [ "with" alt { alt } ]
-       | "induction" NAME [ "with" alt { alt } ]
+       | "induction" NAME [ "generalizing" NAME { NAME } ] [ "with" alt { alt } ]
        | "rcases" term "with" rpat
        | "obtain" rpat ":=" term
-       | ("rw" | "rewrite") rules [ "at" NAME ]
-       | "simp" [ "only" ] [ rules ] [ "at" NAME ]
-       | "unfold" NAME { NAME } [ "at" NAME ]
-       | "have" [ NAME ] [ ":" term ] ":=" term
+       | ("rw" | "rewrite") rules [ at ]
+       | "simp" [ "only" ] [ rules ] [ at ]
+       | "unfold" NAME { NAME } [ at ]
+       | "have" "⟨" rpat ,* "⟩" ":=" term
+       | ("have" | "haveI") [ NAME ] [ ":" term ] ":=" term
        | "subst" NAME
        | "revert" { NAME } | "clear" { NAME }
        | "first" "|" tactic_seq { "|" tactic_seq }
@@ -1247,6 +1261,7 @@ tactic = ("·" | ".") tactic_seq                    -- 聚焦第一個目標
        | "calc" step { step }
        | "run_tac" term
        | tactic_macro_call
+at    = "at" ( "*" | ( NAME | "⊢" ) { NAME | "⊢" } )
 alt   = "|" [ "." ] NAME { NAME | "_" } "=>" tactic_seq
 rules = "[" [ rule ,+ ] "]"
 rule  = [ "←" ] term
@@ -1255,7 +1270,7 @@ rpat_atom = "_" | NAME | "⟨" rpat ,* "⟩" | "(" rpat ")"
 step  = term ":=" term        -- 第一步寫完整關係，之後各步以 _ 開頭
 ```
 
-- `at` 只接受一個假設名稱；沒有 `at *` 與 `at ⊢`。
+- `at` 可列多個位置，`⊢` 是目標，`at *` 是所有假設與目標；`rwa` 只接受一個假設。
 - `try`、`repeat`、`all_goals` 取一個 tactic 序列：`try a; b` 是 `try (a; b)`。
 - `calc` 只是 tactic，沒有 `calc` 項。
 - 意義見 `skills/lee/SKILL.md`。
@@ -1338,7 +1353,7 @@ theorem t14 (p : Prop) (h : False) : p := by
 | 30 | `∨`、`\|\|` | 右 | |
 | 35 | `∧`、`&&`、`×` | 右 | |
 | 40 | `¬`、`!` | 前綴 | 運算元在優先序 40 |
-| 50 | `=`、`==`、`!=`、`≠`、`<`、`>`、`≤`、`<=`、`≥`、`>=` | 左 | |
+| 50 | `=`、`==`、`!=`、`≠`、`<`、`>`、`≤`、`<=`、`≥`、`>=`、`∈`、`∉` | 左 | |
 | 55 | `>>=` | 左 | `Monad.bind` |
 | 55 | `\|\|\|` | 左 | 位元 or |
 | 58 | `^^^` | 左 | 位元 xor |
@@ -1386,8 +1401,6 @@ def prec7 (c : Bool) : Nat := 1 + if c then 1 else 2
 | `let rec` | 不支援，用 `where` |
 | `calc` 項 | 只有 `calc` tactic |
 | `match h : e with`、`(motive := …)`、`\| p \| q => …` | 不支援 |
-| `open X in`、`open X (a)`、`#print`、`syntax`、`macro_rules` | 不支援 |
 | `while`、`try … catch`、`if let`、`x += 1`（do 中） | 不支援 |
-| `rw … at *`、`at ⊢` | 只能 `at h` |
 | 比較運算子不可結合 | 左結合 |
 | `Type foo`（任意名稱的 universe） | 長名稱要先 `universe foo` |

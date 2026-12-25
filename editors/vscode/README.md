@@ -11,6 +11,12 @@ not on `PATH`.
 ```sh
 cd editors/vscode
 npm install
-npx vsce package          # lee-0.1.0.vsix
+npx vsce package
 code --install-extension lee-0.1.0.vsix
 ```
+
+`vsce package` writes `lee-0.1.0.vsix`. If `code` is not found, run
+**Shell Command: Install 'code' command in PATH** from VS Code's command
+palette, or use
+`"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"`.
+`node_modules/` and the `.vsix` are ignored by git.
