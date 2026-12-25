@@ -127,8 +127,9 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] `conv` 的 `ext x`、`in pat`；`rw` 支援 `@f R _ _` 的實例洞
 - [ ] `simp` 與 `rw` 不改寫證明項內部（Lean 的 simp 不進入證明；Lee 目前靠 kernel 擋下錯誤的 motive）
 - [x] `Std.Utf8` 的往返定理：`Utf8.decode_encode`（字元都是 Unicode 純量值時 `decode (encode s) = some s`）。為了好證明，解碼器改成非遞迴的 `decodeOne` 加上以長度為燃料的 `decodeGo`（結果不變）
-- [ ] v1.4 標準函式庫留下的往返定理：`Std.Csv`（`parse (render rows) = some rows`）、`Std.Url`、`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
-- [ ] 證明工具的缺口（寫 Utf8 證明時遇到）：`omega` 對含乘法與 `/`、`%` 的目標產生的證明超過 kernel 的步數上限（`(192 + n / 64 - 192) * 64 + n % 64 = n`）；`rw [if_pos (by omega)]` 在比對樣式前就展開 `by`；`simp [f]` 對遞迴呼叫在巢狀 `match` 裡的定義產生不了等式；`omega` 不會處理否定的合取假設
+- [x] `Std.Csv` 的往返定理 `Csv.parse_render`（沒有空列時 `parse (render rows) = some rows`；parser 改成每次讀一個字元的狀態機，結構遞迴、可證明）；`Std.Url` 的 `Url.decode_encode`（字元都是純量值時 `decode (encode s) = some s`；百分比解碼同樣改成逐字元）
+- [ ] v1.4 標準函式庫留下的往返定理：`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
+- [ ] 證明工具的缺口（寫 Utf8 證明時遇到）：`omega` 對含乘法與 `/`、`%` 的目標產生的證明超過 kernel 的步數上限（`(192 + n / 64 - 192) * 64 + n % 64 = n`）；`rw [if_pos (by omega)]` 在比對樣式前就展開 `by`；`simp [f]` 對有重疊樣式的定義（`[f]` 之後的 `f :: fs`）產生的等式不成立（Lean 會把後面的樣式拆開）；別的命名空間的定義的等式已修好（等式的右邊在定義所在的命名空間解析名稱）；`omega` 不會處理否定的合取假設
 - [ ] elaborator：`match` 的判別式是 `let` 綁定的區域變數（`let after := …; match after with …`）而結果型別未知時失敗（`do` 區塊中顯示為「internal: postponed argument」）。原因：洞（metavariable）的 spine 含 `let` 變數，`match` 把它一般化後 spine 不再是 pattern（`?m t (List.drop 1 t)`）。在 spine 去掉 `let` 變數、或一階近似都會破壞 prelude（結構遞迴的 `_below`、`pure`），需要像 Lean 一樣把洞的脈絡與 spine 分開。暫時的寫法：標註型別或改用輔助函式
 
 - [x] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic（`run_tac f`，`f : Meta.Goal → String`，`Std.Meta`）
@@ -150,7 +151,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 ## v1.7：HLS（交給 leeda）
 
-**硬體設計流程由 [leeda](https://github.com/ccc2027/leeda) 負責（2026-12-24 決定）**：Lee 寫的 HDL、RTL 模擬、合成到閘級網表、yosys 輸出與等價檢查、FPGA（iCE40／nextpnr）與 ASIC（sky130／OpenROAD）流程都在 leeda。原則是一項功能只在一邊做；若在 Lee 這邊做明顯更順（例如需要改編譯器或核心函式庫、或 Lee 自己的驗證需要它），兩邊都做也可以。這一版只做 leeda 需要、而必須改 Lee 本身才能做到的部分：
+**硬體設計流程由 [leeda](https://github.com/ccc-lee/leeda) 負責（2026-12-24 決定）**：Lee 寫的 HDL、RTL 模擬、合成到閘級網表、yosys 輸出與等價檢查、FPGA（iCE40／nextpnr）與 ASIC（sky130／OpenROAD）流程都在 leeda。原則是一項功能只在一邊做；若在 Lee 這邊做明顯更順（例如需要改編譯器或核心函式庫、或 Lee 自己的驗證需要它），兩邊都做也可以。這一版只做 leeda 需要、而必須改 Lee 本身才能做到的部分：
 
 - [ ] leeda 的需求清單（`leeda/doc/lee-requests.md`）：屬於語言或工具鏈的項目在 Lee 做，做完通知 leeda 移除 workaround
 - [ ] 若 leeda 需要「一般 Lee 函數 lowering 到電路」（真正的 HLS）而必須改編譯器，再在這裡做；否則由 leeda 以函式庫完成
@@ -188,7 +189,7 @@ Lee 這邊只做：
 
 ## v1.10、v1.11：AI 交給 leeai
 
-**AI 由 [leeai](https://github.com/ccc2027/leeai) 負責（2026-12-25 決定）**：浮點張量、張量 IR、自動微分、MLIR 後端（CPU／GPU）與神經網路套件（CNN、Transformer、GPT、Diffusion）都在 leeai 做。Lee 只做 leeai 需求清單（`leeai/doc/lee-requests.md`）中屬於語言、編譯器與執行時期的項目。既有的 `Std.Tensor`、`Std.TensorAD`、`Std.AD`、`Std.Nn` 留在 Lee 當作範例，不再擴充。
+**AI 由 [leeai](https://github.com/ccc-lee/leeai) 負責（2026-12-25 決定）**：浮點張量、張量 IR、自動微分、MLIR 後端（CPU／GPU）與神經網路套件（CNN、Transformer、GPT、Diffusion）都在 leeai 做。Lee 只做 leeai 需求清單（`leeai/doc/lee-requests.md`）中屬於語言、編譯器與執行時期的項目。既有的 `Std.Tensor`、`Std.TensorAD`、`Std.AD`、`Std.Nn` 留在 Lee 當作範例，不再擴充。
 
 ## v1.12：收尾
 
@@ -198,7 +199,7 @@ Lee 這邊只做：
 
 ## 作業系統交給 leeos
 
-**作業系統由 [leeos](https://github.com/ccc2027/leeos) 負責（2026-12-25 決定）**，就像硬體交給 leeda：Lee 寫的核心（行程、Sv39 排程、virtio、檔案系統、shell）、驗證作業系統（定理 ⓪、①、inline assembly 合約）與端到端定理（①②③ 組合、在 leeda 的 FPGA CPU 上開機）都在 leeos 做。Lee 這邊只做：
+**作業系統由 [leeos](https://github.com/ccc-lee/leeos) 負責（2026-12-25 決定）**，就像硬體交給 leeda：Lee 寫的核心（行程、Sv39 排程、virtio、檔案系統、shell）、驗證作業系統（定理 ⓪、①、inline assembly 合約）與端到端定理（①②③ 組合、在 leeda 的 FPGA CPU 上開機）都在 leeos 做。Lee 這邊只做：
 
 - v1.6 的 freestanding、`volatile`、inline assembly、QEMU 執行等語言與工具鏈功能
 - v1.8 穩定的 `Models.RiscV`、`models/platform` API；v1.9 的定理 ②④（編譯器與 RTL 的語意保持）
@@ -227,6 +228,6 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 | 2026-12-25 | v1.4 的網路套件擴大成完整的標準函式庫（使用者要求，參考其他語言：regex、zip 等都要有）：文字、編碼、壓縮與封存、雜湊與亂數、資料結構、數學、系統、並行、網路 |
 | 2026-12-25 | 作業系統移到 v2.x（使用者要求：v1.x 先完成其他主題）：原 v1.5 Lee 寫的核心、v1.6 驗證作業系統、v1.10 端到端定理移到[作業系統交給 leeos](#作業系統交給-leeos)；其餘依序重新編號為 v1.5 HLS、v1.6 驗證 CPU、v1.7 驗證後端、v1.8 MLIR、v1.9 神經網路、v1.10 tactic、v1.11 收尾 |
 | 2026-12-25 | 證明能力與標準函式庫優先（使用者要求）：v1.4 只做標準函式庫；新 v1.5 證明能力（v1.3 記下的缺口：`grind` 式自動化、`ac_rfl`、`field_simp` 等，加上原 v1.10 的 Lee 寫的 tactic）；系統程式改為 v1.6，其後 v1.7 HLS、v1.8 驗證 CPU、v1.9 驗證後端、v1.10 MLIR、v1.11 神經網路、v1.12 收尾 |
-| 2026-12-25 | 作業系統不放 v2.x，整個交給新專案 leeos（使用者要求，<https://github.com/ccc2027/leeos>）：核心、定理 ⓪①、端到端定理都在 leeos；Lee 只做它需要的語言與工具鏈改動 |
-| 2026-12-25 | AI 交給新專案 leeai（使用者要求，<https://github.com/ccc2027/leeai>）：v1.10 MLIR 後端與 v1.11 神經網路套件都在 leeai；Lee 只做它需要的語言與工具鏈改動 |
+| 2026-12-25 | 作業系統不放 v2.x，整個交給新專案 leeos（使用者要求，<https://github.com/ccc-lee/leeos>）：核心、定理 ⓪①、端到端定理都在 leeos；Lee 只做它需要的語言與工具鏈改動 |
+| 2026-12-25 | AI 交給新專案 leeai（使用者要求，<https://github.com/ccc-lee/leeai>）：v1.10 MLIR 後端與 v1.11 神經網路套件都在 leeai；Lee 只做它需要的語言與工具鏈改動 |
 | 2026-12-25 | v1.4 的並行改為協作式執行緒（`Std.Thread`）：C runtime 的參照計數不是原子操作、VM 用 `Rc`，真正的 OS 執行緒要先改這兩者，留到 v1.x 完成後的效能階段；協作式執行緒的 API（`spawn`、`Chan`、`Mutex`、`Atomic`）之後改成真執行緒時不變。編碼與壓縮套件的往返定理只有 `Std.Hex`、`Std.Base64` 完成，其他（Utf8、Csv、Url、Toml、Deflate、Regex 語意）以測試驗證，定理移到 v1.5，作為證明自動化的試金石 |

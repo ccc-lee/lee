@@ -9,10 +9,15 @@ u.port        -- some 8080
 u.queryParams -- [("x", "1"), ("y", "two")]
 Url.encode "a b&c"   -- "a%20b%26c"
 ```
+
+Decoding the percent-encoding of a string of Unicode scalar values gives it
+back: `Url.decode_encode`, a theorem.
 -/
 
 import Std.Utf8
 import Std.Hex
+import Std.Arith
+import Std.List
 
 structure Url where
   scheme : String
@@ -32,24 +37,48 @@ def unreserved (c : Char) : Bool := c.isAlphanum || c == '-' || c == '.' || c ==
 
 def hexUpper (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (55 + n)
 
+/-- `%XX` for each byte, before `acc`. -/
+def pctList : List UInt8 → List Char → List Char
+  | [], acc => acc
+  | b :: bs, acc => '%' :: hexUpper (b.toNat / 16) :: hexUpper (b.toNat % 16) :: pctList bs acc
+
+def encChars : List Char → List Char
+  | [] => []
+  | c :: cs => if unreserved c then c :: encChars cs else pctList (Utf8.encodeChar c) (encChars cs)
+
 /-- Percent-encodes everything but unreserved characters (as UTF-8). -/
-def encode (s : String) : String :=
-  String.mk (s.data.foldr (fun c acc =>
-    if unreserved c then c :: acc
-    else (Utf8.encodeChar c).foldr (fun b acc =>
-      '%' :: hexUpper (b.toNat / 16) :: hexUpper (b.toNat % 16) :: acc) acc) [])
+def encode (s : String) : String := String.mk (encChars s.data)
+
+/-- Where the percent decoder is: in plain text, after `%`, after `%`
+and one hex digit. -/
+inductive PState where
+  | plain | hi | lo (x : Nat)
+
+/-- One character, given the decoder `k` for the rest (in each state). -/
+def pctStep (plus : Bool) (c : Char) (k : PState → Option (List UInt8)) : PState → Option (List UInt8)
+  | PState.plain =>
+    if c == '%' then k PState.hi
+    else (k PState.plain).map (fun r => Utf8.encodeChar (if plus && c == '+' then ' ' else c) ++ r)
+  | PState.hi =>
+    match Hex.val? c with
+    | some x => k (PState.lo x)
+    | none => none
+  | PState.lo x =>
+    match Hex.val? c with
+    | some y => (k PState.plain).map (fun r => (x * 16 + y).toUInt8 :: r)
+    | none => none
+
+def pctEnd : PState → Option (List UInt8)
+  | PState.plain => some []
+  | _ => none
+
+/-- The bytes of percent-encoded text, from state `st`. -/
+def pctGo (plus : Bool) : List Char → PState → Option (List UInt8)
+  | [] => pctEnd
+  | c :: rest => pctStep plus c (pctGo plus rest)
 
 /-- The bytes of percent-encoded text. -/
-def pctBytes (plus : Bool) : List Char → Option (List UInt8)
-  | [] => some []
-  | '%' :: a :: b :: rest =>
-    match Hex.val? a, Hex.val? b, pctBytes plus rest with
-    | some x, some y, some r => some ((x * 16 + y).toUInt8 :: r)
-    | _, _, _ => none
-  | '%' :: _ => none
-  | c :: rest =>
-    let c := if plus && c == '+' then ' ' else c
-    (pctBytes plus rest).map (fun r => Utf8.encodeChar c ++ r)
+def pctBytes (plus : Bool) (cs : List Char) : Option (List UInt8) := pctGo plus cs PState.plain
 
 /-- Undoes percent-encoding (and `+` as space when `plus`); `none` on a
 bad escape or bytes that are not UTF-8. -/
@@ -119,5 +148,119 @@ instance : ToString Url := ⟨Url.toString⟩
 /-- `key=value&…` with both sides encoded. -/
 def renderQuery (ps : List (String × String)) : String :=
   "&".intercalate (ps.map (fun p => encode p.1 ++ "=" ++ encode p.2))
+
+/-! ## Round trip -/
+
+
+theorem val_hexUpper (n : Nat) (h : n < 16) : Hex.val? (hexUpper n) = some n := by
+  by_cases h1 : n < 10
+  · have e : hexUpper n = Char.ofNat (48 + n) := by unfold hexUpper; rw [if_pos h1]
+    rw [e]
+    unfold Hex.val?
+    rw [Hex.toNat_ofNat]
+    unfold Hex.valNat?
+    rw [if_pos (show 48 ≤ 48 + n ∧ 48 + n ≤ 57 by omega), show 48 + n - 48 = n by omega]
+  · have e : hexUpper n = Char.ofNat (55 + n) := by unfold hexUpper; rw [if_neg h1]
+    rw [e]
+    unfold Hex.val?
+    rw [Hex.toNat_ofNat]
+    unfold Hex.valNat?
+    rw [if_neg (show ¬(48 ≤ 55 + n ∧ 55 + n ≤ 57) by omega),
+      if_neg (show ¬(97 ≤ 55 + n ∧ 55 + n ≤ 102) by omega),
+      if_pos (show 65 ≤ 55 + n ∧ 55 + n ≤ 70 by omega), show 55 + n - 55 = n by omega]
+
+theorem pct_pct : ('%' == '%') = true unfolding Char.beq := Nat.beq_refl 37
+
+theorem map_map {α β γ : Type} (o : Option α) (f : α → β) (g : β → γ) :
+    (o.map f).map g = o.map (fun x => g (f x)) unfolding Option.map := by
+  cases o <;> rfl
+
+/-- Every byte is below 256. -/
+def Small : List UInt8 → Prop
+  | [] => True
+  | b :: bs => b.toNat < 256 ∧ Small bs
+
+theorem pct_bytes (bs : List UInt8) (hs : Small bs) :
+    ∀ (acc : List Char), pctGo false (pctList bs acc) PState.plain =
+      (pctGo false acc PState.plain).map (fun r => bs ++ r)
+    unfolding Small Option.map List.append := by
+  induction bs with
+  | nil =>
+    intro acc
+    simp only [pctList]
+    cases pctGo false acc PState.plain <;> rfl
+  | cons b bs ih =>
+    intro acc
+    have hb : b.toNat < 256 := hs.1
+    simp only [pctList]
+    simp only [pctGo]
+    simp only [pctStep]
+    rw [pct_pct]
+    simp only [cond]
+    rw [val_hexUpper (b.toNat / 16) (by omega)]
+    simp only [pctStep]
+    rw [val_hexUpper (b.toNat % 16) (by omega)]
+    try simp only []
+    rw [ih hs.2 acc, map_map, Hex.byte_split b hb]
+
+theorem toUInt8_lt (k : Nat) : k.toUInt8.toNat < 256 unfolding Nat.toUInt8 UInt8.ofNat UInt8.toNat :=
+  Nat.mod_lt k 256 (by decide)
+
+theorem small_enc (c : Char) : Small (Utf8.encodeChar c) unfolding Small := by
+  unfold Utf8.encodeChar Utf8.encodeNat
+  by_cases a : c.toNat < 0x80
+  · rw [if_pos a]; exact ⟨toUInt8_lt _, trivial⟩
+  · rw [if_neg a]
+    by_cases b : c.toNat < 0x800
+    · rw [if_pos b]; exact ⟨toUInt8_lt _, toUInt8_lt _, trivial⟩
+    · rw [if_neg b]
+      by_cases d : c.toNat < 0x10000
+      · rw [if_pos d]; exact ⟨toUInt8_lt _, toUInt8_lt _, toUInt8_lt _, trivial⟩
+      · rw [if_neg d]; exact ⟨toUInt8_lt _, toUInt8_lt _, toUInt8_lt _, toUInt8_lt _, trivial⟩
+
+theorem char_eq_of_beq (a b : Char) (h : (a == b) = true) : a = b unfolding Char.beq := by
+  cases a with
+  | mk x =>
+    cases b with
+    | mk y =>
+      have h' : (x == y) = true := h
+      rw [Nat.eq_of_beq_eq_true x y h']
+
+theorem unres_pct : unreserved '%' = false := by decide
+
+theorem unres_ne (c : Char) (h : unreserved c = true) : (c == '%') = false := by
+  cases hc : (c == '%') with
+  | false => rfl
+  | true =>
+    have e := char_eq_of_beq c '%' hc
+    rw [e, unres_pct] at h
+    cases h
+
+theorem pct_chars (cs : List Char) : pctGo false (encChars cs) PState.plain = some (Utf8.encodeList cs)
+    unfolding Option.map := by
+  induction cs with
+  | nil => simp only [encChars, Utf8.encodeList]; simp only [pctGo]; simp only [pctEnd]
+  | cons c cs ih =>
+    simp only [encChars]
+    cases hu : unreserved c with
+    | true =>
+      simp only [cond]
+      simp only [pctGo]
+      simp only [pctStep]
+      rw [unres_ne c hu]
+      simp only [cond]
+      rw [ih]
+    | false =>
+      simp only [cond]
+      rw [pct_bytes (Utf8.encodeChar c) (small_enc c) (encChars cs), ih]
+
+/-- Decoding the percent-encoding of a string of scalar values gives it back. -/
+theorem decode_encode (s : String) (h : ∀ c, c ∈ s.data → Utf8.Valid c) : decode (encode s) = some s
+    unfolding Option.bind Utf8.encode := by
+  unfold decode decodeWith encode pctBytes
+  show (pctGo false (encChars s.data) PState.plain).bind (fun bs => Utf8.decode (Array.ofList bs)) = _
+  rw [pct_chars]
+  show Utf8.decode (Utf8.encode s) = some s
+  exact Utf8.decode_encode s h
 
 end Url

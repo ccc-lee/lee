@@ -3693,6 +3693,10 @@ impl<'a> Elab<'a> {
                                 }
                                 self.st.tac_unfold.borrow_mut().push(full.clone());
                                 self.eq_defs.push(full.clone());
+                                let ns0 = self.st.eq_ns.borrow().len();
+                                if let Some(i) = full.rfind('.') {
+                                    self.st.eq_ns.borrow_mut().push(full[..i].to_string());
+                                }
                                 for e in eqs {
                                     let mk = self.m.mark();
                                     self.enter(g);
@@ -3700,12 +3704,14 @@ impl<'a> Elab<'a> {
                                     match self.rewrite(g, &rule, at, pos) {
                                         Ok(x) => {
                                             self.eq_defs.pop();
+                                            self.st.eq_ns.borrow_mut().truncate(ns0);
                                             return Ok(x);
                                         }
                                         Err(_) => self.m.rollback(mk),
                                     }
                                 }
                                 self.eq_defs.pop();
+                                self.st.eq_ns.borrow_mut().truncate(ns0);
                                 self.enter(g);
                             }
                         }
@@ -4287,15 +4293,41 @@ impl<'a> Elab<'a> {
         }
         let saved = std::mem::replace(&mut self.rw_discharge, true);
         let n0 = self.eq_defs.len();
+        let ns0 = self.st.eq_ns.borrow().len();
+        for d in &eq_defs {
+            if let Some(i) = d.rfind('.') {
+                self.st.eq_ns.borrow_mut().push(d[..i].to_string());
+            }
+        }
         self.eq_defs.extend(eq_defs);
         let r = self.simp_loop(g, &all, at, pos);
         self.eq_defs.truncate(n0);
+        self.st.eq_ns.borrow_mut().truncate(ns0);
         self.rw_discharge = saved;
-        match r {
+        let goals = match r {
             // The zeta/iota pass alone changed the goal.
-            Err(e) if pre_changed && e.msg.contains("made no progress") => Ok(vec![g.clone()]),
-            r => r,
+            Err(e) if pre_changed && e.msg.contains("made no progress") => vec![g.clone()],
+            r => r?,
+        };
+        if at.is_some() {
+            return Ok(goals);
         }
+        // Rules may expose new redexes (`cond true a b` unfolds to a
+        // `Bool.casesOn` on `true`): reduce them too.
+        let mut out = Vec::with_capacity(goals.len());
+        for ng in goals {
+            self.enter(&ng);
+            let t = self.m.instantiate(&self.goal_ty(&ng));
+            let t2 = self.iota_all(&t, pos)?;
+            if t2 != t {
+                let g2 = self.new_goal(t2);
+                self.close(&ng, &g2.hole.clone(), pos)?;
+                out.push(g2);
+            } else {
+                out.push(ng);
+            }
+        }
+        Ok(out)
     }
 
     /// Replaces `S.f (S.mk xs)` by the field's value in the goal (or

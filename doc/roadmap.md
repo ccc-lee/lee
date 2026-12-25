@@ -607,6 +607,7 @@ flowchart LR
 | v1.4.3 ✅ | v1.5 的證明工具（續）：`linarith` 支援 `Int`（`Int.lin_*`，嚴格不等式依整數取整）與 `Nat`（交給 `omega`）；`nlinarith`（事實兩兩相乘）；`grind [f, …]`（展開定義、拆 `if` 與 `∧`/`↔`、以各決策程序收尾），`EpsilonDelta.lee` 四處 `-- Lean: grind` 改用 `grind`。`Zip.writeAligned 64`（leeai lee-requests #10：資料對齊 64 位元組，`torch.load (mmap=True)` 需要） | v1.4.3 |
 | v1.4.4 ✅ | `conv => …`（`lhs`、`rhs`、`arg i`、`enter [i, …]`），`Bridge.lee` 的 `-- Lean: conv` 改用它；`rw` 不再改寫洞的脈絡參數（否則 `conv` 的新右邊被改寫兩次，kernel 擋下）；`split` 後 `next h => …` 已可用。`IO.FS.readBinFileRange path off len`（leeai lee-requests #11：只讀檔案的一段，VM 與原生） | v1.4.4 |
 | v1.4.5 ✅ | `Std.Utf8` 的往返定理 `Utf8.decode_encode`（v1.5 往返定理的第一個）；解碼器改為 `decodeOne` 加上燃料（結果不變）。`simp` 先對目標做 zeta（代入 `let`）與 iota（化簡作用在建構子上的 `match`），與 Lean 相同 | v1.4.5 |
+| v1.4.6 ✅ | `Csv.parse_render` 與 `Url.decode_encode` 往返定理（parser 與百分比解碼改為逐字元的狀態機，結果不變）。`simp [f]` / `rw [f]` 用別的命名空間的定義的等式時，名稱在定義所在的命名空間解析；`simp` 結束時也化簡作用在建構子上的 `casesOn` | v1.4.6 |
 
 ### M0：專案骨架
 

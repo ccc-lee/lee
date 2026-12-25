@@ -7,9 +7,12 @@ Csv.parse "name,age\n\"Lee, Ann\",30\n"    -- some [["name", "age"], ["Lee, Ann"
 Csv.render [["a", "b,c"]]                    -- "a,\"b,c\"\n"
 ```
 
-Parsing what `render` wrote gives the rows back: tested in `tests/run/std_text.lee`, not yet a
-theorem (planned for v1.5, see doc/roadmap1.x.md).
+Parsing what `render` wrote gives the rows back when no row is empty:
+`Csv.parse_render`, a theorem.
 -/
+
+import Std.Arith
+import Std.List
 
 namespace Csv
 
@@ -18,8 +21,11 @@ def comma : Char := Char.ofNat 44
 def nl : Char := Char.ofNat 10
 def cr : Char := Char.ofNat 13
 
+/-- Whether a character forces quoting. -/
+def special (c : Char) : Bool := c == quote || c == comma || c == nl || c == cr
+
 /-- Whether a field must be quoted. -/
-def needsQuote (f : List Char) : Bool := f.any (fun c => c == quote || c == comma || c == nl || c == cr)
+def needsQuote (f : List Char) : Bool := f.any special
 
 /-- A quoted field's characters with quotes doubled. -/
 def escapeQ : List Char → List Char
@@ -38,44 +44,51 @@ def renderRow : List String → List Char
 def render (rows : List (List String)) : String :=
   String.mk (rows.foldr (fun r acc => renderRow r ++ nl :: acc) [])
 
-/-- Parser state: the rows so far, the fields of this row, this field. -/
+/-- Parser state: the rows so far, the fields of this row, this field
+(each latest first). -/
 structure St where
   rows : List (List String)
   row : List String
   field : List Char
 
 def St.endField (s : St) : St := ⟨s.rows, String.mk s.field.reverse :: s.row, []⟩
-def St.endRow (s : St) : St := let s := s.endField; ⟨s.row.reverse :: s.rows, [], []⟩
+def St.endRow (s : St) : St := ⟨(String.mk s.field.reverse :: s.row).reverse :: s.rows, [], []⟩
+def St.add (c : Char) (s : St) : St := ⟨s.rows, s.row, c :: s.field⟩
 
-/-- Inside a quoted field. -/
-partial def inQuoted (s : St) : List Char → Option (St × List Char)
-  | [] => none
-  | c :: rest =>
-    if c == quote then
-      match rest with
-      | c2 :: rest' => if c2 == quote then inQuoted { s with field := quote :: s.field } rest'
-                       else some (s, rest)
-      | [] => some (s, [])
-    else inQuoted { s with field := c :: s.field } rest
+/-- Where the parser is: at the start of a field, inside an unquoted one,
+inside quotes, just after a quote inside quotes, just after a CR. -/
+inductive Mode where
+  | start | field | quoted | qq | cr
 
-/-- At the start of a field. -/
-partial def go (s : St) (atStart : Bool) : List Char → Option (List (List String))
-  | [] => if atStart && s.row.isEmpty then some s.rows.reverse else some (s.endRow).rows.reverse
-  | c :: rest =>
-    if atStart && c == quote then
-      match inQuoted s rest with
-      | none => none
-      | some (s, rest) => go s false rest
-    else if c == comma then go s.endField true rest
-    else if c == nl then go s.endRow true rest
-    else if c == cr then
-      match rest with
-      | c2 :: rest' => if c2 == nl then go s.endRow true rest' else go s.endRow true rest
-      | [] => go s.endRow true []
-    else go { s with field := c :: s.field } false rest
+/-- One character outside quotes. -/
+def stepOut (atStart : Bool) (s : St) (c : Char) : Mode × St :=
+  if special c then
+    if c == quote then (if atStart then (Mode.quoted, s) else (Mode.field, s.add c))
+    else if c == comma then (Mode.start, s.endField)
+    else if c == nl then (Mode.start, s.endRow)
+    else (Mode.cr, s)
+  else (Mode.field, s.add c)
+
+/-- One character. -/
+def step : Mode → St → Char → Mode × St
+  | Mode.start, s, c => stepOut true s c
+  | Mode.field, s, c => stepOut false s c
+  | Mode.quoted, s, c => if c == quote then (Mode.qq, s) else (Mode.quoted, s.add c)
+  | Mode.qq, s, c => if c == quote then (Mode.quoted, s.add quote) else stepOut false s c
+  | Mode.cr, s, c => if c == nl then (Mode.start, s.endRow) else stepOut true s.endRow c
+
+/-- The rows at the end of the text; `none` inside an open quote. -/
+def finish : Mode → St → Option (List (List String))
+  | Mode.start, s => if s.row.isEmpty then some s.rows.reverse else some s.endRow.rows.reverse
+  | Mode.quoted, _ => none
+  | _, s => some s.endRow.rows.reverse
+
+def run : Mode → St → List Char → Option (List (List String))
+  | m, s, [] => finish m s
+  | m, s, c :: cs => run (step m s c).1 (step m s c).2 cs
 
 /-- The rows of CSV text; `none` if a quoted field is not closed. -/
-def parse (text : String) : Option (List (List String)) := go ⟨[], [], []⟩ true text.data
+def parse (text : String) : Option (List (List String)) := run Mode.start ⟨[], [], []⟩ text.data
 
 /-- The rows with the first as header: each row as `(column, value)` pairs. -/
 def parseRecords (text : String) : Option (List (List (String × String))) := do
@@ -83,5 +96,203 @@ def parseRecords (text : String) : Option (List (List (String × String))) := do
   match rows with
   | [] => return []
   | hdr :: body => return body.map (fun r => hdr.zip r)
+
+/-! ## Round trip -/
+
+
+theorem char_eq_of_beq (a b : Char) (h : (a == b) = true) : a = b unfolding Char.beq := by
+  cases a with
+  | mk x =>
+    cases b with
+    | mk y =>
+      have h' : (x == y) = true := h
+      rw [Nat.eq_of_beq_eq_true x y h']
+
+theorem or_false {a b : Bool} (h : (a || b) = false) : a = false ∧ b = false := by
+  cases a <;> cases b <;> first | exact ⟨rfl, rfl⟩ | cases h
+
+theorem stepOut_plain (b : Bool) (s : St) (c : Char) (h : special c = false) :
+    stepOut b s c = (Mode.field, s.add c) := by
+  unfold stepOut
+  rw [h]
+
+theorem stepOut_true_false (s : St) (t : Char) (h : (t == quote) = false) :
+    stepOut true s t = stepOut false s t := by
+  unfold stepOut
+  rw [h]
+
+theorem run_plain (f : List Char) (h : f.any special = false) :
+    ∀ (s : St) (r : List Char), run Mode.field s (f ++ r) = run Mode.field ⟨s.rows, s.row, f.reverse ++ s.field⟩ r
+    unfolding List.any St.add := by
+  induction f with
+  | nil => intro s r; cases s; rw [List.reverse_nil, List.nil_append, List.nil_append]
+  | cons c cs ih =>
+    intro s r
+    have h1 : (special c || cs.any special) = false := h
+    have h2 := or_false h1
+    rw [List.cons_append]
+    simp only [run]
+    simp only [step]
+    rw [stepOut_plain false s c h2.1]
+    rw [ih h2.2 (s.add c) r, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append]
+
+theorem beq_quote : (quote == quote) = true unfolding quote Char.beq Char.ofNat := Nat.beq_refl 34
+
+theorem run_escape (d : List Char) :
+    ∀ (s : St) (Y : List Char), run Mode.quoted s (escapeQ d ++ Y) = run Mode.quoted ⟨s.rows, s.row, d.reverse ++ s.field⟩ Y
+    unfolding St.add := by
+  induction d with
+  | nil =>
+    intro s Y
+    cases s
+    simp only [escapeQ]
+    rw [List.nil_append, List.reverse_nil, List.nil_append]
+  | cons c cs ih =>
+    intro s Y
+    cases hq : (c == quote) with
+    | true =>
+      have e := char_eq_of_beq c quote hq
+      simp only [escapeQ]
+      rw [hq]
+      simp only [cond]
+      rw [List.cons_append, List.cons_append]
+      simp only [run]
+      simp only [step]
+      rw [beq_quote]
+      simp only [cond]
+      simp only [run]
+      simp only [step]
+      rw [beq_quote]
+      simp only [cond]
+      rw [ih (s.add quote) Y, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append, e]
+    | false =>
+      have hn : ¬ ((c == quote) = true) := by rw [hq]; intro h; cases h
+      simp only [escapeQ]
+      rw [hq]
+      simp only [cond]
+      rw [List.cons_append]
+      simp only [run]
+      simp only [step]
+      rw [hq]
+      simp only [cond]
+      rw [ih (s.add c) Y, List.reverse_cons, List.append_assoc, List.cons_append, List.nil_append]
+
+theorem stepOut_quote_start (s : St) : stepOut true s quote = (Mode.quoted, s)
+    unfolding special quote comma nl cr Char.beq Char.ofNat := by
+  unfold stepOut
+  rfl
+
+theorem step_quoted_quote (s : St) : step Mode.quoted s quote = (Mode.qq, s) := by
+  simp only [step]
+  rw [beq_quote]
+  try simp only [cond]
+
+theorem step_qq (s : St) (t : Char) (ht : (t == quote) = false) : step Mode.qq s t = stepOut false s t := by
+  simp only [step]
+  rw [ht]
+  try simp only [cond]
+
+theorem run_field (f : String) (t : Char) (ht : (t == quote) = false) (R : List (List String))
+    (W : List String) (r : List Char) :
+    run Mode.start ⟨R, W, []⟩ (renderField f ++ t :: r) =
+      run (stepOut false ⟨R, W, f.data.reverse⟩ t).1 (stepOut false ⟨R, W, f.data.reverse⟩ t).2 r
+    unfolding needsQuote List.any St.add := by
+  unfold renderField
+  cases hn : needsQuote f.data with
+  | true =>
+    try rw [hn]
+    simp only [cond]
+    simp only [List.cons_append, List.append_assoc, List.nil_append]
+    simp only [run]
+    simp only [step]
+    rw [stepOut_quote_start]
+    rw [run_escape]
+    simp only [run]
+    rw [step_quoted_quote]
+    simp only [run]
+    rw [step_qq _ t ht, List.append_nil]
+  | false =>
+    try rw [hn]
+    simp only [cond]
+    cases hd : f.data with
+    | nil =>
+      rw [List.nil_append]
+      simp only [run]
+      simp only [step]
+      rw [stepOut_true_false _ t ht, List.reverse_nil]
+    | cons c cs =>
+      rw [hd] at hn
+      have h1 : (special c || cs.any special) = false := hn
+      have h2 := or_false h1
+      rw [List.cons_append]
+      simp only [run]
+      simp only [step]
+      rw [stepOut_plain true _ c h2.1, run_plain cs h2.2, List.reverse_cons]
+
+theorem stepOut_comma (b : Bool) (s : St) : stepOut b s comma = (Mode.start, s.endField)
+    unfolding special quote comma nl cr Char.beq Char.ofNat := by
+  unfold stepOut
+  rfl
+
+theorem stepOut_nl (b : Bool) (s : St) : stepOut b s nl = (Mode.start, s.endRow)
+    unfolding special quote comma nl cr Char.beq Char.ofNat := by
+  unfold stepOut
+  rfl
+
+theorem comma_ne : (comma == quote) = false unfolding quote comma Char.beq Char.ofNat := rfl
+
+theorem nl_ne : (nl == quote) = false unfolding quote nl Char.beq Char.ofNat := rfl
+
+theorem string_eta (f : String) : String.mk f.data = f := by
+  cases f
+  rfl
+
+theorem run_row (fs : List String) (hne : fs ≠ []) :
+    ∀ (R : List (List String)) (W : List String) (r : List Char),
+      run Mode.start ⟨R, W, []⟩ (renderRow fs ++ nl :: r) = run Mode.start ⟨(W.reverse ++ fs) :: R, [], []⟩ r
+    unfolding St.endRow St.endField renderRow := by
+  induction fs with
+  | nil => intro R W r; exact absurd rfl hne
+  | cons f fs ih =>
+    intro R W r
+    cases fs with
+    | nil =>
+      simp only [renderRow]
+      rw [run_field f nl nl_ne, stepOut_nl]
+      show run Mode.start ⟨(String.mk f.data.reverse.reverse :: W).reverse :: R, [], []⟩ r = _
+      rw [List.reverse_reverse, string_eta, List.reverse_cons]
+    | cons g gs =>
+      show run Mode.start ⟨R, W, []⟩ ((renderField f ++ comma :: renderRow (g :: gs)) ++ nl :: r) = _
+      rw [List.append_assoc, List.cons_append, run_field f comma comma_ne, stepOut_comma]
+      have e : String.mk f.data.reverse.reverse = f := by rw [List.reverse_reverse, string_eta]
+      show run Mode.start ⟨R, String.mk f.data.reverse.reverse :: W, []⟩ (renderRow (g :: gs) ++ nl :: r) = _
+      have hne2 : (g :: gs) ≠ [] := fun h => by cases h
+      rw [e, ih hne2 R (f :: W) r, List.reverse_cons, List.append_assoc,
+        List.cons_append, List.nil_append]
+
+theorem run_rows (rows : List (List String)) (h : ∀ row, row ∈ rows → row ≠ []) :
+    ∀ (acc : List (List String)),
+      run Mode.start ⟨acc, [], []⟩ (rows.foldr (fun r a => renderRow r ++ nl :: a) []) = some (acc.reverse ++ rows)
+    unfolding List.foldr List.isEmpty finish run := by
+  induction rows with
+  | nil =>
+    intro acc
+    show some acc.reverse = _
+    rw [List.append_nil]
+  | cons r rs ih =>
+    intro acc
+    have hr : r ≠ [] := h r (List.mem_cons_self r rs)
+    have hrs : ∀ row, row ∈ rs → row ≠ [] := fun row hm => h row (List.mem_cons_of_mem r hm)
+    show run Mode.start ⟨acc, [], []⟩ (renderRow r ++ nl :: rs.foldr (fun r a => renderRow r ++ nl :: a) []) = _
+    rw [run_row r hr acc [] _, List.reverse_nil, List.nil_append, ih hrs (r :: acc), List.reverse_cons,
+      List.append_assoc, List.cons_append, List.nil_append]
+
+/-- Parsing what `render` wrote gives the rows back, when no row is empty
+(an empty row renders as an empty line, which parses as one empty field). -/
+theorem parse_render (rows : List (List String)) (h : ∀ row, row ∈ rows → row ≠ []) :
+    parse (render rows) = some rows := by
+  unfold parse render
+  show run Mode.start ⟨[], [], []⟩ (rows.foldr (fun r a => renderRow r ++ nl :: a) []) = some rows
+  rw [run_rows rows h [], List.reverse_nil, List.nil_append]
 
 end Csv

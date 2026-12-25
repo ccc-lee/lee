@@ -136,7 +136,7 @@ theorem decodeOne_two (b b1 : UInt8) (rest : List UInt8) (h0 : ¬ b.toNat < 128)
     decodeOne (b :: b1 :: rest) = some (Char.ofNat ((b.toNat - 192) * 64 + x), rest) := by
   simp only [decodeOne]
   rw [if_neg h0, if_pos hb]
-  simp only []
+  try simp only []
   rw [hx]
 
 theorem two_bytes (n : Nat) (h1 : 0x80 ≤ n) (h2 : n < 0x800) (rest : List UInt8) :
@@ -181,9 +181,9 @@ theorem decodeOne_three (b b1 b2 : UInt8) (rest : List UInt8) (h0 : ¬ b.toNat <
     decodeOne (b :: b1 :: b2 :: rest) = some (Char.ofNat ((b.toNat - 224) * 4096 + x * 64 + y), rest) := by
   simp only [decodeOne]
   rw [if_neg h0, if_neg h1, if_pos hb]
-  simp only []
+  try simp only []
   rw [hx, hy]
-  simp only []
+  try simp only []
   rw [if_neg hv]
 
 theorem decodeOne_four (b b1 b2 b3 : UInt8) (rest : List UInt8) (h0 : ¬ b.toNat < 128)
@@ -196,9 +196,9 @@ theorem decodeOne_four (b b1 b2 b3 : UInt8) (rest : List UInt8) (h0 : ¬ b.toNat
       some (Char.ofNat ((b.toNat - 240) * 262144 + x * 4096 + y * 64 + z), rest) := by
   simp only [decodeOne]
   rw [if_neg h0, if_neg h1, if_neg h2, if_pos hb]
-  simp only []
+  try simp only []
   rw [hx, hy, hz]
-  simp only []
+  try simp only []
   rw [if_neg hv]
 
 theorem three_bytes (n : Nat) (h1 : 0x800 ≤ n) (h2 : n < 0x10000) (hs : ¬ (0xD800 ≤ n ∧ n < 0xE000))
@@ -319,7 +319,7 @@ theorem decodeGo_encodeList (cs : List Char) (h : ∀ c, c ∈ cs → Valid c) :
       rw [e, List.cons_append]
       simp only [decodeGo]
       rw [← List.cons_append, one]
-      simp only []
+      try simp only []
       rw [ih hcs k (by rw [len, lc] at hk; omega)]
       simp only [Option.map]
 

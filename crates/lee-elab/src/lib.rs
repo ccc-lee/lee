@@ -172,6 +172,10 @@ pub struct State {
     pub simp_lemmas: Vec<String>,
     /// Definitions a tactic unfolded in the current declaration.
     pub tac_unfold: std::cell::RefCell<Vec<Name>>,
+    /// Namespaces of definitions whose equations `simp`/`rw` are using:
+    /// their right-hand sides were written there, so names that do not
+    /// resolve here are looked up there too.
+    pub eq_ns: std::cell::RefCell<Vec<String>>,
     /// Axioms a tactic needs declared before the current declaration
     /// (`smt`: what the external solver vouches for).
     pub tac_axioms: std::cell::RefCell<Vec<lee_core::syntax::Command>>,
@@ -278,6 +282,18 @@ impl State {
         if let Some(d) = self.aliases.get(n).and_then(|f| self.env.get(f)) {
             return Some(d.name.clone());
         }
+        for ens in self.eq_ns.borrow().iter().rev() {
+            let mut ns = ens.clone();
+            while !ns.is_empty() {
+                if let Some(d) = self.env.get(&format!("{ns}.{n}")) {
+                    return Some(d.name.clone());
+                }
+                match ns.rfind('.') {
+                    Some(i) => ns.truncate(i),
+                    None => ns.clear(),
+                }
+            }
+        }
         // `A.b` where `A` is an alias of `X.A`: `X.A.b` (`open X (Form)`
         // then `Form.imp`).
         let mut i = n.len();
@@ -345,6 +361,7 @@ impl Elaborator {
             inst_prio: HashMap::new(),
             simp_lemmas: Vec::new(),
             tac_unfold: std::cell::RefCell::new(Vec::new()),
+            eq_ns: std::cell::RefCell::new(Vec::new()),
             tac_axioms: std::cell::RefCell::new(Vec::new()),
             cur_decl: std::cell::RefCell::new(String::new()),
             out_params: HashMap::new(),
