@@ -9,6 +9,8 @@ Lee 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明�
 - [leeos](https://github.com/ccc-lee/leeos)：用 Lee 寫並證明正確的 RISC-V 作業系統。
 - [leeda](https://github.com/ccc-lee/leeda)：用 Lee 寫的 EDA，涵蓋 HDL、合成、FPGA 與 RISC-V CPU。
 - [leeai](https://github.com/ccc-lee/leeai)：用 Lee 寫的張量、自動微分與神經網路（CNN、Transformer、GPT）。
+- [leemath](https://github.com/ccc-lee/leemath)：Lee 的小型數學函式庫，移植自 lean-minilib：數論、代數、矩陣與實分析。
+- [leegui](https://github.com/ccc-lee/leegui)：用 Rust 與 Tauri 為 Lee 提供桌面 GUI 應用程式。
 
 > **狀態：v1.x。** `lee` 可以檢查證明、在 VM 上執行程式、編譯成原生執行檔；v1.x 的重點是證明能力與標準函式庫，見 [路線圖](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md)；v1.0 之後的規劃見 [v1.x 路線圖](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md)。
 
@@ -24,7 +26,7 @@ lee new hello && cd hello && lee run
 - **資料表示由使用者掌控**：scalar 不裝箱、struct 攤平、單態化。
 - **系統程式**：freestanding 模式、`unsafe`、MMIO、inline assembly、中斷；作業系統本身在 [leeos](https://github.com/ccc-lee/leeos) 開發。
 - **硬體描述**：`Bits n` 的寬度和時鐘域都寫在型別裡；合成、FPGA 與 CPU 設計在 [leeda](https://github.com/ccc-lee/leeda) 開發。
-- **數學**：`examples/math/` 收錄代數、幾何、邏輯、微積分與測度論的證明，全部由 kernel 檢查。
+- **數學**：`examples/math/` 收錄代數、幾何、邏輯、微積分與測度論的證明，全部由 kernel 檢查；更完整的數學函式庫在 [leemath](https://github.com/ccc-lee/leemath) 開發。
 - **小而可信的 kernel**：`lee-check` 是不連結 elaborator 的獨立檢查器，會印出定理的陳述與它依賴的所有公理。
 - **為 AI 作者設計**：elaborator 只接受唯一解、不猜測；錯誤訊息是結構化資料；附有給 AI 讀的寫作指南。
 - **AI**：在型別中檢查 tensor 形狀、自動微分；神經網路與 GPU 後端在 [leeai](https://github.com/ccc-lee/leeai) 開發。
@@ -143,7 +145,7 @@ flowchart LR
 
 ## 最終目標
 
-用 Lee 寫 RISC-V 的 ISA 規格（本專案）、設計一顆 CPU（[leeda](https://github.com/ccc-lee/leeda)）、寫一個作業系統（[leeos](https://github.com/ccc-lee/leeos)），分別證明 CPU 符合 ISA、作業系統符合它的規格、Lee 編譯器保持語意，組合成一條端到端定理，再讓這個作業系統在這顆 CPU（FPGA）上開機。姊妹專案分工：Lee 提供語言、證明工具、編譯器與 ISA 規格，[leeda](https://github.com/ccc-lee/leeda) 負責硬體，[leeos](https://github.com/ccc-lee/leeos) 負責作業系統，[leeai](https://github.com/ccc-lee/leeai) 負責張量、自動微分與神經網路。
+用 Lee 寫 RISC-V 的 ISA 規格（本專案）、設計一顆 CPU（[leeda](https://github.com/ccc-lee/leeda)）、寫一個作業系統（[leeos](https://github.com/ccc-lee/leeos)），分別證明 CPU 符合 ISA、作業系統符合它的規格、Lee 編譯器保持語意，組合成一條端到端定理，再讓這個作業系統在這顆 CPU（FPGA）上開機。姊妹專案分工：Lee 提供語言、證明工具、編譯器與 ISA 規格，[leeda](https://github.com/ccc-lee/leeda) 負責硬體，[leeos](https://github.com/ccc-lee/leeos) 負責作業系統，[leeai](https://github.com/ccc-lee/leeai) 負責張量、自動微分與神經網路，[leemath](https://github.com/ccc-lee/leemath) 負責數學函式庫，[leegui](https://github.com/ccc-lee/leegui) 負責桌面 GUI。
 
 ## 專案結構
 
@@ -163,7 +165,7 @@ flowchart LR
 
 - [路線圖](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md)：目標、核心型別論、信任基礎、里程碑 M0–M14
 - [v1.x 路線圖](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md)：證明能力、標準函式庫、系統程式、驗證後端
-- 作業系統：[leeos](https://github.com/ccc-lee/leeos)；硬體與 EDA：[leeda](https://github.com/ccc-lee/leeda)；AI：[leeai](https://github.com/ccc-lee/leeai)
+- 作業系統：[leeos](https://github.com/ccc-lee/leeos)；硬體與 EDA：[leeda](https://github.com/ccc-lee/leeda)；AI：[leeai](https://github.com/ccc-lee/leeai)；數學：[leemath](https://github.com/ccc-lee/leemath)；GUI：[leegui](https://github.com/ccc-lee/leegui)
 
 ## 參考
 
