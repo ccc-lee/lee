@@ -648,14 +648,22 @@ fn trust_report() {
 }
 
 /// Every ```lee block of `doc/syntax.md` is a whole file that checks: the
-/// specification's examples cannot drift from the parser.
+/// specification's examples cannot drift from the parser. The same holds
+/// for the tutorials.
 #[test]
 fn syntax_doc() {
-    let doc = root().join("../doc/syntax.md");
+    for name in ["syntax.md", "tutorial.md", "proofs.md"] {
+        doc_blocks(name);
+    }
+}
+
+fn doc_blocks(name: &str) {
+    let doc = root().join("../doc").join(name);
     let Ok(text) = std::fs::read_to_string(&doc) else {
         return;
     };
-    let tmp = std::env::temp_dir().join(format!("lee-syntax-doc-{}", std::process::id()));
+    let stem = name.trim_end_matches(".md");
+    let tmp = std::env::temp_dir().join(format!("lee-{stem}-doc-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let mut blocks = Vec::new();
     let mut cur: Option<(usize, String)> = None;
@@ -673,7 +681,7 @@ fn syntax_doc() {
             None => {}
         }
     }
-    assert!(cur.is_none(), "doc/syntax.md: an unclosed ```lee block");
+    assert!(cur.is_none(), "doc/{name}: an unclosed ```lee block");
     let files: Vec<PathBuf> = blocks
         .iter()
         .map(|(line, body)| {
@@ -689,7 +697,7 @@ fn syntax_doc() {
         }
         let line = f.file_stem().unwrap().to_string_lossy().replace("line", "");
         vec![format!(
-            "doc/syntax.md:{line}: the example does not check:\n{}",
+            "doc/{name}:{line}: the example does not check:\n{}",
             String::from_utf8_lossy(&out.stderr)
         )]
     });

@@ -13,7 +13,7 @@ The operating system, hardware, AI, mathematics library, desktop GUI, and databa
 - [leegui](https://github.com/ccc-lee/leegui): Desktop GUI applications for Lee, through Rust and Tauri.
 - [leedb](https://github.com/ccc-lee/leedb): Databases for Lee: SQLite and full-text search (tantivy).
 
-> **Status: v1.x.** `lee` can check proofs, run programs on the VM, and compile to native executables; v1.x focuses on proof capabilities and the standard library, see the [Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md); for plans after v1.0 see the [v1.x Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md).
+> **Status: v2.x.** `lee` can check proofs, run programs on the VM, and compile to native executables; v2.x focuses on mathematical proofs, see the [Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md); for plans after v1.0 see the [v1.x Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md).
 
 ```sh
 cargo install lee
@@ -164,9 +164,12 @@ Write the RISC-V ISA specification in Lee (this project), design a CPU ([leeda](
 
 ## Documentation
 
+- [Language tutorial](https://github.com/ccc-lee/lee/blob/main/doc/tutorial.md) (Traditional Chinese): functions, data types, type classes, `IO`, the standard library, C
+- [Proof tutorial](https://github.com/ccc-lee/lee/blob/main/doc/proofs.md) (Traditional Chinese): `rfl`, opaque definitions, tactics, rewriting, induction, `omega`, contracts
+- [Syntax](https://github.com/ccc-lee/lee/blob/main/doc/syntax.md) and [trust base](https://github.com/ccc-lee/lee/blob/main/doc/trust.md); the standard library reference is `lee doc --open`
 - [Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md): Goals, core type theory, trust base, milestones M0–M14
 - [v1.x Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md): Proof capabilities, standard library, systems programming, verification back ends
-- Operating system: [leeos](https://github.com/ccc-lee/leeos); hardware and EDA: [leeda](https://github.com/ccc-lee/leeda); AI: [leeai](https://github.com/ccc-lee/leeai); mathematics: [leemath](https://github.com/ccc-lee/leemath); GUI: [leegui](https://github.com/ccc-lee/leegui); databases: [leedb](https://github.com/ccc-lee/leedb)
+- Operating system: [leeos](https://github.com/ccc-lee/leeos); hardware and EDA: [leeda](https://github.com/ccc-lee/leeda); AI: [leeai](https://github.com/ccc-lee/leeai); mathematics: [leemath](https://github.com/ccc-lee/leemath); GUI: [leegui](https://github.com/ccc-lee/leegui); databases: [leedb](https://github.com/ccc-lee/leedb); computer science: [leecs](https://github.com/ccc-lee/leecs)
 
 ## References
 

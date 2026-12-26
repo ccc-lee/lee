@@ -636,6 +636,7 @@ flowchart LR
 | v2.14.0 ✅ | `omega` 支援 `Int`：每個事實改寫成原子正負部分（`Int.posPart`、`Int.negPart`）上的 `Nat` 事實（`Int.omega_le` 等），`=` 目標拆成兩個 `≤`；branch and bound 卡住時依「哪一部分為零」分割（`Int.omega_sign`，至多 4 個原子），Pugh 的例子在無界整數上也能證明；收緊（tightening）：係數最大公因數 `g ≥ 2` 的事實除以 `g` 並把常數取整（`Omega.tighten`，在 `Std.Gcd`）；`Char` 與 `UInt8`…`UInt64` 有 `DecidableEq`（leecs #1），`α × β`、`Option α`、`Sum α β` 也有（leecs #3）；`List α` 的在可選模組 `Std.DecEq`（放進核心會和以古典方式判定相等的函式庫衝突，leecs #2）；`|>.where` 這類以關鍵字為名的點記法（leedb #5）；`lee run FILE -- a b` 不再把 `--` 傳給程式（leedb #6）；發布腳本在本機安裝 `lee` 並清理舊的建置目錄 | v2.14 |
 | v2.15.0 ✅ | `@[export_c]` 的 `String` 參數與結果（`const char *` 進、`malloc` 的 `char *` 出）；`@[extern_c]` 的參數可以是數字到數字的函數（閉包），C 用 `lee_callback` 呼叫，原生與 `lee run` 都支援（`lee run` 經過一個轉回 VM 的 shim 函式庫）；roadmap1.x 的相容性總檢與「留給 v2.0」整理勾選（leegui #4） | v2.15 |
 | v2.16.0 ✅ | FFI 的結構參數：欄位都是數字的結構當 `@[extern_c]` 參數，C 拿到依 C 配置（對齊、補白）排好的副本指標；原生與 `lee run` 都支援 | v2.16 |
+| v2.17.0 ✅ | 文件：語言教學 `doc/tutorial.md` 與證明教學 `doc/proofs.md`，程式碼區塊由測試逐一檢查；README 連到兩份教學 | v2.17 |
 
 ### M0：專案骨架
 
