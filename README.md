@@ -4,7 +4,7 @@ English | [繁體中文](README.tw.md)
 
 Lee is a dependently typed functional language: **you can write proofs just like in Lean, while targeting Rust's execution speed**. The same language can be used to write applications, systems programs, and AI programs, and can also describe circuits.
 
-The operating system, hardware, and AI are built with Lee in three sister projects:
+The operating system, hardware, AI, mathematics library, and desktop GUI are built with Lee in five sister projects:
 
 - [leeos](https://github.com/ccc-lee/leeos): A RISC-V operating system written in Lee and proved correct.
 - [leeda](https://github.com/ccc-lee/leeda): An EDA written in Lee, covering HDL, synthesis, FPGA, and RISC-V CPU.

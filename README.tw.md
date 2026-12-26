@@ -4,7 +4,7 @@
 
 Lee 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫應用程式、系統程式與 AI 程式，也可以描述電路。
 
-作業系統、硬體與 AI 由三個姊妹專案用 Lee 完成：
+作業系統、硬體、AI、數學函式庫與桌面 GUI 由五個姊妹專案用 Lee 完成：
 
 - [leeos](https://github.com/ccc-lee/leeos)：用 Lee 寫並證明正確的 RISC-V 作業系統。
 - [leeda](https://github.com/ccc-lee/leeda)：用 Lee 寫的 EDA，涵蓋 HDL、合成、FPGA 與 RISC-V CPU。
