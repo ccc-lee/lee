@@ -1420,7 +1420,14 @@ impl Parser {
             }
             Tok::Sym(".") => {
                 self.next();
-                ExprKind::DotIdent(self.ident()?)
+                // A keyword may follow: `q |>.where c` (leedb #5).
+                match self.peek().clone() {
+                    Tok::Ident(n) => {
+                        self.next();
+                        ExprKind::DotIdent(n)
+                    }
+                    _ => ExprKind::DotIdent(self.ident()?),
+                }
             }
             Tok::Sym("λ") => return Ok(self.leading()?.unwrap()),
             Tok::Sym("(") => {

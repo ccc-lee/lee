@@ -1,0 +1,23 @@
+import Std.Int
+-- `omega` over `Int` (v2.14): each fact becomes a fact about the parts of
+-- its atoms (`Int.posPart`, `Int.negPart`); a split on which part is zero
+-- gives branch and bound the bounds of the integers themselves.
+theorem i1 (x y : Int) (h1 : 2 * x + 3 * y ≥ 1) (h2 : 2 * x + 3 * y ≤ 1) (h3 : x - y ≥ 5) (h4 : x - y ≤ 5) : False := by omega
+theorem i2 (x y : Int) (h : 3 * x = 6 * y + 1) : False := by omega
+theorem i3 (x y z : Int) (h1 : 2 * x ≤ 3 * y + z) (h2 : 3 * y + z ≤ 2 * x) (h3 : 6 * y + 2 * z = 4 * x + 1) : False := by omega
+-- Pugh's example over unbounded integers: a rational solution, no integer one.
+theorem i4 (x y : Int) (h1 : 11 * x + 13 * y ≥ 27) (h2 : 11 * x + 13 * y ≤ 45) (h3 : 7 * x - 9 * y ≥ -10) (h4 : 7 * x - 9 * y ≤ 4) : False := by omega
+theorem i5 (x y : Int) (h1 : 2 * x - 2 * y ≥ 1) (h2 : 2 * x - 2 * y ≤ 1) : False := by omega
+theorem i6 (a b : Int) (h : a < b) : a + 1 ≤ b := by omega
+theorem i7 (a b : Int) (h1 : a ≤ b) (h2 : b ≤ a) : a = b := by omega
+theorem i8 (a : Int) (h : -3 < a) (h2 : a < -1) : a = -2 := by omega
+theorem i9 (a b : Int) (h : ¬ a ≤ b) : b < a := by omega
+theorem i10 (a b : Int) (h : a ≠ b) (h2 : a ≤ b) : a < b := by omega
+theorem i11 (x : Int) (h : 0 ≤ x) (h2 : 2 * x < 5) : x ≤ 2 := by omega
+theorem i12 (x y : Int) (h : x = 2 * y) : x ≠ 2 * y + 1 := by omega
+-- Tightening: dividing a fact by the gcd of its coefficients rounds its
+-- constants (`Omega.tighten`), with every variable unbounded.
+theorem t1 (x y z : Int) (h1 : 1 ≤ 3 * x + 6 * y - 3 * z) (h2 : 3 * x + 6 * y - 3 * z ≤ 2) : False := by omega
+theorem t2 (x y z : Int) (h1 : x + y ≥ 1) (h2 : 2 * x + 2 * y + 4 * z ≤ 1) (h3 : z ≥ 0) : False := by omega
+theorem t3 (x y : Int) (h1 : 4 * x - 6 * y ≥ 1) (h2 : 6 * x - 9 * y ≤ 2) : False := by omega
+theorem t4 (x y z : Int) (h1 : 1 ≤ 2 * x - 3 * y) (h2 : 2 * x - 3 * y ≤ 1) (h3 : 1 ≤ 4 * y - 2 * z) (h4 : 4 * y - 2 * z ≤ 1) : False := by omega

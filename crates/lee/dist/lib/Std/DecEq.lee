@@ -1,0 +1,24 @@
+/-!
+Decidable equality of lists, opt-in: `import Std.DecEq` (leecs #2).
+
+It is not in the core because a library that decides equality classically
+(`Classical.propDecidable` as an instance) would then get two different
+instances for `List α`, and lemmas stated with one would not apply to goals
+stated with the other. `Char`, `UInt8`…`UInt64`, `α × β`, `Option α` and
+`Sum α β` have their instances in the core.
+-/
+
+/-- Lists are equal when their heads and tails are (leecs #2). -/
+instance List.decEq {α : Type u} [d : DecidableEq α] : (xs ys : List α) → Decidable (xs = ys)
+  | [], [] => .isTrue rfl
+  | [], _ :: _ => .isFalse (fun e => Bool.true_ne_false
+      (congrArg (fun (l : List α) => match l with | [] => true | _ :: _ => false) e))
+  | _ :: _, [] => .isFalse (fun e => Bool.false_ne_true
+      (congrArg (fun (l : List α) => match l with | [] => true | _ :: _ => false) e))
+  | x :: xs, y :: ys =>
+    match d x y, List.decEq xs ys with
+    | .isTrue h1, .isTrue h2 => .isTrue (h1 ▸ h2 ▸ rfl)
+    | .isFalse h1, _ => .isFalse (fun e => h1
+        (congrArg (fun (l : List α) => match l with | [] => x | z :: _ => z) e))
+    | _, .isFalse h2 => .isFalse (fun e => h2
+        (congrArg (fun (l : List α) => match l with | [] => xs | _ :: t => t) e))

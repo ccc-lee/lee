@@ -38,3 +38,10 @@ instance (a b : Char) : Decidable (a ≤ b) := Nat.decLe a.val b.val
 instance : Ord Char := ⟨fun a b => Nat.compare' a.val b.val⟩
 instance : Hashable Char := ⟨fun c => c.val⟩
 instance : Repr Char := ⟨fun c => "'" ++ ToString.toString c ++ "'"⟩
+
+/-- Characters are equal when their code points are (leecs #1). -/
+instance Char.decEq (a b : Char) : Decidable (a = b) :=
+  match a, b with
+  | ⟨x⟩, ⟨y⟩ => match Nat.decEq x y with
+    | .isTrue h => .isTrue (congrArg Char.mk h)
+    | .isFalse h => .isFalse (fun e => h (congrArg Char.val e))

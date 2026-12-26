@@ -472,3 +472,45 @@ theorem mem_map_of_mem {α : Type u} {β : Type v} {f : α → β} {a : α} {as 
   | tail b _ ih => exact Mem.tail (f b) ih
 
 end List
+
+/-- Pairs are equal when both components are (leecs #3). -/
+instance Prod.decEq {α : Type u} {β : Type v} [da : DecidableEq α] [db : DecidableEq β] :
+    (p q : α × β) → Decidable (p = q)
+  | (a, b), (c, d) =>
+    match da a c, db b d with
+    | .isTrue h1, .isTrue h2 => .isTrue (h1 ▸ h2 ▸ rfl)
+    | .isFalse h1, _ => .isFalse (fun e => h1 (congrArg Prod.fst e))
+    | _, .isFalse h2 => .isFalse (fun e => h2 (congrArg Prod.snd e))
+
+/-- `Option α` has decidable equality when `α` has (leecs #3). -/
+instance Option.decEq {α : Type u} [d : DecidableEq α] : (p q : Option α) → Decidable (p = q)
+  | .none, .none => .isTrue rfl
+  | .none, .some _ => .isFalse (fun e => Bool.true_ne_false
+      (congrArg (fun (o : Option α) => match o with | .none => true | .some _ => false) e))
+  | .some _, .none => .isFalse (fun e => Bool.false_ne_true
+      (congrArg (fun (o : Option α) => match o with | .none => true | .some _ => false) e))
+  | .some a, .some b =>
+    match d a b with
+    | .isTrue h => .isTrue (congrArg Option.some h)
+    | .isFalse h => .isFalse (fun e => h
+        (congrArg (fun (o : Option α) => match o with | .none => a | .some x => x) e))
+
+/-- `Sum α β` has decidable equality when `α` and `β` have (leecs #3). -/
+instance Sum.decEq {α : Type u} {β : Type v} [da : DecidableEq α] [db : DecidableEq β] :
+    (p q : Sum α β) → Decidable (p = q)
+  | .inl a, .inl b =>
+    match da a b with
+    | .isTrue h => .isTrue (congrArg Sum.inl h)
+    | .isFalse h => .isFalse (fun e => h
+        (congrArg (fun (s : Sum α β) => match s with | .inl x => x | .inr _ => a) e))
+  | .inr a, .inr b =>
+    match db a b with
+    | .isTrue h => .isTrue (congrArg Sum.inr h)
+    | .isFalse h => .isFalse (fun e => h
+        (congrArg (fun (s : Sum α β) => match s with | .inl _ => a | .inr x => x) e))
+  | .inl _, .inr _ => .isFalse (fun e => Bool.true_ne_false
+      (congrArg (fun (s : Sum α β) => match s with | .inl _ => true | .inr _ => false) e))
+  | .inr _, .inl _ => .isFalse (fun e => Bool.false_ne_true
+      (congrArg (fun (s : Sum α β) => match s with | .inl _ => true | .inr _ => false) e))
+example : Decidable ((1, 2) = (1, 2)) := inferInstance
+example : ((1, 2) : Nat × Nat) ≠ (1, 3) := by decide

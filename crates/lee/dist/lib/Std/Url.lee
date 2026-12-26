@@ -239,7 +239,7 @@ theorem unres_ne (c : Char) (h : unreserved c = true) : (c == '%') = false := by
 theorem pct_chars (cs : List Char) : pctGo false (encChars cs) PState.plain = some (Utf8.encodeList cs)
     unfolding Option.map := by
   induction cs with
-  | nil => simp only [encChars, Utf8.encodeList]; simp only [pctGo]; simp only [pctEnd]
+  | nil => simp only [encChars, Utf8.encodeList] <;> simp only [pctGo] <;> simp only [pctEnd]
   | cons c cs ih =>
     simp only [encChars]
     cases hu : unreserved c with

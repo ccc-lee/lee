@@ -199,3 +199,31 @@ def Ptr.null : Ptr := ⟨UInt64.ofNat 0⟩
 def Ptr.isNull (p : Ptr) : Bool := p.addr.toNat == 0
 instance : Inhabited Ptr := ⟨Ptr.null⟩
 instance : ToString Ptr := ⟨fun p => if p.isNull then "null" else "ptr"⟩
+
+/-- Equal when the values are (leecs #1). -/
+instance UInt8.decEq (a b : UInt8) : Decidable (a = b) :=
+  match a, b with
+  | ⟨x⟩, ⟨y⟩ => match Nat.decEq x y with
+    | .isTrue h => .isTrue (congrArg UInt8.mk h)
+    | .isFalse h => .isFalse (fun e => h (congrArg UInt8.val e))
+
+/-- Equal when the values are (leecs #1). -/
+instance UInt16.decEq (a b : UInt16) : Decidable (a = b) :=
+  match a, b with
+  | ⟨x⟩, ⟨y⟩ => match Nat.decEq x y with
+    | .isTrue h => .isTrue (congrArg UInt16.mk h)
+    | .isFalse h => .isFalse (fun e => h (congrArg UInt16.val e))
+
+/-- Equal when the values are (leecs #1). -/
+instance UInt32.decEq (a b : UInt32) : Decidable (a = b) :=
+  match a, b with
+  | ⟨x⟩, ⟨y⟩ => match Nat.decEq x y with
+    | .isTrue h => .isTrue (congrArg UInt32.mk h)
+    | .isFalse h => .isFalse (fun e => h (congrArg UInt32.val e))
+
+/-- Equal when the values are (leecs #1). -/
+instance UInt64.decEq (a b : UInt64) : Decidable (a = b) :=
+  match a, b with
+  | ⟨x⟩, ⟨y⟩ => match Nat.decEq x y with
+    | .isTrue h => .isTrue (congrArg UInt64.mk h)
+    | .isFalse h => .isFalse (fun e => h (congrArg UInt64.val e))

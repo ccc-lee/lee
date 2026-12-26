@@ -238,3 +238,53 @@ theorem gcd_div_gcd (a b : Nat) (hb : 0 < b) : gcd (a / gcd a b) (b / gcd a b) =
   exact (eq_of_mul_eq_mul hg e2).symm
 
 end Nat
+
+namespace Omega
+
+theorem mul_zero_or_ge (g : Nat) : (q : Nat) → g * q = 0 ∨ g ≤ g * q
+  | 0 => Or.inl (Nat.mul_zero g)
+  | q + 1 => by
+    right
+    rw [Nat.mul_succ]
+    omega
+
+/-- Dividing an inequality by the gcd `g` of its variables' coefficients
+rounds its constants: `cl + g X ≤ cr + g Y` gives
+`⌈(cl - cr) / g⌉ + X ≤ ⌊(cr - cl) / g⌋ + Y` (Nat subtraction). -/
+theorem tighten_core (g cl cr X Y : Nat) (hg : 1 ≤ g) (h : cl + g * X ≤ cr + g * Y) :
+    (cl - cr + (g - 1)) / g + X ≤ (cr - cl) / g + Y := by
+  have dq := Nat.div_mul_le (cl - cr + (g - 1)) g hg
+  have lp := Nat.lt_div_mul_add (cr - cl) g hg
+  have dp := Nat.div_mul_le (cr - cl) g hg
+  have z := mul_zero_or_ge g ((cl - cr + (g - 1)) / g)
+  have e1 : ((cl - cr + (g - 1)) / g + X) * g = g * ((cl - cr + (g - 1)) / g) + g * X := by ring
+  have e2 : ((cr - cl) / g + Y + 1) * g = g * ((cr - cl) / g) + g * Y + g := by ring
+  have k : (cl - cr + (g - 1)) / g + X < (cr - cl) / g + Y + 1 := by
+    apply Nat.lt_of_mul_lt_mul (c := g)
+    rw [e1, e2]
+    omega
+  omega
+
+/-- The certificate for a tightened fact (`omega`): `a ≤ b` with
+`a = cl + g P`, `b = cr + g Q` gives `a' ≤ b'` with `a' = ⌈(cl - cr)/g⌉ + P`
+and `b' = ⌊(cr - cl)/g⌋ + Q`. -/
+theorem tighten (ctx : List Nat) (a b a' b' : Term) (g cl cr : Nat) (P Q : List Nat)
+    (hp : peq (toPoly a) (padd [cl] (scale g P)) = true)
+    (hq : peq (toPoly b) (padd [cr] (scale g Q)) = true)
+    (hp' : peq (toPoly a') (padd [(cl - cr + (g - 1)) / g] P) = true)
+    (hq' : peq (toPoly b') (padd [(cr - cl) / g] Q) = true)
+    (hg : 1 ≤ g) (h : Term.denote ctx a ≤ Term.denote ctx b) :
+    Term.denote ctx a' ≤ Term.denote ctx b' := by
+  have ea := peq_sound (1 :: ctx) _ _ hp
+  have eb := peq_sound (1 :: ctx) _ _ hq
+  have ea' := peq_sound (1 :: ctx) _ _ hp'
+  have eb' := peq_sound (1 :: ctx) _ _ hq'
+  rw [eval_toPoly, eval_padd, eval_scale, eval_const] at ea
+  rw [eval_toPoly, eval_padd, eval_scale, eval_const] at eb
+  rw [eval_toPoly, eval_padd, eval_const] at ea'
+  rw [eval_toPoly, eval_padd, eval_const] at eb'
+  rw [ea, eb] at h
+  rw [ea', eb']
+  exact tighten_core g cl cr _ _ hg h
+
+end Omega

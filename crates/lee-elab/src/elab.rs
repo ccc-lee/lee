@@ -159,6 +159,11 @@ pub struct Elab<'a> {
     pub omega_nes: Vec<(Expr, Expr, Expr)>,
     /// Disjunctions `omega` has already split (and how deep it is).
     pub omega_split: Vec<u64>,
+    /// `omega` is splitting on the signs of `Int` atoms.
+    pub omega_signs: bool,
+    /// 0 outside `omega`; 1 while it uses the `Nat` facts alone; 2 with
+    /// the `Int` facts too.
+    pub omega_phase: u8,
     /// The ordered ring `linarith` works over: `Rat` or `Int`.
     pub lin_ty: &'static str,
     /// The carrier of `linarith` (`Rat`, `Int`, or a `LinOrdRing` type),
@@ -344,6 +349,8 @@ impl<'a> Elab<'a> {
             wf_pending: Vec::new(),
             omega_nes: Vec::new(),
             omega_split: Vec::new(),
+            omega_signs: false,
+            omega_phase: 0,
             lin_ty: "Rat",
             lin_rty: Expr::cnst("Rat".into(), vec![]),
             lin_pre: Vec::new(),

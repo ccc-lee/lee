@@ -1,0 +1,6 @@
+-- `DecidableEq (List α)` (leecs #2), opt-in.
+import Std.DecEq
+example : Decidable ([1, 2] = [1, 2]) := inferInstance
+example : [1, 2] ≠ [1, 3] := by decide
+example : [1, 2] = [1, 2] := by decide
+example : ([] : List Nat) ≠ [1] := by decide

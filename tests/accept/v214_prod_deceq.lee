@@ -1,0 +1,9 @@
+-- `DecidableEq` for pairs, `Option` and `Sum` (leecs #3).
+import Std.DecEq
+example : Decidable ((1, 2) = (1, 2)) := inferInstance
+example : ((1, 2) : Nat × Nat) ≠ (1, 3) := by decide
+example : ((1, [2], 'a') : Nat × List Nat × Char) = (1, [2], 'a') := by decide
+example : (some 3 : Option Nat) ≠ none := by decide
+example : (some 3 : Option Nat) = some 3 := by decide
+example : (Sum.inl 3 : Sum Nat Bool) ≠ Sum.inr true := by decide
+example : (Sum.inr true : Sum Nat Bool) = Sum.inr true := by decide

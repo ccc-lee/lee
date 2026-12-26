@@ -22,5 +22,8 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   echo "uploaded $name.tar.gz"
 done
 
+# The sister projects use the `lee` on PATH: install the release locally.
+cargo install -q --path crates/lee --locked && echo "installed $(~/.cargo/bin/lee --version)"
+
 # Cargo never deletes old build output; each release leaves a full copy.
 scripts/clean-target.sh

@@ -1182,6 +1182,11 @@ fn real_main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            // `lee run FILE -- a b`: the `--` after the file is not an
+            // argument of the program (leedb #6).
+            if split == args_from && rest.get(args_from).map(|a| a.as_str()) == Some("--") {
+                args_from += 1;
+            }
             let prog_args: Vec<String> = rest[args_from.min(rest.len())..].to_vec();
             // Deep recursion in erasure and in freeing long lists needs room.
             let h = std::thread::Builder::new()

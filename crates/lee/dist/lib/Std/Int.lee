@@ -1274,4 +1274,78 @@ theorem mul_self_nonneg (a : Int) : 0 ≤ a * a := by
   | inl h => exact mul_nonneg_of_nonpos_of_nonpos (by linarith) (by linarith)
   | inr h => exact mul_nonneg h h
 
+/-! ## `omega` over `Int`
+
+Each fact about integers becomes a fact about natural numbers: a term is
+the difference of its positive and negative parts (`Ring.part_sound`), and
+`subNatNat A B ≤ subNatNat C D` is `A + D ≤ C + B`. The tactic writes the
+parts out over the atoms' `posPart` and `negPart` and runs `omega` over
+`Nat`; the two problems have the same solutions (an integer is any
+difference of two naturals). -/
+
+theorem omega_sub_le {A B C D : Nat} (h : subNatNat A B ≤ subNatNat C D) : A + D ≤ C + B := by
+  have p1 := posPart_sub A B
+  have p2 := posPart_sub C D
+  have h' := (le_iff_parts _ _).mp h
+  omega
+
+theorem omega_sub_lt {A B C D : Nat} (h : subNatNat A B < subNatNat C D) : A + D + 1 ≤ C + B := by
+  have p1 := posPart_sub A B
+  have p2 := posPart_sub C D
+  have h' := (lt_iff_parts _ _).mp h
+  omega
+
+theorem omega_sub_eq {A B C D : Nat} (h : subNatNat A B = subNatNat C D) : A + D = C + B := by
+  have p1 := posPart_sub A B
+  have p2 := posPart_sub C D
+  have e1 : posPart (subNatNat A B) = posPart (subNatNat C D) := by rw [h]
+  have e2 : negPart (subNatNat A B) = negPart (subNatNat C D) := by rw [h]
+  omega
+
+theorem omega_sub_ne {A B C D : Nat} (h : subNatNat A B ≠ subNatNat C D) : A + D ≠ C + B :=
+  fun e => h (sub_eq e)
+
+theorem omega_le (ctx : List Int) (a b : Ring.ITerm)
+    (h : Ring.ITerm.denote ctx a ≤ Ring.ITerm.denote ctx b) :
+    Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part a true)
+        + Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part b false)
+      ≤ Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part b true)
+        + Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part a false) := by
+  rw [Ring.part_sound ctx a, Ring.part_sound ctx b] at h
+  exact omega_sub_le h
+
+theorem omega_lt (ctx : List Int) (a b : Ring.ITerm)
+    (h : Ring.ITerm.denote ctx a < Ring.ITerm.denote ctx b) :
+    Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part a true)
+        + Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part b false) + 1
+      ≤ Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part b true)
+        + Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part a false) := by
+  rw [Ring.part_sound ctx a, Ring.part_sound ctx b] at h
+  exact omega_sub_lt h
+
+theorem omega_eq (ctx : List Int) (a b : Ring.ITerm)
+    (h : Ring.ITerm.denote ctx a = Ring.ITerm.denote ctx b) :
+    Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part a true)
+        + Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part b false)
+      = Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part b true)
+        + Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part a false) := by
+  rw [Ring.part_sound ctx a, Ring.part_sound ctx b] at h
+  exact omega_sub_eq h
+
+theorem omega_ne (ctx : List Int) (a b : Ring.ITerm)
+    (h : Ring.ITerm.denote ctx a ≠ Ring.ITerm.denote ctx b) :
+    Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part a true)
+        + Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part b false)
+      ≠ Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part b true)
+        + Ring.Term.denote (Ring.parts ctx) (Ring.ITerm.part a false) := by
+  rw [Ring.part_sound ctx a, Ring.part_sound ctx b] at h
+  exact omega_sub_ne h
+
+/-- One of the parts is zero: `omega` splits on it when the problem over
+the parts is unbounded. -/
+theorem omega_sign : (a : Int) → posPart a = 0 ∨ negPart a = 0 unfolding posPart negPart
+  | .ofNat _ => Or.inr rfl
+  | .negSucc _ => Or.inl rfl
+
 end Int
+

@@ -1,0 +1,11 @@
+-- `DecidableEq` for `Char` and the fixed-width integers (leecs #1).
+example : Decidable ('a' = 'b') := inferInstance
+example : ('a' = 'a') := by decide
+example : ¬ ('a' = 'b') := by decide
+example : (3 : UInt8) ≠ 4 := by decide
+example : (300 : UInt16) = 300 := by decide
+example (a b : UInt32) : Decidable (a = b) := inferInstance
+example (a b : UInt64) : Decidable (a = b) := inferInstance
+def same (a b : Char) : Bool := if a = b then true else false
+example : same (Char.mk 120) (Char.mk 120) = true := by unfold same; decide
+example : same (Char.mk 120) (Char.mk 121) = false := by unfold same; decide

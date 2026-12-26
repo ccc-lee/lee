@@ -1,0 +1,10 @@
+-- A keyword after a leading `.` is a name (leedb #5): `q |>.where c`.
+structure Q where
+  conds : List Nat
+
+def Q.«where» (q : Q) (c : Nat) : Q := ⟨c :: q.conds⟩
+
+def q0 : Q := ⟨[]⟩
+def q1 : Q := q0 |>.where 3 |>.where 4
+example : q1.conds = [4, 3] := by unfold q1 q0 Q.«where»; rfl
+def q2 : Q := (q0).where 5

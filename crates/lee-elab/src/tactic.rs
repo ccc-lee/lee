@@ -7700,8 +7700,96 @@ impl<'a> Elab<'a> {
 
     /// `omega`, and if that fails, again in each case of a hypothesis
     /// `a ∨ b` (as Lean's `omega` does).
+    /// `omega`: first over the `Nat` facts alone, as before v2.14, then,
+    /// if that fails and the context has `Int` facts, with them too (so
+    /// unrelated `Int` hypotheses never get in the way of a `Nat` proof).
     fn tac_omega(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        if self.omega_phase != 0 {
+            return self.tac_omega_core(g, pos);
+        }
+        let has_int = self.st.env.get("Int.omega_le").is_some() && {
+            self.enter(g);
+            let gty = self.goal_ty(g);
+            let goal_int = self.omega_int_goal_on(&gty);
+            goal_int || !self.omega_int_atoms(g).is_empty()
+        };
         let mk = self.m.mark();
+        let first = if has_int && !self.omega_int_goal_on(&self.goal_ty(g)) {
+            self.omega_phase = 1;
+            let r = self.tac_omega_core(g, pos);
+            self.omega_phase = 0;
+            match r {
+                Ok(()) => return Ok(()),
+                Err(e) => Some(e),
+            }
+        } else {
+            None
+        };
+        if !has_int {
+            self.omega_phase = 1;
+            let r = self.tac_omega_core(g, pos);
+            self.omega_phase = 0;
+            return r;
+        }
+        self.m.rollback(mk);
+        self.enter(g);
+        self.omega_phase = 2;
+        let r = self.tac_omega_core(g, pos);
+        self.omega_phase = 0;
+        match (r, first) {
+            (Ok(()), _) => Ok(()),
+            (Err(_), Some(e)) => {
+                self.m.rollback(mk);
+                Err(e)
+            }
+            (Err(e), None) => Err(e),
+        }
+    }
+
+    /// Whether the goal is an `Int` relation (`omega` then needs the
+    /// `Int` facts from the start).
+    fn omega_int_goal_on(&self, ty: &Expr) -> bool {
+        let (h, args) = ty.unfold_apps();
+        match (h.const_name().map(|n| &**n), args.len()) {
+            (Some("LE.le" | "LT.lt"), 4) => self.is_int_ty(&args[0]),
+            (Some("Eq" | "Ne"), 3) => self.is_int_ty(&args[0]),
+            (Some("Not"), 1) => self.omega_int_goal_on(&args[0]),
+            _ => false,
+        }
+    }
+
+    fn tac_omega_core(&mut self, g: &Goal, pos: Pos) -> EResult<()> {
+        let mk = self.m.mark();
+        // An `Int` equation: both inequalities (`Int.le_antisymm`).
+        if self.omega_int_on() {
+            self.enter(g);
+            let gty = self.goal_ty(g);
+            let (h, args) = gty.unfold_apps();
+            if h.const_name().map(|n| &**n) == Some("Eq")
+                && args.len() == 3
+                && self.is_int_ty(&args[0])
+            {
+                let (a, b) = (args[1].clone(), args[2].clone());
+                let t1 = self.int_rel("LE.le", &a, &b);
+                let t2 = self.int_rel("LE.le", &b, &a);
+                let g1 = self.new_goal(t1);
+                let g2 = self.new_goal(t2);
+                let r = self
+                    .tac_omega(&g1, pos)
+                    .and_then(|_| self.tac_omega(&g2, pos));
+                self.enter(g);
+                if r.is_ok() {
+                    let pf = self.mk_app_const(
+                        "Int.le_antisymm",
+                        vec![],
+                        vec![a, b, g1.hole.clone(), g2.hole.clone()],
+                    );
+                    let pf = self.m.instantiate(&pf);
+                    return self.close(g, &pf, pos);
+                }
+                return r;
+            }
+        }
         let e = match self.tac_omega_plain(g, pos) {
             Ok(()) => return Ok(()),
             Err(e) => e,
@@ -7712,6 +7800,56 @@ impl<'a> Elab<'a> {
         }
         self.enter(g);
         let gty = self.goal_ty(g);
+        // Over `Int`, the parts of an atom are unbounded together: split on
+        // which part is zero (`Int.omega_sign`), so branch and bound sees
+        // the bounds of the integer itself.
+        if !self.omega_signs && self.omega_int_on() && self.st.env.get("Int.omega_sign").is_some() {
+            let atoms = self.omega_int_atoms(g);
+            if !atoms.is_empty() && atoms.len() <= 4 {
+                self.omega_signs = true;
+                let nat = Expr::cnst("Nat".into(), vec![]);
+                let zero = Expr::nat(lee_core::bignum::BigNat::from_u64(0));
+                let mut ty = gty.clone();
+                for a in atoms.iter().rev() {
+                    let side = |f: &str| {
+                        Expr::apps(
+                            Expr::cnst("Eq".into(), vec![Level::succ(Level::Zero)]),
+                            [
+                                nat.clone(),
+                                Expr::app(Expr::cnst(f.into(), vec![]), a.clone()),
+                                zero.clone(),
+                            ],
+                        )
+                    };
+                    let or = self.mk_app_const(
+                        "Or",
+                        vec![],
+                        vec![side("Int.posPart"), side("Int.negPart")],
+                    );
+                    ty = Expr::pi(lee_core::expr::Binder::new("hs"), or, ty);
+                }
+                let pg = self.new_goal(ty);
+                let r = (|| {
+                    let mut cur = pg.clone();
+                    for _ in &atoms {
+                        cur = self.intro1(&cur, None, pos)?;
+                    }
+                    self.tac_omega(&cur, pos)
+                })();
+                self.omega_signs = false;
+                self.enter(g);
+                if r.is_ok() {
+                    let f = self.m.instantiate(&pg.hole);
+                    let pfs: Vec<Expr> = atoms
+                        .iter()
+                        .map(|a| self.mk_app_const("Int.omega_sign", vec![], vec![a.clone()]))
+                        .collect();
+                    return self.close(g, &Expr::apps(f, pfs), pos);
+                }
+                self.m.rollback(mk);
+                self.enter(g);
+            }
+        }
         for id in g.live.clone() {
             if self.omega_split.contains(&id) {
                 continue;
@@ -7878,6 +8016,14 @@ impl<'a> Elab<'a> {
                 continue;
             }
             let head = ty.head().const_name().map(|n| n.to_string());
+            // An `Int` goal `a ≤ b`, `a < b`, `a = b`: refute its negation.
+            if let Some((ng_ty, lemma, a, b)) = self.omega_int_goal(&ty) {
+                let ng = self.new_goal(ng_ty);
+                let pf = self.mk_app_const(&lemma, vec![], vec![a, b, ng.hole.clone()]);
+                self.close(&cur, &pf, pos)?;
+                cur = ng;
+                continue;
+            }
             let intro = match ty.kind() {
                 Kind::Pi(..) => true,
                 _ => matches!(head.as_deref(), Some("Not") | Some("Ne")),
@@ -8319,6 +8465,191 @@ impl<'a> Elab<'a> {
     /// The facts `lhs ≤ rhs` a hypothesis of type `ty` gives, with proofs,
     /// and the disequalities `a ≠ b`.
     #[allow(clippy::type_complexity)]
+    /// The atoms of the `Int` facts in the context and the goal.
+    fn omega_int_atoms(&mut self, g: &Goal) -> Vec<Expr> {
+        let mut tys = vec![self.goal_ty(g)];
+        for id in g.live.clone() {
+            tys.push(self.m.instantiate(&self.m.locals[&id].ty.clone()));
+        }
+        let mut atoms: Vec<Expr> = Vec::new();
+        let mut stack = tys;
+        while let Some(t) = stack.pop() {
+            let t = head_beta(&t);
+            if let Kind::Pi(_, p, b) = t.kind() {
+                stack.push(p.clone());
+                if b.is_closed() {
+                    stack.push(b.clone());
+                }
+                continue;
+            }
+            let (h, args) = t.unfold_apps();
+            let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+            let sides: Vec<Expr> = match (name.as_str(), args.len()) {
+                ("LE.le", 4) | ("LT.lt", 4) if self.is_int_ty(&args[0]) => {
+                    vec![args[2].clone(), args[3].clone()]
+                }
+                ("Eq", 3) | ("Ne", 3) if self.is_int_ty(&args[0]) => {
+                    vec![args[1].clone(), args[2].clone()]
+                }
+                ("Not", 1) => {
+                    stack.push(args[0].clone());
+                    vec![]
+                }
+                ("And", 2) | ("Or", 2) | ("Iff", 2) => {
+                    stack.extend(args.iter().cloned());
+                    vec![]
+                }
+                _ => vec![],
+            };
+            for sd in sides {
+                let sd = self.m.instantiate(&sd);
+                let pos = Pos::default();
+                let mut same = |x: &Expr, y: &Expr| self.omega_same(x, y, pos);
+                int_ring_reify(&sd, &mut atoms, &mut same);
+            }
+        }
+        atoms
+    }
+
+    /// `omega` over `Int` is on when `Std.Int` is imported.
+    fn omega_int_on(&self) -> bool {
+        self.omega_phase != 1 && self.st.env.get("Int.omega_le").is_some()
+    }
+
+    fn is_int_ty(&self, e: &Expr) -> bool {
+        e.const_name().map(|n| &**n) == Some("Int")
+    }
+
+    /// An `Int` goal as the goal of refuting its negation: `a ≤ b` from
+    /// `b < a → False` (`Int.lin_goal_le`), `a < b` from `b ≤ a → False`,
+    /// `a = b` from `a < b ∨ b < a → False`.
+    fn omega_int_goal(&mut self, ty: &Expr) -> Option<(Expr, String, Expr, Expr)> {
+        if !self.omega_int_on() {
+            return None;
+        }
+        let (hd, args) = ty.unfold_apps();
+        let name = hd.const_name().map(|n| n.to_string()).unwrap_or_default();
+        let f = Expr::cnst("False".into(), vec![]);
+        let arrow = |p: Expr| Expr::pi(lee_core::expr::Binder::new("h"), p, f.clone());
+        match (name.as_str(), args.len()) {
+            ("LE.le", 4) if self.is_int_ty(&args[0]) => {
+                let (a, b) = (args[2].clone(), args[3].clone());
+                let lt = self.int_rel("LT.lt", &b, &a);
+                Some((arrow(lt), "Int.lin_goal_le".into(), a, b))
+            }
+            ("LT.lt", 4) if self.is_int_ty(&args[0]) => {
+                let (a, b) = (args[2].clone(), args[3].clone());
+                let le = self.int_rel("LE.le", &b, &a);
+                Some((arrow(le), "Int.lin_goal_lt".into(), a, b))
+            }
+            _ => None,
+        }
+    }
+
+    /// `a < b` or `a ≤ b` over `Int`, with the instances `Std.Int` declares.
+    fn int_rel(&mut self, rel: &str, a: &Expr, b: &Expr) -> Expr {
+        let int = Expr::cnst("Int".into(), vec![]);
+        let cls = if rel == "LT.lt" { "LT" } else { "LE" };
+        let inst_ty = Expr::app(Expr::cnst(cls.into(), vec![Level::Zero]), int.clone());
+        let live = self.m.live.clone();
+        let inst = self
+            .synth(&inst_ty, &live, 0, Pos::default())
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| Expr::cnst(format!("Int.inst{cls}").as_str().into(), vec![]));
+        Expr::apps(
+            Expr::cnst(rel.into(), vec![Level::Zero]),
+            [int, inst, a.clone(), b.clone()],
+        )
+    }
+
+    /// An `Int` fact as facts over `Nat`: both sides as `Ring.ITerm`s,
+    /// whose positive and negative parts are written out over the atoms'
+    /// `Int.posPart` and `Int.negPart` (`Int.omega_le` and friends).
+    #[allow(clippy::type_complexity)]
+    fn omega_int_fact(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        h: &Expr,
+    ) -> Option<(Vec<(Expr, Expr, Expr)>, Vec<(Expr, Expr, Expr)>)> {
+        if !self.omega_int_on() {
+            return None;
+        }
+        let (kind, a, b) = match (name, args.len()) {
+            ("LE.le", 4) if self.is_int_ty(&args[0]) => ("le", &args[2], &args[3]),
+            ("LT.lt", 4) if self.is_int_ty(&args[0]) => ("lt", &args[2], &args[3]),
+            ("Eq", 3) if self.is_int_ty(&args[0]) => ("eq", &args[1], &args[2]),
+            ("Ne", 3) if self.is_int_ty(&args[0]) => ("ne", &args[1], &args[2]),
+            ("Not", 1) => {
+                // `¬ a ≤ b` is `b < a`, `¬ a < b` is `b ≤ a` (`Int.not_le`).
+                let (ih, iargs) = args[0].unfold_apps();
+                let iname = ih.const_name().map(|n| n.to_string()).unwrap_or_default();
+                let (rel, lemma) = match (iname.as_str(), iargs.len()) {
+                    ("LE.le", 4) if self.is_int_ty(&iargs[0]) => ("LT.lt", "Int.not_le"),
+                    ("LT.lt", 4) if self.is_int_ty(&iargs[0]) => ("LE.le", "Int.not_lt"),
+                    ("Eq", 3) if self.is_int_ty(&iargs[0]) => {
+                        return self.omega_int_fact("Ne", &iargs, h);
+                    }
+                    _ => return None,
+                };
+                let (x, y) = (iargs[2].clone(), iargs[3].clone());
+                let iff = self.mk_app_const(lemma, vec![], vec![x.clone(), y.clone()]);
+                let lhs = self.mk_app_const("Not", vec![], vec![args[0].clone()]);
+                let rhs = self.int_rel(rel, &y, &x);
+                let pf =
+                    self.mk_app_const("Iff.mp", vec![], vec![lhs, rhs.clone(), iff, h.clone()]);
+                let (rh, rargs) = rhs.unfold_apps();
+                let rname = rh.const_name().map(|n| n.to_string()).unwrap_or_default();
+                return self.omega_int_fact(&rname, &rargs, &pf);
+            }
+            _ => return None,
+        };
+        let (a, b) = (self.m.instantiate(a), self.m.instantiate(b));
+        let mut atoms: Vec<Expr> = Vec::new();
+        let (ta, tb) = {
+            let pos = Pos::default();
+            let mut same = |x: &Expr, y: &Expr| self.omega_same(x, y, pos);
+            let ta = int_ring_reify(&a, &mut atoms, &mut same);
+            let tb = int_ring_reify(&b, &mut atoms, &mut same);
+            (ta, tb)
+        };
+        let int = Expr::cnst("Int".into(), vec![]);
+        let mut ctx = Expr::app(
+            Expr::cnst("List.nil".into(), vec![Level::Zero]),
+            int.clone(),
+        );
+        for x in atoms.iter().rev() {
+            ctx = Expr::apps(
+                Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                [int.clone(), x.clone(), ctx],
+            );
+        }
+        let part = |t: &Expr, s: bool| iterm_part_nat(t, s, &atoms);
+        let add = |x: Expr, y: Expr| Expr::apps(Expr::cnst("Nat.add".into(), vec![]), [x, y]);
+        let l = add(part(&ta, true), part(&tb, false));
+        let r = add(part(&tb, true), part(&ta, false));
+        let lemma = format!("Int.omega_{kind}");
+        let pf = self.mk_app_const(&lemma, vec![], vec![ctx, ta, tb, h.clone()]);
+        Some(match kind {
+            "le" => (vec![(l, r, pf)], vec![]),
+            "lt" => (vec![(self.nat_add1(&l), r, pf)], vec![]),
+            "ne" => (vec![], vec![(l, r, pf)]),
+            _ => {
+                let nat = Expr::cnst("Nat".into(), vec![]);
+                let symm = self.mk_app_const(
+                    "Eq.symm",
+                    vec![Level::succ(Level::Zero)],
+                    vec![nat, l.clone(), r.clone(), pf.clone()],
+                );
+                let p1 = self.mk_app_const("Nat.le_of_eq", vec![], vec![l.clone(), r.clone(), pf]);
+                let p2 =
+                    self.mk_app_const("Nat.le_of_eq", vec![], vec![r.clone(), l.clone(), symm]);
+                (vec![(l.clone(), r.clone(), p1), (r, l, p2)], vec![])
+            }
+        })
+    }
+
     fn omega_facts(
         &mut self,
         ty: &Expr,
@@ -8336,6 +8667,9 @@ impl<'a> Elab<'a> {
             f1.extend(f2);
             n1.extend(n2);
             return (f1, n1);
+        }
+        if let Some(r) = self.omega_int_fact(&name, &args, &h) {
+            return r;
         }
         let le = match (name.as_str(), args.len()) {
             ("LE.le", 4) if self.is_nat(&args[0]) => vec![(args[2].clone(), args[3].clone(), h)],
@@ -8433,6 +8767,10 @@ impl<'a> Elab<'a> {
     /// Refutes the facts, splitting on `a - b` and on `a ≠ b` when a
     /// linear combination alone does not do.
     fn omega_refute(&mut self, facts: &[(Expr, Expr, Expr)], pos: Pos) -> EResult<Expr> {
+        let mut facts = facts.to_vec();
+        let extra = self.omega_tighten(&facts);
+        facts.extend(extra);
+        let facts = &facts[..];
         if let Some(p) = self.omega_mod(facts) {
             return Ok(p);
         }
@@ -8441,6 +8779,126 @@ impl<'a> Elab<'a> {
         }
         let nes = self.omega_nes.clone();
         self.omega_search(facts, &nes, &[], 0, pos)
+    }
+
+    /// Tightened facts: a fact `cl + g P ≤ cr + g Q` whose variables'
+    /// coefficients have a gcd `g ≥ 2` gives `⌈(cl - cr)/g⌉ + P ≤
+    /// ⌊(cr - cl)/g⌋ + Q` (`Omega.tighten`), which Fourier–Motzkin over the
+    /// rationals would not find (`1 ≤ 3x + 6y - 3z ≤ 2` over `Int`).
+    fn omega_tighten(&mut self, facts: &[(Expr, Expr, Expr)]) -> Vec<(Expr, Expr, Expr)> {
+        let mut out = Vec::new();
+        if self.st.env.get("Omega.tighten").is_none() {
+            return out;
+        }
+        for (l, r, pf) in facts {
+            let (l, r) = (self.m.instantiate(l), self.m.instantiate(r));
+            let mut atoms: Vec<Expr> = Vec::new();
+            let mut same = |a: &Expr, b: &Expr| a == b;
+            let (tl, pl) = omega_reify(&l, &mut atoms, &mut same);
+            let (tr, pr) = omega_reify(&r, &mut atoms, &mut same);
+            if pl.iter().chain(&pr).any(|c| *c < 0) {
+                continue;
+            }
+            let g = pl
+                .iter()
+                .skip(1)
+                .chain(pr.iter().skip(1))
+                .fold(0i128, |g, &c| gcd(g, c));
+            let cl = pl.first().copied().unwrap_or(0);
+            let cr = pr.first().copied().unwrap_or(0);
+            if g < 2 || (cl - cr) % g == 0 || g > (1i128 << 62) {
+                continue;
+            }
+            let div = |p: &[i128]| {
+                let mut q: Vec<i128> = p.iter().map(|x| x / g).collect();
+                if q.is_empty() {
+                    q.push(0);
+                }
+                q[0] = 0;
+                q
+            };
+            let (pp, qq) = (div(&pl), div(&pr));
+            let u = (cl - cr).max(0) + g - 1;
+            let u = u / g;
+            let v = (cr - cl).max(0) / g;
+            let lit = |k: i128| Expr::nat(lee_core::bignum::BigNat::from_u64(k as u64));
+            let side = |k: i128, p: &[i128]| {
+                let mut e = lit(k);
+                for (i, c) in p.iter().enumerate().skip(1) {
+                    if *c != 0 {
+                        let m = Expr::apps(
+                            Expr::cnst("Nat.mul".into(), vec![]),
+                            [lit(*c), atoms[i - 1].clone()],
+                        );
+                        e = Expr::apps(Expr::cnst("Nat.add".into(), vec![]), [e, m]);
+                    }
+                }
+                e
+            };
+            let (l2, r2) = (side(u, &pp), side(v, &qq));
+            let mut atoms2 = atoms.clone();
+            let (ta2, _) = omega_reify(&l2, &mut atoms2, &mut same);
+            let (tb2, _) = omega_reify(&r2, &mut atoms2, &mut same);
+            if atoms2.len() != atoms.len() {
+                continue;
+            }
+            let nat = Expr::cnst("Nat".into(), vec![]);
+            let list = |xs: &[i128]| {
+                let mut e = Expr::app(
+                    Expr::cnst("List.nil".into(), vec![Level::Zero]),
+                    nat.clone(),
+                );
+                for x in xs.iter().rev() {
+                    e = Expr::apps(
+                        Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                        [nat.clone(), lit(*x), e],
+                    );
+                }
+                e
+            };
+            let mut ctx = Expr::app(
+                Expr::cnst("List.nil".into(), vec![Level::Zero]),
+                nat.clone(),
+            );
+            for a in atoms.iter().rev() {
+                ctx = Expr::apps(
+                    Expr::cnst("List.cons".into(), vec![Level::Zero]),
+                    [nat.clone(), a.clone(), ctx],
+                );
+            }
+            let t = self.mk_app_const(
+                "Eq.refl",
+                vec![Level::succ(Level::Zero)],
+                vec![
+                    Expr::cnst("Bool".into(), vec![]),
+                    Expr::cnst("Bool.true".into(), vec![]),
+                ],
+            );
+            let proof = self.mk_app_const(
+                "Omega.tighten",
+                vec![],
+                vec![
+                    ctx,
+                    tl,
+                    tr,
+                    ta2,
+                    tb2,
+                    lit(g),
+                    lit(cl),
+                    lit(cr),
+                    list(&pp),
+                    list(&qq),
+                    t.clone(),
+                    t.clone(),
+                    t.clone(),
+                    t.clone(),
+                    t,
+                    pf.clone(),
+                ],
+            );
+            out.push((l2, r2, proof));
+        }
+        out
     }
 
     /// An equation `l = r` (the facts `l ≤ r` and `r ≤ l`) with no
@@ -9396,6 +9854,65 @@ fn int_ring_reify(e: &Expr, atoms: &mut Vec<Expr>, same: Same) -> Expr {
         }
     };
     Expr::app(c("Ring.ITerm.var"), lit(i as u64))
+}
+
+/// The positive (`true`) or negative part of a reified `Ring.ITerm` as a
+/// `Nat` expression, as `Ring.ITerm.part` and `Ring.Term.denote` compute
+/// it: atom `i`'s parts are `Int.posPart` and `Int.negPart` of `atoms[i]`.
+fn iterm_part_nat(t: &Expr, s: bool, atoms: &[Expr]) -> Expr {
+    let c = |n: &str| Expr::cnst(n.into(), vec![]);
+    let add = |x: Expr, y: Expr| Expr::apps(c("Nat.add"), [x, y]);
+    let mul = |x: Expr, y: Expr| Expr::apps(c("Nat.mul"), [x, y]);
+    let (h, args) = t.unfold_apps();
+    let name = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+    match (name.as_str(), args.len()) {
+        ("Ring.ITerm.num", 1) => {
+            if s {
+                args[0].clone()
+            } else {
+                Expr::nat(lee_core::bignum::BigNat::from_u64(0))
+            }
+        }
+        ("Ring.ITerm.var", 1) => {
+            let i = nat_lit(&args[0]).unwrap_or(0) as usize;
+            let f = if s { "Int.posPart" } else { "Int.negPart" };
+            Expr::app(c(f), atoms[i].clone())
+        }
+        ("Ring.ITerm.add", 2) => add(
+            iterm_part_nat(&args[0], s, atoms),
+            iterm_part_nat(&args[1], s, atoms),
+        ),
+        ("Ring.ITerm.mul", 2) => {
+            let (ap, an) = (
+                iterm_part_nat(&args[0], true, atoms),
+                iterm_part_nat(&args[0], false, atoms),
+            );
+            let (bp, bn) = (
+                iterm_part_nat(&args[1], true, atoms),
+                iterm_part_nat(&args[1], false, atoms),
+            );
+            if s {
+                add(mul(ap, bp), mul(an, bn))
+            } else {
+                add(mul(ap, bn), mul(an, bp))
+            }
+        }
+        ("Ring.ITerm.neg", 1) => iterm_part_nat(&args[0], !s, atoms),
+        ("Ring.ITerm.sub", 2) => {
+            if s {
+                add(
+                    iterm_part_nat(&args[0], true, atoms),
+                    iterm_part_nat(&args[1], false, atoms),
+                )
+            } else {
+                add(
+                    iterm_part_nat(&args[0], false, atoms),
+                    iterm_part_nat(&args[1], true, atoms),
+                )
+            }
+        }
+        _ => t.clone(),
+    }
 }
 
 /// The `Int` expression a reified `Ring.ITerm` denotes, with `Int.add`,

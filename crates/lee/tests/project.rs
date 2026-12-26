@@ -735,6 +735,12 @@ fn main_args_and_status() {
         (out.status.code(), so(&out).as_str()),
         (Some(2), "args: [x, y]\n")
     );
+    // `--` after the file is not passed on (leedb #6).
+    let out = lee(&tmp, &["run", "a.lee", "--", "x", "y"]);
+    assert_eq!(
+        (out.status.code(), so(&out).as_str()),
+        (Some(2), "args: [x, y]\n")
+    );
     let out = lee(&tmp, &["run", "u.lee"]);
     assert_eq!((out.status.code(), so(&out).as_str()), (Some(0), "hi\n"));
     let out = lee(&tmp, &["run", "bad.lee"]);
