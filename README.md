@@ -4,13 +4,14 @@ English | [繁體中文](README.tw.md)
 
 Lee is a dependently typed functional language: **you can write proofs just like in Lean, while targeting Rust's execution speed**. The same language can be used to write applications, systems programs, and AI programs, and can also describe circuits.
 
-The operating system, hardware, AI, mathematics library, and desktop GUI are built with Lee in five sister projects:
+The operating system, hardware, AI, mathematics library, desktop GUI, and databases are built with Lee in six sister projects:
 
 - [leeos](https://github.com/ccc-lee/leeos): A RISC-V operating system written in Lee and proved correct.
 - [leeda](https://github.com/ccc-lee/leeda): An EDA written in Lee, covering HDL, synthesis, FPGA, and RISC-V CPU.
 - [leeai](https://github.com/ccc-lee/leeai): Tensors, automatic differentiation, and neural networks (CNN, Transformer, GPT) written in Lee.
 - [leemath](https://github.com/ccc-lee/leemath): A small mathlib for Lee, ported from lean-minilib: number theory, algebra, matrices, and real analysis.
 - [leegui](https://github.com/ccc-lee/leegui): Desktop GUI applications for Lee, through Rust and Tauri.
+- [leedb](https://github.com/ccc-lee/leedb): Databases for Lee: SQLite and full-text search (tantivy).
 
 > **Status: v1.x.** `lee` can check proofs, run programs on the VM, and compile to native executables; v1.x focuses on proof capabilities and the standard library, see the [Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md); for plans after v1.0 see the [v1.x Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md).
 
@@ -145,7 +146,7 @@ flowchart LR
 
 ## Ultimate Goal
 
-Write the RISC-V ISA specification in Lee (this project), design a CPU ([leeda](https://github.com/ccc-lee/leeda)), and write an operating system ([leeos](https://github.com/ccc-lee/leeos)); separately prove that the CPU conforms to the ISA, that the operating system conforms to its specification, and that the Lee compiler preserves semantics, compose them into a single end-to-end theorem, and then boot this operating system on that CPU (FPGA). The sister projects divide the work: Lee provides the language, proof tools, compiler, and ISA specification, [leeda](https://github.com/ccc-lee/leeda) handles the hardware, [leeos](https://github.com/ccc-lee/leeos) handles the operating system, [leeai](https://github.com/ccc-lee/leeai) handles tensors, automatic differentiation, and neural networks, [leemath](https://github.com/ccc-lee/leemath) handles the mathematics library, and [leegui](https://github.com/ccc-lee/leegui) handles desktop GUIs.
+Write the RISC-V ISA specification in Lee (this project), design a CPU ([leeda](https://github.com/ccc-lee/leeda)), and write an operating system ([leeos](https://github.com/ccc-lee/leeos)); separately prove that the CPU conforms to the ISA, that the operating system conforms to its specification, and that the Lee compiler preserves semantics, compose them into a single end-to-end theorem, and then boot this operating system on that CPU (FPGA). The sister projects divide the work: Lee provides the language, proof tools, compiler, and ISA specification, [leeda](https://github.com/ccc-lee/leeda) handles the hardware, [leeos](https://github.com/ccc-lee/leeos) handles the operating system, [leeai](https://github.com/ccc-lee/leeai) handles tensors, automatic differentiation, and neural networks, [leemath](https://github.com/ccc-lee/leemath) handles the mathematics library, [leegui](https://github.com/ccc-lee/leegui) handles desktop GUIs, and [leedb](https://github.com/ccc-lee/leedb) handles databases.
 
 ## Project Structure
 
@@ -165,7 +166,7 @@ Write the RISC-V ISA specification in Lee (this project), design a CPU ([leeda](
 
 - [Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md): Goals, core type theory, trust base, milestones M0–M14
 - [v1.x Roadmap](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md): Proof capabilities, standard library, systems programming, verification back ends
-- Operating system: [leeos](https://github.com/ccc-lee/leeos); hardware and EDA: [leeda](https://github.com/ccc-lee/leeda); AI: [leeai](https://github.com/ccc-lee/leeai); mathematics: [leemath](https://github.com/ccc-lee/leemath); GUI: [leegui](https://github.com/ccc-lee/leegui)
+- Operating system: [leeos](https://github.com/ccc-lee/leeos); hardware and EDA: [leeda](https://github.com/ccc-lee/leeda); AI: [leeai](https://github.com/ccc-lee/leeai); mathematics: [leemath](https://github.com/ccc-lee/leemath); GUI: [leegui](https://github.com/ccc-lee/leegui); databases: [leedb](https://github.com/ccc-lee/leedb)
 
 ## References
 

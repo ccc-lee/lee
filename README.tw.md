@@ -4,13 +4,14 @@
 
 Lee 是一個依賴型別的函數式語言：**可以像 Lean 一樣寫證明，執行速度則以 Rust 為目標**。同一個語言可以寫應用程式、系統程式與 AI 程式，也可以描述電路。
 
-作業系統、硬體、AI、數學函式庫與桌面 GUI 由五個姊妹專案用 Lee 完成：
+作業系統、硬體、AI、數學函式庫、桌面 GUI 與資料庫由六個姊妹專案用 Lee 完成：
 
 - [leeos](https://github.com/ccc-lee/leeos)：用 Lee 寫並證明正確的 RISC-V 作業系統。
 - [leeda](https://github.com/ccc-lee/leeda)：用 Lee 寫的 EDA，涵蓋 HDL、合成、FPGA 與 RISC-V CPU。
 - [leeai](https://github.com/ccc-lee/leeai)：用 Lee 寫的張量、自動微分與神經網路（CNN、Transformer、GPT）。
 - [leemath](https://github.com/ccc-lee/leemath)：Lee 的小型數學函式庫，移植自 lean-minilib：數論、代數、矩陣與實分析。
 - [leegui](https://github.com/ccc-lee/leegui)：用 Rust 與 Tauri 為 Lee 提供桌面 GUI 應用程式。
+- [leedb](https://github.com/ccc-lee/leedb)：Lee 的資料庫：SQLite 與全文檢索（tantivy）。
 
 > **狀態：v1.x。** `lee` 可以檢查證明、在 VM 上執行程式、編譯成原生執行檔；v1.x 的重點是證明能力與標準函式庫，見 [路線圖](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md)；v1.0 之後的規劃見 [v1.x 路線圖](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md)。
 
@@ -145,7 +146,7 @@ flowchart LR
 
 ## 最終目標
 
-用 Lee 寫 RISC-V 的 ISA 規格（本專案）、設計一顆 CPU（[leeda](https://github.com/ccc-lee/leeda)）、寫一個作業系統（[leeos](https://github.com/ccc-lee/leeos)），分別證明 CPU 符合 ISA、作業系統符合它的規格、Lee 編譯器保持語意，組合成一條端到端定理，再讓這個作業系統在這顆 CPU（FPGA）上開機。姊妹專案分工：Lee 提供語言、證明工具、編譯器與 ISA 規格，[leeda](https://github.com/ccc-lee/leeda) 負責硬體，[leeos](https://github.com/ccc-lee/leeos) 負責作業系統，[leeai](https://github.com/ccc-lee/leeai) 負責張量、自動微分與神經網路，[leemath](https://github.com/ccc-lee/leemath) 負責數學函式庫，[leegui](https://github.com/ccc-lee/leegui) 負責桌面 GUI。
+用 Lee 寫 RISC-V 的 ISA 規格（本專案）、設計一顆 CPU（[leeda](https://github.com/ccc-lee/leeda)）、寫一個作業系統（[leeos](https://github.com/ccc-lee/leeos)），分別證明 CPU 符合 ISA、作業系統符合它的規格、Lee 編譯器保持語意，組合成一條端到端定理，再讓這個作業系統在這顆 CPU（FPGA）上開機。姊妹專案分工：Lee 提供語言、證明工具、編譯器與 ISA 規格，[leeda](https://github.com/ccc-lee/leeda) 負責硬體，[leeos](https://github.com/ccc-lee/leeos) 負責作業系統，[leeai](https://github.com/ccc-lee/leeai) 負責張量、自動微分與神經網路，[leemath](https://github.com/ccc-lee/leemath) 負責數學函式庫，[leegui](https://github.com/ccc-lee/leegui) 負責桌面 GUI，[leedb](https://github.com/ccc-lee/leedb) 負責資料庫。
 
 ## 專案結構
 
@@ -165,7 +166,7 @@ flowchart LR
 
 - [路線圖](https://github.com/ccc-lee/lee/blob/main/doc/roadmap.md)：目標、核心型別論、信任基礎、里程碑 M0–M14
 - [v1.x 路線圖](https://github.com/ccc-lee/lee/blob/main/doc/roadmap1.x.md)：證明能力、標準函式庫、系統程式、驗證後端
-- 作業系統：[leeos](https://github.com/ccc-lee/leeos)；硬體與 EDA：[leeda](https://github.com/ccc-lee/leeda)；AI：[leeai](https://github.com/ccc-lee/leeai)；數學：[leemath](https://github.com/ccc-lee/leemath)；GUI：[leegui](https://github.com/ccc-lee/leegui)
+- 作業系統：[leeos](https://github.com/ccc-lee/leeos)；硬體與 EDA：[leeda](https://github.com/ccc-lee/leeda)；AI：[leeai](https://github.com/ccc-lee/leeai)；數學：[leemath](https://github.com/ccc-lee/leemath)；GUI：[leegui](https://github.com/ccc-lee/leegui)；資料庫：[leedb](https://github.com/ccc-lee/leedb)
 
 ## 參考
 
