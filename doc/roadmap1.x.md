@@ -149,14 +149,14 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 ## v1.6：系統程式
 
-- [ ] Freestanding 模式：不連結 libc、`#[no_alloc]` 子集（編譯期檢查不配置）、自訂 allocator
+- [ ] Freestanding 模式：不連結 libc（v2.18 的 `riscv64-virt` 已做到）、`#[no_alloc]` 子集（編譯期檢查不配置）、自訂 allocator
 - [ ] `volatile` 存取、inline assembly、`repr(C)`、section、linker script
 - [x] FFI 的結構參數：v2.16。欄位都是 `UInt8`…`UInt64`、`Bool` 的結構（沒有參數、不 `extends`）當 `@[extern_c]` 的參數時，C 拿到依 C 的配置（對齊與補白）排好的副本的指標（`const struct S *`，在那次呼叫期間有效）；原生與 `lee run` 都支援（`tests/ffi/struct_arg.lee`）。結構當結果還沒做
 - [x] FFI 函式庫取得行程主執行緒的掛鉤 `lee_platform_main`（GUI 事件迴圈，leegui #1、#2；原生與 `lee run`）；`lee.toml` 的 `[ffi]` 連結參數，依賴套件一併帶上（leegui #3）；`lee test --ffi`（leeai #3）
 - [x] `@[export_c]` 的 `String` 參數與結果、把 Lee 閉包交給 C 當回呼（leegui #4，低優先）：v2.15。`String` 參數是 `const char *`（Lee 複製），結果是 `malloc` 的 `char *`（C 端 `free`）（`tests/ffi/export_str.lee`）；`@[extern_c]` 的參數可以是數字到數字的函數（閉包也行，至多 4 個參數），C 拿到 handle、在那次呼叫期間用 `lee_callback(f, n, …)` 呼叫；原生執行期直接套用閉包，`lee run` 由一個小 shim 函式庫轉回 VM（`tests/ffi/closure.lee`）
 - [ ] 作業系統執行緒上的背景工作（leegui #5，像 Lean 的 `IO.asTask`）：原生執行期的參考計數不是 atomic、VM 的值是 `Rc`，所以要設計跨執行緒的值：交給工作的物件標成共用、改用 atomic 計數（Lean 的作法），VM 端每條執行緒一個 `Program`、值複製過去；在那之前 GUI 用 `Std.Thread` 把長工作切段
 - [ ] effect 追蹤：`Alloc`、`Unsafe`（`Ptr` 的使用不再完全由使用者負責）
-- [ ] 在 QEMU 上執行 Lee 編譯出的 RISC-V 64 程式（freestanding，沒有 newlib）
+- [x] 在 QEMU 上執行 Lee 編譯出的 RISC-V 64 程式（freestanding，沒有 newlib）：v2.18。`lee build --target riscv64-virt` 不再連結 newlib：`runtime/virt/libc.c`（記憶體、字串、`printf`／`strtod`、數學函數、串流到 UART）、`include/` 的標頭與 `setjmp.S`，只用 libgcc 的編譯器輔助函數（128 位元整數、quad 浮點）；浮點轉換與數學函數以 quad 精度計算再捨入成 double。`tests/virt` 的程式（計時器中斷、使用者模式工作、系統呼叫）與新的 `tests/virt/freestanding.lee`（大數、浮點輸出與數學函數，和主機上一樣）都在 QEMU 上通過
 
 **驗收**：一個不連結 libc 的 Lee 程式在 QEMU `virt` 上印出字並結束。
 

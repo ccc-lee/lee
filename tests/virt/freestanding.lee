@@ -1,0 +1,29 @@
+-- Freestanding (no newlib): numbers, floats and the math functions
+-- through runtime/virt/libc.c print as on the host.
+-- expect: hello from freestanding Lee
+-- expect: 45
+-- expect: 1267650600228229401496703205376
+-- expect: 0.30000000000000004
+-- expect: 1.4142135623730951
+-- expect: 2.718281828459045
+-- expect: 0.8414709848078965
+-- expect: 2.302585092994046
+-- expect: inf
+-- expect: 123456789.125
+-- expect: 1.4142135623730951
+-- expect: 0.4636476090008061
+-- expect: 5e-324
+def main : IO Unit := do
+  IO.println "hello from freestanding Lee"
+  IO.println (toString (List.range 10 |>.foldl (· + ·) 0))
+  IO.println (toString (2 ^ 100))
+  IO.println (toString (0.1 + 0.2 : Float))
+  IO.println (toString (Float.sqrt 2.0))
+  IO.println (toString (Float.exp 1.0))
+  IO.println (toString (Float.sin 1.0))
+  IO.println (toString (Float.log 10.0))
+  IO.println (toString (1e300 * 1e10 : Float))
+  IO.println (toString (123456789.125 : Float))
+  IO.println (toString (Float.pow 2.0 0.5))
+  IO.println (toString (Float.atan2 1.0 2.0))
+  IO.println (toString (5e-324 : Float))

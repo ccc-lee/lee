@@ -637,6 +637,7 @@ flowchart LR
 | v2.15.0 ✅ | `@[export_c]` 的 `String` 參數與結果（`const char *` 進、`malloc` 的 `char *` 出）；`@[extern_c]` 的參數可以是數字到數字的函數（閉包），C 用 `lee_callback` 呼叫，原生與 `lee run` 都支援（`lee run` 經過一個轉回 VM 的 shim 函式庫）；roadmap1.x 的相容性總檢與「留給 v2.0」整理勾選（leegui #4） | v2.15 |
 | v2.16.0 ✅ | FFI 的結構參數：欄位都是數字的結構當 `@[extern_c]` 參數，C 拿到依 C 配置（對齊、補白）排好的副本指標；原生與 `lee run` 都支援 | v2.16 |
 | v2.17.0 ✅ | 文件：語言教學 `doc/tutorial.md` 與證明教學 `doc/proofs.md`，程式碼區塊由測試逐一檢查；README 連到兩份教學 | v2.17 |
+| v2.18.0 ✅ | Freestanding RISC-V：`--target riscv64-virt` 不連結 newlib，改用 Lee 自己的小 C 函式庫（`runtime/virt/libc.c`）；浮點輸出與數學函數和主機一致 | v2.18 |
 
 ### M0：專案骨架
 

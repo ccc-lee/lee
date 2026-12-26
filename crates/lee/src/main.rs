@@ -49,9 +49,10 @@ commands:
   build --target riscv64 FILE  cross-compile for bare RISC-V 64 with
                              riscv64-unknown-elf-gcc (or $LEE_TARGET_CC);
                              run it with `spike pk OUT`
-  build --target riscv64-virt FILE  the same, bare metal on QEMU `virt`:
-                             qemu-system-riscv64 -machine virt -bios none
-                             -m 512M -nographic -kernel OUT
+  build --target riscv64-virt FILE  the same, bare metal on QEMU `virt`
+                             and freestanding (no newlib: Lee's own small
+                             C library): qemu-system-riscv64 -machine virt
+                             -bios none -m 512M -nographic -kernel OUT
   check --all-errors FILE    go on after an error: report every failed declaration
   run --no-eval FILE         run `main` only, without the `#eval` commands
   run --eval-from LINE FILE  run only the `#eval`s from line LINE on, and `main` if it
@@ -535,11 +536,28 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
     // the main stack.
     let bare = o.target.is_some();
     // `riscv64-virt`: bare metal on QEMU `virt` (machine mode, no proxy
-    // kernel): our start code, system calls and memory map.
-    let virt: Vec<std::ffi::OsString> = if o.target.as_deref() == Some("riscv64-virt") {
+    // kernel), freestanding: our start code, machine glue, memory map and
+    // C library (runtime/virt/libc.c and include/), no newlib; libgcc
+    // only for the compiler's helpers (128-bit integers, quad floats).
+    let is_virt = o.target.as_deref() == Some("riscv64-virt");
+    let virt: Vec<std::ffi::OsString> = if is_virt {
         let v = rt.join("virt");
+        let cc =
+            std::env::var("LEE_TARGET_CC").unwrap_or_else(|_| "riscv64-unknown-elf-gcc".into());
+        let gcc_inc = std::process::Command::new(&cc)
+            .arg("-print-file-name=include")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
         vec![
             "-mcmodel=medany".into(),
+            "-ffreestanding".into(),
+            "-nostdinc".into(),
+            "-isystem".into(),
+            v.join("include").into(),
+            "-isystem".into(),
+            gcc_inc.into(),
             "-nostartfiles".into(),
             "-nostdlib".into(),
             "-Wl,--no-warn-rwx-segments".into(),
@@ -547,9 +565,9 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
             v.join("link.ld").into(),
             v.join("crt.S").into(),
             v.join("trap.S").into(),
+            v.join("setjmp.S").into(),
             v.join("sys.c").into(),
-            "-lc".into(),
-            "-lm".into(),
+            v.join("libc.c").into(),
             "-lgcc".into(),
         ]
     } else {
@@ -576,7 +594,9 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         .args(deps::ffi_build())
         .args(&virt)
         .args(["-o", &out])
-        .args(if bare {
+        .args(if is_virt {
+            &[][..]
+        } else if bare {
             &["-lm"][..]
         } else {
             &["-lpthread", "-lm"]
