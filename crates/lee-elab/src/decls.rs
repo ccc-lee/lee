@@ -3443,6 +3443,7 @@ fn inherited_accessors(
                 }
             };
             add(st, &cmd, pos)?;
+            st.inherited_acc.insert(acc);
         }
     }
     Ok(())

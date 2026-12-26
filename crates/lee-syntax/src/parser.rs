@@ -2407,10 +2407,8 @@ impl Parser {
                 if names.is_empty() {
                     return self.err("`unfold` needs a name");
                 }
+                // `unfold f at h₁ h₂ ⊢`: each location in turn (#37).
                 let locs = self.tac_ats()?;
-                if locs.len() > 1 {
-                    return self.err("this tactic takes one location");
-                }
                 k(self.at_each(locs, true, pos, |at| TacticKind::Unfold(names.clone(), at)))
             }
             "have" | "haveI" => {

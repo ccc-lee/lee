@@ -3868,7 +3868,20 @@ impl<'a> Elab<'a> {
         } else {
             target.clone()
         };
+        let mut search = search;
         let mut found = self.find_instance(&search, &lhs, pos)?;
+        if found.is_none() && !self.st.inherited_acc.is_empty() {
+            // Inherited accessors as the parent's (`D.inv x` is
+            // `C.inv x`, by definition): the target, then the pattern.
+            let s2 = unfold_inherited(self.st, &search);
+            let l2 = unfold_inherited(self.st, &self.m.instantiate(&lhs));
+            if s2 != search || l2 != lhs {
+                if let Some(f) = self.find_instance(&s2, &l2, pos)? {
+                    found = Some(f);
+                    search = s2;
+                }
+            }
+        }
         let mut lhs = lhs;
         if found.is_none() {
             // The pattern up to beta (`(fun _ => 0) x` as `0`), as the
@@ -10474,4 +10487,40 @@ fn fs_undiv(e: &Expr, rty: &Expr, mk: &dyn Fn(Expr, Expr) -> Expr) -> Expr {
             .map(|a| fs_undiv(a, rty, mk))
             .collect::<Vec<_>>(),
     )
+}
+
+/// Every inherited accessor applied in `e` (`D.inv α inst x`) unfolded to
+/// the parent's (`C.inv α (D.toC α inst) x`).
+fn unfold_inherited(st: &crate::State, e: &Expr) -> Expr {
+    match e.kind() {
+        Kind::App(..) | Kind::Const(..) => {
+            let (h, args) = e.unfold_apps();
+            let args: Vec<Expr> = args.iter().map(|a| unfold_inherited(st, a)).collect();
+            if let Kind::Const(n, ls) = h.kind() {
+                if st.inherited_acc.contains(n) {
+                    if let Some(d) = st.env.get(n) {
+                        if let Some(v) = d.value() {
+                            let v = v.instantiate_levels(&d.lparams, ls);
+                            return head_beta(&Expr::apps(v, args));
+                        }
+                    }
+                }
+            }
+            if args.is_empty() {
+                return e.clone();
+            }
+            Expr::apps(unfold_inherited(st, &h), args)
+        }
+        Kind::Lam(b, t, body) => Expr::lam(
+            b.clone(),
+            unfold_inherited(st, t),
+            unfold_inherited(st, body),
+        ),
+        Kind::Pi(b, t, body) => Expr::pi(
+            b.clone(),
+            unfold_inherited(st, t),
+            unfold_inherited(st, body),
+        ),
+        _ => e.clone(),
+    }
 }

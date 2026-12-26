@@ -1,0 +1,62 @@
+-- v2.8: leemath #35, #37, #38, #39.
+import Std.List
+
+namespace V28
+
+-- #35: an instance field given a theorem with implicit and instance
+-- arguments, while the parent fields are still holes.
+class C (α : Type) where
+  z : α
+
+class P (β : Type) extends Zero β, One β where
+  zero_ne_one : (0 : β) ≠ 1
+
+structure W (α : Type) where
+  v : Bool
+
+instance {α : Type} [C α] : Zero (W α) := ⟨⟨false⟩⟩
+
+theorem w_ne {α : Type} [C α] : (0 : W α) ≠ ⟨true⟩ := fun h => Bool.false_ne_true (congrArg W.v h)
+
+instance {α : Type} [C α] : P (W α) where
+  zero := 0
+  one := ⟨true⟩
+  zero_ne_one := w_ne
+
+-- #37: `unfold` at several locations.
+def Q (n : Nat) : Prop := n = n
+
+theorem t37 (a b : Nat) (h1 : Q a) (h2 : Q b) : a = a ∧ b = b := by
+  unfold Q at h1 h2
+  exact ⟨h1, h2⟩
+
+theorem t37b (a : Nat) (h1 : Q a) : Q a := by
+  unfold Q at h1 ⊢
+  exact h1
+
+-- #38: `rw` sees an inherited accessor as the parent's.
+class CI (α : Type) where
+  inv : α → α
+  inv_inv : ∀ x : α, inv (inv x) = x
+
+class DI (α : Type) extends CI α where
+  le : α → α → Prop
+
+namespace DI
+variable {α : Type} [DI α]
+theorem keep (x : α) : inv (inv x) = inv (inv x) := rfl
+end DI
+
+theorem t38 {α : Type} [DI α] (x : α) : CI.inv (CI.inv x) = x := by
+  have h := DI.keep x
+  rw [CI.inv_inv] at h
+  exact CI.inv_inv x
+
+-- #39: core lemmas.
+example (p q : Prop) (h : p ∨ q) (hp : ¬p) : q := h.resolve_left hp
+example (p q : Prop) (h : p ∨ q) (hq : ¬q) : p := h.resolve_right hq
+example (a : Nat) (l : List Nat) : a :: l ≠ [] := List.cons_ne_nil a l
+example (a : Nat) (l : List Nat) : (a :: l).length = l.length + 1 := List.length_cons a l
+example (l : List Nat) : List.foldr (· + ·) 0 (1 :: l) = 1 + List.foldr (· + ·) 0 l := List.foldr_cons _ _ _ _
+
+end V28

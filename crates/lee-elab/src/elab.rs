@@ -2003,11 +2003,15 @@ impl<'a> Elab<'a> {
                 // not fit yet, try it again after them.
                 let mk = self.m.mark();
                 let pb = self.pending_by.len();
+                // The instances that attempt asked for go with it (leemath
+                // #35: `zero_ne_one := t` left `[C ?α]` behind, `?α` undone).
+                let pi = self.pending_inst.len();
                 match self.check(s, &d) {
                     Ok(v) => Ok(v),
                     Err(_) => {
                         self.m.rollback(mk);
                         self.pending_by.truncate(pb);
+                        self.pending_inst.truncate(pi);
                         let h = self.m.new_mvar(d.clone(), MOrigin::Natural);
                         postponed.push((h.clone(), s, d));
                         Ok(h)

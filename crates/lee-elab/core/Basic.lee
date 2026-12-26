@@ -219,6 +219,26 @@ theorem Or.imp {a b c d : Prop} (f : a → c) (g : b → d) (h : a ∨ b) : c �
   | .inl ha => .inl (f ha)
   | .inr hb => .inr (g hb)
 
+theorem Or.resolve_left {a b : Prop} (h : a ∨ b) (na : ¬a) : b :=
+  match h with
+  | .inl ha => absurd ha na
+  | .inr hb => hb
+
+theorem Or.resolve_right {a b : Prop} (h : a ∨ b) (nb : ¬b) : a :=
+  match h with
+  | .inl ha => ha
+  | .inr hb => absurd hb nb
+
+theorem Or.neg_resolve_left {a b : Prop} (h : ¬a ∨ b) (ha : a) : b :=
+  match h with
+  | .inl na => absurd ha na
+  | .inr hb => hb
+
+theorem Or.neg_resolve_right {a b : Prop} (h : a ∨ ¬b) (nb : b) : a :=
+  match h with
+  | .inl ha => ha
+  | .inr hb => absurd nb hb
+
 theorem And.symm {a b : Prop} (h : a ∧ b) : b ∧ a := ⟨h.2, h.1⟩
 
 theorem Ne.symm {α : Sort u} {a b : α} (h : a ≠ b) : b ≠ a := fun e => h (Eq.symm e)

@@ -4,6 +4,26 @@ import Std.Arith
 
 namespace List
 
+-- leemath #39, #41: the constructor equations and `cons_ne_nil`.
+theorem cons_ne_nil {α : Type u} (a : α) (l : List α) : a :: l ≠ [] := fun h => by cases h
+
+@[simp] theorem length_nil {α : Type u} : ([] : List α).length = 0 unfolding List.length := rfl
+
+@[simp] theorem length_cons {α : Type u} (a : α) (l : List α) :
+    (a :: l).length = l.length + 1 unfolding List.length := rfl
+
+@[simp] theorem foldr_nil {α : Type u} {β : Type v} (f : α → β → β) (b : β) :
+    List.foldr f b [] = b unfolding List.foldr := rfl
+
+@[simp] theorem foldr_cons {α : Type u} {β : Type v} (f : α → β → β) (b : β) (a : α) (l : List α) :
+    List.foldr f b (a :: l) = f a (List.foldr f b l) unfolding List.foldr := rfl
+
+@[simp] theorem foldl_nil {α : Type u} {β : Type v} (f : β → α → β) (b : β) :
+    List.foldl f b [] = b unfolding List.foldl := rfl
+
+@[simp] theorem foldl_cons {α : Type u} {β : Type v} (f : β → α → β) (b : β) (a : α) (l : List α) :
+    List.foldl f b (a :: l) = List.foldl f (f b a) l unfolding List.foldl := rfl
+
 @[simp] theorem nil_append {α : Type u} (as : List α) : [] ++ as = as unfolding List.append := rfl
 
 @[simp] theorem cons_append {α : Type u} (a : α) (as bs : List α) : (a :: as) ++ bs = a :: (as ++ bs)

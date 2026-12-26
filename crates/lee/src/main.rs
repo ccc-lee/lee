@@ -52,6 +52,7 @@ commands:
   build --target riscv64-virt FILE  the same, bare metal on QEMU `virt`:
                              qemu-system-riscv64 -machine virt -bios none
                              -m 512M -nographic -kernel OUT
+  check --all-errors FILE    go on after an error: report every failed declaration
   run --no-eval FILE         run `main` only, without the `#eval` commands
   run --eval-from LINE FILE  run only the `#eval`s from line LINE on, and `main` if it
                              is defined there; earlier declarations are checked and
@@ -98,6 +99,8 @@ struct Opts {
     eval_from: Option<u32>,
     /// `--eval-last`: only the last `#eval`.
     eval_last: bool,
+    /// `--all-errors`: go on after a failed declaration, report every error.
+    all_errors: bool,
     out: Option<String>,
     files: Vec<String>,
     /// `--ffi PATH`: C code for `@[extern_c]` functions.
@@ -117,6 +120,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         no_eval: false,
         eval_from: None,
         eval_last: false,
+        all_errors: false,
         out: None,
         files: vec![],
         ffi: vec![],
@@ -128,6 +132,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         match a.as_str() {
             "--no-eval" => o.no_eval = true,
             "--eval-last" => o.eval_last = true,
+            "--all-errors" => o.all_errors = true,
             "--eval-from" => {
                 let n = it.next().ok_or("`--eval-from` needs a line number")?;
                 o.eval_from = Some(
@@ -186,6 +191,31 @@ fn elaborate(o: &Opts) -> Result<lee_elab::Elaborator, ExitCode> {
         }
     };
     let mut el = lee_elab::Elaborator::new();
+    if o.all_errors {
+        // Every declaration, each failed one reported (leemath #40).
+        let ds = el.elab_file_all(file, &src);
+        if !ds.is_empty() {
+            for d in &ds {
+                if o.json {
+                    eprintln!("{}", d.to_json());
+                } else {
+                    eprint!("{}", render(d));
+                }
+            }
+            if !o.json {
+                eprintln!("{} error{}", ds.len(), if ds.len() == 1 { "" } else { "s" });
+            }
+            return Err(ExitCode::from(1));
+        }
+        for m in &el.st.messages {
+            if o.core || o.ir {
+                eprintln!("{m}");
+            } else {
+                println!("{m}");
+            }
+        }
+        return Ok(el);
+    }
     match el.elab_file(file, &src) {
         Ok(()) => {
             for m in &el.st.messages {
@@ -363,6 +393,7 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
         no_eval: false,
         eval_from: None,
         eval_last: false,
+        all_errors: false,
         out: Some(tmp.to_string_lossy().into_owned()),
         files: vec![src.to_string_lossy().into_owned()],
         ffi: vec![],
@@ -465,6 +496,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
                 no_eval: true,
                 eval_from: None,
                 eval_last: false,
+                all_errors: false,
                 out: None,
                 ffi: vec![],
                 target: None,

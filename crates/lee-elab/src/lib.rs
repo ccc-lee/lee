@@ -160,6 +160,9 @@ pub struct State {
     pub instances: HashMap<Name, Vec<Name>>,
     /// `instance (priority := n)`; absent means 1000.
     pub inst_prio: HashMap<Name, u32>,
+    /// Accessors a structure inherits from a parent (`D.inv`, an `abbrev`
+    /// of `C.inv (D.toC self)`): `rw` sees through them (leemath #38).
+    pub inherited_acc: std::collections::HashSet<Name>,
     /// `scoped instance`s and their namespaces: used only while it is open.
     pub inst_scoped: HashMap<Name, String>,
     /// How many leading binders of the declaration being elaborated came
@@ -359,6 +362,7 @@ impl Elaborator {
             var_prefix: 0,
             def_vars: HashMap::new(),
             inst_prio: HashMap::new(),
+            inherited_acc: std::collections::HashSet::new(),
             simp_lemmas: Vec::new(),
             tac_unfold: std::cell::RefCell::new(Vec::new()),
             eq_ns: std::cell::RefCell::new(Vec::new()),

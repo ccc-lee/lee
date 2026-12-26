@@ -653,3 +653,30 @@ fn eval_from() {
     );
     assert_eq!(ok(&lee(&tmp, &["run", "--eval-last", "nb2.lee"])), "144\n");
 }
+
+/// `lee check --all-errors` reports every failed declaration (leemath #40).
+#[test]
+fn all_errors() {
+    let tmp = scratch("allerrors");
+    std::fs::write(
+        tmp.join("e.lee"),
+        "theorem a1 : 1 + 1 = 3 := rfl\n\ntheorem ok : 1 + 1 = 2 := rfl\n\ntheorem a2 : 2 + 2 = 5 := rfl\n",
+    )
+    .unwrap();
+    let one = lee(&tmp, &["check", "e.lee"]);
+    assert_eq!(one.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&one.stderr)
+            .matches(": error:")
+            .count(),
+        1
+    );
+    let all = lee(&tmp, &["check", "--all-errors", "e.lee"]);
+    assert_eq!(all.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&all.stderr);
+    assert_eq!(err.matches(": error:").count(), 2, "{err}");
+    assert!(
+        err.contains("e.lee:1:") && err.contains("e.lee:5:"),
+        "{err}"
+    );
+}
