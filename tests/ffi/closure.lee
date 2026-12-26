@@ -1,0 +1,17 @@
+-- A Lee function, closures included, handed to C (leegui #4): C gets a
+-- handle and calls it with `lee_callback(f, n, args…)`.
+
+@[extern_c "lee_test_sum_map"]
+opaque sumMap (f : UInt64 → UInt64) (n : UInt64) : UInt64
+
+@[extern_c "lee_test_fold"]
+opaque fold (g : UInt64 → UInt64 → UInt64) (z n : UInt64) : UInt64
+
+def main : IO Unit := do
+  let k : UInt64 := UInt64.ofNat 10
+  -- a closure over `k`
+  IO.println (toString (sumMap (fun x => x * x + k) (UInt64.ofNat 4)).toNat)
+  IO.println (toString (fold (fun a b => a * UInt64.ofNat 10 + b) (UInt64.ofNat 0) (UInt64.ofNat 5)).toNat)
+
+-- expect: 54
+-- expect: 12345

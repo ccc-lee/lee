@@ -575,11 +575,13 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
   -- `Array UInt8`: a pointer and a length; as a result, the length's address last.
   let cargs := ks.foldr (fun p acc =>
     if p.2 == 's' then ("(uint64_t)(uintptr_t)s" ++ toString p.1) :: acc
+    else if p.2 == 'f' then ("(uint64_t)" ++ a p.1) :: acc
     else if p.2 == 'b' then ("(uint64_t)(uintptr_t)b" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
     else ("lee_ffi_arg(" ++ a p.1 ++ ")") :: acc)
     (if ret == 'b' then ["(uint64_t)(uintptr_t)&rn"] else [])
   let post := String.join (strs.map (fun p => "free(s" ++ toString p.1 ++ "); "))
     ++ String.join (byts.map (fun p => "free(b" ++ toString p.1 ++ "); "))
+    ++ String.join ((ks.filter (fun p => p.2 == 'f')).map (fun p => "lee_dec(" ++ a p.1 ++ "); "))
   let result :=
     if ret == 's' then "lee_ffi_str_ret(r)"
     else if ret == 'b' then "lee_ffi_bytes_ret(r, rn)"
@@ -592,12 +594,29 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
     ++ "uint64_t r = " ++ sym ++ "(" ++ ", ".intercalate cargs ++ "); "
     ++ post ++ "return " ++ result ++ "; }")
 
-/-- An exported C function running the Lee function `c` of `n` arguments. -/
-def ffiExport (o : Out) (sym c : String) (n : Nat) : Out :=
-  let args := ", ".intercalate ((List.range n).map (fun i => "lee_ffi_ret(a" ++ toString i ++ ")"))
-  line o ("uint64_t " ++ sym ++ "(" ++ u64Params n ++ ") { return lee_ffi_arg(" ++ c ++ "(" ++ args ++ ")); }")
+/-- The code of argument `i` (`n` when the codes are missing). -/
+def exportCode (codes : String) (i : Nat) : Char :=
+  match codes.toList.drop i with
+  | ch :: _ => ch
+  | [] => 'n'
 
-def compile (items0 : List Item) (exports : List (String × String × Nat))
+/-- An exported C function running the Lee function `c` of `n` arguments:
+a string argument is a `const char *` copied into a Lee string, a string
+result a `malloc`ed copy the caller frees. -/
+def ffiExport (o : Out) (sym c : String) (n : Nat) (codes : String) : Out :=
+  let isStr := fun (i : Nat) => exportCode codes i == 's'
+  let params := if n == 0 then "void" else ", ".intercalate ((List.range n).map (fun i =>
+    (if isStr i then "const char *a" else "uint64_t a") ++ toString i))
+  let args := ", ".intercalate ((List.range n).map (fun i =>
+    if isStr i then "lee_ffi_str_ret((uint64_t)(uintptr_t)a" ++ toString i ++ ")"
+    else "lee_ffi_ret(a" ++ toString i ++ ")"))
+  let call := c ++ "(" ++ args ++ ")"
+  if isStr n then
+    line o ("char *" ++ sym ++ "(" ++ params ++ ") { return lee_ffi_str_arg(" ++ call ++ "); }")
+  else
+    line o ("uint64_t " ++ sym ++ "(" ++ params ++ ") { return lee_ffi_arg(" ++ call ++ "); }")
+
+def compile (items0 : List Item) (exports : List (String × String × Nat × String))
     (shape : Bool × Bool) : String :=
   let kn := items0.foldl knownItem ⟨HashMap.empty, HashMap.empty⟩
   let items := items0.map (fun it => match it with
@@ -664,7 +683,7 @@ def compile (items0 : List Item) (exports : List (String × String × Nat))
   let start : String := if shape.2 then "lee_set_exit(" ++ call ++ ")" else call
   -- `@[export_c]` functions.
   let o := exports.foldl (fun o e => match g.get? e.2.1 with
-    | some (.fn c a) => if a == e.2.2 then ffiExport o e.1 c a else line o ("#error export " ++ e.1)
+    | some (.fn c a) => if a == e.2.2.1 then ffiExport o e.1 c a e.2.2.2 else line o ("#error export " ++ e.1)
     | _ => line o ("#error export " ++ e.1)) o
   let o := line o ("static rv run(void) { init_lits(); return " ++ start ++ "; }")
   let o := line o "int main(int argc, char **argv) { return lee_main(argc, argv, run); }"

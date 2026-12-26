@@ -535,6 +535,18 @@ uint64_t lee_ffi_arg(rv a) {
 
 rv lee_ffi_ret(uint64_t x) { return from_u128(x); }
 
+uint64_t lee_callback(uint64_t f, uint32_t n, ...) {
+    rv args[8];
+    if (n > 8) lee_panic("ffi: a callback takes at most 8 arguments");
+    va_list ap;
+    va_start(ap, n);
+    for (uint32_t i = 0; i < n; i++) args[i] = lee_ffi_ret(va_arg(ap, uint64_t));
+    va_end(ap);
+    rv g = (rv)f;
+    lee_inc(g);
+    return lee_ffi_arg(lee_apply_arr(g, n, args));
+}
+
 rv lee_Nat_add_big(rv a, rv b) {
     uint64_t x, y;
     if (to_u64(a, &x) && to_u64(b, &y)) {

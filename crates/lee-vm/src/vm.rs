@@ -1337,7 +1337,14 @@ impl Machine {
             Prim::Ffi(i) => {
                 let sig = crate::ffi::sig(i);
                 let mut args = Vec::with_capacity(sig.args.len());
+                let mut fns: Vec<Value> = Vec::new();
                 for (k, c) in sig.args.iter().enumerate() {
+                    if *c == b'f' {
+                        // A Lee function: C gets a handle into `fns`.
+                        fns.push(self.stack[base + k].clone());
+                        args.push(crate::ffi::Arg::Num(fns.len() as u64));
+                        continue;
+                    }
                     if *c == b'b' {
                         let items = self.stack[base + k]
                             .clone()
@@ -1377,7 +1384,45 @@ impl Machine {
                         .flush()
                         .map_err(|e| format!("runtime error: {e}"))?;
                 }
-                match crate::ffi::call_with(i, &args)? {
+                // Lee functions handed to C: `lee_callback` runs them here,
+                // re-entering the VM; an error stops at the end of the call.
+                let cb_err: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+                let prev = if fns.is_empty() {
+                    None
+                } else {
+                    let vm: *mut Self = self;
+                    let err = cb_err.clone();
+                    let fns = std::mem::take(&mut fns);
+                    let h: crate::ffi::Handler = Box::new(move |f, xs| {
+                        let Some(g) = fns.get((f as usize).wrapping_sub(1)).cloned() else {
+                            *err.borrow_mut() = Some("ffi: `lee_callback` got a bad handle".into());
+                            return 0;
+                        };
+                        let a = xs
+                            .iter()
+                            .map(|&x| Value::nat(lee_core::bignum::BigNat::from_u64(x)))
+                            .collect();
+                        // SAFETY: the VM is not used by this frame while the C
+                        // function runs; the callback runs on this thread
+                        // during that call.
+                        match unsafe { &mut *vm }.call(g, a) {
+                            Ok(v) => v.to_big().and_then(|n| n.to_u64()).unwrap_or(0),
+                            Err(e) => {
+                                err.borrow_mut().get_or_insert(e);
+                                0
+                            }
+                        }
+                    });
+                    Some(crate::ffi::HANDLER.with(|c| c.borrow_mut().replace(h)))
+                };
+                let res = crate::ffi::call_with(i, &args);
+                if let Some(p) = prev {
+                    crate::ffi::HANDLER.with(|c| *c.borrow_mut() = p);
+                }
+                if let Some(e) = cb_err.borrow_mut().take() {
+                    return Err(e);
+                }
+                match res? {
                     crate::ffi::Ret::Num(r) => Value::nat(lee_core::bignum::BigNat::from_u64(r)),
                     crate::ffi::Ret::Str(s) => Value::string(&s),
                     crate::ffi::Ret::Unit => Value::Tag(0),

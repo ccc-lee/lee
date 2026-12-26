@@ -1,0 +1,23 @@
+-- native-only
+-- `@[export_c]` with `String` arguments and results: C passes a
+-- `const char *` (Lee copies it) and gets a `malloc`ed `char *` it frees.
+
+def rep : Nat → String → String
+  | 0, _ => ""
+  | k + 1, s => s ++ rep k s
+
+@[export_c "lee_greet"]
+def greet (name : String) (times : UInt64) : String := rep times.toNat ("hi " ++ name ++ "! ")
+
+@[export_c "lee_len"]
+def len (s : String) : UInt64 := UInt64.ofNat s.length
+
+@[extern_c "lee_test_greet_len"]
+opaque greetLen (n : UInt64) : UInt64
+
+def main : IO Unit := do
+  IO.println s!"[{greet "Lee" (UInt64.ofNat 2)}]"
+  IO.println (toString (greetLen (UInt64.ofNat 3)).toNat)
+
+-- expect: [hi Lee! hi Lee! ]
+-- expect: 36

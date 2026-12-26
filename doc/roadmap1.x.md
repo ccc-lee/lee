@@ -153,7 +153,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] `volatile` 存取、inline assembly、`repr(C)`、section、linker script
 - [ ] FFI 的結構參數
 - [x] FFI 函式庫取得行程主執行緒的掛鉤 `lee_platform_main`（GUI 事件迴圈，leegui #1、#2；原生與 `lee run`）；`lee.toml` 的 `[ffi]` 連結參數，依賴套件一併帶上（leegui #3）；`lee test --ffi`（leeai #3）
-- [ ] `@[export_c]` 的 `String` 參數與結果、把 Lee 閉包交給 C 當回呼（leegui #4，低優先）
+- [x] `@[export_c]` 的 `String` 參數與結果、把 Lee 閉包交給 C 當回呼（leegui #4，低優先）：v2.15。`String` 參數是 `const char *`（Lee 複製），結果是 `malloc` 的 `char *`（C 端 `free`）（`tests/ffi/export_str.lee`）；`@[extern_c]` 的參數可以是數字到數字的函數（閉包也行，至多 4 個參數），C 拿到 handle、在那次呼叫期間用 `lee_callback(f, n, …)` 呼叫；原生執行期直接套用閉包，`lee run` 由一個小 shim 函式庫轉回 VM（`tests/ffi/closure.lee`）
 - [ ] 作業系統執行緒上的背景工作（leegui #5，像 Lean 的 `IO.asTask`）：原生執行期的參考計數不是 atomic、VM 的值是 `Rc`，所以要設計跨執行緒的值：交給工作的物件標成共用、改用 atomic 計數（Lean 的作法），VM 端每條執行緒一個 `Program`、值複製過去；在那之前 GUI 用 `Std.Thread` 把長工作切段
 - [ ] effect 追蹤：`Alloc`、`Unsafe`（`Ptr` 的使用不再完全由使用者負責）
 - [ ] 在 QEMU 上執行 Lee 編譯出的 RISC-V 64 程式（freestanding，沒有 newlib）
@@ -205,8 +205,8 @@ Lee 這邊只做：
 ## v1.12：收尾
 
 - [ ] 文件：語言教學、標準函式庫參考（`lee doc`）、證明教學
-- [ ] 相容性總檢：v1.0 的相容性測試集與所有 v1.x 的範例
-- [ ] 整理[留給 v2.0](#留給-v20)，決定 v2.0 的範圍
+- [x] 相容性總檢：v1.0 的相容性測試集與所有 v1.x 的範例：v2.14 的完整測試中，`tests/compat` 的 72 個 v1.0 程式與 `tests/accept`、`tests/run`、`tests/reject` 的 v1.x 範例全部通過（v2.0 改了 `rw` 收尾的透明度，依賴舊行為的證明已一併修好，見留給 v2.0）
+- [x] 整理[留給 v2.0](#留給-v20)，決定 v2.0 的範圍：2026-12-26 決定 v2.x 的主題是數學證明（以 leemath 為驗收），留給 v2.0 的項目已全部完成（v2.0–v2.12）
 
 ## 作業系統交給 leeos
 

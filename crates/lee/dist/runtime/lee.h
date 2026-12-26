@@ -75,6 +75,10 @@ char *lee_ffi_str_arg(rv a);
 rv lee_ffi_str_ret(uint64_t p);
 uint8_t *lee_ffi_bytes_arg(rv a, uint64_t *len);
 rv lee_ffi_bytes_ret(uint64_t p, uint64_t len);
+/* Calls a Lee function handed to C (`@[extern_c]` argument of type
+   `UInt64 → … → UInt64`) with `n` numbers; the handle is valid during
+   the call that received it. */
+uint64_t lee_callback(uint64_t f, uint32_t n, ...);
 
 /* Primitives, by their VM names (`.` and `?`, `!` spelled out). */
 rv lee_Nat_add_big(rv a, rv b);

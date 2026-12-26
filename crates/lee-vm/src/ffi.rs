@@ -48,7 +48,7 @@ impl Sig {
             None => (r, false),
         };
         let args = a.as_bytes().to_vec();
-        if !args.iter().all(|c| matches!(c, b'n' | b's' | b'b')) {
+        if !args.iter().all(|c| matches!(c, b'n' | b's' | b'b' | b'f')) {
             return None;
         }
         let ret = match r.as_bytes() {
@@ -221,8 +221,61 @@ fn load_libs(t: &mut Table) -> Result<(), String> {
         }
     }
     t.libs_loaded = true;
+    register_callback();
     Ok(())
 }
+
+/// The VM's handler for `lee_callback` during a C call that received Lee
+/// functions: the handle (1 + its index among them) and the arguments.
+pub type Handler = Box<dyn FnMut(u64, &[u64]) -> u64>;
+
+thread_local! {
+    /// Set by the VM around a C call that receives Lee functions.
+    pub static HANDLER: std::cell::RefCell<Option<Handler>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What `lee_callback` (in the shim library `lee run` builds with `--ffi`
+/// C files) calls: the current handler, taken out while it runs so that a
+/// nested C call can install its own.
+extern "C" fn vm_callback_entry(f: u64, n: u32, args: *const u64) -> u64 {
+    let xs: Vec<u64> = if n == 0 || args.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: the shim passes `n` (at most 8) arguments it copied.
+        unsafe { std::slice::from_raw_parts(args, n.min(MAX_ARGS as u32) as usize) }.to_vec()
+    };
+    let Some(mut h) = HANDLER.with(|c| c.borrow_mut().take()) else {
+        return 0;
+    };
+    let r = h(f, &xs);
+    HANDLER.with(|c| *c.borrow_mut() = Some(h));
+    r
+}
+
+/// Gives the shim library, if loaded, the VM's entry for `lee_callback`.
+fn register_callback() {
+    let c = CString::new("lee_vm_set_callback").unwrap();
+    // SAFETY: as in `resolve`.
+    let p = unsafe { dlsym(dlopen(std::ptr::null(), RTLD_NOW), c.as_ptr()) };
+    if p.is_null() {
+        return;
+    }
+    type Entry = extern "C" fn(u64, u32, *const u64) -> u64;
+    // SAFETY: the shim defines `void lee_vm_set_callback(entry)`.
+    let set: extern "C" fn(Entry) = unsafe { std::mem::transmute(p) };
+    set(vm_callback_entry);
+}
+
+/// The C source of the shim library: `lee_callback` forwards to the VM.
+pub const CALLBACK_SHIM: &str = "#include <stdint.h>\n#include <stdarg.h>\n\
+static uint64_t (*lee_vm_handler)(uint64_t, uint32_t, const uint64_t *);\n\
+void lee_vm_set_callback(uint64_t (*h)(uint64_t, uint32_t, const uint64_t *)) { lee_vm_handler = h; }\n\
+uint64_t lee_callback(uint64_t f, uint32_t n, ...) {\n\
+    uint64_t a[8]; va_list ap; va_start(ap, n);\n\
+    for (uint32_t i = 0; i < n && i < 8; i++) a[i] = va_arg(ap, uint64_t);\n\
+    va_end(ap);\n\
+    return lee_vm_handler ? lee_vm_handler(f, n < 8 ? n : 8, a) : 0;\n\
+}\n";
 
 /// The `lee_platform_main` hook of the `--ffi` libraries, if one defines
 /// it: `int lee_platform_main(int argc, char **argv, void (*run_lee)(void))`

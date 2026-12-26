@@ -231,7 +231,9 @@ pub struct State {
     pub src: String,
     /// `@[export_c "sym"]`: the C symbol, the Lee function taking and
     /// returning `Nat`s that it runs, and its arity.
-    pub exports: Vec<(String, String, usize)>,
+    /// `@[export_c]`: the C symbol, the wrapper, its arity, and the codes
+    /// of its arguments and result (`n` a number, `s` a string).
+    pub exports: Vec<(String, String, usize, String)>,
     pub importing: Vec<String>,
     /// Two-pass elaboration of `partial def` groups: 1 adds the kernel
     /// declarations only, 2 elaborates the runtime bodies only.

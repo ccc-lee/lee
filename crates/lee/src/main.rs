@@ -483,8 +483,8 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
                 shape.0 as u8, shape.1 as u8
             ));
             // `@[export_c]`: the C symbol, the function it runs, its arity.
-            for (sym, f, n) in &el.st.exports {
-                t.push_str(&format!("(export \"{sym}\" \"{f}\" {n})\n"));
+            for (sym, f, n, codes) in &el.st.exports {
+                t.push_str(&format!("(export \"{sym}\" \"{f}\" {n} \"{codes}\")\n"));
             }
             t
         }
@@ -615,6 +615,31 @@ fn ffi_libs(o: &Opts) -> Result<Vec<String>, String> {
             }
         }
     }
+    // C files may call Lee functions back (`lee_callback`): they link
+    // against a small shim that forwards to the VM.
+    let ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let mut shim: Option<std::path::PathBuf> = None;
+    if all.iter().any(|f| f.ends_with(".c")) {
+        let dir = std::env::temp_dir();
+        let src = dir.join(format!("lee-ffi-{}-shim.c", std::process::id()));
+        let lib = dir.join(format!("lee-ffi-{}-shim.{ext}", std::process::id()));
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        let ok = std::fs::write(&src, lee_vm::ffi::CALLBACK_SHIM).is_ok()
+            && std::process::Command::new(&cc)
+                .args(["-shared", "-fPIC", "-O2", "-o"])
+                .arg(&lib)
+                .arg(&src)
+                .status()
+                .is_ok_and(|s| s.success());
+        if ok {
+            libs.push(lib.to_string_lossy().into_owned());
+            shim = Some(lib);
+        }
+    }
     let mut skip_next = false;
     for (i, f) in all.iter().enumerate() {
         if skip_next {
@@ -629,17 +654,13 @@ fn ffi_libs(o: &Opts) -> Result<Vec<String>, String> {
             libs.push(f.clone());
             continue;
         }
-        let ext = if cfg!(target_os = "macos") {
-            "dylib"
-        } else {
-            "so"
-        };
         let lib = std::env::temp_dir().join(format!("lee-ffi-{}-{i}.{ext}", std::process::id()));
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
         let ok = std::process::Command::new(&cc)
             .args(["-shared", "-fPIC", "-O2", "-o"])
             .arg(&lib)
             .arg(f)
+            .args(shim.iter())
             .args(&flags)
             .status()
             .is_ok_and(|s| s.success());

@@ -921,6 +921,10 @@ enum FfiTy {
     /// length; as a result a `malloc`ed buffer, its length written through
     /// a last `uint64_t *` argument (Lee copies it and frees it). leedb #1.
     Bytes,
+    /// A function of numbers to a number (an argument only): C gets a
+    /// handle, valid during the call, and calls it with `lee_callback`
+    /// (leegui #4). The argument types, then the result type.
+    Fn(Vec<FfiTy>, Box<FfiTy>),
 }
 
 impl FfiTy {
@@ -941,6 +945,7 @@ impl FfiTy {
             FfiTy::Str => 's',
             FfiTy::Unit => 'u',
             FfiTy::Bytes => 'b',
+            FfiTy::Fn(..) => 'f',
         }
     }
 
@@ -953,23 +958,35 @@ impl FfiTy {
         }
     }
 
-    fn lee(&self) -> &str {
+    fn lee(&self) -> String {
         match self {
-            FfiTy::Num(n) => n,
-            FfiTy::Str => "String",
-            FfiTy::Ptr => "Ptr",
-            FfiTy::Unit => "Unit",
-            FfiTy::Bytes => "(Array UInt8)",
+            FfiTy::Num(n) => n.clone(),
+            FfiTy::Str => "String".into(),
+            FfiTy::Ptr => "Ptr".into(),
+            FfiTy::Unit => "Unit".into(),
+            FfiTy::Bytes => "(Array UInt8)".into(),
+            FfiTy::Fn(a, r) => format!(
+                "({})",
+                a.iter()
+                    .map(|t| t.lee())
+                    .chain(std::iter::once(r.lee()))
+                    .collect::<Vec<_>>()
+                    .join(" → ")
+            ),
         }
     }
 
     /// The type of the primitive's argument or result.
-    fn raw(&self) -> &str {
+    fn raw(&self) -> String {
         match self {
-            FfiTy::Num(_) | FfiTy::Ptr => "Nat",
-            FfiTy::Str => "String",
-            FfiTy::Unit => "Unit",
-            FfiTy::Bytes => "(Array Nat)",
+            FfiTy::Num(_) | FfiTy::Ptr => "Nat".into(),
+            FfiTy::Str => "String".into(),
+            FfiTy::Unit => "Unit".into(),
+            FfiTy::Bytes => "(Array Nat)".into(),
+            FfiTy::Fn(a, _) => format!(
+                "({} → Nat)",
+                a.iter().map(|_| "Nat").collect::<Vec<_>>().join(" → ")
+            ),
         }
     }
 
@@ -981,6 +998,21 @@ impl FfiTy {
             FfiTy::Ptr => format!("({x}).addr.toNat"),
             FfiTy::Str | FfiTy::Unit => format!("({x})"),
             FfiTy::Bytes => format!("(Array.map (fun (b : UInt8) => b.toNat) ({x}))"),
+            FfiTy::Fn(a, r) => {
+                let ys: Vec<String> = (0..a.len()).map(|i| format!("y{i}")).collect();
+                let app = std::iter::once(format!("({x})"))
+                    .chain(a.iter().zip(&ys).map(|(t, y)| format!("({})", t.of_c(y))))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!(
+                    "(fun {} => {})",
+                    ys.iter()
+                        .map(|y| format!("({y} : Nat)"))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    r.to_c(&app)
+                )
+            }
         }
     }
 
@@ -992,6 +1024,7 @@ impl FfiTy {
             FfiTy::Ptr => format!("Ptr.mk (UInt64.ofNat ({x}))"),
             FfiTy::Str | FfiTy::Unit => format!("({x})"),
             FfiTy::Bytes => format!("(Array.map UInt8.ofNat ({x}))"),
+            FfiTy::Fn(..) => format!("({x})"),
         }
     }
 }
@@ -1021,19 +1054,20 @@ impl FfiSig {
 /// The signature of `f`. `@[extern_c]` takes numbers, strings and `Ptr`s
 /// and returns one, or an `IO` action of one or of `Unit`; `@[export_c]`
 /// takes numbers and returns one or an `IO` action of one (run when C
-/// calls the function).
+/// calls the function); a `String` argument is a `const char *` the
+/// function copies, a `String` result a `malloc`ed `char *` the caller frees.
 fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
     let d = st.env.get(f).expect("declared");
     let full = attr == "extern_c";
     let bad = || {
         let what = if full {
             format!(
-                "arguments of types {}, `String`, `Ptr` or `Array UInt8`, and a result of one of these or `IO` of one of these or of `Unit`",
+                "arguments of types {}, `String`, `Ptr`, `Array UInt8` or a function of numbers to a number, and a result of one of these (not a function) or `IO` of one of these or of `Unit`",
                 FFI_NUMS.join(", ")
             )
         } else {
             format!(
-                "arguments and a result (or `IO` of one) of types {}",
+                "arguments and a result (or `IO` of one) of types {} or `String`",
                 FFI_NUMS.join(", ")
             )
         };
@@ -1054,9 +1088,35 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
         {
             return Some(FfiTy::Bytes);
         }
+        // A non-dependent function of numbers to a number (leegui #4).
+        if full {
+            if let Kind::Pi(..) = t.kind() {
+                let mut args = Vec::new();
+                let mut u = t.clone();
+                while let Kind::Pi(_, a, b) = u.kind() {
+                    let an = a.const_name()?;
+                    match FfiTy::of(an)? {
+                        x @ FfiTy::Num(_) => args.push(x),
+                        _ => return None,
+                    }
+                    if !b.is_closed() {
+                        return None;
+                    }
+                    u = b.instantiate1(&Expr::prop());
+                }
+                let r = match FfiTy::of(u.const_name()?)? {
+                    x @ FfiTy::Num(_) => x,
+                    _ => return None,
+                };
+                if args.is_empty() || args.len() > 4 {
+                    return None;
+                }
+                return Some(FfiTy::Fn(args, Box::new(r)));
+            }
+        }
         let n = t.const_name()?;
         let t = FfiTy::of(n)?;
-        (full || matches!(t, FfiTy::Num(_))).then_some(t)
+        (full || matches!(t, FfiTy::Num(_) | FfiTy::Str)).then_some(t)
     };
     let mut ty = d.ty.clone();
     let mut args = Vec::new();
@@ -1182,6 +1242,23 @@ fn ffi_export(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
     }
     let sig = ffi_sig(st, f, "export_c", pos)?;
     let xs: Vec<String> = (0..sig.args.len()).map(|i| format!("a{i}")).collect();
+    // Numbers cross as `Nat` words, strings as `String` (the C wrapper
+    // converts them).
+    let params: String = sig
+        .args
+        .iter()
+        .zip(&xs)
+        .map(|(t, x)| {
+            let ty = if *t == FfiTy::Str { "String" } else { "Nat" };
+            format!("({x} : {ty})")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rty = if sig.ret == FfiTy::Str {
+        "String"
+    } else {
+        "Nat"
+    };
     let call = format!(
         "{f} {}",
         sig.args
@@ -1194,19 +1271,17 @@ fn ffi_export(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
     // An `IO` action runs when C calls: it is applied to the unit world.
     let src = if sig.io {
         format!(
-            "def {ex} ({} : Nat) : Nat unfolding IO := {}\n",
-            xs.join(" "),
+            "def {ex} {params} : {rty} unfolding IO := {}\n",
             sig.ret.to_c(&format!("(({call}) ())"))
         )
     } else {
-        format!(
-            "def {ex} ({} : Nat) : Nat := {}\n",
-            xs.join(" "),
-            sig.ret.to_c(&call)
-        )
+        format!("def {ex} {params} : {rty} := {}\n", sig.ret.to_c(&call))
     };
     elab_generated(st, &src, pos)?;
-    st.exports.push((sym.to_string(), ex, sig.args.len()));
+    let codes: String =
+        sig.args.iter().map(FfiTy::code).collect::<String>() + &sig.ret.code().to_string();
+    st.exports
+        .push((sym.to_string(), ex, sig.args.len(), codes));
     Ok(())
 }
 

@@ -139,7 +139,9 @@ def isExport : Sx → Bool
 def parseProgram (text : String) : List Item :=
   ((parseAll ⟨text.toList.toArray, 0⟩ []).filter (fun x => !isExport x)).map toItem
 
-/-- `(export "sym" "name" arity)`: a C function `sym` that runs `name`. -/
+/-- `(export "sym" "name" arity "codes")`: a C function `sym` that runs
+`name`; the codes give each argument and then the result: `n` a number
+(`uint64_t`), `s` a string (`const char *` in, `malloc`ed `char *` out). -/
 /-- `(main-shape args u32)`: whether `main` takes the argument list
 (`List String → …`) and whether it returns `IO UInt32` (the exit status). -/
 def parseMainShape (text : String) : Bool × Bool :=
@@ -149,8 +151,9 @@ def parseMainShape (text : String) : Bool × Bool :=
   | s :: _ => s
   | [] => (false, false)
 
-def parseExports (text : String) : List (String × String × Nat) :=
+def parseExports (text : String) : List (String × String × Nat × String) :=
   (parseAll ⟨text.toList.toArray, 0⟩ []).filterMap (fun x => match x with
-    | .list (.atom "export" :: .str s :: .str n :: .atom a :: []) => some (s, n, a.toNat!)
+    | .list (.atom "export" :: .str s :: .str n :: .atom a :: .str c :: []) => some (s, n, a.toNat!, c)
+    | .list (.atom "export" :: .str s :: .str n :: .atom a :: []) => some (s, n, a.toNat!, "")
     | _ => none)
 
