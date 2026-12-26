@@ -389,11 +389,16 @@ impl<'a> Elab<'a> {
                 let mut last = None;
                 for alt in alts {
                     let mk = self.m.mark();
+                    let (pi0, pb0) = (self.pending_inst.len(), self.pending_by.len());
                     let saved = goals.clone();
                     match self.run_tacs(alt, goals) {
                         Ok(()) => return Ok(()),
                         Err(e) => {
+                            // Also what the failed branch left to solve
+                            // later (leemath #29).
                             self.m.rollback(mk);
+                            self.pending_inst.truncate(pi0);
+                            self.pending_by.truncate(pb0);
                             *goals = saved;
                             last = Some(e);
                         }
@@ -442,9 +447,12 @@ impl<'a> Elab<'a> {
             }
             TacticKind::Try(ts) => {
                 let mk = self.m.mark();
+                let (pi0, pb0) = (self.pending_inst.len(), self.pending_by.len());
                 let saved = goals.clone();
                 if self.run_tacs(ts, goals).is_err() {
                     self.m.rollback(mk);
+                    self.pending_inst.truncate(pi0);
+                    self.pending_by.truncate(pb0);
                     *goals = saved;
                 }
                 Ok(())
@@ -463,6 +471,7 @@ impl<'a> Elab<'a> {
                         continue;
                     }
                     let mk = self.m.mark();
+                    let (pi0, pb0) = (self.pending_inst.len(), self.pending_by.len());
                     let mut s = vec![g.clone()];
                     match self.run_tacs(ts, &mut s) {
                         Ok(()) => {
@@ -472,6 +481,8 @@ impl<'a> Elab<'a> {
                         }
                         Err(_) => {
                             self.m.rollback(mk);
+                            self.pending_inst.truncate(pi0);
+                            self.pending_by.truncate(pb0);
                             done.push(g);
                         }
                     }
@@ -4389,7 +4400,12 @@ fn lower_rpat(p: &RPat, later: &mut Vec<(String, RPat)>, counter: &mut usize, po
             pos,
         ),
         RPat::Alts(_) => {
-            let n = format!("rcases✝{counter}");
+            // Unique across `rcases` calls: an earlier call's hidden
+            // hypothesis stays in scope, and must not be taken for this one's
+            // (leemath #25).
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let n = format!("rcases✝{k}");
             *counter += 1;
             later.push((n.clone(), p.clone()));
             Pattern::Var(n, pos)
@@ -7212,6 +7228,10 @@ impl<'a> Elab<'a> {
             let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
             let (h, args) = ty.unfold_apps();
             let hname = h.const_name().map(|n| n.to_string()).unwrap_or_default();
+            // `¬(a ∨ b)` as `¬a` and `¬b` (a nested `∨` goal, leemath #27).
+            if let Some(r) = self.omega_not_or(g, id, &ty, &gty, pos) {
+                return r;
+            }
             // `a ∨ b`, or `¬(a ∧ b)` as `¬a ∨ ¬b` when `a` is decidable.
             let (args, or_pf) = if hname == "Or" && args.len() == 2 {
                 (args, Expr::fvar(id))
@@ -7289,6 +7309,64 @@ impl<'a> Elab<'a> {
             return self.close(g, &proof, pos);
         }
         Err(e)
+    }
+
+    /// `omega` with a hypothesis `h : ¬(a ∨ b)` replaced by `¬a` and `¬b`;
+    /// `None` when `h` is not of that shape or `omega` still fails.
+    fn omega_not_or(
+        &mut self,
+        g: &Goal,
+        id: u64,
+        ty: &Expr,
+        gty: &Expr,
+        pos: Pos,
+    ) -> Option<EResult<()>> {
+        let inner = match (ty.unfold_apps(), ty.kind()) {
+            ((h, a), _) if h.const_name().map(|n| &**n) == Some("Not") && a.len() == 1 => {
+                a[0].clone()
+            }
+            (_, Kind::Pi(_, p, body))
+                if body.const_name().map(|n| &**n) == Some("False") && body.is_closed() =>
+            {
+                p.clone()
+            }
+            _ => return None,
+        };
+        let (ih, iargs) = inner.unfold_apps();
+        if ih.const_name().map(|n| &**n) != Some("Or")
+            || iargs.len() != 2
+            || self.st.env.get("Omega.not_or_l").is_none()
+        {
+            return None;
+        }
+        let mk = self.m.mark();
+        let na = self.mk_app_const("Not", vec![], vec![iargs[0].clone()]);
+        let nb = self.mk_app_const("Not", vec![], vec![iargs[1].clone()]);
+        let ty2 = Expr::pi(
+            lee_core::expr::Binder::new("ha"),
+            na,
+            Expr::pi(lee_core::expr::Binder::new("hb"), nb, gty.clone()),
+        );
+        self.omega_split.push(id);
+        let pg = self.new_goal(ty2);
+        let r = (|| {
+            let s1 = self.intro1(&pg, None, pos)?;
+            let s2 = self.intro1(&s1, None, pos)?;
+            self.tac_omega(&s2, pos)
+        })();
+        self.omega_split.pop();
+        self.enter(g);
+        if r.is_err() {
+            self.m.rollback(mk);
+            self.enter(g);
+            return None;
+        }
+        let f = self.m.instantiate(&pg.hole);
+        let args = vec![iargs[0].clone(), iargs[1].clone(), Expr::fvar(id)];
+        let pa = self.mk_app_const("Omega.not_or_l", vec![], args.clone());
+        let pb = self.mk_app_const("Omega.not_or_r", vec![], args);
+        let proof = Expr::apps(f, [pa, pb]);
+        Some(self.close(g, &proof, pos))
     }
 
     fn tac_omega_plain(&mut self, g: &Goal, pos: Pos) -> EResult<()> {

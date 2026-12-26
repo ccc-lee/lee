@@ -272,10 +272,30 @@ fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
         return None;
     }
     let (binders, text) = match d {
+        // A theorem takes the variables its statement mentions, not those
+        // only its proof does (as in Lean, v2.1, leemath #32).
+        ast::Decl::Def {
+            kind: ast::DefKind::Theorem,
+            binders,
+            ty: Some(ty),
+            ..
+        } => (binders, format!("{binders:?}{ty:?}")),
         ast::Decl::Def {
             binders, ty, body, ..
         } => (binders, format!("{binders:?}{ty:?}{body:?}")),
         ast::Decl::Axiom { binders, ty, .. } => (binders, format!("{binders:?}{ty:?}")),
+        // The variables are in scope in an inductive's constructors and a
+        // structure's fields, as parameters (leemath #31).
+        ast::Decl::Inductive {
+            binders, ty, ctors, ..
+        } => (binders, format!("{binders:?}{ty:?}{ctors:?}")),
+        ast::Decl::Structure {
+            binders,
+            extends,
+            ty,
+            fields,
+            ..
+        } => (binders, format!("{binders:?}{extends:?}{ty:?}{fields:?}")),
         _ => return None,
     };
     let mentions = |text: &str, n: &str| {
@@ -288,8 +308,9 @@ fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
     for (i, v) in vars.iter().enumerate() {
         used[i] = !own.contains(&v.name.as_str()) && mentions(&text, &v.name);
     }
-    // Close: a used variable's type names others; an instance binder about
-    // used variables comes along.
+    // Close: a used variable's type names others; an instance binder comes
+    // along when every variable it names is used (as in Lean, v2.1: before,
+    // one was enough, and it pulled in the rest — leemath #24).
     loop {
         let mut changed = false;
         for i in 0..vars.len() {
@@ -303,7 +324,10 @@ fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
                 }
             } else if vars[i].kind == ast::BinderKind::Instance {
                 let ty = format!("{:?}", vars[i].ty);
-                if (0..vars.len()).any(|j| used[j] && mentions(&ty, &vars[j].name)) {
+                let named: Vec<usize> = (0..vars.len())
+                    .filter(|&j| j != i && mentions(&ty, &vars[j].name))
+                    .collect();
+                if !named.is_empty() && named.iter().all(|&j| used[j]) {
                     used[i] = true;
                     changed = true;
                 }
@@ -324,7 +348,10 @@ fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
     }
     let mut d = d.clone();
     match &mut d {
-        ast::Decl::Def { binders, .. } | ast::Decl::Axiom { binders, .. } => {
+        ast::Decl::Def { binders, .. }
+        | ast::Decl::Axiom { binders, .. }
+        | ast::Decl::Inductive { binders, .. }
+        | ast::Decl::Structure { binders, .. } => {
             let mut all = extra;
             all.append(binders);
             *binders = all;
@@ -2264,6 +2291,27 @@ fn elab_defn(st: &State, spec: &DefSpec, mode: Mode) -> EResult<(Vec<Name>, Expr
     check_solved(&mut e, &value, pos)?;
     let full_ty = crate::meta::clean(&full_ty);
     let value = crate::meta::clean(&value);
+    // The arguments matched by arms are `n✝` inside the arms, but in the
+    // type they keep the names written there, for `f (n := 3)` (leemath #21).
+    let full_ty = if matches!(body, DefBody::Arms(_)) {
+        fn unmark(t: &Expr) -> Expr {
+            match t.kind() {
+                Kind::Pi(b, d, bd) => {
+                    let mut b = b.clone();
+                    if let Some(n) = b.name.strip_suffix('✝') {
+                        if !n.is_empty() {
+                            b.name = n.into();
+                        }
+                    }
+                    Expr::pi(b, d.clone(), unmark(bd))
+                }
+                _ => t.clone(),
+            }
+        }
+        unmark(&full_ty)
+    } else {
+        full_ty
+    };
     let lps = used_lparams(&e, spec, &[&full_ty, &value]);
     Ok((lps, full_ty, value))
 }

@@ -620,6 +620,7 @@ flowchart LR
 | v1.4.16 ✅ | leemath 的請求：`Std.OrderedField`（`LinOrdRing`、`OrderedField`），`linarith`／`nlinarith`／`positivity` 用於任何有序環；`ring` 把非定義等同的數字當原子；`omega` 計算封閉的數字項 | v1.4.16 |
 | v1.4.17 ✅ | leemath 的請求：`Std.Nat`／`Function`／`Fin`／`Dvd`／`Perm`；instance 欄位可用 `by decide` 或定理；`linarith` 證 `Int` 上的 `=` 並讀 `Int.le`，`=` 假設用於一般有序體；`ring` 用 `((k : Int) : F) = 0` 之類的定理改寫數字，經別的 instance 的目標也很快；`nlinarith` 加入平方非負；`omega` 用 `a ≤ b` 與 `b + 1 ≤ a + 1` 這類等式做整數消去；`obtain … : T := e`；elaborator 的 whnf 快取 | v1.4.17 |
 | v2.0.0 ✅ | **破壞相容的第一版，主題是數學證明**。`rw` 收尾的 `rfl` 只在 reducible 透明度下比較（不展開定義、不計算數字），與 Lean 相同（leemath #10）：v1.x 的證明若靠 `rw` 順便算完，要補 `; rfl`（`LEE_FIXRW=檔案 lee check …` 列出位置，`scripts/fixrw.py` 自動補上）；`apply e ?_` 的 `?_` 成為目標（#23）；`linarith` 在目標為 `False` 時依序試各假設的型別、事實太多時改用最近的幾個（#20）；移除 `Std.Tensor`、`Std.TensorAD`、`Std.Nn`（改用 leeai） | v2.0 |
+| v2.1.0 ✅ | leemath 的請求：`variable` 的規則改成與 Lean 相同（定理只取敘述用到的變數 #32；instance binder 要它的變數都取到才加 #24；`inductive`／`structure` 也取 `variable` #31）；`rcases` 巢狀分支的暫時假設不再撞名（#25、#26）；模式比對定義的型別保留參數名稱，可用具名引數（#21）；`omega` 把 `¬(a ∨ b)` 讀成 `¬a`、`¬b`，證巢狀 `∨` 目標（#27）；`try`／`first`／`repeat` 失敗時撤回待解的 instance（#29）；`scripts/fixrw.py` 依實際路徑去重、`--both` 插入 `<;> rfl`（1.x 與 2.x 都能檢查） | v2.1 |
 
 ### M0：專案骨架
 

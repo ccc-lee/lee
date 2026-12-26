@@ -6,19 +6,22 @@ computing or unfolding (only at reducible transparency, as Lean).
 
 `LEE_FIXRW` lists each `rw` whose goal v1.x's closing `rfl` closed (and
 still closes it, so one run finds them all); this script adds `; rfl`
-after each. Run it once over everything, then check again without
-`LEE_FIXRW`.
+after each (`--both`: ` <;> rfl`, which checks under v1.x too, where the
+`rw` already closed the goal). Run it once over everything, then check
+again without `LEE_FIXRW`.
 """
 import os, sys, collections
-log = sys.argv[1]
+args = [a for a in sys.argv[1:] if a != '--both']
+tail = ' <;> rfl' if '--both' in sys.argv[1:] else '; rfl'
+log = args[0]
 sites = collections.defaultdict(set)
 for line in open(log):
     f, l, c = line.rstrip('\n').split('\t')
+    # The same file may be logged by an absolute and a relative path.
+    f = os.path.realpath(f if f.startswith('/') else os.path.join(os.getcwd(), f))
     sites[f].add((int(l), int(c)))
 total = 0
 for f, ss in sites.items():
-    if not f.startswith('/'):
-        f = os.path.join(os.getcwd(), f)
     if not os.path.exists(f):
         print('skip (no file):', f); continue
     text = open(f).read()
@@ -44,11 +47,11 @@ for f, ss in sites.items():
         rest = text[j+1:j+40]
         if rest.lstrip(' ').startswith('at '):
             print('skip (at):', f, l, c); continue
-        if rest.startswith('; rfl'):
+        if rest.startswith('; rfl') or rest.startswith(' <;> rfl'):
             continue
         inserts.append(j + 1)
     for p in sorted(set(inserts), reverse=True):
-        text = text[:p] + '; rfl' + text[p:]
+        text = text[:p] + tail + text[p:]
         total += 1
     open(f, 'w').write(text)
 print('inserted', total)

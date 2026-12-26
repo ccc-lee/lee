@@ -226,8 +226,11 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 - [x] v2.0：`rw` 收尾的 `rfl` 改用 reducible 透明度（只展開 abbrev 與 instance、不計算數字），與 Lean 相同（leemath #10）；修好依賴舊行為的證明（標準函式庫 76 處、測試與範例 10 處，各補一個 `rfl`），移植工具 `LEE_FIXRW` + `scripts/fixrw.py`；移除 v1.x 標記淘汰的模組（`Std.Tensor`、`Std.TensorAD`、`Std.Nn`）；`apply e ?_` 的 `?_` 成為目標（#23）
 - [ ] `omega`：代入等式後收緊整數上下界（Omega test 的 exact elimination），解 `p - 1 = 2m, m % 2 = 0 ⊢ p % 4 = 1` 這類（leemath #18）
 - [x] 長上下文裡 `linarith` 失敗（#20，v2.0）：目標是 `False` 時依序試各假設的型別（最新的先），Fourier–Motzkin 放棄時改用最近的幾個事實
-- [ ] 具名引數指定模式綁定的隱式參數（#21）
-- [ ] `variable` 的 instance binder 只在它的變數都用到時才加（#24，與 Lean 相同）
+- [x] 具名引數指定模式綁定的隱式參數（#21，v2.1）
+- [x] `variable` 的 instance binder 只在它的變數都用到時才加（#24）；定理只取敘述用到的變數（#32）；`inductive`／`structure` 取 `variable`（#31）；`rcases` 巢狀分支（#25、#26）；`omega` 巢狀 `∨` 目標（#27）；`try` 失敗撤回待解 instance（#29）（v2.1）
+- [ ] `rw … at h` 推不出含 lambda／instance 的規則參數（#30）
+- [ ] elaborator：結構遞迴中 `have` 內 `cases` 固定參數又有遞迴呼叫時，產生 kernel 拒絕的項（leemath 回報，重現檔已縮小；kernel 有擋下，非可靠性問題）
+- [ ] 函式庫：`Nat.sqrt`、`Nat.mul_le_mul`、`Nat.pow_le_pow_right`、`Nat.div_eq_of_lt_le`、`Nat.lt_two_pow_self`、`Nat.min_eq_right`（#28）
 - [ ] 語法：`induction … with | @step x y z …` 命名隱式欄位（#11）、`obtain ⟨a, -, b⟩`（#12）、多行 structure instance 不用逗號（#13）、`instance : DecidableEq T`（#14）
 - [ ] elaborator 的 structure eta（#15）
 - [ ] 函式庫：`Subtype`（`{x // p x}`）、`NeZero`、`List.Sublist`、`List.Nodup`／`Perm`／`Subset` 的引理、`LawfulBEq`、`Decidable (a ∈ l)`、`List.sum` 不限 `Nat`、`Nat.log2`、`List.filter`／`flatMap`／`range` 的引理（#16、#22 與 leemath 移植時自行補上的項目）

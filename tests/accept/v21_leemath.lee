@@ -1,0 +1,70 @@
+-- v2.1: leemath requests.
+import Std.Int
+
+-- #25: two `rcases` with nested alternatives; the second must not take the
+-- first one's hidden hypothesis.
+theorem r25 {x y : Int} (hx : x = 0 ∨ x = 1 ∨ x = 2) (hy : y = 0 ∨ y = 1 ∨ y = 2) :
+    x * 0 = y * 0 := by
+  rcases hx with h1 | h1 | h1 <;> rcases hy with h2 | h2 | h2 <;> rw [h1, h2] <;> decide
+
+-- #21: a named argument for an implicit binder that the arms match.
+def r21f : {n : Nat} → n = n → Nat
+  | n, _ => n
+theorem r21 : r21f (n := 3) rfl = 3 unfolding r21f := rfl
+theorem r21' : r21f (n := 3) rfl = 3 := by decide
+
+-- #24: a `variable` instance binder comes along only when every variable it
+-- names is used.
+namespace R24
+class C (X : Type) (F : Type) where
+  d : X → F
+variable {F : Type} {X : Type} [C X F]
+theorem only_F (a : F) : a = a := rfl
+theorem both (x : X) : C.d x = (C.d x : F) := rfl
+end R24
+example (a : Nat) : a = a := R24.only_F a
+
+-- #26: four alternatives on a four-way `∨`.
+theorem r26 {A B C D : Prop} (h : A ∨ B ∨ C ∨ D) : D ∨ C ∨ B ∨ A := by
+  rcases h with h | h | h | h
+  · exact Or.inr (Or.inr (Or.inr h))
+  · exact Or.inr (Or.inr (Or.inl h))
+  · exact Or.inr (Or.inl h)
+  · exact Or.inl h
+
+-- #27: `omega` with a nested `∨` goal.
+theorem r27 (s : Nat) (h : s < 4) : (s = 0 ∨ s = 1) ∨ (s = 2 ∨ s = 3) := by
+  omega
+
+-- #29: a failed `rw` inside `try` leaves nothing behind.
+namespace R29
+class C (α : Type) where
+  z : α
+theorem c_eq {α : Type} [C α] : (C.z : α) = C.z := rfl
+theorem t (n : Nat) : n + 0 = n := by
+  try rw [c_eq]
+  omega
+theorem t' (n : Nat) : n + 0 = n := by
+  first | rw [c_eq] | omega
+end R29
+
+-- #31: `variable` instances in constructors.
+namespace R31
+class C (α : Type) where
+  z : α
+instance {α : Type} [C α] : OfNat α 0 := ⟨C.z⟩
+variable {α : Type} [C α]
+inductive P : List α → Prop
+  | mk (c : α) (hc : c ≠ 0) : P [c]
+end R31
+
+-- #32: a theorem takes only the variables its statement mentions.
+namespace R32
+variable {n : Nat}
+theorem f : (m : Nat) → m + 0 = m
+  | 0 => rfl
+  | n + 1 => by
+    have h : n + 0 = n := by omega
+    omega
+example : (3 : Nat) + 0 = 3 := f 3
+end R32
