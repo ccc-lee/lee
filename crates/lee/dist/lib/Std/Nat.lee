@@ -123,4 +123,89 @@ theorem gcd_comm (m n : Nat) : gcd m n = gcd n m :=
   dvd_antisymm (dvd_gcd n m (gcd_dvd_right m n) (gcd_dvd_left m n))
     (dvd_gcd m n (gcd_dvd_right n m) (gcd_dvd_left n m))
 
+-- leemath #28
+theorem min_eq_left {a b : Nat} (h : a ≤ b) : min a b = a := by
+  unfold min; rw [if_pos h]
+theorem min_eq_right {a b : Nat} (h : b ≤ a) : min a b = b := by
+  unfold min
+  by_cases h' : a ≤ b
+  · rw [if_pos h']; omega
+  · rw [if_neg h']
+
+theorem mul_le_mul {a b c d : Nat} (h1 : a ≤ b) (h2 : c ≤ d) : a * c ≤ b * d :=
+  Nat.le_trans (Nat.mul_le_mul_right c h1) (Nat.mul_le_mul_left b h2)
+
+theorem pow_le_pow_right {n : Nat} (h : n > 0) {m : Nat} : (k : Nat) → m ≤ k → n ^ m ≤ n ^ k
+  | 0, hk => by
+    have : m = 0 := by omega
+    rw [this]; omega
+  | k + 1, hk => by
+    by_cases e : m = k + 1
+    · rw [e]; omega
+    · have ih := pow_le_pow_right h (m := m) k (by omega)
+      rw [Nat.pow_succ]
+      have := Nat.mul_le_mul_left (n ^ k) (show 1 ≤ n by omega)
+      rw [Nat.mul_one] at this
+      omega
+
+theorem lt_two_pow_self : (n : Nat) → n < 2 ^ n
+  | 0 => by rw [Nat.pow_zero]; omega
+  | n + 1 => by
+    have ih := lt_two_pow_self n
+    rw [Nat.pow_succ]
+    omega
+
+theorem div_eq_of_lt_le {k n m : Nat} (lo : k * n ≤ m) (hi : m < (k + 1) * n) : m / n = k := by
+  have hn : 0 < n := by
+    by_cases h0 : n = 0
+    · rw [h0, Nat.mul_zero] at hi; omega
+    · omega
+  have e := Nat.div_add_mod m n
+  have r := Nat.mod_lt m n hn
+  by_cases h1 : m / n ≤ k
+  · by_cases h2 : m / n = k
+    · exact h2
+    · have h3 : m / n + 1 ≤ k := by omega
+      have := Nat.mul_le_mul_left n h3
+      rw [Nat.mul_add, Nat.mul_one, Nat.mul_comm n k] at this
+      omega
+  · have h3 : k + 1 ≤ m / n := by omega
+    have := Nat.mul_le_mul_left n h3
+    rw [Nat.mul_comm n (k + 1)] at this
+    omega
+
+/-- `⌊√n⌋`. -/
+def sqrt : Nat → Nat
+  | 0 => 0
+  | n + 1 =>
+    let s := sqrt n
+    if (s + 1) * (s + 1) ≤ n + 1 then s + 1 else s
+
+theorem sqrt_zero : sqrt 0 = 0 unfolding sqrt := rfl
+theorem sqrt_succ (n : Nat) :
+    sqrt (n + 1) = if (sqrt n + 1) * (sqrt n + 1) ≤ n + 1 then sqrt n + 1 else sqrt n
+    unfolding sqrt := rfl
+
+theorem sqrt_le' : (n : Nat) → sqrt n * sqrt n ≤ n
+  | 0 => by rw [sqrt_zero]; omega
+  | n + 1 => by
+    have ih := sqrt_le' n
+    rw [sqrt_succ]
+    by_cases h : (sqrt n + 1) * (sqrt n + 1) ≤ n + 1
+    · rw [if_pos h]; exact h
+    · rw [if_neg h]; omega
+
+theorem lt_succ_sqrt' : (n : Nat) → n < (sqrt n + 1) * (sqrt n + 1)
+  | 0 => by rw [sqrt_zero]; omega
+  | n + 1 => by
+    have ih := lt_succ_sqrt' n
+    rw [sqrt_succ]
+    by_cases h : (sqrt n + 1) * (sqrt n + 1) ≤ n + 1
+    · rw [if_pos h]
+      have := Nat.mul_le_mul (show sqrt n + 1 ≤ sqrt n + 1 + 1 by omega) (show sqrt n + 1 ≤ sqrt n + 1 + 1 by omega)
+      have e : (sqrt n + 1 + 1) * (sqrt n + 1 + 1) = (sqrt n + 1) * (sqrt n + 1) + 2 * sqrt n + 3 := by ring
+      omega
+    · rw [if_neg h]; omega
+
+
 end Nat

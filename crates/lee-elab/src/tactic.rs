@@ -8467,6 +8467,88 @@ impl<'a> Elab<'a> {
                 }
             }
         }
+        // A remainder `x % k` with a few possible values (`2 ≤ p % 4 ≤ 3`):
+        // split off its smallest value, so that pinning and equality
+        // elimination see it fixed (leemath #18). Before branch and bound,
+        // which may spend the depth on unbounded quotients.
+        if self.st.env.get("Omega.le_split").is_some() {
+            let rows = self.omega_rows.clone();
+            let n = atoms.len();
+            let infeasible = |extra: Vec<i128>| {
+                let mut cons: Vec<(Vec<i128>, Vec<i128>)> =
+                    rows.iter().map(|d| (d.clone(), vec![])).collect();
+                cons.push((extra, vec![]));
+                fourier_motzkin(cons, n).is_some()
+            };
+            let is_mod = |a: &Expr| {
+                let (h, _) = a.unfold_apps();
+                matches!(
+                    h.const_name().map(|n| &**n),
+                    Some("HMod.hMod" | "Mod.mod" | "Nat.mod")
+                )
+            };
+            let mut pick: Option<(usize, i128)> = None;
+            for j in 0..n {
+                if !is_mod(&atoms[j]) {
+                    continue;
+                }
+                // x ≤ v: x - v ≤ 0; x ≥ v + 1: v + 1 - x ≤ 0
+                let le = |v: i128| {
+                    let mut r = vec![0i128; n + 1];
+                    r[0] = -v;
+                    r[j + 1] = 1;
+                    r
+                };
+                let ge = |v: i128| {
+                    let mut r = vec![0i128; n + 1];
+                    r[0] = v;
+                    r[j + 1] = -1;
+                    r
+                };
+                let Some(hi) = (0..8).find(|&v| infeasible(ge(v + 1))) else {
+                    continue;
+                };
+                let Some(lo) = (0..=hi).find(|&v| !infeasible(le(v))) else {
+                    continue;
+                };
+                if lo < hi {
+                    pick = Some((j, lo));
+                    break;
+                }
+            }
+            if let Some((j, lo)) = pick {
+                let a = atoms[j].clone();
+                let lit = |k: u64| Expr::nat(lee_core::bignum::BigNat::from_u64(k));
+                let branch = |s: &mut Self, l: &Expr, r: &Expr| -> EResult<Expr> {
+                    let hty = s.le_ty(l, r);
+                    let h = s.m.push_local("h✝", hty, None, BinderInfo::Default);
+                    let mut fs = facts.to_vec();
+                    fs.push((l.clone(), r.clone(), h.clone()));
+                    let res = s.omega_search(&fs, nes, split, depth + 1, pos);
+                    let lam = res.map(|p| s.m.mk_lam(std::slice::from_ref(&h), p));
+                    s.m.pop_locals(1);
+                    lam
+                };
+                let mk = self.m.mark();
+                let r = (|| -> EResult<Expr> {
+                    let l1 = branch(self, &a, &lit(lo as u64))?;
+                    let f1 = self.nat_add1(&lit(lo as u64));
+                    let l2 = branch(self, &f1, &a)?;
+                    Ok(self.mk_app_const(
+                        "Omega.le_split",
+                        vec![],
+                        vec![a.clone(), lit(lo as u64), fls.clone(), l1, l2],
+                    ))
+                })();
+                match r {
+                    Ok(p) => return Ok(p),
+                    Err(_) => {
+                        self.m.rollback(mk);
+                        self.omega_rows = rows.clone();
+                    }
+                }
+            }
+        }
         // Branch and bound: the rational relaxation has a solution; split
         // on a variable whose value there is not an integer.
         if self.st.env.get("Omega.le_split").is_some() {

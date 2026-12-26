@@ -1,0 +1,20 @@
+-- v2.3: `Nat` lemmas under Lean's names (leemath #28).
+import Std.Nat
+
+example : Nat.sqrt 17 = 4 unfolding Nat.sqrt := by decide
+example (n : Nat) : Nat.sqrt n * Nat.sqrt n ≤ n := Nat.sqrt_le' n
+example (n : Nat) : n < (Nat.sqrt n + 1) * (Nat.sqrt n + 1) := Nat.lt_succ_sqrt' n
+example : (10 : Nat) / 3 = 3 := Nat.div_eq_of_lt_le (by decide) (by decide)
+example (n : Nat) : n < 2 ^ n := Nat.lt_two_pow_self n
+example (a b c d : Nat) (h1 : a ≤ b) (h2 : c ≤ d) : a * c ≤ b * d := Nat.mul_le_mul h1 h2
+example (m k : Nat) (h : m ≤ k) : 2 ^ m ≤ 2 ^ k := Nat.pow_le_pow_right (by omega) k h
+example (a b : Nat) (h : b ≤ a) : Nat.min a b = b := Nat.min_eq_right h
+example (a b : Nat) (h : a ≤ b) : Nat.min a b = a := Nat.min_eq_left h
+
+-- `omega` lists the few values of a remainder `x % k` (leemath #18).
+theorem om_a1 {p m : Nat} (hm : p - 1 = 2 * m) (h : m % 2 = 0) (hp : 2 ≤ p) : p % 4 = 1 := by omega
+theorem om_a2 {f N : Nat} (hf : 0 < f) (hN : 4 * f - 1 = N) : N % 4 = 3 := by omega
+theorem om_a3 {p : Nat} (h : p % 2 = 1) : (p - 1) / 2 + (p - 1) / 2 = p - 1 := by omega
+theorem om_b1 (t : Nat) : (8 * t + 1) % 4 = 1 := by omega
+theorem om_b2 {m : Nat} (h : m % 2 = 0) : (2 * m + 1) % 4 = 1 := by omega
+theorem om_b3 {p : Nat} (h : p % 4 = 3) : p % 2 = 1 := by omega
