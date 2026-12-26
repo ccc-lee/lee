@@ -1,7 +1,7 @@
 -- Permutations (`List.Perm`, Lean's inductive definition) and lists
 -- without duplicates (`List.Nodup`).
 
-import Std.List
+import Std.ListLemmas
 import Std.Arith
 
 namespace List
@@ -70,6 +70,8 @@ theorem mem_iff {a : α} {l₁ l₂ : List α} (h : Perm l₁ l₂) : a ∈ l₁
 theorem mem {a : α} {l₁ l₂ : List α} (h : Perm l₁ l₂) (m : a ∈ l₁) : a ∈ l₂ := (mem_iff h).mp m
 
 /-- Moving the head into the middle. -/
+theorem subset {l₁ l₂ : List α} (h : Perm l₁ l₂) : Subset l₁ l₂ := fun _ m => h.mem m
+
 theorem middle (a : α) : (l₁ l₂ : List α) → Perm (a :: (l₁ ++ l₂)) (l₁ ++ a :: l₂)
     unfolding List.append
   | [], l₂ => refl (a :: l₂)
@@ -94,6 +96,9 @@ end Perm
 def Nodup {α : Type u} : List α → Prop
   | [] => True
   | a :: l => ¬(a ∈ l) ∧ Nodup l
+
+theorem perm_cons {α : Type u} (a : α) {l₁ l₂ : List α} (h : Perm l₁ l₂) :
+    Perm (a :: l₁) (a :: l₂) := Perm.cons a h
 
 theorem nodup_nil {α : Type u} : Nodup ([] : List α) unfolding Nodup := trivial
 

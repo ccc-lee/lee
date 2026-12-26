@@ -1,0 +1,296 @@
+-- More lemmas about lists: `filter`, `pmap`, `attach`, `range`, `flatMap`,
+-- `sum`, `Subset`, `Sublist`, and `Decidable (a ∈ l)`. A separate module
+-- (not part of `Std.List`) so that libraries with their own copies of these
+-- names keep working; import it to use them.
+
+import Std.List
+
+namespace List
+
+/-! ## `filter`, `pmap`, `attach` (leemath #53) -/
+
+theorem filter_nil {α : Type u} (p : α → Bool) : filter p ([] : List α) = [] unfolding filter :=
+  rfl
+
+theorem filter_cons {α : Type u} (p : α → Bool) (a : α) (l : List α) :
+    filter p (a :: l) = (if p a then a :: filter p l else filter p l) unfolding filter := rfl
+
+theorem filter_cons_of_pos {α : Type u} {p : α → Bool} {a : α} (l : List α) (h : p a = true) :
+    filter p (a :: l) = a :: filter p l := by
+  rw [filter_cons, h]
+
+theorem filter_cons_of_neg {α : Type u} {p : α → Bool} {a : α} (l : List α) (h : ¬p a = true) :
+    filter p (a :: l) = filter p l := by
+  have h' : p a = false := by
+    cases e : p a with
+    | false => rfl
+    | true => exact absurd e h
+  rw [filter_cons, h']
+
+theorem mem_filter {α : Type u} {p : α → Bool} {x : α} :
+    ∀ {l : List α}, x ∈ filter p l ↔ x ∈ l ∧ p x = true
+  | [] => by
+    rw [filter_nil]
+    constructor
+    · intro h
+      exact False.elim ((mem_nil_iff x).mp h)
+    · intro h
+      exact False.elim ((mem_nil_iff x).mp h.1)
+  | a :: l => by
+    have ih := @mem_filter α p x l
+    by_cases hp : p a = true
+    · rw [filter_cons_of_pos l hp]
+      constructor
+      · intro h
+        cases mem_cons.mp h with
+        | inl e => exact ⟨mem_cons.mpr (Or.inl e), by rw [e]; exact hp⟩
+        | inr m =>
+          have r := ih.mp m
+          exact ⟨mem_cons_of_mem a r.1, r.2⟩
+      · intro h
+        obtain ⟨h1, h2⟩ := h
+        cases mem_cons.mp h1 with
+        | inl e => exact mem_cons.mpr (Or.inl e)
+        | inr m => exact mem_cons_of_mem a (ih.mpr ⟨m, h2⟩)
+    · rw [filter_cons_of_neg l hp]
+      constructor
+      · intro h
+        have r := ih.mp h
+        exact ⟨mem_cons_of_mem a r.1, r.2⟩
+      · intro h
+        obtain ⟨h1, h2⟩ := h
+        cases mem_cons.mp h1 with
+        | inl e =>
+          rw [e] at h2
+          exact absurd h2 hp
+        | inr m => exact ih.mpr ⟨m, h2⟩
+
+/-- `f` on each element, given that every element satisfies `P`. -/
+def pmap {α : Type u} {β : Type v} {P : α → Prop} (f : ∀ a, P a → β) :
+    ∀ l : List α, (∀ a, a ∈ l → P a) → List β
+  | [], _ => []
+  | a :: l, H => f a (H a (mem_cons_self a l)) :: pmap f l (fun b m => H b (mem_cons_of_mem a m))
+
+theorem pmap_nil {α : Type u} {β : Type v} {P : α → Prop} (f : ∀ a, P a → β)
+    (H : ∀ a, a ∈ ([] : List α) → P a) : pmap f [] H = [] unfolding pmap := rfl
+
+theorem pmap_cons {α : Type u} {β : Type v} {P : α → Prop} (f : ∀ a, P a → β) (a : α)
+    (l : List α) (H : ∀ b, b ∈ a :: l → P b) :
+    pmap f (a :: l) H = f a (H a (mem_cons_self a l)) :: pmap f l (fun b m => H b (mem_cons_of_mem a m))
+    unfolding pmap := rfl
+
+/-- The list's elements, each with the proof that it is in the list. -/
+def attach {α : Type u} (l : List α) : List (Subtype (fun x => x ∈ l)) :=
+  pmap Subtype.mk l (fun _ h => h)
+
+theorem mem_pmap_of_mem {α : Type u} {β : Type v} {P : α → Prop} {f : ∀ a, P a → β} {a : α} :
+    ∀ {l : List α} {H : ∀ b, b ∈ l → P b} (h : a ∈ l), f a (H a h) ∈ pmap f l H
+  | [], _, h => False.elim ((mem_nil_iff a).mp h)
+  | b :: l, H, h => by
+    rw [pmap_cons]
+    cases mem_cons.mp h with
+    | inl e =>
+      cases e
+      exact mem_cons_self _ _
+    | inr m => exact mem_cons_of_mem _ (mem_pmap_of_mem m)
+
+theorem attach_eq {α : Type u} (l : List α) : attach l = pmap Subtype.mk l (fun _ h => h)
+    unfolding attach := rfl
+
+theorem mem_attach {α : Type u} (l : List α) : ∀ x : Subtype (fun x => x ∈ l), x ∈ attach l
+  | ⟨_, h⟩ => attach_eq l ▸ @mem_pmap_of_mem α (Subtype (fun x => x ∈ l)) (fun x => x ∈ l) Subtype.mk _ l
+      (fun _ h => h) h
+
+/-! ## `range`, `flatMap`, `sum` (roadmap 1.x) -/
+
+theorem mem_rangeAux {m : Nat} : ∀ (n : Nat) (acc : List Nat),
+    m ∈ rangeAux n acc ↔ m < n ∨ m ∈ acc
+  | 0, acc => by
+    have e : rangeAux 0 acc = acc := by unfold rangeAux; rfl
+    rw [e]
+    constructor
+    · intro h
+      exact Or.inr h
+    · intro h
+      cases h with
+      | inl h => exact absurd h (by omega)
+      | inr h => exact h
+  | n + 1, acc => by
+    have e : rangeAux (n + 1) acc = rangeAux n (n :: acc) := by unfold rangeAux; rfl
+    rw [e]
+    have ih := mem_rangeAux n (n :: acc)
+    constructor
+    · intro h
+      cases ih.mp h with
+      | inl l => exact Or.inl (by omega)
+      | inr c =>
+        cases mem_cons.mp c with
+        | inl e => exact Or.inl (by omega)
+        | inr a => exact Or.inr a
+    · intro h
+      apply ih.mpr
+      cases h with
+      | inl l =>
+        by_cases q : m < n
+        · exact Or.inl q
+        · exact Or.inr (mem_cons.mpr (Or.inl (by omega)))
+      | inr a => exact Or.inr (mem_cons_of_mem n a)
+
+theorem mem_range {m n : Nat} : m ∈ range n ↔ m < n := by
+  have h := @mem_rangeAux m n []
+  have e : range n = rangeAux n [] := by unfold range; rfl
+  rw [e]
+  constructor
+  · intro hm
+    cases h.mp hm with
+    | inl l => exact l
+    | inr c => exact False.elim ((mem_nil_iff m).mp c)
+  · intro l
+    exact h.mpr (Or.inl l)
+
+theorem length_rangeAux : ∀ (n : Nat) (acc : List Nat), (rangeAux n acc).length = n + acc.length
+  | 0, acc => by
+    have e : rangeAux 0 acc = acc := by unfold rangeAux; rfl
+    rw [e]
+    omega
+  | n + 1, acc => by
+    have e : rangeAux (n + 1) acc = rangeAux n (n :: acc) := by unfold rangeAux; rfl
+    rw [e, length_rangeAux n (n :: acc), length_cons]
+    omega
+
+theorem length_range (n : Nat) : (range n).length = n := by
+  have e : range n = rangeAux n [] := by unfold range; rfl
+  rw [e, length_rangeAux]
+  have : ([] : List Nat).length = 0 := by unfold length; rfl
+  omega
+
+theorem flatMap_nil {α : Type u} {β : Type v} (f : α → List β) : flatMap [] f = []
+    unfolding flatMap flatten map foldr := rfl
+
+theorem flatMap_cons {α : Type u} {β : Type v} (a : α) (l : List α) (f : α → List β) :
+    flatMap (a :: l) f = f a ++ flatMap l f unfolding flatMap flatten map foldr := rfl
+
+theorem mem_flatMap {α : Type u} {β : Type v} {f : α → List β} {b : β} :
+    ∀ {l : List α}, b ∈ flatMap l f ↔ ∃ a, a ∈ l ∧ b ∈ f a
+  | [] => by
+    rw [flatMap_nil]
+    constructor
+    · intro h
+      exact False.elim ((mem_nil_iff b).mp h)
+    · intro h
+      obtain ⟨a, ha, _⟩ := h
+      exact False.elim ((mem_nil_iff a).mp ha)
+  | a :: l => by
+    rw [flatMap_cons]
+    have ih := @mem_flatMap α β f b l
+    constructor
+    · intro h
+      cases mem_append.mp h with
+      | inl h => exact ⟨a, mem_cons_self a l, h⟩
+      | inr h =>
+        obtain ⟨c, hc, hb⟩ := ih.mp h
+        exact ⟨c, mem_cons_of_mem a hc, hb⟩
+    · intro h
+      obtain ⟨c, hc, hb⟩ := h
+      cases mem_cons.mp hc with
+      | inl e =>
+        rw [e] at hb
+        exact mem_append.mpr (Or.inl hb)
+      | inr m => exact mem_append.mpr (Or.inr (ih.mpr ⟨c, m, hb⟩))
+
+theorem foldl_add_start : ∀ (a : Nat) (l : List Nat),
+    List.foldl (· + ·) a l = a + List.foldl (· + ·) 0 l
+  | a, [] => by
+    rw [foldl_nil, foldl_nil]
+    omega
+  | a, b :: l => by
+    rw [foldl_cons, foldl_cons, foldl_add_start (a + b) l, foldl_add_start (0 + b) l]
+    omega
+
+theorem sum_nil : sum [] = 0 unfolding sum foldl := rfl
+
+theorem sum_cons (a : Nat) (l : List Nat) : sum (a :: l) = a + sum l := by
+  unfold sum
+  rw [foldl_cons, foldl_add_start (0 + a) l]
+  omega
+
+theorem sum_append : ∀ (l₁ l₂ : List Nat), sum (l₁ ++ l₂) = sum l₁ + sum l₂
+  | [], l₂ => by
+    rw [nil_append, sum_nil]
+    omega
+  | a :: l₁, l₂ => by
+    rw [cons_append, sum_cons, sum_cons, sum_append l₁ l₂]
+    omega
+
+/-! ## `Subset`, `Sublist` (roadmap 1.x; `Perm` and `Nodup` are in `Std.Perm`) -/
+
+/-- Every element of `l₁` is in `l₂`. -/
+abbrev Subset {α : Type u} (l₁ l₂ : List α) : Prop := ∀ a, a ∈ l₁ → a ∈ l₂
+
+theorem Subset.refl {α : Type u} (l : List α) : Subset l l := fun _ h => h
+
+theorem Subset.trans {α : Type u} {l₁ l₂ l₃ : List α} (h₁ : Subset l₁ l₂) (h₂ : Subset l₂ l₃) :
+    Subset l₁ l₃ := fun a h => h₂ a (h₁ a h)
+
+theorem nil_subset {α : Type u} (l : List α) : Subset [] l :=
+  fun a h => False.elim ((mem_nil_iff a).mp h)
+
+theorem subset_cons_self {α : Type u} (a : α) (l : List α) : Subset l (a :: l) :=
+  fun _ h => mem_cons_of_mem a h
+
+/-- `l₁` is `l₂` with some elements left out, in order. -/
+inductive Sublist {α : Type u} : List α → List α → Prop where
+  | slnil : Sublist ([] : List α) []
+  | cons {l₁ l₂ : List α} (a : α) : Sublist l₁ l₂ → Sublist l₁ (a :: l₂)
+  | cons₂ {l₁ l₂ : List α} (a : α) : Sublist l₁ l₂ → Sublist (a :: l₁) (a :: l₂)
+
+theorem Sublist.refl {α : Type u} : ∀ (l : List α), Sublist l l
+  | [] => Sublist.slnil
+  | a :: l => Sublist.cons₂ a (Sublist.refl l)
+
+theorem nil_sublist {α : Type u} : ∀ (l : List α), Sublist [] l
+  | [] => Sublist.slnil
+  | a :: l => Sublist.cons a (nil_sublist l)
+
+theorem sublist_cons_self {α : Type u} (a : α) (l : List α) : Sublist l (a :: l) :=
+  Sublist.cons a (Sublist.refl l)
+
+theorem Sublist.subset {α : Type u} {l₁ l₂ : List α} (h : Sublist l₁ l₂) : Subset l₁ l₂ := by
+  induction h with
+  | slnil => exact nil_subset []
+  | cons a _ ih => exact fun x hx => mem_cons_of_mem a (ih x hx)
+  | cons₂ a _ ih =>
+    intro x hx
+    cases mem_cons.mp hx with
+    | inl e =>
+      rw [e]
+      exact mem_cons_self _ _
+    | inr m => exact mem_cons_of_mem a (ih x m)
+
+theorem Sublist.length_le {α : Type u} {l₁ l₂ : List α} (h : Sublist l₁ l₂) :
+    l₁.length ≤ l₂.length := by
+  induction h with
+  | slnil => exact Nat.le_refl _
+  | cons a _ ih =>
+    rw [length_cons]
+    omega
+  | cons₂ a _ ih =>
+    rw [length_cons, length_cons]
+    omega
+
+/-- Whether `a` is in `l`, decided with `DecidableEq`. -/
+def decideMem {α : Type u} [DecidableEq α] (a : α) : ∀ (l : List α), Decidable (a ∈ l)
+  | [] => isFalse (fun h => (mem_nil_iff a).mp h)
+  | b :: l =>
+    if e : a = b then isTrue (mem_cons.mpr (Or.inl e))
+    else match decideMem a l with
+      | isTrue m => isTrue (mem_cons_of_mem b m)
+      | isFalse m => isFalse (fun h => by
+        cases mem_cons.mp h with
+        | inl x => exact e x
+        | inr x => exact m x)
+
+instance instDecidableMem {α : Type u} [DecidableEq α] (a : α) (l : List α) : Decidable (a ∈ l) :=
+  decideMem a l
+
+end List

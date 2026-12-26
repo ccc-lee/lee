@@ -1482,6 +1482,51 @@ impl Parser {
                 self.expect_sym("]")?;
                 ExprKind::List(items)
             }
+            Tok::Sym("{")
+                if matches!(self.peek_at(1), Tok::Ident(_))
+                    && matches!(self.peek_at(2), Tok::Sym("//") | Tok::Sym(":")) =>
+            {
+                // `{x // p}`, `{x : T // p}`: `Subtype (fun x => p)`.
+                self.next();
+                return self.no_layout(|p| {
+                    let Tok::Ident(name) = p.peek().clone() else {
+                        unreachable!()
+                    };
+                    let bpos = p.pos();
+                    p.next();
+                    let ty = if p.eat_sym(":") {
+                        Some(p.term()?)
+                    } else {
+                        None
+                    };
+                    p.expect_sym("//")?;
+                    let body = p.term()?;
+                    p.expect_sym("}")?;
+                    let lam = Expr {
+                        pos,
+                        kind: ExprKind::Lam(
+                            vec![Binder {
+                                name,
+                                ty,
+                                kind: BinderKind::Explicit,
+                                mult: Mult::Many,
+                                pos: bpos,
+                            }],
+                            Box::new(body),
+                        ),
+                    };
+                    Ok(Expr {
+                        pos,
+                        kind: ExprKind::App(
+                            Box::new(Expr {
+                                pos,
+                                kind: ExprKind::Ident("Subtype".into(), None),
+                            }),
+                            vec![Arg::Pos(lam)],
+                        ),
+                    })
+                });
+            }
             Tok::Sym("{") => {
                 self.next();
                 // The closing `}` may sit at any column (#13).

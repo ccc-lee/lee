@@ -304,4 +304,13 @@ theorem coprime_div_gcd_div_gcd {m n : Nat} (h : 0 < gcd m n) :
     rw [gcd_comm m n, gcd_comm (m / gcd n m)]
     exact gcd_div_gcd n m hm
 
+/-- `log2` with at most `fuel` halvings (`n` halvings always suffice). -/
+def log2Go : Nat → Nat → Nat
+  | 0, _ => 0
+  | fuel + 1, n => if n < 2 then 0 else log2Go fuel (n / 2) + 1
+
+/-- The floor of the base-2 logarithm; `log2 0 = 0`. Structural, so `decide`
+and `rfl` compute it. -/
+def log2 (n : Nat) : Nat := log2Go n n
+
 end Nat

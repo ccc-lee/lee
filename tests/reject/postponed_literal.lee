@@ -1,0 +1,7 @@
+-- error: type mismatch: this argument is
+-- A literal argument that the expected type fixes to another value: a type
+-- mismatch naming both, not "internal: postponed argument".
+inductive R {α : Type} : List α → List α → Prop where
+  | mk (a b : α) (l : List α) : R (b :: a :: l) (a :: b :: l)
+
+example : R [1, 2, 3] [2, 1, 3] := R.mk 1 2 [3]

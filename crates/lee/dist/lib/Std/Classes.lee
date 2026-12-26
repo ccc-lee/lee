@@ -1,0 +1,17 @@
+-- Small classes from Lean core: `LawfulBEq` and `NeZero`. A separate module
+-- so that libraries with classes of these names keep working.
+
+import Std.Arith
+
+/-- `==` agrees with `=`. -/
+class LawfulBEq (α : Type u) [BEq α] : Prop where
+  eq_of_beq : ∀ {a b : α}, (a == b) = true → a = b
+  rfl : ∀ {a : α}, (a == a) = true
+
+instance : LawfulBEq Nat where
+  eq_of_beq := fun {a} {b} h => Nat.eq_of_beq_eq_true a b h
+  rfl := fun {a} => Nat.beq_refl a
+
+/-- `n` is not zero, as a class (for `Fin n`, division, …). -/
+class NeZero {R : Type u} [Zero R] (n : R) : Prop where
+  out : n ≠ Zero.zero

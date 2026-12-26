@@ -1974,17 +1974,37 @@ impl<'a> Elab<'a> {
         if !named.is_empty() {
             return err(pos, format!("no argument named `{}`", named[0].0));
         }
+        let mut exp_failed = false;
         if let Some(exp) = expected {
             let mk = self.m.mark();
             if !self.defeq(&fty, exp, pos)? {
                 self.m.rollback(mk);
+                exp_failed = true;
             }
         }
         for (hole, s, dom) in postponed {
             let dom = self.m.instantiate(&dom);
             let v = self.check(s, &dom)?;
             if !self.defeq(&hole, &v, s.pos)? {
-                return err(s.pos, "internal: postponed argument");
+                // The application's type did not fit the expected one, and
+                // a postponed argument then clashed with what that attempt
+                // left: report the application's mismatch.
+                if let (true, Some(exp)) = (exp_failed, expected) {
+                    let (f, fty) = (self.m.instantiate(&f), self.m.instantiate(&fty));
+                    self.expect_type(&f, &fty, exp, pos)?;
+                }
+                // The expected type fixed this argument (`List.Perm.swap 1 2`
+                // where the type needs `swap 2 1`).
+                let (want, got) = (self.m.instantiate(&hole), self.m.instantiate(&v));
+                let exp = expected.map(|e| self.show(e)).unwrap_or_default();
+                return err(
+                    s.pos,
+                    format!(
+                        "type mismatch: this argument is\n  {}\nbut the expected type\n  {exp}\nneeds it to be\n  {}",
+                        self.show(&got),
+                        self.show(&want)
+                    ),
+                );
             }
         }
         self.synthesize(false)?;

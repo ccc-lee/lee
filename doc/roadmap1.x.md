@@ -234,7 +234,7 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 - [x] 語法：`induction … with | @step x y z …` 命名隱式欄位（#11）、`obtain ⟨a, -, b⟩`（#12）（v2.5）
 - [x] 語法：多行 structure instance 不用逗號（#13）、`instance : DecidableEq T`（#14）（v2.6）
 - [x] elaborator 的 structure eta（#15，v2.6）
-- [ ] 函式庫：`Subtype`（`{x // p x}`）、`NeZero`、`List.Sublist`、`List.Nodup`／`Perm`／`Subset` 的引理、`LawfulBEq`、`Decidable (a ∈ l)`、`List.sum` 不限 `Nat`、`Nat.log2`、`List.filter`／`flatMap`／`range` 的引理（#16、#22 與 leemath 移植時自行補上的項目）
+- [x] 函式庫（v2.12）：`Subtype`（`{x // p x}`）、`NeZero`、`List.Sublist`、`List.Nodup`／`Perm`／`Subset` 的引理、`LawfulBEq`、`Decidable (a ∈ l)`、`List.sum` 不限 `Nat`、`Nat.log2`、`List.filter`／`flatMap`／`range` 的引理（#16、#22 與 leemath 移植時自行補上的項目）
 - [x] `decide` 能跑過 `Fin n` 與有界的 `∀ x < n`（#17，v2.6）
 
 ## 修改紀錄

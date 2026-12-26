@@ -1,5 +1,5 @@
 -- v2.11: leemath #45 (Int.gcd), #53 (List.filter/attach lemmas, generalize).
-import Std.List
+import Std.ListLemmas
 import Std.Dvd
 import Std.Arith
 
