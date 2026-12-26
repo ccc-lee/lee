@@ -62,4 +62,9 @@ scoped instance (priority := low) propDecidable (p : Prop) : Decidable p :=
     | .inl h => Nonempty.intro (Decidable.isTrue h)
     | .inr h => Nonempty.intro (Decidable.isFalse h))
 
+/-- Choice as a function (leemath #45). -/
+theorem axiomOfChoice {α : Sort u} {β : α → Sort v} {r : ∀ x, β x → Prop}
+    (h : ∀ x, ∃ y, r x y) : ∃ f : (∀ x, β x), ∀ x, r x (f x) :=
+  ⟨fun x => choose (h x), fun x => choose_spec (h x)⟩
+
 end Classical

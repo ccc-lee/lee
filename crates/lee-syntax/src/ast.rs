@@ -336,6 +336,8 @@ pub enum Decl {
     Open(Vec<String>, Pos),
     /// `export NS (a b)`: `a` and `b` name `NS.a` and `NS.b` everywhere.
     Export(String, Vec<String>, Pos),
+    /// `attribute [instance, simp] f g`: attributes given after the fact.
+    Attribute(Vec<String>, Vec<String>, Pos),
     Universe(Vec<String>, Pos),
     Variable(Vec<Binder>, Pos),
     Import(String, Pos),
@@ -358,6 +360,7 @@ impl Decl {
             | Decl::End(_, pos)
             | Decl::Open(_, pos)
             | Decl::Export(_, _, pos)
+            | Decl::Attribute(_, _, pos)
             | Decl::Universe(_, pos)
             | Decl::Variable(_, pos)
             | Decl::Import(_, pos)

@@ -530,6 +530,28 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
             }
             Ok(())
         }
+        ast::Decl::Attribute(attrs, names, pos) => {
+            for n in names {
+                let Some(full) = st.resolve_global(n) else {
+                    return err(*pos, format!("unknown constant `{n}`"));
+                };
+                for a in attrs {
+                    match a.as_str() {
+                        "instance" => register_instance(st, &full, *pos)?,
+                        "simp" => st.simp_lemmas.push(full.to_string()),
+                        _ => {
+                            return err(
+                                *pos,
+                                format!(
+                                "`attribute [{a}]`: only `instance` and `simp` can be added later"
+                            ),
+                            )
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
         ast::Decl::Export(ns, names, pos) => {
             let Some(full_ns) = st.resolve_namespace(ns) else {
                 return err(*pos, format!("unknown namespace `{ns}`"));

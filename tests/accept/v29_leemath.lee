@@ -1,0 +1,86 @@
+-- v2.9: leemath #42–#45, #47, `attribute [instance]`.
+import Std.OrderedField
+import Std.Nat
+import Std.List
+import Std.Classical
+
+namespace V29
+
+variable {F : Type} [Add F] [Mul F] [Neg F] [Sub F] [IntCast F] [LE F] [LT F] [Inv F] [Div F]
+  [CommRing F] [LinOrdRing F] [OrderedField F]
+
+axiom gpos {G : Type} [Add G] [Mul G] [Neg G] [Sub G] [IntCast G] [LE G] [LT G] [Inv G] [Div G]
+  [CommRing G] [LinOrdRing G] [OrderedField G] {a b : G}
+  (ha : ((0 : Int) : G) < a) (hb : ((0 : Int) : G) < b) : ((0 : Int) : G) < a / b
+
+-- #47: a `by linarith` argument with a division fact in scope (a failed
+-- first attempt had left an instance problem behind; leemath's
+-- doc/repro/r47 is the case that failed).
+theorem t47 (L : F) (hlt : L < ((2 : Int) : F))
+    (h5 : (((2 : Int) : F) - L) / ((5 : Int) : F) * ((5 : Int) : F) = ((2 : Int) : F) - L)
+    (hd : ((0 : Int) : F) < ((5 : Int) : F)) :
+    ((0 : Int) : F) < (((2 : Int) : F) - L) / ((5 : Int) : F) := by
+  have h : ((0 : Int) : F) < (((2 : Int) : F) - L) / ((5 : Int) : F) := gpos (by linarith) hd
+  exact h
+
+-- #42: atoms equal up to bound-variable names.
+theorem t42 (S : (Nat → F) → F) (v : Nat → F) (a : Nat)
+    (h : ((0 : Int) : F) ≤ S (fun k => v (a + k))) :
+    S (fun i => v i) ≤ S (fun i => v i) + S (fun i => v (a + i)) := by
+  linarith
+
+-- #43: an inherited accessor and the parent's are one atom.
+class CI (α : Type) where
+  op : α → α
+
+class DI (α : Type) extends CI α where
+  tag : Nat
+
+theorem t43 [DI F] (x : F) (h : ((0 : Int) : F) < DI.op x) :
+    ((0 : Int) : F) < CI.op x + ((1 : Int) : F) := by
+  linarith
+
+-- Opening both: `op` is `CI.op` (`DI.op` is the inherited accessor), not
+-- ambiguous.
+section
+open CI DI
+theorem t43b [DI F] (x : F) : op x = CI.op x := rfl
+end
+
+-- #44: β-redexes in `ring` and `rw`.
+theorem t44a (g : F → F) (t : F) : g t * ((2 : Int) : F) = (fun s => g s * ((2 : Int) : F)) t := by
+  ring
+
+def Pos (f : Nat → Nat) : Prop := ∀ x, 0 < f x
+
+theorem t44b (g : Nat → Nat) (he : ∀ x, g x = 1) : Pos (fun x => g x) := by
+  unfold Pos
+  intro x
+  rw [he]
+  decide
+
+-- #45: library.
+example (m n : Nat) (h : 0 < n) : 0 < Nat.gcd m n := Nat.gcd_pos_of_pos_right m h
+example (a b c : Nat) (h : 0 < a) (e : a * b = a * c) : b = c := Nat.eq_of_mul_eq_mul_left h e
+example (a b : Nat) (h : Nat.dvd b a) : a / b * b = a := Nat.div_mul_cancel h
+example (k m n : Nat) (h1 : Nat.Coprime k m) (h2 : Nat.Coprime k n) : Nat.Coprime k (m * n) :=
+  h1.mul_right h2
+example (m n : Nat) (h : 0 < Nat.gcd m n) : Nat.Coprime (m / Nat.gcd m n) (n / Nat.gcd m n) :=
+  Nat.coprime_div_gcd_div_gcd h
+example (n m : Nat) (h : n * m = 0) : n = 0 ∨ m = 0 := Nat.eq_zero_of_mul_eq_zero h
+example : List.Pairwise (· < ·) [1, 2, 3] := by
+  refine List.pairwise_cons.mpr ⟨?_, List.pairwise_cons.mpr ⟨?_, List.pairwise_singleton _ 3⟩⟩
+  · intro a h; simp at h; omega
+  · intro a h; simp at h; omega
+example (h : ∀ n : Nat, ∃ m, n < m) : ∃ f : Nat → Nat, ∀ n, n < f n := Classical.axiomOfChoice h
+
+-- `attribute [instance]` after the fact.
+class Def (α : Type) where
+  dflt : α
+
+def defNat : Def Nat := ⟨7⟩
+attribute [instance] defNat
+
+example : (Def.dflt : Nat) = @Def.dflt Nat defNat := rfl
+
+end V29

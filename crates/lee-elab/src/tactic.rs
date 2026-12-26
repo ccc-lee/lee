@@ -3767,6 +3767,58 @@ impl<'a> Elab<'a> {
         // `by` blocks in the rule whose goals wait on the match
         // (`rw [if_pos (by omega)]`) run once it is found; a failed rewrite
         // drops them.
+        // A rule name that `open` brings in from several namespaces: the
+        // one that rewrites (the goal is its expected type, in effect).
+        if let ExprKind::Ident(n, ls) = &r.e.kind {
+            if self.lookup_local(n).is_none() {
+                let amb = self.st.ambiguous_open(n);
+                if !amb.is_empty() {
+                    let mut ok: Vec<ast::RwRule> = Vec::new();
+                    for c in &amb {
+                        let r2 = ast::RwRule {
+                            rev: r.rev,
+                            e: ast::Expr {
+                                pos: r.e.pos,
+                                kind: ExprKind::Ident(c.clone(), ls.clone()),
+                            },
+                        };
+                        let mk = self.m.mark();
+                        let (pi, pb, ps) = (
+                            self.pending_inst.len(),
+                            self.pending_by.len(),
+                            self.rw_side.len(),
+                        );
+                        let res = self.rewrite(g, &r2, at, pos);
+                        self.m.rollback(mk);
+                        self.pending_inst.truncate(pi);
+                        self.pending_by.truncate(pb);
+                        self.rw_side.truncate(ps);
+                        if res.is_ok() {
+                            ok.push(r2);
+                        }
+                    }
+                    if ok.len() == 1 {
+                        return self.rewrite(g, &ok[0], at, pos);
+                    }
+                    if ok.len() > 1 {
+                        let names: Vec<String> = ok
+                            .iter()
+                            .filter_map(|r| match &r.e.kind {
+                                ExprKind::Ident(c, _) => Some(format!("`{c}`")),
+                                _ => None,
+                            })
+                            .collect();
+                        return err(
+                            pos,
+                            format!(
+                                "ambiguous name `{n}`: it could be {}; write the full name",
+                                names.join(" or ")
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         let pb0 = self.pending_by.len();
         let out = self.rewrite_go(g, r, at, pos);
         if out.is_err() {
@@ -3879,6 +3931,16 @@ impl<'a> Elab<'a> {
                 if let Some(f) = self.find_instance(&s2, &l2, pos)? {
                     found = Some(f);
                     search = s2;
+                }
+            }
+        }
+        if found.is_none() {
+            // The target up to β (`(fun x => g x) x` as `g x`, leemath #44).
+            let s3 = beta_deep(&search);
+            if s3 != search {
+                if let Some(f) = self.find_instance(&s3, &lhs, pos)? {
+                    found = Some(f);
+                    search = s3;
                 }
             }
         }
@@ -5273,7 +5335,8 @@ impl<'a> Elab<'a> {
             return err(pos, "`ring` needs `import Std.Ring`");
         }
         self.enter(g);
-        let ty = self.goal_ty(g);
+        // β-redexes `(fun s => e) t` as `e[t/s]`, not atoms (leemath #44).
+        let ty = beta_deep(&self.m.instantiate(&self.goal_ty(g)));
         let (h, args) = ty.unfold_apps();
         let is_int = |e: &Expr| e.const_name().map(|n| &**n) == Some("Int");
         if h.const_name().map(|n| &**n) == Some("Eq")
@@ -5385,7 +5448,10 @@ impl<'a> Elab<'a> {
         let Some(cri) = self.synth(&cr, &live, 0, pos)? else {
             return Ok(None);
         };
-        let (l, r) = (self.m.instantiate(l), self.m.instantiate(r));
+        let (l, r) = (
+            beta_deep(&self.m.instantiate(l)),
+            beta_deep(&self.m.instantiate(r)),
+        );
         // `let` values in, as Lean's `ring` sees them.
         let (l, r) = (self.zeta_locals(&l), self.zeta_locals(&r));
         let mut atoms: Vec<Expr> = Vec::new();
@@ -5420,7 +5486,9 @@ impl<'a> Elab<'a> {
             }
         }
         let (tl, tr) = {
-            let mut same = |a: &Expr, b: &Expr| a == b || self.omega_same(a, b, pos);
+            let mut same = |a: &Expr, b: &Expr| {
+                a == b || self.lin_atom_same(a, b, pos) || self.omega_same(a, b, pos)
+            };
             let tl = comm_ring_reify(&l, rty, &opaque, &mut atoms, &mut same);
             let tr = comm_ring_reify(&r, rty, &opaque, &mut atoms, &mut same);
             (tl, tr)
@@ -6951,6 +7019,48 @@ impl<'a> Elab<'a> {
     /// For an atom `t / k` over a field, with `k` a positive constant:
     /// `0 ≤ t / k * k - t` and `0 ≤ t - t / k * k` (from `t / k * k = t`,
     /// `0 < k` by `linarith` itself). Empty for any other atom.
+    /// Two `linarith` atoms are one: up to syntax and numerals, bound
+    /// variable names (leemath #42), inherited accessors (`D.inv` as
+    /// `C.inv`), and instance arguments up to defeq (#43).
+    fn lin_atom_same(&mut self, a: &Expr, b: &Expr, pos: Pos) -> bool {
+        if a == b || lit_norm(a) == lit_norm(b) {
+            return true;
+        }
+        let a2 = erase_binder_names(&beta_deep(&unfold_inherited(self.st, a)));
+        let b2 = erase_binder_names(&beta_deep(&unfold_inherited(self.st, b)));
+        if a2 == b2 {
+            return true;
+        }
+        let (ha, xa) = a2.unfold_apps();
+        let (hb, xb) = b2.unfold_apps();
+        let Kind::Const(n, _) = ha.kind() else {
+            return false;
+        };
+        if ha != hb || xa.len() != xb.len() {
+            return false;
+        }
+        let mut infos = Vec::new();
+        if let Some(d) = self.st.env.get(n) {
+            let mut t = d.ty.clone();
+            while let Kind::Pi(bi, _, body) = t.kind() {
+                infos.push(bi.info);
+                t = body.clone();
+            }
+        }
+        let mk = self.m.mark();
+        for (i, (x, y)) in xa.iter().zip(xb.iter()).enumerate() {
+            if x == y {
+                continue;
+            }
+            let inst = infos.get(i) == Some(&BinderInfo::Instance);
+            if !inst || !matches!(self.defeq(x, y, pos), Ok(true)) {
+                self.m.rollback(mk);
+                return false;
+            }
+        }
+        true
+    }
+
     fn lin_div_facts(&mut self, a: &Expr, pos: Pos) -> EResult<Vec<Expr>> {
         let rty = self.lin_rty.clone();
         let Some((t, k)) = fs_is_div(a, &rty) else {
@@ -7268,7 +7378,7 @@ impl<'a> Elab<'a> {
             }
             let t = {
                 // Atoms up to syntax (Lean: reducible defeq), which is cheap.
-                let mut same = |a: &Expr, b: &Expr| a == b || lit_norm(a) == lit_norm(b);
+                let mut same = |a: &Expr, b: &Expr| self.lin_atom_same(a, b, pos);
                 comm_ring_reify(&e, &rat, &opaque, &mut atoms, &mut same)
             };
             polys.push(iterm_poly(&t));
@@ -10521,6 +10631,21 @@ fn unfold_inherited(st: &crate::State, e: &Expr) -> Expr {
             unfold_inherited(st, t),
             unfold_inherited(st, body),
         ),
+        _ => e.clone(),
+    }
+}
+
+/// `e` with every binder named `_`: alpha-equivalent terms become equal.
+fn erase_binder_names(e: &Expr) -> Expr {
+    let b0 = |b: &lee_core::expr::Binder| lee_core::expr::Binder {
+        name: "_".into(),
+        ..b.clone()
+    };
+    match e.kind() {
+        Kind::App(f, a) => Expr::app(erase_binder_names(f), erase_binder_names(a)),
+        Kind::Lam(b, t, body) => Expr::lam(b0(b), erase_binder_names(t), erase_binder_names(body)),
+        Kind::Pi(b, t, body) => Expr::pi(b0(b), erase_binder_names(t), erase_binder_names(body)),
+        Kind::Proj(sn, i, x) => Expr::proj(sn.clone(), *i, erase_binder_names(x)),
         _ => e.clone(),
     }
 }

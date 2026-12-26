@@ -1,0 +1,9 @@
+-- error: ambiguous name `foo`
+namespace A
+def foo : Nat := 1
+end A
+namespace B
+def foo : Nat := 2
+end B
+open A B
+theorem t : foo = 2 := rfl

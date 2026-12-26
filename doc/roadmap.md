@@ -628,6 +628,7 @@ flowchart LR
 | v2.6.0 ✅ | leemath 的請求：structure instance 一行一個欄位時不必加逗號，`}` 可在任何欄（#13）；`instance : DecidableEq T` 這類型別是 `abbrev`、展開後才是 class 的 instance 可以登記與搜尋（#14），prelude `export Decidable (isTrue isFalse)`；elaborator 的 structure eta：`(e.1, e.2) = e := rfl`（#15）；`decide` 能跑過 `∀ i : Fin n, p i` 與 `∀ x, x < n → p x`（`Fin.decForall`、`Nat.decBallLT`，#17） | v2.6 |
 | v2.7.0 ✅ | leemath #34：`linarith` 在任何 ordered field 上（carrier 有 `OrderedField` instance）把 `t / k`（`k` 化簡為正的常數，如 `1 + 1`）補上 `t / k * k = t`（`OrderedField.lin_div_mul`，`0 < k` 由 `linarith` 自己證），中點、`ε/2` 都能推；carrier 自己的 `One.one`／`Zero.zero` 讀成 1／0（定義上相等時直接讀，否則用 `intCast_one` 這類轉型定理補等式）。rubook：`lee run --eval-from LINE` 只在 `main` 定義於第 LINE 行以後時執行 `main`（`--eval-last` 同理） | v2.7 |
 | v2.8.0 ✅ | leemath 的請求：instance 欄位直接給帶隱式與 instance 參數的定理（父欄位還是洞時，失敗那次留下的 instance 待解項目一併撤回，#35）；`unfold f at h₁ h₂ ⊢`（#37）；`rw` 把繼承來的欄位存取（`D.inv`）看成父類別的（`C.inv`，#38）；`Or.resolve_left/right`、`List.cons_ne_nil`、`List.length_nil/cons`、`foldr_nil/cons`、`foldl_nil/cons`（#39、#41）；`lee check --all-errors` 遇錯繼續、列出每個失敗的宣告（#40） | v2.8 |
+| v2.9.0 ✅ | leemath 的請求：rollback 撤回的 metavariable 上掛的 instance 問題一律丟掉（#47：2.6/2.7 起，作用域裡有除法事實時，函式參數裡的 `by linarith` 會失敗）；`linarith` 的 atom 在綁定變數改名、繼承的欄位存取、instance 參數 defeq、β 之下視為相同（#42、#43）；`ring` 和 `rw` 看穿 β-redex（#44）；`Nat.Coprime` 與 gcd／整除引理、`List.Pairwise`、`Classical.axiomOfChoice`（#45、#49）；`attribute [instance] f`／`attribute [simp] f`；只透過 `open` 在多個命名空間找到的名稱，依型別挑出唯一能 elaborate 的那個（同 Lean）；不只一個能用時報 ambiguous（繼承的欄位存取不算；都不能用時照舊取最後打開的） | v2.9 |
 
 ### M0：專案骨架
 

@@ -1653,6 +1653,63 @@ impl<'a> Elab<'a> {
         expected: Option<&Expr>,
     ) -> EResult<(Expr, Expr)> {
         let pos = head.pos;
+        // A name that `open` brings in from several namespaces: the one
+        // with which the application elaborates, as in Lean; an error if
+        // none or more than one does.
+        if let ExprKind::Ident(n, ls) = &head.kind {
+            if self.lookup_local(n).is_none() && !self.is_rec_name(n) {
+                let amb = self.st.ambiguous_open(n);
+                if !amb.is_empty() {
+                    let mut ok: Vec<String> = Vec::new();
+                    for c in &amb {
+                        let h2 = ast::Expr {
+                            pos,
+                            kind: ExprKind::Ident(c.clone(), ls.clone()),
+                        };
+                        let mk = self.m.mark();
+                        let (pi, pb) = (self.pending_inst.len(), self.pending_by.len());
+                        let r = self.elab_app(&h2, args.clone(), named.clone(), expected);
+                        // Its type must fit the expected one too.
+                        let r = match (r, expected) {
+                            (Ok((_, ty)), Some(e)) => match self.defeq(&ty, e, pos) {
+                                Ok(true) => Ok(()),
+                                _ => Err(()),
+                            },
+                            (Ok(_), None) => Ok(()),
+                            (Err(_), _) => Err(()),
+                        };
+                        self.m.rollback(mk);
+                        self.pending_inst.truncate(pi);
+                        self.pending_by.truncate(pb);
+                        if r.is_ok() {
+                            ok.push(c.clone());
+                        }
+                    }
+                    if ok.len() == 1 {
+                        let h2 = ast::Expr {
+                            pos,
+                            kind: ExprKind::Ident(ok[0].clone(), ls.clone()),
+                        };
+                        return self.elab_app(&h2, args, named, expected);
+                    }
+                    // Several fit: an error, as in Lean. None fits: the one
+                    // opened last, as before v2.9 (its error is the one to
+                    // show; an inner name may be the ambiguous one).
+                    if ok.len() > 1 {
+                        return err(
+                            pos,
+                            format!(
+                                "ambiguous name `{n}`: it could be {}; write the full name",
+                                ok.iter()
+                                    .map(|c| format!("`{c}`"))
+                                    .collect::<Vec<_>>()
+                                    .join(" or ")
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         let explicit = matches!(head.kind, ExprKind::Explicit(..));
         let (f, fty, selfarg, is_rec) = self.resolve_head(head, expected)?;
         let mut fixed = match (&self.rec, is_rec && selfarg.is_none() && !explicit) {
@@ -2400,6 +2457,12 @@ impl<'a> Elab<'a> {
             // Instances whose goal has no holes.
             let insts = std::mem::take(&mut self.pending_inst);
             for p in insts {
+                // Asked for by an attempt that was rolled back.
+                if let Kind::MVar(id) = p.hole.head().kind() {
+                    if self.m.is_dead(*id) {
+                        continue;
+                    }
+                }
                 let h = self.m.instantiate(&p.hole);
                 if !is_flex(&h) {
                     // Solved by unification: fine.

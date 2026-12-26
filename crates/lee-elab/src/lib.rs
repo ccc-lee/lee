@@ -256,6 +256,43 @@ pub struct State {
 }
 
 impl State {
+    /// `n` found only through `open`, in two or more opened namespaces
+    /// (`open A B`, both with `foo`): those, so that the use is an error
+    /// as in Lean rather than the last one opened winning.
+    pub fn ambiguous_open(&self, n: &str) -> Vec<String> {
+        if n.starts_with("_root_.") || self.env.get(n).is_some() {
+            return vec![];
+        }
+        let mut ns = self.ns.clone();
+        while !ns.is_empty() {
+            if self.env.get(&format!("{ns}.{n}")).is_some() {
+                return vec![];
+            }
+            match ns.rfind('.') {
+                Some(i) => ns.truncate(i),
+                None => ns.clear(),
+            }
+        }
+        let mut found: Vec<String> = Vec::new();
+        for o in &self.opens {
+            let c = format!("{o}.{n}");
+            if let Some(d) = self.env.get(&c) {
+                // An inherited accessor is its parent's (`D.inv` is `C.inv`).
+                if self.inherited_acc.contains(&d.name) {
+                    continue;
+                }
+                let full = d.name.to_string();
+                if !found.contains(&full) {
+                    found.push(full);
+                }
+            }
+        }
+        if found.len() < 2 {
+            return vec![];
+        }
+        found
+    }
+
     pub fn resolve_global(&self, n: &str) -> Option<Name> {
         // `_root_.n` names `n` itself, whatever the namespace.
         if let Some(r) = n.strip_prefix("_root_.") {

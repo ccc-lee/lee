@@ -60,6 +60,7 @@ pub struct Mark {
     trail: usize,
     postponed: usize,
     lpostponed: usize,
+    nmvars: usize,
 }
 
 pub struct Meta<'e> {
@@ -88,6 +89,8 @@ pub struct Meta<'e> {
     pub opaque: HashSet<u64>,
     /// Unification problems that were not patterns yet: (lhs, rhs).
     pub postponed: Vec<(Expr, Expr)>,
+    /// Ranges of metavariable ids made after a mark later rolled back.
+    pub dead: Vec<(usize, usize)>,
     pub lpostponed: Vec<(Level, Level)>,
     pub cur_pos: (u32, u32),
     fuel: u64,
@@ -125,6 +128,7 @@ impl<'e> Meta<'e> {
             whnf_depth: 0,
             opaque: HashSet::new(),
             postponed: Vec::new(),
+            dead: Vec::new(),
             lpostponed: Vec::new(),
             cur_pos: (0, 0),
             fuel: 20_000_000,
@@ -268,7 +272,15 @@ impl<'e> Meta<'e> {
             trail: self.trail.len(),
             postponed: self.postponed.len(),
             lpostponed: self.lpostponed.len(),
+            nmvars: self.mvars.len(),
         }
+    }
+
+    /// A metavariable made after a mark that was rolled back: nothing
+    /// still in use mentions it.
+    pub fn is_dead(&self, id: u64) -> bool {
+        let id = id as usize;
+        self.dead.iter().any(|&(a, b)| a <= id && id < b)
     }
 
     pub fn rollback(&mut self, m: Mark) {
@@ -283,6 +295,20 @@ impl<'e> Meta<'e> {
         }
         self.postponed.truncate(m.postponed);
         self.lpostponed.truncate(m.lpostponed);
+        // The holes made since are dead: problems queued on them (an
+        // instance a failed attempt asked for) go too (leemath #35, #47).
+        if self.mvars.len() > m.nmvars {
+            let r = (m.nmvars, self.mvars.len());
+            if let Some(last) = self.dead.last_mut() {
+                if last.0 <= r.0 && r.0 <= last.1 {
+                    last.1 = last.1.max(r.1);
+                    return;
+                }
+            }
+            if !self.dead.iter().any(|&(a, b)| a <= r.0 && r.1 <= b) {
+                self.dead.push(r);
+            }
+        }
     }
 
     /// A new hole of type `ty` in the live context: `?m Γ`.

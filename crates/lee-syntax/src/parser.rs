@@ -4030,6 +4030,29 @@ impl Parser {
                 self.universes.extend(ns.iter().cloned());
                 Ok(Decl::Universe(ns, pos))
             }
+            "attribute" => {
+                // `attribute [instance] f g` (leemath).
+                self.expect_sym("[")?;
+                let mut attrs = Vec::new();
+                while let Tok::Ident(a) = self.peek().clone() {
+                    self.next();
+                    attrs.push(a);
+                    if !self.eat_sym(",") {
+                        break;
+                    }
+                }
+                self.expect_sym("]")?;
+                let mut names = Vec::new();
+                while matches!(self.peek(), Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()))
+                    && self.toks[self.i].pos.line == pos.line
+                {
+                    names.push(self.ident()?);
+                }
+                if names.is_empty() {
+                    return self.err("`attribute [...]` needs a name");
+                }
+                Ok(Decl::Attribute(attrs, names, pos))
+            }
             "variable" => Ok(Decl::Variable(self.binder_groups(false)?, pos)),
             "import" => Ok(Decl::Import(self.ident()?, pos)),
             other => Err(ParseError {

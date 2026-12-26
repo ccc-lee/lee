@@ -59,7 +59,7 @@ def handlerCode : List Asm :=
 def program (bad : List Asm) : List Asm := kernel ++ userProg bad ++ handlerCode
 
 def report (bad : List Asm) : IO Unit := do
-  let final := run 1000 (boot (assemble (program bad)))
+  let final := Platform.run 1000 (boot (assemble (program bad)))
   IO.println final.1.output
   IO.println s!"mcause: {final.1.csr.mcause}, mtval: {final.1.csr.mtval}, data: {final.1.cpu.read 16384 4}"
 

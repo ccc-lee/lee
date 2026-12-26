@@ -134,4 +134,66 @@ theorem length_reverse {α : Type u} : (as : List α) → (reverse as).length = 
   | a :: as => by
     rw [reverse_cons, length_append, length_reverse as]; rfl
 
+/-! ## `Pairwise` (leemath #45) -/
+
+/-- `R a b` for every `a` before `b` in the list. -/
+inductive Pairwise {α : Type u} (R : α → α → Prop) : List α → Prop where
+  | nil : Pairwise R []
+  | cons {a : α} {l : List α} : (∀ a', a' ∈ l → R a a') → Pairwise R l → Pairwise R (a :: l)
+
+theorem pairwise_nil {α : Type u} {R : α → α → Prop} : Pairwise R ([] : List α) := Pairwise.nil
+
+theorem pairwise_cons {α : Type u} {R : α → α → Prop} {a : α} {l : List α} :
+    Pairwise R (a :: l) ↔ (∀ a', a' ∈ l → R a a') ∧ Pairwise R l := by
+  constructor
+  · intro h
+    cases h with
+    | cons h1 h2 => exact ⟨h1, h2⟩
+  · intro h
+    exact Pairwise.cons h.1 h.2
+
+theorem pairwise_singleton {α : Type u} (R : α → α → Prop) (a : α) : Pairwise R [a] :=
+  Pairwise.cons (fun a' h => False.elim ((mem_nil_iff a').mp h)) Pairwise.nil
+
+theorem Pairwise.imp {α : Type u} {R S : α → α → Prop} (H : ∀ {a b : α}, R a b → S a b) :
+    ∀ {l : List α}, Pairwise R l → Pairwise S l
+  | [], _ => Pairwise.nil
+  | _ :: _, h => by
+    cases h with
+    | cons h1 h2 => exact Pairwise.cons (fun a' m => H (h1 a' m)) (Pairwise.imp H h2)
+
+theorem pairwise_append {α : Type u} {R : α → α → Prop} :
+    ∀ {l₁ l₂ : List α}, Pairwise R (l₁ ++ l₂) ↔
+      Pairwise R l₁ ∧ Pairwise R l₂ ∧ ∀ a, a ∈ l₁ → ∀ b, b ∈ l₂ → R a b
+  | [], l₂ => by
+    constructor
+    · intro h
+      rw [nil_append] at h
+      exact ⟨Pairwise.nil, h, fun a m => False.elim ((mem_nil_iff a).mp m)⟩
+    · intro h
+      rw [nil_append]
+      exact h.2.1
+  | a :: l₁, l₂ => by
+    have ih := @pairwise_append α R l₁ l₂
+    rw [cons_append]
+    constructor
+    · intro h
+      cases h with
+      | cons h1 h2 =>
+        have r := ih.mp h2
+        refine ⟨Pairwise.cons (fun a' m => h1 a' (mem_append_left l₂ m)) r.1, r.2.1, ?_⟩
+        intro x mx y my
+        cases mem_cons.mp mx with
+        | inl e => rw [e]; exact h1 y (mem_append_right l₁ my)
+        | inr m => exact r.2.2 x m y my
+    · intro h
+      obtain ⟨p1, p2, p3⟩ := h
+      cases p1 with
+      | cons q1 q2 =>
+        refine Pairwise.cons ?_ (ih.mpr ⟨q2, p2, fun x mx y my => p3 x (mem_cons_of_mem a mx) y my⟩)
+        intro a' m
+        cases mem_append.mp m with
+        | inl m1 => exact q1 a' m1
+        | inr m2 => exact p3 a (mem_cons_self a l₁) a' m2
+
 end List
