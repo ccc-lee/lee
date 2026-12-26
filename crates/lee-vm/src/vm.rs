@@ -1345,7 +1345,7 @@ impl Machine {
                         args.push(crate::ffi::Arg::Num(fns.len() as u64));
                         continue;
                     }
-                    if *c == b'b' {
+                    if *c == b'b' || *c == b'p' {
                         let items = self.stack[base + k]
                             .clone()
                             .into_array()
@@ -1358,7 +1358,11 @@ impl Machine {
                                 .ok_or_else(|| "runtime error: expected a byte".to_string())?;
                             bytes.push(n as u8);
                         }
-                        args.push(crate::ffi::Arg::Bytes(bytes));
+                        args.push(if *c == b'p' {
+                            crate::ffi::Arg::Ptr(bytes)
+                        } else {
+                            crate::ffi::Arg::Bytes(bytes)
+                        });
                     } else if *c == b's' {
                         let s = self.str_arg(base, k)?;
                         let c = std::ffi::CString::new(s).map_err(|_| {

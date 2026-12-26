@@ -925,6 +925,11 @@ enum FfiTy {
     /// handle, valid during the call, and calls it with `lee_callback`
     /// (leegui #4). The argument types, then the result type.
     Fn(Vec<FfiTy>, Box<FfiTy>),
+    /// A structure of numbers (an argument only): C gets a pointer to a
+    /// copy laid out as the C structure with the same fields in order
+    /// (`const struct S *`, valid during the call). The structure and its
+    /// fields with their types.
+    Struct(String, Vec<(String, FfiTy)>),
 }
 
 impl FfiTy {
@@ -946,6 +951,7 @@ impl FfiTy {
             FfiTy::Unit => 'u',
             FfiTy::Bytes => 'b',
             FfiTy::Fn(..) => 'f',
+            FfiTy::Struct(..) => 'p',
         }
     }
 
@@ -973,6 +979,7 @@ impl FfiTy {
                     .collect::<Vec<_>>()
                     .join(" → ")
             ),
+            FfiTy::Struct(n, _) => n.clone(),
         }
     }
 
@@ -987,6 +994,7 @@ impl FfiTy {
                 "({} → Nat)",
                 a.iter().map(|_| "Nat").collect::<Vec<_>>().join(" → ")
             ),
+            FfiTy::Struct(..) => "(Array Nat)".into(),
         }
     }
 
@@ -1013,6 +1021,45 @@ impl FfiTy {
                     r.to_c(&app)
                 )
             }
+            // The bytes of the C structure, little-endian, with padding.
+            FfiTy::Struct(_, fs) => {
+                let mut bytes: Vec<String> = Vec::new();
+                let mut align = 1;
+                for (f, t) in fs {
+                    let k = t.c_size();
+                    align = align.max(k);
+                    while bytes.len() % k != 0 {
+                        bytes.push("0".into());
+                    }
+                    let v = t.to_c(&format!("({x}).{f}"));
+                    let mut d: u128 = 1;
+                    for _ in 0..k {
+                        bytes.push(if d == 1 {
+                            format!("({v}) % 256")
+                        } else {
+                            format!("({v}) / {d} % 256")
+                        });
+                        d *= 256;
+                    }
+                }
+                while bytes.len() % align != 0 {
+                    bytes.push("0".into());
+                }
+                format!("(#[{}] : Array Nat)", bytes.join(", "))
+            }
+        }
+    }
+
+    /// The size in bytes of a number field in a C structure.
+    fn c_size(&self) -> usize {
+        match self {
+            FfiTy::Num(t) => match t.as_str() {
+                "UInt16" => 2,
+                "UInt32" => 4,
+                "UInt64" => 8,
+                _ => 1,
+            },
+            _ => 8,
         }
     }
 
@@ -1024,7 +1071,7 @@ impl FfiTy {
             FfiTy::Ptr => format!("Ptr.mk (UInt64.ofNat ({x}))"),
             FfiTy::Str | FfiTy::Unit => format!("({x})"),
             FfiTy::Bytes => format!("(Array.map UInt8.ofNat ({x}))"),
-            FfiTy::Fn(..) => format!("({x})"),
+            FfiTy::Fn(..) | FfiTy::Struct(..) => format!("({x})"),
         }
     }
 }
@@ -1062,7 +1109,7 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
     let bad = || {
         let what = if full {
             format!(
-                "arguments of types {}, `String`, `Ptr`, `Array UInt8` or a function of numbers to a number, and a result of one of these (not a function) or `IO` of one of these or of `Unit`",
+                "arguments of types {}, `String`, `Ptr`, `Array UInt8`, a function of numbers to a number or a structure of numbers, and a result of one of the first four or `IO` of one of these or of `Unit`",
                 FFI_NUMS.join(", ")
             )
         } else {
@@ -1115,6 +1162,26 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
             }
         }
         let n = t.const_name()?;
+        // A structure of numbers (an argument): passed by pointer.
+        if full && FfiTy::of(n).is_none() {
+            let info = st.structs.get(n)?;
+            if info.nparams != 0 || !info.parents.is_empty() || info.fields.is_empty() {
+                return None;
+            }
+            let mut cty = st.env.get(&info.ctor)?.ty.clone();
+            let mut fs = Vec::new();
+            for f in &info.fields {
+                let Kind::Pi(_, a, b) = cty.kind() else {
+                    return None;
+                };
+                match FfiTy::of(a.const_name()?)? {
+                    x @ FfiTy::Num(_) => fs.push((f.to_string(), x)),
+                    _ => return None,
+                }
+                cty = b.instantiate1(&Expr::prop());
+            }
+            return Some(FfiTy::Struct(n.to_string(), fs));
+        }
         let t = FfiTy::of(n)?;
         (full || matches!(t, FfiTy::Num(_) | FfiTy::Str)).then_some(t)
     };
@@ -1135,6 +1202,9 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
     let Some(ret) = ret else {
         return bad();
     };
+    if matches!(ret, FfiTy::Fn(..) | FfiTy::Struct(..)) {
+        return bad();
+    }
     if ret == FfiTy::Unit && !io {
         return bad();
     }

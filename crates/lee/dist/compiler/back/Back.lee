@@ -565,7 +565,7 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
   let a := fun (k : Nat) => "a" ++ toString k
   let params := ks.map (fun p => "rv " ++ a p.1) ++ (if io then ["rv w"] else [])
   let strs := ks.filter (fun p => p.2 == 's')
-  let byts := ks.filter (fun p => p.2 == 'b')
+  let byts := ks.filter (fun p => p.2 == 'b' || p.2 == 'p')
   let pre := String.join (strs.map (fun p =>
     "char *s" ++ toString p.1 ++ " = lee_ffi_str_arg(" ++ a p.1 ++ "); "))
     ++ String.join (byts.map (fun p =>
@@ -576,6 +576,7 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
   let cargs := ks.foldr (fun p acc =>
     if p.2 == 's' then ("(uint64_t)(uintptr_t)s" ++ toString p.1) :: acc
     else if p.2 == 'f' then ("(uint64_t)" ++ a p.1) :: acc
+    else if p.2 == 'p' then ("(uint64_t)(uintptr_t)b" ++ toString p.1) :: acc
     else if p.2 == 'b' then ("(uint64_t)(uintptr_t)b" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
     else ("lee_ffi_arg(" ++ a p.1 ++ ")") :: acc)
     (if ret == 'b' then ["(uint64_t)(uintptr_t)&rn"] else [])

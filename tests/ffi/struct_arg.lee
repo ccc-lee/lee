@@ -1,0 +1,25 @@
+-- A structure of numbers passed to C: a pointer to a copy laid out as the
+-- C structure with the same fields in order (roadmap v1.6).
+
+structure Point where
+  x : UInt32
+  y : UInt32
+
+structure Mixed where
+  tag : UInt8
+  big : UInt64
+  small : UInt16
+  flag : Bool
+
+@[extern_c "lee_test_manhattan"]
+opaque manhattan (a b : Point) : UInt64
+
+@[extern_c "lee_test_mixed"]
+opaque mixed (m : Mixed) (k : UInt64) : UInt64
+
+def main : IO Unit := do
+  IO.println (toString (manhattan ⟨UInt32.ofNat 1, UInt32.ofNat 7⟩ ⟨UInt32.ofNat 4, UInt32.ofNat 3⟩).toNat)
+  IO.println (toString (mixed ⟨UInt8.ofNat 3, UInt64.ofNat 70000, UInt16.ofNat 5, true⟩ (UInt64.ofNat 0)).toNat)
+
+-- expect: 7
+-- expect: 10000051

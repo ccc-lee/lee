@@ -6,7 +6,7 @@
 //! C function on narrower unsigned types is called correctly too. The
 //! primitive's name `ffi:CODES:sym` gives the signature: a code per
 //! argument (`n` number, `s` string, `b` byte array: a pointer and a
-//! length), `>`, the result's code (`n`, `s`, `b`: a `malloc`ed buffer whose
+//! length, `p` a structure's bytes: a pointer, `f` a Lee function: a handle), `>`, the result's code (`n`, `s`, `b`: a `malloc`ed buffer whose
 //! length the function writes through a last `uint64_t *` argument, or `u`
 //! for none), and `!` when the call is an `IO` action. Symbols are looked up with `dlsym` in the running program
 //! and in the shared libraries given to `lee run --ffi LIB` (or listed in
@@ -48,7 +48,10 @@ impl Sig {
             None => (r, false),
         };
         let args = a.as_bytes().to_vec();
-        if !args.iter().all(|c| matches!(c, b'n' | b's' | b'b' | b'f')) {
+        if !args
+            .iter()
+            .all(|c| matches!(c, b'n' | b's' | b'b' | b'f' | b'p'))
+        {
             return None;
         }
         let ret = match r.as_bytes() {
@@ -116,6 +119,8 @@ pub enum Arg {
     Str(CString),
     /// `const uint8_t *`, then the length.
     Bytes(Vec<u8>),
+    /// `const void *` to these bytes (a structure), no length.
+    Ptr(Vec<u8>),
 }
 
 /// A C function's result, by its signature.
@@ -142,6 +147,7 @@ pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
                 words.push(b.as_ptr() as u64);
                 words.push(b.len() as u64);
             }
+            Arg::Ptr(b) => words.push(b.as_ptr() as u64),
         }
     }
     // A byte-array result: its length comes back through this word.

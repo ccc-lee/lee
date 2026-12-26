@@ -151,7 +151,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 
 - [ ] Freestanding 模式：不連結 libc、`#[no_alloc]` 子集（編譯期檢查不配置）、自訂 allocator
 - [ ] `volatile` 存取、inline assembly、`repr(C)`、section、linker script
-- [ ] FFI 的結構參數
+- [x] FFI 的結構參數：v2.16。欄位都是 `UInt8`…`UInt64`、`Bool` 的結構（沒有參數、不 `extends`）當 `@[extern_c]` 的參數時，C 拿到依 C 的配置（對齊與補白）排好的副本的指標（`const struct S *`，在那次呼叫期間有效）；原生與 `lee run` 都支援（`tests/ffi/struct_arg.lee`）。結構當結果還沒做
 - [x] FFI 函式庫取得行程主執行緒的掛鉤 `lee_platform_main`（GUI 事件迴圈，leegui #1、#2；原生與 `lee run`）；`lee.toml` 的 `[ffi]` 連結參數，依賴套件一併帶上（leegui #3）；`lee test --ffi`（leeai #3）
 - [x] `@[export_c]` 的 `String` 參數與結果、把 Lee 閉包交給 C 當回呼（leegui #4，低優先）：v2.15。`String` 參數是 `const char *`（Lee 複製），結果是 `malloc` 的 `char *`（C 端 `free`）（`tests/ffi/export_str.lee`）；`@[extern_c]` 的參數可以是數字到數字的函數（閉包也行，至多 4 個參數），C 拿到 handle、在那次呼叫期間用 `lee_callback(f, n, …)` 呼叫；原生執行期直接套用閉包，`lee run` 由一個小 shim 函式庫轉回 VM（`tests/ffi/closure.lee`）
 - [ ] 作業系統執行緒上的背景工作（leegui #5，像 Lean 的 `IO.asTask`）：原生執行期的參考計數不是 atomic、VM 的值是 `Rc`，所以要設計跨執行緒的值：交給工作的物件標成共用、改用 atomic 計數（Lean 的作法），VM 端每條執行緒一個 `Program`、值複製過去；在那之前 GUI 用 `Std.Thread` 把長工作切段

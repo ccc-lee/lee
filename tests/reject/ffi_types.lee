@@ -1,4 +1,4 @@
--- error: `@[extern_c]` needs arguments of types UInt8, UInt16, UInt32, UInt64, Bool, `String`, `Ptr`, `Array UInt8` or a function of numbers to a number
+-- error: `@[extern_c]` needs arguments of types UInt8, UInt16, UInt32, UInt64, Bool, `String`, `Ptr`, `Array UInt8`, a function of numbers to a number or a structure of numbers
 -- A C function cannot take a `Nat` (unbounded): use a fixed-width type.
 @[extern_c "f"]
 def f (n : Nat) : Nat := n
