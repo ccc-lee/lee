@@ -48,3 +48,50 @@ theorem elim0 (i : Fin 0) : False := by
   omega
 
 end Fin
+
+-- `decide` over `Fin n` and bounded `∀` (leemath #17).
+
+namespace Nat
+
+/-- `∀ x, x < n → p x`, decided by trying each `x` below `n` (leemath #17). -/
+def decAllBelow (p : Nat → Prop) [h : ∀ x, Decidable (p x)] :
+    (n : Nat) → Decidable (∀ x, x < n → p x)
+  | 0 => isTrue (fun x hx => absurd hx (by omega))
+  | n + 1 =>
+    match decAllBelow p n with
+    | isFalse hn => isFalse (fun hall => hn (fun x hx => hall x (by omega)))
+    | isTrue hn =>
+      match h n with
+      | isFalse hp => isFalse (fun hall => hp (hall n (by omega)))
+      | isTrue hp => isTrue (fun x hx => by
+          by_cases hxn : x < n
+          · exact hn x hxn
+          · have e : x = n := by omega
+            rw [e]
+            exact hp)
+
+instance decBallLT (n : Nat) (p : Nat → Prop) [∀ x, Decidable (p x)] :
+    Decidable (∀ x, x < n → p x) :=
+  decAllBelow p n
+
+end Nat
+
+namespace Fin
+
+/-- `p ⟨k, hk⟩` for every proof `hk : k < n` (there is at most one). -/
+def decBelow {n : Nat} (p : Fin n → Prop) [h : ∀ i, Decidable (p i)] (k : Nat) :
+    Decidable (∀ hk : k < n, p ⟨k, hk⟩) :=
+  if hk : k < n then
+    match h ⟨k, hk⟩ with
+    | isTrue hp => isTrue (fun _ => hp)
+    | isFalse hp => isFalse (fun hall => hp (hall hk))
+  else isTrue (fun hk' => absurd hk' hk)
+
+/-- `∀ i : Fin n, p i`, decided through the values below `n` (leemath #17). -/
+instance decForall {n : Nat} (p : Fin n → Prop) [h : ∀ i, Decidable (p i)] :
+    Decidable (∀ i : Fin n, p i) :=
+  match @Nat.decAllBelow (fun k => ∀ hk : k < n, p ⟨k, hk⟩) (decBelow p) n with
+  | isTrue ha => isTrue (fun i => ha i.val i.isLt i.isLt)
+  | isFalse hn => isFalse (fun hall => hn (fun k _ hk => hall ⟨k, hk⟩))
+
+end Fin

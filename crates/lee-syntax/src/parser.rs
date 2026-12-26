@@ -152,6 +152,14 @@ impl Parser {
         // Lookahead ignores layout (used only within one construct).
         &self.toks[(self.i + k).min(self.toks.len() - 1)].tok
     }
+    /// `x :=` as the first thing on its line: a structure instance's next
+    /// field when written one per line (#13).
+    fn field_line_start(&self) -> bool {
+        matches!(self.peek(), Tok::Ident(_))
+            && matches!(self.peek_at(1), Tok::Sym(":="))
+            && self.i > 0
+            && self.toks[self.i - 1].pos.line < self.toks[self.i].pos.line
+    }
     fn raw(&self) -> &Token {
         &self.toks[self.i]
     }
@@ -1166,6 +1174,9 @@ impl Parser {
 
     fn starts_arg(&self) -> bool {
         match self.peek() {
+            // `x := e` starts the next field of a structure instance written
+            // one field per line, not an argument (#13).
+            Tok::Ident(_) if self.field_line_start() => false,
             Tok::Ident(s) => {
                 !KEYWORDS.contains(&s.as_str())
                     || matches!(s.as_str(), "Type" | "Prop" | "Sort" | "fun")
@@ -1473,8 +1484,12 @@ impl Parser {
             }
             Tok::Sym("{") => {
                 self.next();
-                let r = self.no_layout(|p| p.struct_inst(pos))?;
-                self.expect_sym("}")?;
+                // The closing `}` may sit at any column (#13).
+                let r = self.no_layout(|p| {
+                    let r = p.struct_inst(pos)?;
+                    p.expect_sym("}")?;
+                    Ok(r)
+                })?;
                 return Ok(r);
             }
             _ => return self.err(format!("expected a term, found {}", self.describe())),
@@ -1535,7 +1550,8 @@ impl Parser {
             self.expect_sym(":=")?;
             let v = self.term()?;
             fields.push((n, v));
-            if !self.eat_sym(",") {
+            // Fields one per line need no commas (#13).
+            if !self.eat_sym(",") && !self.field_line_start() {
                 break;
             }
         }

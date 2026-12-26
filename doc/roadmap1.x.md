@@ -232,10 +232,10 @@ v1.x 期間發現、但會破壞相容的語法或函式庫改動記在這裡，
 - [x] elaborator：結構遞迴中 `have` 內 `cases` 固定參數又有遞迴呼叫時，產生 kernel 拒絕的項（leemath 回報；kernel 有擋下，非可靠性問題；v2.2）
 - [x] 函式庫：`Nat.sqrt`、`Nat.mul_le_mul`、`Nat.pow_le_pow_right`、`Nat.div_eq_of_lt_le`、`Nat.lt_two_pow_self`、`Nat.min_eq_right`（#28，v2.3）
 - [x] 語法：`induction … with | @step x y z …` 命名隱式欄位（#11）、`obtain ⟨a, -, b⟩`（#12）（v2.5）
-- [ ] 語法：多行 structure instance 不用逗號（#13，要依欄位所在的欄判斷，避免下一行的欄位名被當成參數）、`instance : DecidableEq T`（#14）
-- [ ] elaborator 的 structure eta（#15）
+- [x] 語法：多行 structure instance 不用逗號（#13）、`instance : DecidableEq T`（#14）（v2.6）
+- [x] elaborator 的 structure eta（#15，v2.6）
 - [ ] 函式庫：`Subtype`（`{x // p x}`）、`NeZero`、`List.Sublist`、`List.Nodup`／`Perm`／`Subset` 的引理、`LawfulBEq`、`Decidable (a ∈ l)`、`List.sum` 不限 `Nat`、`Nat.log2`、`List.filter`／`flatMap`／`range` 的引理（#16、#22 與 leemath 移植時自行補上的項目）
-- [ ] `decide` 能跑過 `Fin n` 與有界的 `∀ x < n`（#17）
+- [x] `decide` 能跑過 `Fin n` 與有界的 `∀ x < n`（#17，v2.6）
 
 ## 修改紀錄
 

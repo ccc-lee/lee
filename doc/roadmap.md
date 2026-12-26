@@ -625,6 +625,7 @@ flowchart LR
 | v2.3.0 ✅ | leemath 的請求：`Std.Nat` 加 `Nat.sqrt`（`sqrt_le'`、`lt_succ_sqrt'`）、`mul_le_mul`、`pow_le_pow_right`、`div_eq_of_lt_le`、`lt_two_pow_self`、`min_eq_left`／`min_eq_right`（#28）；`omega` 對只剩幾個可能值的餘數 `x % k` 逐一拆開，再做等式消去，證 `p - 1 = 2m, m % 2 = 0 ⊢ p % 4 = 1` 這類（#18） | v2.3 |
 | v2.4.0 ✅ | leemath 的請求：constructor 把型別的 instance 參數當 instance 參數（`[C α]`，不再是 `{_inst : C α}`），`P.mk [] l` 會搜尋 instance，`rw … at h` 不再卡在沒解的洞（#30）；判斷 `variable` 是否用到時，`∀`、`fun`、`∃`、`→` 的同名綁定會遮蔽它（#33） | v2.4 |
 | v2.5.0 ✅ | notebook（rubook 用 Lee 當 cell 語言）：`lee run --eval-from LINE FILE` 只執行第 LINE 行以後的 `#eval`（與 `main`），前面的宣告照常檢查、可以使用；`lee run --eval-last FILE` 只執行最後一個 `#eval`。語法：`obtain ⟨a, -, b⟩`（`-` 丟掉該部分，#12）；`induction … with \| @step x y z …` 的名稱也涵蓋隱式欄位（#11） | v2.5 |
+| v2.6.0 ✅ | leemath 的請求：structure instance 一行一個欄位時不必加逗號，`}` 可在任何欄（#13）；`instance : DecidableEq T` 這類型別是 `abbrev`、展開後才是 class 的 instance 可以登記與搜尋（#14），prelude `export Decidable (isTrue isFalse)`；elaborator 的 structure eta：`(e.1, e.2) = e := rfl`（#15）；`decide` 能跑過 `∀ i : Fin n, p i` 與 `∀ x, x < n → p x`（`Fin.decForall`、`Nat.decBallLT`，#17） | v2.6 |
 
 ### M0：專案骨架
 

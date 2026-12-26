@@ -196,6 +196,8 @@ class OfNat (α : Type u) (n : Nat) where
   | isFalse (h : ¬p) : Decidable p
   | isTrue (h : p) : Decidable p
 
+export Decidable (isTrue isFalse)
+
 abbrev DecidableEq (α : Sort u) : Sort (max 1 u) := (a b : α) → Decidable (a = b)
 
 -- Bool

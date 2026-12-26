@@ -2057,11 +2057,43 @@ fn unsafe_check(
     }
 }
 
+/// `T a…` with `T` an `abbrev` that is not a class, unfolded once:
+/// `DecidableEq α` is `(a b : α) → Decidable (a = b)` (leemath #14).
+pub(crate) fn unfold_abbrev_head(st: &State, t: &Expr) -> Option<Expr> {
+    let (h, args) = t.unfold_apps();
+    let Kind::Const(c, ls) = h.kind() else {
+        return None;
+    };
+    if st.classes.contains(c) {
+        return None;
+    }
+    let d = st.env.get(c)?;
+    let DeclKind::Def {
+        value,
+        transparency: Transparency::Abbrev,
+        ..
+    } = &d.kind
+    else {
+        return None;
+    };
+    let v = value.instantiate_levels(&d.lparams, ls);
+    Some(crate::tactic::head_beta(&Expr::apps(
+        v,
+        args.iter().cloned(),
+    )))
+}
+
 fn register_instance(st: &mut State, n: &Name, pos: Pos) -> EResult<()> {
     let d = st.env.get(n).unwrap();
     let mut t = d.ty.clone();
-    while let Kind::Pi(_, _, b) = t.kind() {
-        t = b.clone();
+    loop {
+        while let Kind::Pi(_, _, b) = t.kind() {
+            t = b.clone();
+        }
+        match unfold_abbrev_head(st, &t) {
+            Some(u) => t = u,
+            None => break,
+        }
     }
     let Some(c) = t.head().const_name().cloned() else {
         return err(pos, "an instance's type must be a class");

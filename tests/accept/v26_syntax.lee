@@ -1,0 +1,51 @@
+-- v2.6: structure instances one field per line without commas (#13),
+-- `instance : DecidableEq T` (#14), `decide` over `Fin n` and bounded `∀`
+-- (#17).
+import Std.Fin
+
+structure Pt where
+  x : Nat
+  y : Nat
+  z : Nat
+
+def f (n : Nat) : Nat := n + 1
+
+def p : Pt := {
+  x := f 1
+  y := 2, z := 3
+}
+
+def r (a : Pt) : Pt := { a with
+  x := f a.y
+  z := 0 }
+
+example : p.x = 2 := by decide
+example : p.z = 3 := by decide
+example : (r p).x = 3 := by decide
+
+inductive Color where
+  | red | green
+
+instance : DecidableEq Color := fun a b => by
+  cases a <;> cases b
+  · exact isTrue rfl
+  · exact isFalse (fun h => by cases h)
+  · exact isFalse (fun h => by cases h)
+  · exact .isTrue rfl
+
+example : Color.red ≠ Color.green := by decide
+def pick (c : Color) : Nat := if c = Color.red then 1 else 2
+example : pick Color.green = 2 := by decide
+
+example : ∀ x, x < 10 → x * x < 100 := by decide
+example : ∀ i j : Fin 4, i.val + j.val < 7 := by decide
+example : ¬ ∀ i : Fin 5, i.val < 4 := by decide
+
+-- #15: structure eta in the elaborator, as in the kernel.
+theorem eta (e : Nat × Nat) : (e.1, e.2) = e := rfl
+theorem eta' (e : Nat × Nat) : e = (e.1, e.2) := rfl
+theorem etaFin {n : Nat} (p : Fin n → Prop) (i : Fin n) (h : p ⟨i.val, i.isLt⟩) : p i := h
+structure S where
+  a : Nat
+  b : Bool
+theorem etaS (s : S) : S.mk s.a s.b = s := rfl

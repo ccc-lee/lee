@@ -2668,13 +2668,20 @@ impl<'a> Elab<'a> {
             let mk = self.m.mark();
             let (mut t, mut ty) = self.const_term(inst, None, pos)?;
             let mut subgoals = Vec::new();
-            while let Kind::Pi(b, d, body) = ty.kind() {
-                let h = self.m.new_mvar(d.clone(), MOrigin::Natural);
-                if b.info == BinderInfo::Instance {
-                    subgoals.push((h.clone(), d.clone()));
+            loop {
+                while let Kind::Pi(b, d, body) = ty.kind() {
+                    let h = self.m.new_mvar(d.clone(), MOrigin::Natural);
+                    if b.info == BinderInfo::Instance {
+                        subgoals.push((h.clone(), d.clone()));
+                    }
+                    t = Expr::app(t, h.clone());
+                    ty = body.instantiate1(&h);
                 }
-                t = Expr::app(t, h.clone());
-                ty = body.instantiate1(&h);
+                // `instance : DecidableEq T`: its type unfolds to a Pi (#14).
+                match crate::decls::unfold_abbrev_head(self.st, &ty) {
+                    Some(u) => ty = u,
+                    None => break,
+                }
             }
             let d1 = self.defeq_inst(&ty, &goal, &class, pos)?;
             if d1 && self.same_goal(&goal) && self.m.postponed.len() <= postponed0 {

@@ -1303,7 +1303,92 @@ impl<'e> Meta<'e> {
                 return Ok(true);
             }
         }
-        self.lazy_delta(a, b)
+        let m = self.mark();
+        if self.lazy_delta(a.clone(), b.clone())? {
+            return Ok(true);
+        }
+        self.rollback(m);
+        // Structure eta, as the kernel: `(e.1, e.2) =?= e` (leemath #15).
+        Ok(self.eta_struct(&a, &b)? || self.eta_struct(&b, &a)?)
+    }
+
+    /// `c` a structure's constructor applied to all its fields, against `e`:
+    /// each field against the projection of `e`.
+    fn eta_struct(&mut self, e: &Expr, c: &Expr) -> MResult<bool> {
+        let (h, args) = c.unfold_apps();
+        let Kind::Const(cn, ls) = h.kind() else {
+            return Ok(false);
+        };
+        let Some(cd) = self.env.get(cn) else {
+            return Ok(false);
+        };
+        let DeclKind::Ctor {
+            induct,
+            nparams,
+            nfields,
+            ..
+        } = &cd.kind
+        else {
+            return Ok(false);
+        };
+        let (induct, nparams, nfields) = (induct.clone(), *nparams, *nfields);
+        if self.structure_like(&induct).is_none() || args.len() != nparams + nfields {
+            return Ok(false);
+        }
+        // The fields' names, for the projection functions (`Prod.fst`).
+        let mut names = Vec::new();
+        let mut t = cd.ty.clone();
+        while let Kind::Pi(b, _, body) = t.kind() {
+            names.push(b.name.clone());
+            t = body.clone();
+        }
+        let ls = ls.clone();
+        // Two constructor applications are compared argument by argument.
+        if let Kind::Const(en, _) = e.head().kind() {
+            if matches!(
+                self.env.get(en).map(|d| &d.kind),
+                Some(DeclKind::Ctor { .. })
+            ) {
+                return Ok(false);
+            }
+        }
+        let m = self.mark();
+        let (te, tc) = (self.infer(e)?, self.infer(c)?);
+        if !self.is_def_eq(&te, &tc)? {
+            self.rollback(m);
+            return Ok(false);
+        }
+        for k in 0..nfields {
+            let p = Expr::proj(induct.clone(), k as u32, e.clone());
+            let mk = self.mark();
+            if self.is_def_eq(&p, &args[nparams + k])? {
+                continue;
+            }
+            self.rollback(mk);
+            // `Prod.fst e`: a projection function defined by `casesOn`.
+            let pf = names
+                .get(nparams + k)
+                .map(|n| format!("{induct}.{n}"))
+                .filter(|n| self.env.get(n).is_some());
+            let ok = match pf {
+                Some(n) => {
+                    let f = Expr::apps(
+                        Expr::cnst(n.as_str().into(), ls.to_vec()),
+                        args[..nparams]
+                            .iter()
+                            .cloned()
+                            .chain(std::iter::once(e.clone())),
+                    );
+                    self.is_def_eq(&f, &args[nparams + k])?
+                }
+                None => false,
+            };
+            if !ok {
+                self.rollback(m);
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn nat_add(&self) -> bool {
