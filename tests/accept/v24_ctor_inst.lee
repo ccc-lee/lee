@@ -1,0 +1,34 @@
+-- v2.4: a constructor takes its type's instance parameters as instance
+-- arguments (as Lean), so `P.mk [] l` finds `[C α]` (leemath #30).
+import Std.Arith
+import Std.List
+
+class C (α : Type) where
+  op : α → α
+def g {α : Type} [C α] (a : α) : α := C.op a
+
+inductive P {α : Type} [C α] : List α → List α → Prop
+  | mk (pre l : List α) : P (pre ++ l) (pre ++ l.map (fun s => g s))
+
+theorem t {α : Type} [C α] (l : List α) : P l (l.map (fun s => g s)) := by
+  have h := P.mk [] l
+  rw [List.nil_append, List.nil_append] at h
+  exact h
+
+structure S (α : Type) [C α] where
+  x : α
+  hx : g x = g x
+
+example {α : Type} [C α] (a : α) : S α := S.mk a rfl
+example {α : Type} [C α] (a : α) : S α := ⟨a, rfl⟩
+
+-- #33: a binder of the same name shadows a `variable`.
+namespace R33
+variable {n : Nat}
+inductive Foo : (n : Nat) → n = n → Prop
+  | zero : Foo 0 rfl
+theorem shadow : ∀ n : Nat, n = n := fun _ => rfl
+example : ∀ k : Nat, k = k := shadow
+theorem uses (h : n = 1) : n = 1 := h
+example : (1 : Nat) = 1 := uses rfl
+end R33

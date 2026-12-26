@@ -278,6 +278,95 @@ fn check_fresh(st: &State, n: &str, pos: Pos) -> EResult<()> {
 
 /// The `variable`s a declaration mentions, as leading binders: those named
 /// in it, those their types name, and instance binders about them.
+/// Whether `e` mentions `n` free: binders of `∀`, `fun`, `∃` and `→`
+/// shadow it (leemath #33); other forms are looked at as text, which may
+/// count a bound occurrence.
+fn mentions_free(e: &ast::Expr, n: &str) -> bool {
+    use ast::ExprKind as K;
+    match &e.kind {
+        K::Ident(m, _) | K::Explicit(m, _) => {
+            m == n || m.strip_prefix(n).is_some_and(|r| r.starts_with('.'))
+        }
+        K::Pi(bs, b) | K::Lam(bs, b) | K::Exists(bs, b) => {
+            binders_mention(bs, n, || mentions_free(b, n))
+        }
+        K::Arrow(a, b) => mentions_free(a, n) || mentions_free(b, n),
+        K::App(f, args) => {
+            mentions_free(f, n)
+                || args.iter().any(|a| match a {
+                    ast::Arg::Pos(x) | ast::Arg::Named(_, x) => mentions_free(x, n),
+                })
+        }
+        K::BinOp(_, a, b) => mentions_free(a, n) || mentions_free(b, n),
+        K::UnOp(_, a) => mentions_free(a, n),
+        K::Ascribe(a, b) => mentions_free(a, n) || mentions_free(b, n),
+        K::Num(_) | K::Str(_) | K::Char(_) | K::Sort(_) | K::Type(_) | K::Prop | K::Hole => false,
+        _ => {
+            let t = format!("{e:?}");
+            t.contains(&format!("Ident(\"{n}\"")) || t.contains(&format!("Ident(\"{n}."))
+        }
+    }
+}
+
+/// Binders in order, then `rest`: a binder named `n` shadows it after.
+fn binders_mention(bs: &[ast::Binder], n: &str, rest: impl FnOnce() -> bool) -> bool {
+    for b in bs {
+        if b.ty.as_ref().is_some_and(|t| mentions_free(t, n)) {
+            return true;
+        }
+        if b.name == n {
+            return false;
+        }
+    }
+    rest()
+}
+
+/// Whether a declaration's statement (and, for a `def`, body) mentions the
+/// variable `n`.
+fn decl_mentions(d: &ast::Decl, n: &str) -> bool {
+    let opt = |e: &Option<ast::Expr>| e.as_ref().is_some_and(|t| mentions_free(t, n));
+    let text = |x: &dyn std::fmt::Debug| {
+        let t = format!("{x:?}");
+        t.contains(&format!("Ident(\"{n}\"")) || t.contains(&format!("Ident(\"{n}."))
+    };
+    match d {
+        ast::Decl::Def {
+            kind: ast::DefKind::Theorem,
+            binders,
+            ty: Some(ty),
+            ..
+        } => binders_mention(binders, n, || mentions_free(ty, n)),
+        ast::Decl::Def {
+            binders, ty, body, ..
+        } => binders_mention(binders, n, || opt(ty) || text(body)),
+        ast::Decl::Axiom { binders, ty, .. } => {
+            binders_mention(binders, n, || mentions_free(ty, n))
+        }
+        ast::Decl::Inductive {
+            binders, ty, ctors, ..
+        } => binders_mention(binders, n, || {
+            opt(ty)
+                || ctors
+                    .iter()
+                    .any(|c| binders_mention(&c.binders, n, || opt(&c.ty)))
+        }),
+        ast::Decl::Structure {
+            binders,
+            extends,
+            ty,
+            fields,
+            ..
+        } => binders_mention(binders, n, || {
+            extends.iter().any(|e| mentions_free(e, n))
+                || opt(ty)
+                || fields.iter().any(|f| {
+                    binders_mention(&f.binders, n, || mentions_free(&f.ty, n) || opt(&f.default))
+                })
+        }),
+        _ => false,
+    }
+}
+
 fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
     if st.variables.is_empty() {
         return None;
@@ -317,8 +406,10 @@ fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
     let vars = &st.variables;
     let mut used = vec![false; vars.len()];
     for (i, v) in vars.iter().enumerate() {
-        used[i] = !own.contains(&v.name.as_str()) && mentions(&text, &v.name);
+        used[i] =
+            !v.name.is_empty() && !own.contains(&v.name.as_str()) && decl_mentions(d, &v.name);
     }
+    let _ = &text;
     // Close: a used variable's type names others; an instance binder comes
     // along when every variable it names is used (as in Lean, v2.1: before,
     // one was enough, and it pulled in the rest — leemath #24).
@@ -3069,9 +3160,14 @@ fn build_inductives_try(
     for (k, (full, ty, _, _)) in tinfo.iter().enumerate() {
         let mut ctors = Vec::new();
         for (cn, ct) in &raw_ctors[k] {
+            // As Lean: instance parameters stay instance-implicit, so a
+            // constructor application finds them (leemath #30).
             for x in &ps {
                 let id = Meta::fvar_id(x);
-                e.m.locals.get_mut(&id).unwrap().info = BinderInfo::Implicit;
+                let l = e.m.locals.get_mut(&id).unwrap();
+                if l.info != BinderInfo::Instance {
+                    l.info = BinderInfo::Implicit;
+                }
             }
             let full_ct = e.m.mk_pi(&ps, ct.clone());
             for (x, i) in ps.iter().zip(&param_infos) {
@@ -3413,7 +3509,10 @@ fn build_structure(
     let ct = e.m.mk_pi(&fs, res);
     let infos: Vec<BinderInfo> = ps.iter().map(|x| e.m.decl(x).info).collect();
     for x in &ps {
-        e.m.locals.get_mut(&Meta::fvar_id(x)).unwrap().info = BinderInfo::Implicit;
+        let l = e.m.locals.get_mut(&Meta::fvar_id(x)).unwrap();
+        if l.info != BinderInfo::Instance {
+            l.info = BinderInfo::Implicit;
+        }
     }
     let ct = e.m.mk_pi(&ps, ct);
     for (x, i) in ps.iter().zip(&infos) {
