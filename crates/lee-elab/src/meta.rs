@@ -1828,6 +1828,53 @@ impl<'e> Meta<'e> {
     }
 
     /// Retries postponed problems; returns those still stuck.
+    /// First-order approximation of the postponed problems `?m a… =?= g b…`
+    /// (`?g (?f x) =?= g (f x)`: `?m a₁…aₙ₋ₖ =?= g` and `aᵢ =?= bᵢ` for the
+    /// last `k`), each kept only if it succeeds. Whether any was solved.
+    pub fn first_order_postponed(&mut self) -> MResult<bool> {
+        let ps = std::mem::take(&mut self.postponed);
+        let mut solved = false;
+        for (a, b) in ps {
+            let ai = self.instantiate(&a);
+            let bi = self.instantiate(&b);
+            let mut done = false;
+            for (l, r) in [(&ai, &bi), (&bi, &ai)] {
+                let (hl, xl) = l.unfold_apps();
+                let (hr, xr) = r.unfold_apps();
+                let flex =
+                    matches!(hl.kind(), Kind::MVar(id) if self.mvars[*id as usize].val.is_none());
+                if !flex
+                    || matches!(hr.kind(), Kind::MVar(_))
+                    || xr.is_empty()
+                    || xl.len() < xr.len()
+                {
+                    continue;
+                }
+                let k = xr.len();
+                let n = xl.len() - k;
+                let mk = self.mark();
+                let mut ok =
+                    self.is_def_eq(&Expr::apps(hl.clone(), xl[..n].iter().cloned()), &hr)?;
+                for i in 0..k {
+                    if !ok {
+                        break;
+                    }
+                    ok = self.is_def_eq(&xl[n + i], &xr[i])?;
+                }
+                if ok {
+                    done = true;
+                    solved = true;
+                    break;
+                }
+                self.rollback(mk);
+            }
+            if !done {
+                self.postponed.push((a, b));
+            }
+        }
+        Ok(solved)
+    }
+
     pub fn process_postponed(&mut self) -> MResult<Result<(), (Expr, Expr)>> {
         loop {
             let ps = std::mem::take(&mut self.postponed);

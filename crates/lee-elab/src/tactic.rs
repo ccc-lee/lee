@@ -3944,6 +3944,22 @@ impl<'a> Elab<'a> {
                 }
             }
         }
+        // The rule's `Decidable` instances (in `ite`, `dite`, `decide`) as
+        // holes the target fills: an `if` elaborated under `open Classical`
+        // has `propDecidable _`, the rule `Nat.decLt` (leemath #51).
+        let (lhs, rhs, heq) = match found {
+            None => match self.generalize_decidable(&lhs, &rhs, &heq, pos) {
+                Some((l2, r2, h2)) => match self.find_instance(&search, &l2, pos)? {
+                    Some(f) => {
+                        found = Some(f);
+                        (l2, r2, h2)
+                    }
+                    None => (lhs, rhs, heq),
+                },
+                None => (lhs, rhs, heq),
+            },
+            Some(_) => (lhs, rhs, heq),
+        };
         let mut lhs = lhs;
         if found.is_none() {
             // The pattern up to beta (`(fun _ => 0) x` as `0`), as the
@@ -4049,6 +4065,36 @@ impl<'a> Elab<'a> {
         if self.pending_by.len() > pb0 {
             let pend = self.pending_by.split_off(pb0);
             self.run_pending_by(pend)?;
+        }
+        // An argument known only from the types of others (`β` in
+        // `f : α → β`, `g : β → γ`, matched as `fun x => g (f x)`): from
+        // the types of the values matched (leemath #50).
+        if self.m.first_unassigned(&self.m.instantiate(&heq)).is_some() {
+            // `fun x => ?g (?f x)` matched only by postponing.
+            if !self.m.postponed.is_empty() && matches!(self.m.first_order_postponed(), Ok(true)) {
+                let _ = self.m.process_postponed();
+            }
+            let (_, hargs) = heq.unfold_apps();
+            for a in hargs.iter() {
+                if !matches!(a.head().kind(), Kind::MVar(_)) {
+                    continue;
+                }
+                let v = self.m.instantiate(a);
+                if crate::meta::is_flex(&v) {
+                    continue;
+                }
+                let Ok(dty) = self.infer(a, pos) else {
+                    continue;
+                };
+                let dty = self.m.instantiate(&dty);
+                if self.m.first_unassigned(&dty).is_none() {
+                    continue;
+                }
+                if let Ok(vty) = self.infer(&v, pos) {
+                    let vty = self.m.instantiate(&vty);
+                    let _ = self.defeq(&dty, &vty, pos);
+                }
+            }
         }
         let heq = self.m.instantiate(&heq);
         // Every hole left must be a side goal.
@@ -7019,6 +7065,66 @@ impl<'a> Elab<'a> {
     /// For an atom `t / k` over a field, with `k` a positive constant:
     /// `0 ≤ t / k * k - t` and `0 ≤ t - t / k * k` (from `t / k * k = t`,
     /// `0 < k` by `linarith` itself). Empty for any other atom.
+    /// `lhs`, `rhs`, `heq` with each `Decidable` instance argument of an
+    /// `ite`, `dite` or `decide` in `lhs` replaced by a fresh hole of its
+    /// type (the rule is generic in it). `None`: there is none.
+    fn generalize_decidable(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+        heq: &Expr,
+        pos: Pos,
+    ) -> Option<(Expr, Expr, Expr)> {
+        fn collect(e: &Expr, out: &mut Vec<Expr>) {
+            let (h, args) = e.unfold_apps();
+            let idx = match (h.const_name().map(|n| &**n), args.len()) {
+                (Some("ite" | "dite"), n) if n >= 3 => Some(2),
+                (Some("Decidable.decide"), n) if n >= 2 => Some(1),
+                _ => None,
+            };
+            if let Some(i) = idx {
+                if !matches!(args[i].head().kind(), Kind::MVar(_)) && !out.contains(&args[i]) {
+                    out.push(args[i].clone());
+                }
+            }
+            match e.kind() {
+                Kind::App(f, a) => {
+                    collect(f, out);
+                    collect(a, out);
+                }
+                Kind::Lam(_, t, b) | Kind::Pi(_, t, b) => {
+                    collect(t, out);
+                    collect(b, out);
+                }
+                _ => {}
+            }
+        }
+        let (mut l, mut r, mut h) = (
+            self.m.instantiate(lhs),
+            self.m.instantiate(rhs),
+            self.m.instantiate(heq),
+        );
+        let mut ds = Vec::new();
+        collect(&l, &mut ds);
+        if ds.is_empty() {
+            return None;
+        }
+        for d in ds {
+            if d.bvar_range() > 0 {
+                continue;
+            }
+            let Ok(ty) = self.infer(&d, pos) else {
+                continue;
+            };
+            let ty = self.m.instantiate(&ty);
+            let hole = self.m.new_mvar(ty, MOrigin::Natural);
+            l = replace_expr(&l, &d, &hole);
+            r = replace_expr(&r, &d, &hole);
+            h = replace_expr(&h, &d, &hole);
+        }
+        Some((l, r, h))
+    }
+
     /// Two `linarith` atoms are one: up to syntax and numerals, bound
     /// variable names (leemath #42), inherited accessors (`D.inv` as
     /// `C.inv`), and instance arguments up to defeq (#43).
@@ -10646,6 +10752,28 @@ fn erase_binder_names(e: &Expr) -> Expr {
         Kind::Lam(b, t, body) => Expr::lam(b0(b), erase_binder_names(t), erase_binder_names(body)),
         Kind::Pi(b, t, body) => Expr::pi(b0(b), erase_binder_names(t), erase_binder_names(body)),
         Kind::Proj(sn, i, x) => Expr::proj(sn.clone(), *i, erase_binder_names(x)),
+        _ => e.clone(),
+    }
+}
+
+/// `e` with every occurrence of `from` replaced by `to`.
+fn replace_expr(e: &Expr, from: &Expr, to: &Expr) -> Expr {
+    if e == from {
+        return to.clone();
+    }
+    match e.kind() {
+        Kind::App(f, a) => Expr::app(replace_expr(f, from, to), replace_expr(a, from, to)),
+        Kind::Lam(b, t, body) => Expr::lam(
+            b.clone(),
+            replace_expr(t, from, to),
+            replace_expr(body, from, to),
+        ),
+        Kind::Pi(b, t, body) => Expr::pi(
+            b.clone(),
+            replace_expr(t, from, to),
+            replace_expr(body, from, to),
+        ),
+        Kind::Proj(sn, i, x) => Expr::proj(sn.clone(), *i, replace_expr(x, from, to)),
         _ => e.clone(),
     }
 }

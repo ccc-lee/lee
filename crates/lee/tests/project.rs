@@ -680,3 +680,17 @@ fn all_errors() {
         "{err}"
     );
 }
+
+/// A use of a dotted name whose declaration failed says so (leemath #52).
+#[test]
+fn all_errors_failed_dotted() {
+    let tmp = scratch("allerrors2");
+    std::fs::write(
+        tmp.join("q.lee"),
+        "def Q (n : Nat) : Prop := n = n\n\ntheorem Q.g (n : Nat) : Q n := by\n  exact Nat.le_refl n\n\nexample (n : Nat) : Q n := Q.g n\n",
+    )
+    .unwrap();
+    let all = lee(&tmp, &["check", "--all-errors", "q.lee"]);
+    let err = String::from_utf8_lossy(&all.stderr);
+    assert!(err.contains("`Q.g` did not check"), "{err}");
+}

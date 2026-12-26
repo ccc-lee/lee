@@ -629,6 +629,7 @@ flowchart LR
 | v2.7.0 ✅ | leemath #34：`linarith` 在任何 ordered field 上（carrier 有 `OrderedField` instance）把 `t / k`（`k` 化簡為正的常數，如 `1 + 1`）補上 `t / k * k = t`（`OrderedField.lin_div_mul`，`0 < k` 由 `linarith` 自己證），中點、`ε/2` 都能推；carrier 自己的 `One.one`／`Zero.zero` 讀成 1／0（定義上相等時直接讀，否則用 `intCast_one` 這類轉型定理補等式）。rubook：`lee run --eval-from LINE` 只在 `main` 定義於第 LINE 行以後時執行 `main`（`--eval-last` 同理） | v2.7 |
 | v2.8.0 ✅ | leemath 的請求：instance 欄位直接給帶隱式與 instance 參數的定理（父欄位還是洞時，失敗那次留下的 instance 待解項目一併撤回，#35）；`unfold f at h₁ h₂ ⊢`（#37）；`rw` 把繼承來的欄位存取（`D.inv`）看成父類別的（`C.inv`，#38）；`Or.resolve_left/right`、`List.cons_ne_nil`、`List.length_nil/cons`、`foldr_nil/cons`、`foldl_nil/cons`（#39、#41）；`lee check --all-errors` 遇錯繼續、列出每個失敗的宣告（#40） | v2.8 |
 | v2.9.0 ✅ | leemath 的請求：rollback 撤回的 metavariable 上掛的 instance 問題一律丟掉（#47：2.6/2.7 起，作用域裡有除法事實時，函式參數裡的 `by linarith` 會失敗）；`linarith` 的 atom 在綁定變數改名、繼承的欄位存取、instance 參數 defeq、β 之下視為相同（#42、#43）；`ring` 和 `rw` 看穿 β-redex（#44）；`Nat.Coprime` 與 gcd／整除引理、`List.Pairwise`、`Classical.axiomOfChoice`（#45、#49）；`attribute [instance] f`／`attribute [simp] f`；只透過 `open` 在多個命名空間找到的名稱，依型別挑出唯一能 elaborate 的那個（同 Lean）；不只一個能用時報 ambiguous（繼承的欄位存取不算；都不能用時照舊取最後打開的） | v2.9 |
+| v2.10.0 ✅ | leemath 的請求：`rw` 的規則左邊有 `fun x => g (f x)` 時，以一階近似解出延後的 `?g (?f x) =?= g (f x)`，只出現在其他參數型別裡的參數（`β`）由已配對值的型別推出（#50）；`rw [if_pos h]` 配對 `ite`／`dite`／`decide` 時，規則的 `Decidable` instance 可由目標的填上（`open Classical` 下的 `propDecidable`，#51）；`--all-errors` 下用到先前失敗的宣告時，直接說它沒通過檢查（#52） | v2.10 |
 
 ### M0：專案骨架
 
@@ -806,6 +807,10 @@ flowchart LR
   - [x] 更大的匯入（v0.113）：`Init.Data.Array.Basic`（新增 7981）、`Init.Data.Fin.Basic`（5675）、`Init.Data.Option.Lemmas`（10274）整批匯入，拒絕的只有預期的種類與已知的兩個（`crates/lee-lean/tests/olean.rs::import_array_fin_option`）。`lee-lean` 改在 512 MiB 堆疊的執行緒中執行（`Lean.Data.Json.Basic` 的深層項原本會讓它堆疊溢位），`LEE_LEAN_TRACE=1` 逐一印出正在檢查的宣告
   - [x] kernel 原生計算 `Nat.land`／`lor`／`xor`／`shiftLeft`／`shiftRight`（v0.117）：定義移到 kernel 的 `prelude.core`（`Nat.bitwiseRec f a b` 以 `a + b + 1` 為燃料逐位元計算；位移是乘、除以 `2 ^ b`），`tc.rs` 的 `nat_binop`（elaborator 也用它）在字面量上以 `bignum.rs` 原生計算，`tests.rs` 比對兩者；`rfl`／`decide` 證明大數的位元事實立即完成（`tests/run/bitwise_kernel.lee`）。Lean 匯入時這五個與 `Nat.div` 一樣比對定義，不同就以 `Lean.Builtin.` 改名，所以 Lean 自己的定義與證明照舊；`Lean.Data.Json.Basic` 的 `trailingZeros_lowWord_eq_mod` 談的是 Lean 的 `Nat.land`，仍然要逐步展開，另外處理
   - [ ] Lee kernel 尚缺而 Lean 有的其他功能（nested／mutual inductive 的完整支援等）依匯入的需要補上
+  - [ ] 匯入 lean-minilib 的實測（v2.10，Lean 4.37 編譯；251 個模組跑了 122 個，因為每次重新匯入依賴太慢而中止）：Minilib 自己的 8232 個宣告中 3263 個由 kernel 接受，14 個模組全數通過，輸出由 `lee-check` 重新檢查通過（抽查 `Fibonacci` 3393、`Integral` 3861 個宣告）。拒絕的幾乎都是 Minilib 自訂的公理（`Minilib.em`、`Minilib.Real`、`instLinearOrderedFieldReal`、`completeness`）及依賴它們的宣告，這是信任規則，不是錯誤；另有編譯器的 `_unsafe_rec` 輔助定義。待解：
+    - `grind` 產生的反射證明（`Lean.Grind.CommRing…`，如 `Minilib.Log.choose_mul_fact._proof_1_11`）讓 kernel 遞迴到堆疊溢位（`BinomLog`、`CLT` 兩個模組崩潰），一個證明撞到步數上限（`NumberTheory.pythag_classification._proof_1_4`）；`--all` 匯入整個 `Init` 時 `Nat.trailingZeros_lowWord_eq_mod` 也溢位。需要 kernel 對這類計算的原生加速或非遞迴的歸約
+    - 每次執行都重新匯入全部依賴（一個模組約 3500 個宣告、數分鐘）：需要匯入結果的快取，才能跑完整個函式庫
+    - 是否提供選項接受使用者自訂的公理（`lee-check` 有 `--any-axiom`，`lee-lean import` 沒有）
 - [x] LSP 第一步（v0.31）：`lee lsp` 在 stdin/stdout 上說 LSP。開檔（`didOpen`）與存檔（`didSave`）時以新的 elaborator 檢查整個檔案（在 1 GB 堆疊的執行緒中，panic 也回報成診斷），把第一個錯誤以 `publishDiagnostics` 送出，檔案通過時送空清單；`didChange` 只記下文字（大檔案每次按鍵都檢查太慢）；`shutdown`／`exit` 照規範，不支援的 request 回 `-32601`。JSON 與 URI 解碼自己寫，`lee` 仍不需外部套件。`crates/lee/tests/lsp.rs` 跑完整的一次對話
 - [x] 一個檔案回報多個錯誤（v0.32）：`decls::elab_source_all` 在宣告失敗時記下錯誤、跳過它、繼續下一個宣告（之後用到它的宣告也會失敗）；LSP 用它，`lee check` 仍在第一個錯誤停下
 - [x] LSP hover（v0.33）：取游標所在的名稱（含點與下標），以目前文字重新 elaborate 後由 `Elaborator::describe` 解析成全名、印出型別；帶點的名稱（`h.symm`、`xs.map`）找不到時逐次去掉前面的部分再試。只認得全域名稱，區域變數與證明目標還沒有

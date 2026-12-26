@@ -163,6 +163,9 @@ pub struct State {
     /// Accessors a structure inherits from a parent (`D.inv`, an `abbrev`
     /// of `C.inv (D.toC self)`): `rw` sees through them (leemath #38).
     pub inherited_acc: std::collections::HashSet<Name>,
+    /// Declarations that failed (with `--all-errors`): a later use says so
+    /// rather than reading `Q.g` as a field of `Q` (leemath #52).
+    pub failed_decls: std::collections::HashSet<String>,
     /// `scoped instance`s and their namespaces: used only while it is open.
     pub inst_scoped: HashMap<Name, String>,
     /// How many leading binders of the declaration being elaborated came
@@ -259,6 +262,31 @@ impl State {
     /// `n` found only through `open`, in two or more opened namespaces
     /// (`open A B`, both with `foo`): those, so that the use is an error
     /// as in Lean rather than the last one opened winning.
+    /// `n` names a declaration that failed to check earlier in the file.
+    pub fn failed_decl(&self, n: &str) -> Option<String> {
+        if self.failed_decls.is_empty() {
+            return None;
+        }
+        let mut ns = self.ns.clone();
+        loop {
+            let c = if ns.is_empty() {
+                n.to_string()
+            } else {
+                format!("{ns}.{n}")
+            };
+            if self.failed_decls.contains(&c) {
+                return Some(c);
+            }
+            if ns.is_empty() {
+                return None;
+            }
+            match ns.rfind('.') {
+                Some(i) => ns.truncate(i),
+                None => ns.clear(),
+            }
+        }
+    }
+
     pub fn ambiguous_open(&self, n: &str) -> Vec<String> {
         if n.starts_with("_root_.") || self.env.get(n).is_some() {
             return vec![];
@@ -400,6 +428,7 @@ impl Elaborator {
             def_vars: HashMap::new(),
             inst_prio: HashMap::new(),
             inherited_acc: std::collections::HashSet::new(),
+            failed_decls: std::collections::HashSet::new(),
             simp_lemmas: Vec::new(),
             tac_unfold: std::cell::RefCell::new(Vec::new()),
             eq_ns: std::cell::RefCell::new(Vec::new()),

@@ -46,6 +46,14 @@ pub fn elab_source_all(st: &mut State, src: &str) -> Vec<Diagnostic> {
     for (i, d) in decls.iter().enumerate() {
         st.decl_text = decl_text(src, &decls, i);
         if let Err(e) = elab_decl_at(st, d) {
+            if let ast::Decl::Def { name, .. } = d {
+                let full = if st.ns.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}.{name}", st.ns)
+                };
+                st.failed_decls.insert(full);
+            }
             out.push(Diagnostic {
                 file: st.file.clone(),
                 pos: e.pos,

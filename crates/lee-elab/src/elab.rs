@@ -1414,6 +1414,14 @@ impl<'a> Elab<'a> {
                         return Ok((x, ty, None, true));
                     }
                 }
+                if self.st.resolve_global(n).is_none() {
+                    if let Some(f) = self.st.failed_decl(n) {
+                        return err(
+                            pos,
+                            format!("`{f}` did not check (its declaration failed above)"),
+                        );
+                    }
+                }
                 if let Some(g) = self.st.resolve_global(n) {
                     let (t, ty) = self.const_term(&g, ls.as_ref(), pos)?;
                     return Ok((t, ty, None, false));

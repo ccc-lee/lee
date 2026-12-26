@@ -1,0 +1,29 @@
+-- v2.10: leemath #50, #51.
+import Std.Classical
+
+namespace V210
+
+-- #50: a rule whose left side has `fun x => g (f x)`; `β` is known only
+-- from the types of `f` and `g`.
+def pre {α β : Type} (f : α → β) (t : β → Prop) : α → Prop := fun a => t (f a)
+
+theorem pre_comp {α β γ : Type} (f : α → β) (g : β → γ) (V : γ → Prop) :
+    pre (fun x => g (f x)) V = pre f (pre g V) unfolding pre := rfl
+
+theorem use {α β γ : Type} (f : α → β) (g : β → γ) (V : γ → Prop) (P : (α → Prop) → Prop)
+    (h : P (pre f (pre g V))) : P (pre (fun x => g (f x)) V) := by
+  rw [pre_comp]
+  exact h
+
+-- #51: an `if` elaborated under `open Classical` (its instance
+-- `propDecidable _`) against `if_pos` with `Nat.decLt`.
+section
+open Classical
+noncomputable def ind (P : Nat → Prop) (x : Nat) : Nat := if P x then 1 else 0
+theorem ind_eq (P : Nat → Prop) (x : Nat) : ind P x = if P x then 1 else 0 unfolding ind := rfl
+end
+
+theorem bad (n x : Nat) (h : n < x) : ind (fun y => n < y) x = 1 := by
+  rw [ind_eq, if_pos h]
+
+end V210
