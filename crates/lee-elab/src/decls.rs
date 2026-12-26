@@ -1291,6 +1291,9 @@ fn ffi_extern(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
         )
     };
     elab_generated(st, &src, pos)?;
+    if sig.ret == FfiTy::Ptr || sig.args.contains(&FfiTy::Ptr) {
+        st.ptr_decls.insert(f.clone());
+    }
     st.runtime.insert(
         f.clone(),
         RuntimeDef {
@@ -2214,6 +2217,10 @@ fn elab_def_main(
 /// `@[unsafe]` propagates: a definition (not a theorem) that uses an unsafe
 /// one must be `@[unsafe]` itself, or `@[trusted]` (it vouches that its
 /// uses are correct, and `lee trust` lists it).
+///
+/// The `Ptr` effect propagates too, without an error: a definition that
+/// uses a `Ptr`-taking C function (or a definition that does) has it,
+/// unless it is `@[trusted]`. A `@[safe]` definition may have neither.
 fn unsafe_check(
     st: &mut State,
     fname: &Name,
@@ -2225,30 +2232,70 @@ fn unsafe_check(
 ) -> EResult<()> {
     let marked = mods.attrs.iter().any(|a| a == "unsafe");
     let trusted = mods.attrs.iter().any(|a| a == "trusted");
+    let safe = mods.attrs.iter().any(|a| a == "safe");
     if marked && trusted {
         return err(
             pos,
             "a definition cannot be both `@[unsafe]` and `@[trusted]`",
         );
     }
+    if safe && (marked || trusted) {
+        return err(
+            pos,
+            "a `@[safe]` definition cannot be `@[unsafe]` or `@[trusted]`",
+        );
+    }
     if marked {
         st.unsafe_decls.insert(fname.clone());
         return Ok(());
     }
-    if kind == DefKind::Theorem || st.unsafe_decls.is_empty() {
+    if kind == DefKind::Theorem || (st.unsafe_decls.is_empty() && st.ptr_decls.is_empty()) {
         return Ok(());
     }
     let mut used: Option<Name> = None;
+    let mut used_ptr: Option<Name> = None;
     let mut look = |e: &Expr| {
         e.for_each_const(&mut |n| {
-            if used.is_none() && st.unsafe_decls.contains(n) && n != fname {
+            if n == fname {
+                return;
+            }
+            if used.is_none() && st.unsafe_decls.contains(n) {
                 used = Some(n.clone());
+            }
+            if used_ptr.is_none() && st.ptr_decls.contains(n) {
+                used_ptr = Some(n.clone());
             }
         })
     };
     look(kval);
     if let Some(rt) = runtime {
         look(rt);
+    }
+    if safe {
+        if let Some(u) = used.as_ref().or(used_ptr.as_ref()) {
+            let what = if used.is_some() {
+                "is unsafe"
+            } else {
+                "passes a `Ptr` to C"
+            };
+            return err(
+                pos,
+                format!(
+                    "`{fname}` is `@[safe]` but uses `{u}`, which {what}: go through a \
+                     `@[trusted]` definition that vouches for the use"
+                ),
+            );
+        }
+        return Ok(());
+    }
+    if used_ptr.is_some() {
+        if trusted {
+            if used.is_none() {
+                st.trusted_decls.push(fname.clone());
+            }
+        } else {
+            st.ptr_decls.insert(fname.clone());
+        }
     }
     match used {
         Some(_) if trusted => {

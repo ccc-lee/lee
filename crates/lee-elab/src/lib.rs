@@ -206,6 +206,10 @@ pub struct State {
     /// Definitions marked `@[unsafe]`: only `@[unsafe]` definitions, theorems
     /// and `@[trusted]` definitions may use them.
     pub unsafe_decls: HashSet<Name>,
+    /// The `Ptr` effect: `@[extern_c]` functions that take or return a
+    /// `Ptr`, and the definitions that use one (not through a `@[trusted]`
+    /// definition). A `@[safe]` definition may use none of these.
+    pub ptr_decls: HashSet<Name>,
     /// `@[trusted]` definitions: they use unsafe ones and vouch for it.
     pub trusted_decls: Vec<Name>,
     /// The preconditions of a function with `requires`: the names of the
@@ -447,6 +451,7 @@ impl Elaborator {
             runtime: HashMap::new(),
             externs: HashMap::new(),
             unsafe_decls: HashSet::new(),
+            ptr_decls: HashSet::new(),
             trusted_decls: Vec::new(),
             auto_params: HashMap::new(),
             evals: Vec::new(),
@@ -715,6 +720,13 @@ impl Elaborator {
             .filter(|n| has(n))
             .map(|n| n.to_string())
             .collect();
+        let mut ptr: Vec<String> = self
+            .st
+            .ptr_decls
+            .iter()
+            .filter(|n| has(n))
+            .map(|n| n.to_string())
+            .collect();
         let mut prims: Vec<String> = Vec::new();
         let mut cfuns: Vec<String> = Vec::new();
         for (n, p) in &self.st.externs {
@@ -735,6 +747,7 @@ impl Elaborator {
             &mut axioms,
             &mut trusted,
             &mut unsafe_,
+            &mut ptr,
             &mut prims,
             &mut cfuns,
         ] {
@@ -744,6 +757,7 @@ impl Elaborator {
             ("axioms", axioms),
             ("trusted", trusted),
             ("unsafe", unsafe_),
+            ("Ptr", ptr),
             ("primitives", prims),
             ("C functions", cfuns),
         ]

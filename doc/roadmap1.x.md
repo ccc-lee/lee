@@ -155,7 +155,8 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [x] FFI 函式庫取得行程主執行緒的掛鉤 `lee_platform_main`（GUI 事件迴圈，leegui #1、#2；原生與 `lee run`）；`lee.toml` 的 `[ffi]` 連結參數，依賴套件一併帶上（leegui #3）；`lee test --ffi`（leeai #3）
 - [x] `@[export_c]` 的 `String` 參數與結果、把 Lee 閉包交給 C 當回呼（leegui #4，低優先）：v2.15。`String` 參數是 `const char *`（Lee 複製），結果是 `malloc` 的 `char *`（C 端 `free`）（`tests/ffi/export_str.lee`）；`@[extern_c]` 的參數可以是數字到數字的函數（閉包也行，至多 4 個參數），C 拿到 handle、在那次呼叫期間用 `lee_callback(f, n, …)` 呼叫；原生執行期直接套用閉包，`lee run` 由一個小 shim 函式庫轉回 VM（`tests/ffi/closure.lee`）
 - [ ] 作業系統執行緒上的背景工作（leegui #5，像 Lean 的 `IO.asTask`）：原生執行期的參考計數不是 atomic、VM 的值是 `Rc`，所以要設計跨執行緒的值：交給工作的物件標成共用、改用 atomic 計數（Lean 的作法），VM 端每條執行緒一個 `Program`、值複製過去；在那之前 GUI 用 `Std.Thread` 把長工作切段
-- [ ] effect 追蹤：`Alloc`、`Unsafe`（`Ptr` 的使用不再完全由使用者負責）
+- [x] effect 追蹤：`Unsafe`（`Ptr` 的使用不再完全由使用者負責）：v2.19。`@[unsafe]` 早已傳遞；新增 `Ptr` effect：參數或結果有 `Ptr` 的 `@[extern_c]` 函數與用到它們的定義帶有它（`@[trusted]` 擔保後停止傳遞），`lee report` 列出；`@[safe]` 的定義不能用到帶 `Ptr` effect 或 unsafe 的定義（`tests/accept/v219_ptr_effect.lee`、`tests/reject/safe_ptr.lee`、`safe_unsafe.lee`）。不強制，所以既有的 C 包裝（leedb）不受影響
+- [ ] effect 追蹤：`Alloc`（與 `#[no_alloc]` 同一件事）：要等 unboxing 與有型別的程式碼產生，現在 `UInt64` 的運算是 `Nat` 取餘數，中間值可能配置大數，所以「不配置」還說不準
 - [x] 在 QEMU 上執行 Lee 編譯出的 RISC-V 64 程式（freestanding，沒有 newlib）：v2.18。`lee build --target riscv64-virt` 不再連結 newlib：`runtime/virt/libc.c`（記憶體、字串、`printf`／`strtod`、數學函數、串流到 UART）、`include/` 的標頭與 `setjmp.S`，只用 libgcc 的編譯器輔助函數（128 位元整數、quad 浮點）；浮點轉換與數學函數以 quad 精度計算再捨入成 double。`tests/virt` 的程式（計時器中斷、使用者模式工作、系統呼叫）與新的 `tests/virt/freestanding.lee`（大數、浮點輸出與數學函數，和主機上一樣）都在 QEMU 上通過
 
 **驗收**：一個不連結 libc 的 Lee 程式在 QEMU `virt` 上印出字並結束。

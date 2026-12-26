@@ -1,0 +1,6 @@
+-- error: `bad` is `@[safe]` but uses `peek`, which is unsafe
+@[unsafe]
+def peek (n : Nat) : Nat := n
+
+@[safe]
+def bad (n : Nat) : Nat := peek n + 1

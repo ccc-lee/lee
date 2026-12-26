@@ -1,0 +1,25 @@
+-- The Ptr effect (v2.19): a definition that passes a Ptr to C, directly or
+-- through another, has it; a @[trusted] one vouches and stops it; a
+-- @[safe] one may use only definitions without it.
+@[extern_c "lee_open"]
+def openH (n : UInt64) : IO Ptr := pure Ptr.null
+
+@[extern_c "lee_close"]
+def closeH (p : Ptr) : IO UInt64 := pure 0
+
+@[extern_c "lee_add"]
+def addC (a b : UInt64) : UInt64 := a + b
+
+def roundTrip (n : UInt64) : IO UInt64 := do
+  let p ← openH n
+  closeH p
+
+@[trusted]
+def withHandle (n : UInt64) : IO UInt64 := roundTrip n
+
+@[safe]
+def total (n : UInt64) : IO UInt64 := do
+  let r ← withHandle n
+  pure (addC r 1)
+
+def main : IO Unit := pure ()

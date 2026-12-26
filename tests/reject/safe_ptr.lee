@@ -1,0 +1,8 @@
+-- error: `bad` is `@[safe]` but uses `viaClose`, which passes a `Ptr` to C
+@[extern_c "lee_close"]
+def closeH (p : Ptr) : IO UInt64 := pure 0
+
+def viaClose (p : Ptr) : IO UInt64 := closeH p
+
+@[safe]
+def bad (p : Ptr) : IO UInt64 := viaClose p

@@ -638,6 +638,7 @@ flowchart LR
 | v2.16.0 ✅ | FFI 的結構參數：欄位都是數字的結構當 `@[extern_c]` 參數，C 拿到依 C 配置（對齊、補白）排好的副本指標；原生與 `lee run` 都支援 | v2.16 |
 | v2.17.0 ✅ | 文件：語言教學 `doc/tutorial.md` 與證明教學 `doc/proofs.md`，程式碼區塊由測試逐一檢查；README 連到兩份教學 | v2.17 |
 | v2.18.0 ✅ | Freestanding RISC-V：`--target riscv64-virt` 不連結 newlib，改用 Lee 自己的小 C 函式庫（`runtime/virt/libc.c`）；浮點輸出與數學函數和主機一致 | v2.18 |
+| v2.19.0 ✅ | effect 追蹤：`Ptr` effect（傳 `Ptr` 給 C 的定義，`lee report` 列出）與 `@[safe]`（不能用到 `Ptr` effect 或 unsafe，要經過 `@[trusted]`）；freestanding 的 stdin 經過可替換的 `_read`（leeos #17） | v2.19 |
 
 ### M0：專案骨架
 

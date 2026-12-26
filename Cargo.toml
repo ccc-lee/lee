@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "2.18.0"
+version = "2.19.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/ccc-lee/lee"
@@ -11,11 +11,11 @@ repository = "https://github.com/ccc-lee/lee"
 # The crates of this workspace: a path for building here, a version for
 # crates.io (keep it equal to `workspace.package.version`).
 [workspace.dependencies]
-lee-core = { path = "crates/lee-core", version = "2.18.0" }
-lee-syntax = { path = "crates/lee-syntax", version = "2.18.0" }
-lee-lean = { path = "crates/lee-lean", version = "2.18.0" }
-lee-vm = { path = "crates/lee-vm", version = "2.18.0" }
-lee-elab = { path = "crates/lee-elab", version = "2.18.0" }
+lee-core = { path = "crates/lee-core", version = "2.19.0" }
+lee-syntax = { path = "crates/lee-syntax", version = "2.19.0" }
+lee-lean = { path = "crates/lee-lean", version = "2.19.0" }
+lee-vm = { path = "crates/lee-vm", version = "2.19.0" }
+lee-elab = { path = "crates/lee-elab", version = "2.19.0" }
 
 # Soundness: wrapping arithmetic in the kernel could prove ⊥ (AnTT hit this).
 # Overflow checks stay on in every profile.

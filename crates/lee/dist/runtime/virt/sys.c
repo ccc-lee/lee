@@ -37,6 +37,14 @@ void *_sbrk(intptr_t inc) {
     return old;
 }
 
+/* Input for stdin (getchar, fgetc, fread): none by default, end of input
+   at once. Weak, so an operating system's user runtime gives its own
+   (leeos reads through its read system call). */
+__attribute__((weak)) int _read(int fd, char *buf, int n) {
+    (void)fd, (void)buf, (void)n;
+    return 0;
+}
+
 void _exit(int code) {
     *TEST = code == 0 ? 0x5555 : (0x3333 | ((uint32_t)code << 16));
     for (;;) {

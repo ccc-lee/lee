@@ -18,6 +18,7 @@
 #include <string.h>
 
 int _write(int fd, const char *buf, int n);
+int _read(int fd, char *buf, int n);
 void *_sbrk(intptr_t inc);
 void _exit(int code) __attribute__((noreturn));
 
@@ -663,8 +664,14 @@ int printf(const char *fmt, ...) {
 }
 
 size_t fread(void *p, size_t size, size_t n, FILE *f) {
-    (void)p, (void)size, (void)n, (void)f;
-    return 0;
+    if (f->fd != 0 || !size) return 0;
+    size_t want = size * n, got = 0;
+    while (got < want) {
+        int r = _read(0, (char *)p + got, (int)(want - got));
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    return got / size;
 }
 int fflush(FILE *f) { (void)f; return 0; }
 FILE *fopen(const char *path, const char *mode) {
@@ -673,8 +680,12 @@ FILE *fopen(const char *path, const char *mode) {
     return NULL;
 }
 int fclose(FILE *f) { (void)f; return 0; }
-int getchar(void) { return EOF; }
-int fgetc(FILE *f) { (void)f; return EOF; }
+int fgetc(FILE *f) {
+    char c;
+    if (f->fd != 0 || _read(0, &c, 1) != 1) return EOF;
+    return (unsigned char)c;
+}
+int getchar(void) { return fgetc(stdin); }
 int setvbuf(FILE *f, char *buf, int mode, size_t size) {
     (void)f, (void)buf, (void)mode, (void)size;
     return 0;
