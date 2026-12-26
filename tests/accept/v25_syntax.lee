@@ -1,0 +1,16 @@
+-- v2.5 syntax: `obtain ⟨a, -, b⟩` (#12) and `| @step x y z …` naming
+-- implicit fields in `induction` (#11).
+import Std.Arith
+
+theorem t12 (h : ∃ a : Nat, a = 1 ∧ a + 0 = 1) : ∃ a : Nat, a + 0 = 1 := by
+  obtain ⟨a, -, b⟩ := h
+  exact ⟨a, b⟩
+
+inductive Star : Nat → Nat → Prop
+  | refl (a : Nat) : Star a a
+  | step {a b c : Nat} : Star a b → Star b c → Star a c
+
+theorem t11 {a b : Nat} (h : Star a b) : Star a b := by
+  induction h with
+  | refl a => exact Star.refl a
+  | @step x y z h1 h2 ih1 ih2 => exact Star.step (b := y) (ih1 : Star x y) (ih2 : Star y z)

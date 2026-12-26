@@ -53,6 +53,9 @@ commands:
                              qemu-system-riscv64 -machine virt -bios none
                              -m 512M -nographic -kernel OUT
   run --no-eval FILE         run `main` only, without the `#eval` commands
+  run --eval-from LINE FILE  run only the `#eval`s from line LINE on (and `main`);
+                             earlier declarations are checked and usable (notebooks)
+  run --eval-last FILE       run only the last `#eval` (and `main`)
   --ffi PATH                 (run, build) C code for `@[extern_c]` functions:
                              a .c file (compiled for `run`), or for `run` a
                              shared library, for `build` anything cc links
@@ -90,6 +93,10 @@ struct Opts {
     ir: bool,
     all: bool,
     no_eval: bool,
+    /// `--eval-from LINE`: only the `#eval`s at or after this line.
+    eval_from: Option<u32>,
+    /// `--eval-last`: only the last `#eval`.
+    eval_last: bool,
     out: Option<String>,
     files: Vec<String>,
     /// `--ffi PATH`: C code for `@[extern_c]` functions.
@@ -107,6 +114,8 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         ir: false,
         all: false,
         no_eval: false,
+        eval_from: None,
+        eval_last: false,
         out: None,
         files: vec![],
         ffi: vec![],
@@ -117,6 +126,14 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--no-eval" => o.no_eval = true,
+            "--eval-last" => o.eval_last = true,
+            "--eval-from" => {
+                let n = it.next().ok_or("`--eval-from` needs a line number")?;
+                o.eval_from = Some(
+                    n.parse()
+                        .map_err(|_| format!("`--eval-from`: `{n}` is not a line number"))?,
+                );
+            }
             "-o" => o.out = Some(it.next().ok_or("`-o` needs a file")?.clone()),
             "--json" => o.json = true,
             "--ffi" => o.ffi.push(it.next().ok_or("`--ffi` needs a file")?.clone()),
@@ -343,6 +360,8 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
         ir: false,
         all: false,
         no_eval: false,
+        eval_from: None,
+        eval_last: false,
         out: Some(tmp.to_string_lossy().into_owned()),
         files: vec![src.to_string_lossy().into_owned()],
         ffi: vec![],
@@ -443,6 +462,8 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
                 ir: false,
                 all: false,
                 no_eval: true,
+                eval_from: None,
+                eval_last: false,
                 out: None,
                 ffi: vec![],
                 target: None,
@@ -592,7 +613,21 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
         eprintln!("{file}:{}:{}: {msg}", pos.line, pos.col);
         ExitCode::from(1)
     };
-    let evals = if o.no_eval { &[][..] } else { &el.st.evals[..] };
+    let evals: Vec<_> = if o.no_eval {
+        vec![]
+    } else {
+        let from = o.eval_from.unwrap_or(0);
+        let mut v: Vec<_> = el
+            .st
+            .evals
+            .iter()
+            .filter(|ev| ev.pos.line as u64 >= from as u64)
+            .collect();
+        if o.eval_last {
+            v = v.pop().into_iter().collect();
+        }
+        v
+    };
     for ev in evals {
         let v = match prog.eval(&ev.value) {
             Ok(v) => v,
@@ -976,7 +1011,7 @@ fn real_main() -> ExitCode {
                 if rest[i] == "--" {
                     (split, args_from) = (i, i + 1);
                     break;
-                } else if rest[i] == "-o" || rest[i] == "--ffi" {
+                } else if rest[i] == "-o" || rest[i] == "--ffi" || rest[i] == "--eval-from" {
                     i += 2;
                 } else if rest[i].starts_with('-') {
                     i += 1;

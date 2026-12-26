@@ -624,6 +624,7 @@ flowchart LR
 | v2.2.0 ✅ | 修正 leemath 回報的 kernel 拒絕：結構遞迴中，`have` 裡對固定參數做 `cases`、同一分支又有遞迴呼叫時，match 的 motive 在抽象被一般化的區域變數之後才代入遞迴的 `motive`（一個值用到固定參數的 let），留下指向外層變數的項；改成先代入再抽象。`LEE_DEBUG` 下 kernel 拒絕時印出完整的項 | v2.2 |
 | v2.3.0 ✅ | leemath 的請求：`Std.Nat` 加 `Nat.sqrt`（`sqrt_le'`、`lt_succ_sqrt'`）、`mul_le_mul`、`pow_le_pow_right`、`div_eq_of_lt_le`、`lt_two_pow_self`、`min_eq_left`／`min_eq_right`（#28）；`omega` 對只剩幾個可能值的餘數 `x % k` 逐一拆開，再做等式消去，證 `p - 1 = 2m, m % 2 = 0 ⊢ p % 4 = 1` 這類（#18） | v2.3 |
 | v2.4.0 ✅ | leemath 的請求：constructor 把型別的 instance 參數當 instance 參數（`[C α]`，不再是 `{_inst : C α}`），`P.mk [] l` 會搜尋 instance，`rw … at h` 不再卡在沒解的洞（#30）；判斷 `variable` 是否用到時，`∀`、`fun`、`∃`、`→` 的同名綁定會遮蔽它（#33） | v2.4 |
+| v2.5.0 ✅ | notebook（rubook 用 Lee 當 cell 語言）：`lee run --eval-from LINE FILE` 只執行第 LINE 行以後的 `#eval`（與 `main`），前面的宣告照常檢查、可以使用；`lee run --eval-last FILE` 只執行最後一個 `#eval`。語法：`obtain ⟨a, -, b⟩`（`-` 丟掉該部分，#12）；`induction … with \| @step x y z …` 的名稱也涵蓋隱式欄位（#11） | v2.5 |
 
 ### M0：專案骨架
 

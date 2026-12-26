@@ -612,3 +612,28 @@ fn ffi_from_dependency() {
     assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown key `link`"));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Notebooks: `lee run --eval-from LINE` runs only the `#eval`s from that
+/// line on, with the earlier definitions in scope; `--eval-last` only the
+/// last one.
+#[test]
+fn eval_from() {
+    let tmp = scratch("evalfrom");
+    std::fs::write(
+        tmp.join("nb.lee"),
+        "def sq (n : Nat) : Nat := n * n\n#eval sq 7\n\ndef sq2 (n : Nat) : Nat := sq n + 0\n#eval sq2 12\n",
+    )
+    .unwrap();
+    assert_eq!(ok(&lee(&tmp, &["run", "nb.lee"])), "49\n144\n");
+    assert_eq!(
+        ok(&lee(&tmp, &["run", "--eval-from", "4", "nb.lee"])),
+        "144\n"
+    );
+    assert_eq!(ok(&lee(&tmp, &["run", "--eval-last", "nb.lee"])), "144\n");
+    assert_eq!(
+        ok(&lee(&tmp, &["run", "--eval-from", "1", "nb.lee"])),
+        "49\n144\n"
+    );
+    let o = lee(&tmp, &["run", "--eval-from", "x", "nb.lee"]);
+    assert_eq!(o.status.code(), Some(2));
+}

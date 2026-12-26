@@ -3137,14 +3137,19 @@ impl<'a> Elab<'a> {
         self.enter(g);
         let short = |c: &Name| c.rsplit('.').next().unwrap_or(c).to_string();
         for a in alts {
-            if !ctors.iter().any(|c| short(c) == a.ctor) {
+            if !ctors
+                .iter()
+                .any(|c| short(c) == a.ctor.trim_start_matches('@'))
+            {
                 return err(a.pos, format!("unknown constructor `{}`", a.ctor));
             }
         }
         let mut arms = Vec::new();
         for (i, c) in ctors.iter().enumerate() {
             let nf = self.explicit_fields(c);
-            let alt = alts.iter().find(|a| a.ctor == short(c));
+            let alt = alts
+                .iter()
+                .find(|a| a.ctor.trim_start_matches('@') == short(c));
             let pats: Vec<Pattern> = (0..nf)
                 .map(|k| match alt.and_then(|a| a.names.get(k)) {
                     Some(n) if n != "_" => Pattern::Var(n.clone(), pos),
@@ -3167,7 +3172,9 @@ impl<'a> Elab<'a> {
         let gs = self.match_goals(g, &m, pos)?;
         let mut out = Vec::new();
         for (i, ng) in gs {
-            let alt = alts.iter().find(|a| a.ctor == short(&ctors[i]));
+            let alt = alts
+                .iter()
+                .find(|a| a.ctor.trim_start_matches('@') == short(&ctors[i]));
             match alt {
                 Some(a) => {
                     let mut sub = vec![ng];
@@ -3347,7 +3354,10 @@ impl<'a> Elab<'a> {
         }
         let short = |c: &Name| c.rsplit('.').next().unwrap_or(c).to_string();
         for a in alts {
-            if !ctors.iter().any(|c| short(c) == a.ctor) {
+            if !ctors
+                .iter()
+                .any(|c| short(c) == a.ctor.trim_start_matches('@'))
+            {
                 return err(a.pos, format!("unknown constructor `{}`", a.ctor));
             }
         }
@@ -3434,7 +3444,9 @@ impl<'a> Elab<'a> {
             let (mty, rest) = (mty.clone(), rest.clone());
             self.m.live = base_live.clone();
             self.scope = base_scope.clone();
-            let alt = alts.iter().find(|a| a.ctor == short(&ctors[k]));
+            let alt = alts
+                .iter()
+                .find(|a| a.ctor.trim_start_matches('@') == short(&ctors[k]));
             let mut t = mty;
             let mut xs = Vec::new();
             let mut j = 0;
@@ -3443,7 +3455,8 @@ impl<'a> Elab<'a> {
                 // As with `cases`, the names are for the explicit fields
                 // (and the induction hypotheses); implicit fields stay
                 // inaccessible.
-                let explicit = b.info == BinderInfo::Default;
+                let explicit =
+                    b.info == BinderInfo::Default || alt.is_some_and(|a| a.ctor.starts_with('@'));
                 let user = if explicit {
                     alt.and_then(|a| a.names.get(j)).filter(|n| *n != "_")
                 } else {
@@ -3500,7 +3513,10 @@ impl<'a> Elab<'a> {
         self.close(g, &v, pos)?;
         let mut out = Vec::new();
         for (k, ng) in new_goals {
-            match alts.iter().find(|a| a.ctor == short(&ctors[k])) {
+            match alts
+                .iter()
+                .find(|a| a.ctor.trim_start_matches('@') == short(&ctors[k]))
+            {
                 Some(a) => {
                     let mut sub = vec![ng];
                     self.run_tacs(&a.tacs, &mut sub)?;

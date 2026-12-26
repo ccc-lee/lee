@@ -1814,7 +1814,11 @@ impl Parser {
             let pos = self.pos();
             self.next();
             self.eat_sym(".");
+            // `| @step x y z h₁ h₂ ih₁ ih₂`: the names cover the implicit
+            // fields too (kept as an `@` before the constructor's name).
+            let at = self.eat_sym("@");
             let ctor = self.ident()?;
+            let ctor = if at { format!("@{ctor}") } else { ctor };
             let names = self.tac_names();
             if !self.is_fatarrow() {
                 return self.err(format!("expected `=>`, found {}", self.describe()));
@@ -1844,7 +1848,8 @@ impl Parser {
     }
 
     fn rpat_atom(&mut self) -> PResult<RPat> {
-        if self.eat_sym("_") {
+        // `-` drops the component (as `_`; Lean clears it).
+        if self.eat_sym("_") || self.eat_sym("-") {
             return Ok(RPat::Name("_".into()));
         }
         if self.eat_sym("⟨") {
