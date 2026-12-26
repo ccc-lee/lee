@@ -251,6 +251,17 @@ fn lift_proofs(
 fn add(st: &mut State, cmd: &Command, pos: Pos) -> EResult<()> {
     lee_core::add_command(&mut st.env, cmd)
         .map(|_| ())
+        .map_err(|e| {
+            if std::env::var("LEE_DEBUG").is_ok() {
+                if let Command::Def { value, .. } | Command::Theorem { value, .. } = cmd {
+                    eprintln!(
+                        "kernel rejected value: {}",
+                        lee_core::print::expr_to_string(value, &[])
+                    );
+                }
+            }
+            e
+        })
         .map_err(|e| ElabError {
             pos,
             msg: format!("the kernel rejected `{}`: {}", cmd.name(), e.msg),

@@ -1,0 +1,21 @@
+-- v2.2: `cases` on a fixed parameter of a structural recursion, inside a
+-- `have`, in a branch that also makes a recursive call. The recursion's
+-- `motive` (a let whose value mentions the fixed arguments) is put into the
+-- match motive before the generalized locals are abstracted; before, the
+-- term mentioned the outer `A` and the kernel rejected it (leemath, Adjugate).
+import Std.Arith
+import Std.Fin
+
+abbrev V (n : Nat) : Type := Fin n → Nat
+def pick {n : Nat} (i : Fin n) (A : V n) : Nat := A i
+
+theorem foo {n : Nat} (A : V (n + 1)) :
+    (k : Nat) → (hk : k < n + 1) → pick ⟨k, hk⟩ A = pick ⟨k, hk⟩ A
+  | 0, hk => rfl
+  | k + 1, hk => by
+    have hz : ∃ z : Fin (n + 1), z.val = 0 := by
+      cases n with
+      | zero => exact absurd hk (by omega)
+      | succ m => exact ⟨⟨0, by omega⟩, rfl⟩
+    have ih : pick ⟨k, by omega⟩ A = pick ⟨k, by omega⟩ A := foo A k (by omega)
+    rfl

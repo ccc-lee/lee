@@ -707,12 +707,36 @@ impl<'a> Elab<'a> {
         }
         let rest_fv: Vec<Expr> = rest.iter().map(|id| Expr::fvar(*id)).collect();
         let is_fv: Vec<Expr> = is_ids.iter().map(|id| Expr::fvar(*id)).collect();
-        let mut body_ty = self.m.mk_pi(&rest_fv, goal.clone());
         // The motive cannot mention the lets: put their values in (the last
-        // first, since a later one may use an earlier one).
-        for l in lets.iter().rev() {
-            let v = self.m.instantiate(self.m.locals[l].val.as_ref().unwrap());
-            body_ty = subst(&body_ty, &[*l], &[v]);
+        // first, since a later one may use an earlier one), before the
+        // generalized locals are abstracted, since a value may mention them
+        // (a structural recursion's `motive` mentions its fixed arguments).
+        let let_vals: Vec<(u64, Expr)> = lets
+            .iter()
+            .map(|l| {
+                (
+                    *l,
+                    self.m.instantiate(self.m.locals[l].val.as_ref().unwrap()),
+                )
+            })
+            .collect();
+        let unlet = |e: &Expr| {
+            let mut e = e.clone();
+            for (l, v) in let_vals.iter().rev() {
+                e = subst(&e, &[*l], std::slice::from_ref(v));
+            }
+            e
+        };
+        let mut body_ty = unlet(&goal).abstract_fvars(&rest);
+        for (i, id) in rest.iter().enumerate().rev() {
+            let d = &self.m.locals[id];
+            let ty = unlet(&self.m.instantiate(&d.ty)).abstract_fvars(&rest[..i]);
+            let b = lee_core::expr::Binder {
+                name: d.name.clone(),
+                mult: d.mult,
+                info: d.info,
+            };
+            body_ty = Expr::pi(b, ty, body_ty);
         }
         let level = merr(pos, self.m.sort_level(&body_ty))?;
         let mut motive_xs = is_fv.clone();
