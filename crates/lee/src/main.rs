@@ -600,7 +600,31 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
 fn ffi_libs(o: &Opts) -> Result<Vec<String>, String> {
     let mut libs = Vec::new();
     let all: Vec<String> = o.ffi.iter().cloned().chain(deps::ffi_run()).collect();
+    // Entries starting with `-` (`-lsqlite3`, `-L…`, `-framework X`) are
+    // flags for compiling the `.c` files into shared libraries (leedb #2).
+    let mut flags: Vec<String> = Vec::new();
+    let mut it = all.iter().peekable();
+    while let Some(f) = it.next() {
+        if f.starts_with('-') {
+            flags.push(f.clone());
+            // `-framework X` is two words.
+            if f == "-framework" {
+                if let Some(x) = it.next() {
+                    flags.push(x.clone());
+                }
+            }
+        }
+    }
+    let mut skip_next = false;
     for (i, f) in all.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if f.starts_with('-') {
+            skip_next = f == "-framework";
+            continue;
+        }
         if !f.ends_with(".c") {
             libs.push(f.clone());
             continue;
@@ -616,6 +640,7 @@ fn ffi_libs(o: &Opts) -> Result<Vec<String>, String> {
             .args(["-shared", "-fPIC", "-O2", "-o"])
             .arg(&lib)
             .arg(f)
+            .args(&flags)
             .status()
             .is_ok_and(|s| s.success());
         if !ok {

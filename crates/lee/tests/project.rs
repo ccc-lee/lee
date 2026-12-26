@@ -750,3 +750,46 @@ fn main_args_and_status() {
         (Some(3), "args: [p, q, r]\n")
     );
 }
+
+/// leedb #1, #2, #4: `Array UInt8` across `@[extern_c]` (VM and built
+/// program), flags in `[ffi] run` reach the C compiler, and
+/// `[ffi] optional = true` leaves out files that do not exist.
+#[test]
+fn ffi_bytes_flags_optional() {
+    let tmp = scratch("ffibytes");
+    let write = |f: &str, s: &str| {
+        let p = tmp.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, s).unwrap();
+    };
+    write(
+        "lee.toml",
+        "[package]\nname = \"fb\"\nversion = \"0.1.0\"\nmain = \"src/Main.lee\"\n\n[ffi]\noptional = true\nbuild = [\"native/b.c\", \"-DVAL=42\", \"native/lib/missing.a\"]\nrun = [\"native/b.c\", \"-DVAL=42\", \"native/lib/missing.so\"]\n",
+    );
+    write(
+        "native/b.c",
+        "#include <stdint.h>\n#include <stdlib.h>\n\
+         uint64_t val(void) { return VAL; }\n\
+         uint64_t sum_bytes(const uint8_t *p, uint64_t n) { uint64_t s = 0; for (uint64_t i = 0; i < n; i++) s += p[i]; return s; }\n\
+         uint8_t *rev_bytes(const uint8_t *p, uint64_t n, uint64_t *out) { uint8_t *r = malloc(n ? n : 1); for (uint64_t i = 0; i < n; i++) r[i] = p[n - 1 - i]; *out = n; return r; }\n",
+    );
+    write(
+        "src/Main.lee",
+        "@[extern_c \"val\"] opaque val : IO UInt64\n\
+         @[extern_c \"sum_bytes\"] def sumBytes (b : Array UInt8) : UInt64 := 0\n\
+         @[extern_c \"rev_bytes\"] opaque revBytes (b : Array UInt8) : IO (Array UInt8)\n\
+         def main : IO Unit := do\n  IO.println (toString (← val))\n  IO.println (toString (sumBytes #[1, 2, 250]))\n  \
+         let r ← revBytes #[1, 2, 3]\n  IO.println (toString (r.map (·.toNat)).toList)\n",
+    );
+    let want = "42\n253\n[3, 2, 1]\n";
+    let out = lee(&tmp, &["run"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        want,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    ok(&lee(&tmp, &["build", "-o", "fb"]));
+    let out = Command::new(tmp.join("fb")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want);
+}

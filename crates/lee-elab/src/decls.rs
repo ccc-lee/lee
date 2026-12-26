@@ -917,6 +917,10 @@ enum FfiTy {
     Ptr,
     /// `Unit`: a `void` result of an `IO` function.
     Unit,
+    /// `Array UInt8`: as an argument a `const uint8_t *` and a `uint64_t`
+    /// length; as a result a `malloc`ed buffer, its length written through
+    /// a last `uint64_t *` argument (Lee copies it and frees it). leedb #1.
+    Bytes,
 }
 
 impl FfiTy {
@@ -936,6 +940,16 @@ impl FfiTy {
             FfiTy::Num(_) | FfiTy::Ptr => 'n',
             FfiTy::Str => 's',
             FfiTy::Unit => 'u',
+            FfiTy::Bytes => 'b',
+        }
+    }
+
+    /// The C words the value takes as an argument.
+    fn words(&self) -> usize {
+        if *self == FfiTy::Bytes {
+            2
+        } else {
+            1
         }
     }
 
@@ -945,6 +959,7 @@ impl FfiTy {
             FfiTy::Str => "String",
             FfiTy::Ptr => "Ptr",
             FfiTy::Unit => "Unit",
+            FfiTy::Bytes => "(Array UInt8)",
         }
     }
 
@@ -954,6 +969,7 @@ impl FfiTy {
             FfiTy::Num(_) | FfiTy::Ptr => "Nat",
             FfiTy::Str => "String",
             FfiTy::Unit => "Unit",
+            FfiTy::Bytes => "(Array Nat)",
         }
     }
 
@@ -964,6 +980,7 @@ impl FfiTy {
             FfiTy::Num(_) => format!("({x}).toNat"),
             FfiTy::Ptr => format!("({x}).addr.toNat"),
             FfiTy::Str | FfiTy::Unit => format!("({x})"),
+            FfiTy::Bytes => format!("(Array.map (fun (b : UInt8) => b.toNat) ({x}))"),
         }
     }
 
@@ -974,6 +991,7 @@ impl FfiTy {
             FfiTy::Num(t) => format!("{t}.ofNat ({x})"),
             FfiTy::Ptr => format!("Ptr.mk (UInt64.ofNat ({x}))"),
             FfiTy::Str | FfiTy::Unit => format!("({x})"),
+            FfiTy::Bytes => format!("(Array.map UInt8.ofNat ({x}))"),
         }
     }
 }
@@ -1010,7 +1028,7 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
     let bad = || {
         let what = if full {
             format!(
-                "arguments of types {}, `String` or `Ptr`, and a result of one of these or `IO` of one of these or of `Unit`",
+                "arguments of types {}, `String`, `Ptr` or `Array UInt8`, and a result of one of these or `IO` of one of these or of `Unit`",
                 FFI_NUMS.join(", ")
             )
         } else {
@@ -1028,6 +1046,14 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
         return bad();
     }
     let ty_of = |t: &Expr| -> Option<FfiTy> {
+        let (h, xs) = t.unfold_apps();
+        if full
+            && h.const_name().is_some_and(|n| &**n == "Array")
+            && xs.len() == 1
+            && xs[0].const_name().is_some_and(|n| &**n == "UInt8")
+        {
+            return Some(FfiTy::Bytes);
+        }
         let n = t.const_name()?;
         let t = FfiTy::of(n)?;
         (full || matches!(t, FfiTy::Num(_))).then_some(t)
@@ -1056,10 +1082,12 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
         return bad();
     }
     let min = if io && full { 0 } else { 1 };
-    if args.len() < min || args.len() > lee_vm_max_args() {
+    let words: usize =
+        args.iter().map(FfiTy::words).sum::<usize>() + (ret == FfiTy::Bytes) as usize;
+    if args.len() < min || words > lee_vm_max_args() {
         return err(
             pos,
-            format!("`@[{attr}]` needs {min} to {} arguments", lee_vm_max_args()),
+            format!("`@[{attr}]` needs {min} to {} arguments (an `Array UInt8` counts as two, and as a result adds one)", lee_vm_max_args()),
         );
     }
     Ok(FfiSig { args, ret, io })
@@ -1119,7 +1147,11 @@ fn ffi_extern(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
             sig.ret.of_c("r")
         )
     } else {
-        let default = if sig.ret == FfiTy::Str { "\"\"" } else { "0" };
+        let default = match sig.ret {
+            FfiTy::Str => "\"\"",
+            FfiTy::Bytes => "#[]",
+            _ => "0",
+        };
         format!(
             "@[extern \"{prim}\"] def {raw}{raw_params} : {} := {default}\n\
              def {f}.ffiImpl{params} : {} := {}\n",

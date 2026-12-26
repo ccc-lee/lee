@@ -2357,6 +2357,30 @@ char *lee_ffi_str_arg(rv a) {
     return c;
 }
 
+/* `Array UInt8` to C: a `malloc`ed copy of the bytes (each element a
+   number below 256), its length in `*len`. Consumes `a`. */
+uint8_t *lee_ffi_bytes_arg(rv a, uint64_t *len) {
+    arr_t *t = as_arr(a);
+    uint8_t *b = xmalloc(t->size ? t->size : 1);
+    for (size_t i = 0; i < t->size; i++) {
+        uint64_t x;
+        if (!to_u64(t->a[i], &x)) lee_panic("ffi: an array element is not a byte");
+        b[i] = (uint8_t)x;
+    }
+    *len = t->size;
+    lee_dec(a);
+    return b;
+}
+
+/* A C function's `malloc`ed buffer of `len` bytes as an array; frees it. */
+rv lee_ffi_bytes_ret(uint64_t p, uint64_t len) {
+    uint8_t *b = (uint8_t *)(uintptr_t)p;
+    arr_t *t = mk_arr(b ? len : 0);
+    for (uint64_t i = 0; b && i < len; i++) t->a[t->size++] = LEE_NAT(b[i]);
+    free(b);
+    return (rv)t;
+}
+
 rv lee_ffi_str_ret(uint64_t p) {
     const char *c = (const char *)(uintptr_t)p;
     return c ? mk_str(c, strlen(c)) : mk_str("", 0);

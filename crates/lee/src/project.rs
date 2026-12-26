@@ -33,6 +33,11 @@ pub struct Project {
     /// libraries or `.c` files `lee run` loads; paths relative to `root`.
     pub ffi_build: Vec<String>,
     pub ffi_run: Vec<String>,
+    /// `[ffi] optional = true`: entries naming files that do not exist are
+    /// left out (a C function from them is then missing when called), so a
+    /// program using only part of the package needs only that part built
+    /// (leedb #4).
+    pub ffi_optional: bool,
 }
 
 impl Project {
@@ -41,6 +46,18 @@ impl Project {
     pub fn ffi_paths(&self, entries: &[String]) -> Vec<String> {
         entries
             .iter()
+            .filter(|e| {
+                // Optional: a path (not an option) that names nothing is left out.
+                !self.ffi_optional
+                    || e.starts_with('-')
+                    || self.root.join(e).exists()
+                    || Path::new(e).exists()
+                    || !(e.contains('/')
+                        || e.ends_with(".c")
+                        || e.ends_with(".a")
+                        || e.ends_with(".so")
+                        || e.ends_with(".dylib"))
+            })
             .map(|e| {
                 let p = self.root.join(e);
                 if !e.starts_with('-') && !Path::new(e).is_absolute() && p.exists() {
@@ -266,6 +283,7 @@ fn load(root: &Path) -> Result<Project, String> {
         (None, None, None, None, None);
     let mut deps = Vec::new();
     let (mut ffi_build, mut ffi_run) = (Vec::new(), Vec::new());
+    let mut ffi_optional = false;
     for (i, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -295,6 +313,20 @@ fn load(root: &Path) -> Result<Project, String> {
                     i + 1
                 )
             })?;
+            if k.trim() == "optional" {
+                ffi_optional = match v.trim() {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(format!(
+                            "{}:{}: `optional` is `true` or `false`",
+                            path.display(),
+                            i + 1
+                        ))
+                    }
+                };
+                continue;
+            }
             let v = string_array(v).ok_or_else(|| {
                 format!(
                     "{}:{}: expected a list of strings on one line",
@@ -307,7 +339,7 @@ fn load(root: &Path) -> Result<Project, String> {
                 "run" => ffi_run = v,
                 k => {
                     return Err(format!(
-                        "{}:{}: unknown key `{k}` under [ffi] (`build`, `run`)",
+                        "{}:{}: unknown key `{k}` under [ffi] (`build`, `run`, `optional`)",
                         path.display(),
                         i + 1
                     ))
@@ -345,6 +377,7 @@ fn load(root: &Path) -> Result<Project, String> {
         deps,
         ffi_build,
         ffi_run,
+        ffi_optional,
     })
 }
 

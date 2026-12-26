@@ -1338,7 +1338,21 @@ impl Machine {
                 let sig = crate::ffi::sig(i);
                 let mut args = Vec::with_capacity(sig.args.len());
                 for (k, c) in sig.args.iter().enumerate() {
-                    if *c == b's' {
+                    if *c == b'b' {
+                        let items = self.stack[base + k]
+                            .clone()
+                            .into_array()
+                            .ok_or_else(|| "runtime error: expected an array".to_string())?;
+                        let mut bytes = Vec::with_capacity(items.len());
+                        for v in items.iter() {
+                            let n = v
+                                .to_big()
+                                .and_then(|n| n.to_u64())
+                                .ok_or_else(|| "runtime error: expected a byte".to_string())?;
+                            bytes.push(n as u8);
+                        }
+                        args.push(crate::ffi::Arg::Bytes(bytes));
+                    } else if *c == b's' {
                         let s = self.str_arg(base, k)?;
                         let c = std::ffi::CString::new(s).map_err(|_| {
                             format!(
@@ -1367,6 +1381,9 @@ impl Machine {
                     crate::ffi::Ret::Num(r) => Value::nat(lee_core::bignum::BigNat::from_u64(r)),
                     crate::ffi::Ret::Str(s) => Value::string(&s),
                     crate::ffi::Ret::Unit => Value::Tag(0),
+                    crate::ffi::Ret::Bytes(b) => Value::Array(std::rc::Rc::new(
+                        b.into_iter().map(|x| Value::Nat(x as u64)).collect(),
+                    )),
                 }
             }
         })

@@ -73,6 +73,8 @@ rv lee_ffi_ret(uint64_t x);
    string from C (copied; NULL is ""). */
 char *lee_ffi_str_arg(rv a);
 rv lee_ffi_str_ret(uint64_t p);
+uint8_t *lee_ffi_bytes_arg(rv a, uint64_t *len);
+rv lee_ffi_bytes_ret(uint64_t p, uint64_t len);
 
 /* Primitives, by their VM names (`.` and `?`, `!` spelled out). */
 rv lee_Nat_add_big(rv a, rv b);

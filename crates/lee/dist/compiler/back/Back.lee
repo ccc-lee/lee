@@ -565,16 +565,27 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
   let a := fun (k : Nat) => "a" ++ toString k
   let params := ks.map (fun p => "rv " ++ a p.1) ++ (if io then ["rv w"] else [])
   let strs := ks.filter (fun p => p.2 == 's')
+  let byts := ks.filter (fun p => p.2 == 'b')
   let pre := String.join (strs.map (fun p =>
     "char *s" ++ toString p.1 ++ " = lee_ffi_str_arg(" ++ a p.1 ++ "); "))
-  let cargs := ks.map (fun p =>
-    if p.2 == 's' then "(uint64_t)(uintptr_t)s" ++ toString p.1 else "lee_ffi_arg(" ++ a p.1 ++ ")")
+    ++ String.join (byts.map (fun p =>
+      "uint64_t n" ++ toString p.1 ++ "; uint8_t *b" ++ toString p.1 ++ " = lee_ffi_bytes_arg("
+        ++ a p.1 ++ ", &n" ++ toString p.1 ++ "); "))
+    ++ (if ret == 'b' then "uint64_t rn = 0; " else "")
+  -- `Array UInt8`: a pointer and a length; as a result, the length's address last.
+  let cargs := ks.foldr (fun p acc =>
+    if p.2 == 's' then ("(uint64_t)(uintptr_t)s" ++ toString p.1) :: acc
+    else if p.2 == 'b' then ("(uint64_t)(uintptr_t)b" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
+    else ("lee_ffi_arg(" ++ a p.1 ++ ")") :: acc)
+    (if ret == 'b' then ["(uint64_t)(uintptr_t)&rn"] else [])
   let post := String.join (strs.map (fun p => "free(s" ++ toString p.1 ++ "); "))
+    ++ String.join (byts.map (fun p => "free(b" ++ toString p.1 ++ "); "))
   let result :=
     if ret == 's' then "lee_ffi_str_ret(r)"
+    else if ret == 'b' then "lee_ffi_bytes_ret(r, rn)"
     else if ret == 'u' then "((void)r, LEE_UNIT)"
     else "lee_ffi_ret(r)"
-  let o := line o ("extern uint64_t " ++ sym ++ "(" ++ u64Params argc.length ++ ");")
+  let o := line o ("extern uint64_t " ++ sym ++ "(" ++ u64Params cargs.length ++ ");")
   line o ("__attribute__((unused)) static rv lee_ffi_" ++ sym ++ "("
     ++ (if params.isEmpty then "void" else ", ".intercalate params) ++ ") { "
     ++ (if io then "lee_dec(w); " else "") ++ pre

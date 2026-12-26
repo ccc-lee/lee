@@ -183,7 +183,12 @@ impl Parser {
         matches!(self.peek(), Tok::Sym(x) if *x == s)
     }
     fn is_kw(&self, s: &str) -> bool {
-        matches!(self.peek(), Tok::Ident(x) if x == s)
+        matches!(self.peek(), Tok::Ident(x) if x == s) && !self.raw().quoted
+    }
+    /// Whether `s`, the current token's text, is a keyword (a `«…»` name
+    /// never is).
+    fn kw(&self, s: &str) -> bool {
+        KEYWORDS.contains(&s) && !self.raw().quoted
     }
     fn eat_sym(&mut self, s: &str) -> bool {
         if self.is_sym(s) {
@@ -238,7 +243,7 @@ impl Parser {
 
     fn ident(&mut self) -> PResult<String> {
         match self.peek().clone() {
-            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+            Tok::Ident(s) if !self.kw(&s) => {
                 self.next();
                 Ok(s)
             }
@@ -1026,7 +1031,7 @@ impl Parser {
     pub fn pattern(&mut self) -> PResult<Pattern> {
         let pos = self.pos();
         let p = match self.peek().clone() {
-            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) && s != "_" => {
+            Tok::Ident(s) if !self.kw(&s) && s != "_" => {
                 self.next();
                 if self.is_sym("@") && !self.toks[self.i].space_before {
                     self.next();
@@ -1072,7 +1077,7 @@ impl Parser {
 
     fn starts_pattern_atom(&self) -> bool {
         match self.peek() {
-            Tok::Ident(s) => !KEYWORDS.contains(&s.as_str()),
+            Tok::Ident(s) => !self.kw(s),
             Tok::Num(_) | Tok::Sci(..) | Tok::Str(_) | Tok::Char(_) => true,
             Tok::Sym("(") | Tok::Sym("⟨") | Tok::Sym("[") => true,
             Tok::Sym(".") => {
@@ -1178,7 +1183,7 @@ impl Parser {
             // one field per line, not an argument (#13).
             Tok::Ident(_) if self.field_line_start() => false,
             Tok::Ident(s) => {
-                !KEYWORDS.contains(&s.as_str())
+                !self.kw(s)
                     || matches!(s.as_str(), "Type" | "Prop" | "Sort" | "fun")
                     || (s == "do" && !self.no_trailing_do)
             }
@@ -1394,7 +1399,7 @@ impl Parser {
                 };
                 return self.interp(&lit, pos);
             }
-            Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
+            Tok::Ident(s) if !self.kw(&s) => {
                 self.next();
                 let ls = self.explicit_levels()?;
                 ExprKind::Ident(s, ls)
@@ -2703,6 +2708,7 @@ impl Parser {
             tok: Tok::Sym("("),
             pos,
             space_before: true,
+            quoted: false,
         }];
         let mut j = 0;
         while j < m.body.len() {
@@ -2729,6 +2735,7 @@ impl Parser {
             tok: Tok::Sym(")"),
             pos,
             space_before: true,
+            quoted: false,
         });
         let mut col = pos.col;
         let out: Vec<Token> = flat
@@ -2743,6 +2750,7 @@ impl Parser {
                 Token {
                     pos: p,
                     space_before: true,
+                    quoted: false,
                     ..t
                 }
             })
@@ -3033,6 +3041,7 @@ impl Parser {
             tok,
             pos,
             space_before: true,
+            quoted: false,
         };
         let mut out = vec![tok(Tok::Sym("("), pos)];
         // Columns taken by arguments on the current body line push the

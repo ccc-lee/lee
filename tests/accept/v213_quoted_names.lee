@@ -1,0 +1,10 @@
+-- v2.13: `«…»` names may be keywords (leedb #3).
+namespace Sqlite
+def «open» (path : String) : Nat := path.length
+def twice (p : String) : Nat := «open» p + «open» p
+end Sqlite
+
+example : Sqlite.open = Sqlite.«open» := rfl
+example : Nat := Sqlite.twice "x"
+def «def» : Nat := 7
+example : «def» = «def» := rfl

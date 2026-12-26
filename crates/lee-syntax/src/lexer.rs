@@ -37,6 +37,8 @@ pub struct Token {
     pub pos: Pos,
     /// The token is directly preceded by whitespace (or starts the file).
     pub space_before: bool,
+    /// A `«…»` name: never a keyword (`def «open»`).
+    pub quoted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +130,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
     let mut out = Vec::new();
     let (mut i, mut line, mut col) = (0usize, 1u32, 1u32);
     let mut space = true;
+    let mut quoted = false;
     macro_rules! bump {
         () => {{
             if cs[i] == '\n' {
@@ -386,6 +389,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             bump!();
             Tok::Char(ch)
         } else if c == '«' {
+            quoted = true;
             bump!();
             let mut s = String::new();
             while i < cs.len() && cs[i] != '»' {
@@ -412,6 +416,20 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                     bump!();
                     continue;
                 }
+                // `Sqlite.«open»`: a quoted last part.
+                if i + 1 < cs.len() && cs[i] == '.' && cs[i + 1] == '«' {
+                    if let Some(end) = cs[i + 2..].iter().position(|&c| c == '»') {
+                        s.push('.');
+                        bump!();
+                        bump!();
+                        for _ in 0..end {
+                            s.push(cs[i]);
+                            bump!();
+                        }
+                        bump!();
+                        break;
+                    }
+                }
                 break;
             }
             let t = Tok::Ident(s);
@@ -419,6 +437,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                 tok: t,
                 pos,
                 space_before: space,
+                quoted: false,
             });
             space = false;
             if i + 1 < cs.len() && cs[i] == '.' && cs[i + 1] == '{' {
@@ -429,6 +448,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                     tok: Tok::DotBrace,
                     pos: p2,
                     space_before: false,
+                    quoted: false,
                 });
             }
             continue;
@@ -458,6 +478,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             tok,
             pos,
             space_before: space,
+            quoted: std::mem::take(&mut quoted),
         });
         space = false;
     }
@@ -465,6 +486,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
         tok: Tok::Eof,
         pos: Pos { line, col },
         space_before: true,
+        quoted: false,
     });
     Ok(out)
 }

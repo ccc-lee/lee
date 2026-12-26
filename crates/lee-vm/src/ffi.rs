@@ -5,8 +5,10 @@
 //! converts `UInt8`…`UInt64`, `Bool` and `Ptr` and masks the result, so a
 //! C function on narrower unsigned types is called correctly too. The
 //! primitive's name `ffi:CODES:sym` gives the signature: a code per
-//! argument (`n` number, `s` string), `>`, the result's code (`n`, `s`, or
-//! `u` for none), and `!` when the call is an `IO` action. Symbols are looked up with `dlsym` in the running program
+//! argument (`n` number, `s` string, `b` byte array: a pointer and a
+//! length), `>`, the result's code (`n`, `s`, `b`: a `malloc`ed buffer whose
+//! length the function writes through a last `uint64_t *` argument, or `u`
+//! for none), and `!` when the call is an `IO` action. Symbols are looked up with `dlsym` in the running program
 //! and in the shared libraries given to `lee run --ffi LIB` (or listed in
 //! `LEE_FFI_LIBS`, separated by `:`).
 
@@ -46,13 +48,22 @@ impl Sig {
             None => (r, false),
         };
         let args = a.as_bytes().to_vec();
-        if args.len() > MAX_ARGS || !args.iter().all(|c| matches!(c, b'n' | b's')) {
+        if !args.iter().all(|c| matches!(c, b'n' | b's' | b'b')) {
             return None;
         }
         let ret = match r.as_bytes() {
-            [c @ (b'n' | b's' | b'u')] => *c,
+            [c @ (b'n' | b's' | b'u' | b'b')] => *c,
             _ => return None,
         };
+        // A byte array takes two words, and as a result a third (`len *`).
+        let words = args
+            .iter()
+            .map(|&c| 1 + (c == b'b') as usize)
+            .sum::<usize>()
+            + (ret == b'b') as usize;
+        if words > MAX_ARGS {
+            return None;
+        }
         Some(Sig { args, ret, io })
     }
 
@@ -98,10 +109,13 @@ pub fn sig(i: u32) -> Sig {
     TABLE.lock().unwrap().sigs[i as usize].clone()
 }
 
-/// A value passed to C: a number, or a string (kept alive for the call).
+/// A value passed to C: a number, a string or bytes (kept alive for the
+/// call).
 pub enum Arg {
     Num(u64),
     Str(CString),
+    /// `const uint8_t *`, then the length.
+    Bytes(Vec<u8>),
 }
 
 /// A C function's result, by its signature.
@@ -109,19 +123,33 @@ pub enum Ret {
     Num(u64),
     Str(String),
     Unit,
+    Bytes(Vec<u8>),
+}
+
+extern "C" {
+    fn free(p: *mut c_void);
 }
 
 /// Calls C function `i`, converting strings to and from `const char *`.
 pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
-    let words: Vec<u64> = args
-        .iter()
-        .map(|a| match a {
-            Arg::Num(n) => *n,
-            Arg::Str(c) => c.as_ptr() as u64,
-        })
-        .collect();
-    let r = call(i, &words)?;
     let sig = sig(i);
+    let mut words: Vec<u64> = Vec::new();
+    for a in args {
+        match a {
+            Arg::Num(n) => words.push(*n),
+            Arg::Str(c) => words.push(c.as_ptr() as u64),
+            Arg::Bytes(b) => {
+                words.push(b.as_ptr() as u64);
+                words.push(b.len() as u64);
+            }
+        }
+    }
+    // A byte-array result: its length comes back through this word.
+    let mut out_len: u64 = 0;
+    if sig.ret == b'b' {
+        words.push(&mut out_len as *mut u64 as u64);
+    }
+    let r = call(i, &words)?;
     if sig.io {
         // What the C function printed goes out before what Lee prints next.
         // SAFETY: fflush(NULL) flushes every C output stream.
@@ -142,6 +170,19 @@ pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
             }
         }
         b'u' => Ret::Unit,
+        b'b' => {
+            if r == 0 {
+                Ret::Bytes(Vec::new())
+            } else {
+                let p = r as usize as *mut u8;
+                // SAFETY: the declaration states that the function returns a
+                // `malloc`ed buffer of `out_len` bytes (or NULL); it is
+                // copied, then freed, as the convention says.
+                let v = unsafe { std::slice::from_raw_parts(p, out_len as usize) }.to_vec();
+                unsafe { free(p as *mut c_void) };
+                Ret::Bytes(v)
+            }
+        }
         _ => Ret::Num(r),
     })
 }
