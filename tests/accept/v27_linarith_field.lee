@@ -1,0 +1,31 @@
+-- v2.7: `linarith` over any ordered field (leemath #34).
+-- (a) an atom `t / k`, `k` a positive constant, gets `t / k * k = t`;
+-- (b) the carrier's own `One.one` / `Zero.zero` are 1 / 0, by definition
+--     or through a cast lemma `((1 : Int) : F) = One.one`.
+import Std.OrderedField
+
+namespace V27
+
+variable {F : Type} [Add F] [Mul F] [Neg F] [Sub F] [IntCast F] [LE F] [LT F] [Inv F] [Div F]
+  [CommRing F] [LinOrdRing F] [OrderedField F]
+
+theorem mid (a b : F) (h : a < b) : a < (a + b) / (((1 : Int) : F) + ((1 : Int) : F)) := by
+  linarith
+theorem mid2 (a b : F) (h : a < b) : (a + b) / ((2 : Int) : F) < b := by linarith
+theorem half (e : F) (h : ((0 : Int) : F) < e) : e / ((2 : Int) : F) < e := by linarith
+theorem halves (e : F) : e / ((2 : Int) : F) + e / ((2 : Int) : F) = e := by linarith
+theorem thirds (a b c : F) (h1 : a < c) (h2 : b < c) :
+    (a + b + c) / ((3 : Int) : F) < c := by linarith
+
+class HasOne (F : Type) where
+  one : F
+
+instance {F : Type} [HasOne F] : One F := ⟨HasOne.one⟩
+
+axiom castOne {F : Type} [IntCast F] [HasOne F] : ((1 : Int) : F) = (One.one : F)
+
+theorem one_atom [HasOne F] (x : F) (h : ((0 : Int) : F) ≤ x) :
+    ((1 : Int) : F) + ((0 : Int) : F) * x ≤ (One.one : F) + x := by
+  linarith
+
+end V27

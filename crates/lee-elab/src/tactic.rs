@@ -6584,6 +6584,7 @@ impl<'a> Elab<'a> {
         self.lin_ty = "Rat";
         self.lin_rty = Expr::cnst("Rat".into(), vec![]);
         self.lin_pre = Vec::new();
+        self.lin_field = Vec::new();
         // The goal's carrier; for `False`, the hypotheses', latest first,
         // the first that `linarith` works over.
         for c in self.lin_carriers(gty, g) {
@@ -6631,9 +6632,33 @@ impl<'a> Elab<'a> {
             return Ok(false);
         };
         pre.push(loi);
+        // A field: `Inv`, `Div` and `OrderedField` (#34).
+        let mut field = Vec::new();
+        for class in ["Inv", "Div"] {
+            let goal = Expr::app(Expr::cnst(class.into(), vec![Level::Zero]), c.clone());
+            if let Some(i) = self.synth(&goal, &live, 0, pos)? {
+                field.push(i);
+            }
+        }
+        if field.len() == 2 && self.st.env.get("OrderedField.lin_div_mul").is_some() {
+            let args: Vec<Expr> = pre[..8]
+                .iter()
+                .chain(field.iter())
+                .chain(pre[8..10].iter())
+                .cloned()
+                .collect();
+            let of = Expr::apps(Expr::cnst("OrderedField".into(), vec![]), args);
+            match self.synth(&of, &live, 0, pos)? {
+                Some(i) => field.push(i),
+                None => field.clear(),
+            }
+        } else {
+            field.clear();
+        }
         self.lin_ty = "LinOrdRing";
         self.lin_rty = c;
         self.lin_pre = pre;
+        self.lin_field = field;
         Ok(true)
     }
 
@@ -6910,6 +6935,164 @@ impl<'a> Elab<'a> {
     }
 
     /// A proof of `False` from the linear facts in context and `ext`.
+    /// For an atom `t / k` over a field, with `k` a positive constant:
+    /// `0 ≤ t / k * k - t` and `0 ≤ t - t / k * k` (from `t / k * k = t`,
+    /// `0 < k` by `linarith` itself). Empty for any other atom.
+    fn lin_div_facts(&mut self, a: &Expr, pos: Pos) -> EResult<Vec<Expr>> {
+        let rty = self.lin_rty.clone();
+        let Some((t, k)) = fs_is_div(a, &rty) else {
+            return Ok(vec![]);
+        };
+        // `k` a constant (no atoms) with a positive value.
+        let mut tmp: Vec<Expr> = Vec::new();
+        let tk = {
+            let mut same = |x: &Expr, y: &Expr| x == y;
+            comm_ring_reify(&k, &rty, &[], &mut tmp, &mut same)
+        };
+        if !tmp.is_empty() {
+            return Ok(vec![]);
+        }
+        let Some(poly) = iterm_poly(&tk) else {
+            return Ok(vec![]);
+        };
+        let kv: i128 = poly
+            .iter()
+            .filter(|(m, _)| m.is_empty())
+            .map(|(_, v)| *v)
+            .sum();
+        if kv <= 0 || poly.iter().any(|(m, v)| !m.is_empty() && *v != 0) {
+            return Ok(vec![]);
+        }
+        let pre = self.lin_pre.clone();
+        let fl = self.lin_field.clone();
+        let args: Vec<Expr> = pre[..8]
+            .iter()
+            .chain(fl[..2].iter())
+            .chain(pre[8..10].iter())
+            .chain(std::iter::once(&fl[2]))
+            .cloned()
+            .chain([t, k])
+            .collect();
+        let f = self.mk_app_const("OrderedField.lin_div_mul", vec![], args);
+        let fty = self.infer(&f, pos)?;
+        let fty = self.m.instantiate(&fty);
+        let Kind::Pi(_, dom, _) = fty.kind() else {
+            return Ok(vec![]);
+        };
+        let dom = dom.clone();
+        let mk = self.m.mark();
+        self.lin_in_div = true;
+        let hk = self.lin_prove(&dom, &[], pos);
+        self.lin_in_div = false;
+        let hk = match hk {
+            Ok(h) => h,
+            Err(_) => {
+                self.m.rollback(mk);
+                return Ok(vec![]);
+            }
+        };
+        let pf = Expr::app(f, hk);
+        let ty = self.infer(&pf, pos)?;
+        let ty = self.m.instantiate(&ty);
+        let (_, ea) = ty.unfold_apps();
+        if ea.len() != 3 {
+            return Ok(vec![]);
+        }
+        Ok(["lin_eq", "lin_eq'"]
+            .iter()
+            .map(|l| self.lin_app(l, vec![ea[1].clone(), ea[2].clone(), pf.clone()]))
+            .collect())
+    }
+
+    /// The carrier's own `0` and `1` in `e` (`Zero.zero`, `One.one`) that
+    /// `linarith` must keep as atoms: over a `LinOrdRing` those that are not
+    /// the cast numeral by definition (as `ring`, leemath #34); over `Int`
+    /// and `Rat`, all of them.
+    fn lin_opaque_nums(&mut self, e: &Expr, pos: Pos) -> Vec<Expr> {
+        let rty = self.lin_rty.clone();
+        if self.lin_ty == "LinOrdRing" && self.lin_pre.len() > 5 {
+            let ic = self.lin_pre[5].clone();
+            return self
+                .ring_opaque_nums(&rty, &ic, &Level::Zero, &[e], pos)
+                .into_iter()
+                .filter(|x| {
+                    matches!(
+                        x.unfold_apps().0.const_name().map(|n| &**n),
+                        Some("Zero.zero" | "One.one")
+                    )
+                })
+                .collect();
+        }
+        fn walk(e: &Expr, rty: &Expr, out: &mut Vec<Expr>) {
+            let (h, args) = e.unfold_apps();
+            if matches!(h.const_name().map(|n| &**n), Some("Zero.zero" | "One.one"))
+                && args.len() == 2
+                && &args[0] == rty
+            {
+                if !out.contains(e) {
+                    out.push(e.clone());
+                }
+                return;
+            }
+            for a in &args {
+                walk(a, rty, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(e, &rty, &mut out);
+        out
+    }
+
+    /// A proof of `((k : Int) : F) = x` from the first of `lemmas` whose
+    /// right side unifies with `x` (its instance arguments synthesized).
+    fn lin_cast_fact(&mut self, x: &Expr, lemmas: &[String], pos: Pos) -> EResult<Option<Expr>> {
+        let live = self.m.live.clone();
+        let rty = self.lin_rty.clone();
+        for name in lemmas {
+            let mk = self.m.mark();
+            let Ok((mut t, mut ty)) = self.const_term(&name.as_str().into(), None, pos) else {
+                self.m.rollback(mk);
+                continue;
+            };
+            let mut subgoals = Vec::new();
+            while let Kind::Pi(b, d, body) = ty.kind() {
+                let h = self.m.new_mvar(d.clone(), crate::meta::MOrigin::Natural);
+                if b.info == BinderInfo::Instance {
+                    subgoals.push((h.clone(), d.clone()));
+                }
+                t = Expr::app(t, h.clone());
+                ty = body.instantiate1(&h);
+            }
+            let (h, args) = ty.unfold_apps();
+            let mut ok = h.const_name().map(|n| &**n) == Some("Eq")
+                && args.len() == 3
+                && matches!(self.defeq(&args[0], &rty, pos), Ok(true))
+                && matches!(self.defeq(&args[2], x, pos), Ok(true));
+            if ok {
+                for (h, d) in subgoals {
+                    let d = self.m.instantiate(&d);
+                    let h = self.m.instantiate(&h);
+                    if self.m.first_unassigned(&h).is_none() {
+                        continue;
+                    }
+                    match self.synth(&d, &live, 0, pos)? {
+                        Some(v) if matches!(self.defeq(&h, &v, pos), Ok(true)) => {}
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            let t = self.m.instantiate(&t);
+            if ok && self.m.first_unassigned(&t).is_none() {
+                return Ok(Some(t));
+            }
+            self.m.rollback(mk);
+        }
+        Ok(None)
+    }
+
     fn lin_refute(&mut self, ext: &[(Expr, Expr)], pos: Pos) -> EResult<Expr> {
         let rat = self.lin_rty.clone();
         let is_rat = |x: &Expr| *x == rat;
@@ -7035,15 +7218,62 @@ impl<'a> Elab<'a> {
         let mut polys = Vec::new();
         let mut i = 0;
         let mut divs_seen = 0;
+        let mut casts_seen: Vec<Expr> = Vec::new();
+        let mut cast_lemmas: Option<Vec<String>> = None;
         while i < facts.len() {
             let e = self.zeta_locals(&self.m.instantiate(&facts[i].1));
+            let opaque = self.lin_opaque_nums(&e, pos);
+            // Such a `One.one`: `((1 : Int) : F) = One.one` from a cast lemma
+            // (`intCast_one`), as an equation (leemath #34).
+            for x in &opaque {
+                if casts_seen.contains(x) {
+                    continue;
+                }
+                casts_seen.push(x.clone());
+                let lemmas = match &cast_lemmas {
+                    Some(l) => l.clone(),
+                    None => {
+                        let l = self.ring_cast_lemmas();
+                        cast_lemmas = Some(l.clone());
+                        l
+                    }
+                };
+                if let Some(pf) = self.lin_cast_fact(x, &lemmas, pos)? {
+                    let ty = self.infer(&pf, pos)?;
+                    let ty = self.m.instantiate(&ty);
+                    let (_, ea) = ty.unfold_apps();
+                    if ea.len() == 3 {
+                        // The right side as `x` itself (the lemma's own
+                        // `1` is defeq to it, but would read as `1`).
+                        for l in ["lin_eq", "lin_eq'"] {
+                            let p2 = self.lin_app(l, vec![ea[1].clone(), x.clone(), pf.clone()]);
+                            let side = self.lin_side(&p2, pos)?;
+                            facts.push((p2, side, false));
+                        }
+                    }
+                }
+            }
             let t = {
                 // Atoms up to syntax (Lean: reducible defeq), which is cheap.
                 let mut same = |a: &Expr, b: &Expr| a == b || lit_norm(a) == lit_norm(b);
-                comm_ring_reify(&e, &rat, &[], &mut atoms, &mut same)
+                comm_ring_reify(&e, &rat, &opaque, &mut atoms, &mut same)
             };
             polys.push(iterm_poly(&t));
             i += 1;
+            // Over a field: an atom `t / k` with `k` a positive constant
+            // (`1 + 1`): the fact `t / k * k = t` (leemath #34).
+            while self.lin_ty == "LinOrdRing"
+                && self.lin_field.len() == 3
+                && !self.lin_in_div
+                && divs_seen < atoms.len()
+            {
+                let a = atoms[divs_seen].clone();
+                divs_seen += 1;
+                for p2 in self.lin_div_facts(&a, pos)? {
+                    let side = self.lin_side(&p2, pos)?;
+                    facts.push((p2, side, false));
+                }
+            }
             // An atom `t / k` (numeral `k > 0`): the fact `t / k * k = t`.
             while self.lin_ty == "Rat" && divs_seen < atoms.len() {
                 let a = atoms[divs_seen].clone();
@@ -9143,6 +9373,10 @@ fn comm_ring_reify(
                 return Expr::app(c("Ring.ITerm.num"), lit(k));
             }
         }
+        // `0` and `1` of the carrier's own (`npow_zero` leaves `One.one`);
+        // callers list those that are not the cast numeral as `opaque`.
+        ("Zero.zero", 2) if here(&args[0]) => return Expr::app(c("Ring.ITerm.num"), lit(0)),
+        ("One.one", 2) if here(&args[0]) => return Expr::app(c("Ring.ITerm.num"), lit(1)),
         ("NatCast.natCast", 3) if here(&args[0]) => {
             if let Some(k) = nat_lit(&args[2]) {
                 return Expr::app(c("Ring.ITerm.num"), lit(k));

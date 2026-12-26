@@ -626,6 +626,7 @@ flowchart LR
 | v2.4.0 ✅ | leemath 的請求：constructor 把型別的 instance 參數當 instance 參數（`[C α]`，不再是 `{_inst : C α}`），`P.mk [] l` 會搜尋 instance，`rw … at h` 不再卡在沒解的洞（#30）；判斷 `variable` 是否用到時，`∀`、`fun`、`∃`、`→` 的同名綁定會遮蔽它（#33） | v2.4 |
 | v2.5.0 ✅ | notebook（rubook 用 Lee 當 cell 語言）：`lee run --eval-from LINE FILE` 只執行第 LINE 行以後的 `#eval`（與 `main`），前面的宣告照常檢查、可以使用；`lee run --eval-last FILE` 只執行最後一個 `#eval`。語法：`obtain ⟨a, -, b⟩`（`-` 丟掉該部分，#12）；`induction … with \| @step x y z …` 的名稱也涵蓋隱式欄位（#11） | v2.5 |
 | v2.6.0 ✅ | leemath 的請求：structure instance 一行一個欄位時不必加逗號，`}` 可在任何欄（#13）；`instance : DecidableEq T` 這類型別是 `abbrev`、展開後才是 class 的 instance 可以登記與搜尋（#14），prelude `export Decidable (isTrue isFalse)`；elaborator 的 structure eta：`(e.1, e.2) = e := rfl`（#15）；`decide` 能跑過 `∀ i : Fin n, p i` 與 `∀ x, x < n → p x`（`Fin.decForall`、`Nat.decBallLT`，#17） | v2.6 |
+| v2.7.0 ✅ | leemath #34：`linarith` 在任何 ordered field 上（carrier 有 `OrderedField` instance）把 `t / k`（`k` 化簡為正的常數，如 `1 + 1`）補上 `t / k * k = t`（`OrderedField.lin_div_mul`，`0 < k` 由 `linarith` 自己證），中點、`ε/2` 都能推；carrier 自己的 `One.one`／`Zero.zero` 讀成 1／0（定義上相等時直接讀，否則用 `intCast_one` 這類轉型定理補等式）。rubook：`lee run --eval-from LINE` 只在 `main` 定義於第 LINE 行以後時執行 `main`（`--eval-last` 同理） | v2.7 |
 
 ### M0：專案骨架
 

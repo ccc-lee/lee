@@ -53,9 +53,10 @@ commands:
                              qemu-system-riscv64 -machine virt -bios none
                              -m 512M -nographic -kernel OUT
   run --no-eval FILE         run `main` only, without the `#eval` commands
-  run --eval-from LINE FILE  run only the `#eval`s from line LINE on (and `main`);
-                             earlier declarations are checked and usable (notebooks)
-  run --eval-last FILE       run only the last `#eval` (and `main`)
+  run --eval-from LINE FILE  run only the `#eval`s from line LINE on, and `main` if it
+                             is defined there; earlier declarations are checked and
+                             usable (notebooks)
+  run --eval-last FILE       run only the last `#eval`, and `main` if defined after it
   --ffi PATH                 (run, build) C code for `@[extern_c]` functions:
                              a .c file (compiled for `run`), or for `run` a
                              shared library, for `build` anything cc links
@@ -653,7 +654,19 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
             let _ = writeln!(prog.m.out, "{s}");
         }
     }
-    if el.env().get("main").is_some() {
+    // With `--eval-from LINE` (`--eval-last`: from the last `#eval`), a
+    // notebook's earlier cells are not rerun: `main` runs only if it is
+    // defined from that line on (rubook).
+    let from = if o.eval_last {
+        el.st.evals.last().map(|ev| ev.pos.line as u64)
+    } else {
+        o.eval_from.map(|l| l as u64)
+    };
+    let main_here = match (from, el.st.decl_pos.get("main")) {
+        (Some(l), Some((_, p))) => p.line as u64 >= l,
+        _ => true,
+    };
+    if main_here && el.env().get("main").is_some() {
         // `main`: `None` on success, else the exit status.
         let run_main = |prog: &mut lee_vm::Program| -> Option<u8> {
             let r = prog

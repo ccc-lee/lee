@@ -636,4 +636,20 @@ fn eval_from() {
     );
     let o = lee(&tmp, &["run", "--eval-from", "x", "nb.lee"]);
     assert_eq!(o.status.code(), Some(2));
+    // `main` runs only from the cell that defines it on.
+    std::fs::write(
+        tmp.join("nb2.lee"),
+        "def sq (n : Nat) : Nat := n * n\n#eval sq 7\n\ndef main : IO Unit := IO.println \"hi\"\n\ndef sq2 (n : Nat) : Nat := sq n + 0\n#eval sq2 12\n",
+    )
+    .unwrap();
+    assert_eq!(ok(&lee(&tmp, &["run", "nb2.lee"])), "49\n144\nhi\n");
+    assert_eq!(
+        ok(&lee(&tmp, &["run", "--eval-from", "4", "nb2.lee"])),
+        "144\nhi\n"
+    );
+    assert_eq!(
+        ok(&lee(&tmp, &["run", "--eval-from", "6", "nb2.lee"])),
+        "144\n"
+    );
+    assert_eq!(ok(&lee(&tmp, &["run", "--eval-last", "nb2.lee"])), "144\n");
 }

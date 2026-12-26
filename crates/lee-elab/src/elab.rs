@@ -166,6 +166,11 @@ pub struct Elab<'a> {
     /// first (the type and its instances).
     pub lin_rty: Expr,
     pub lin_pre: Vec<Expr>,
+    /// The carrier's `Inv`, `Div` and `OrderedField` instances, when it is a
+    /// field (`t / k` atoms then get `t / k * k = t`, leemath #34).
+    pub lin_field: Vec<Expr>,
+    /// Proving `0 < k` for such an atom: no further division facts.
+    pub lin_in_div: bool,
     /// `nlinarith`: add products of pairs of facts.
     pub lin_nl: bool,
 }
@@ -342,6 +347,8 @@ impl<'a> Elab<'a> {
             lin_ty: "Rat",
             lin_rty: Expr::cnst("Rat".into(), vec![]),
             lin_pre: Vec::new(),
+            lin_field: Vec::new(),
+            lin_in_div: false,
             lin_nl: false,
         }
     }

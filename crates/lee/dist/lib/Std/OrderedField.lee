@@ -220,6 +220,22 @@ theorem mul_self_nonneg (a : F) : ((0 : Int) : F) ≤ a * a := by
 
 end LinOrdRing
 
+namespace OrderedField
+
+variable {F : Type} [Add F] [Mul F] [Neg F] [Sub F] [IntCast F] [LE F] [LT F] [Inv F] [Div F]
+  [CommRing F] [LinOrdRing F] [OrderedField F]
+
+/-- `t / k * k = t` for `k > 0`: `linarith` adds it for an atom `t / k`
+(leemath #34). -/
+theorem lin_div_mul (t k : F) (hk : ((0 : Int) : F) < k) : t / k * k = t := by
+  have hne : k ≠ ((0 : Int) : F) := fun h => by
+    rw [h] at hk
+    exact LinOrdRing.lt_irrefl _ hk
+  rw [div_eq_mul_inv, CommRing.mul_assoc, CommRing.mul_comm k⁻¹ k, mul_inv_cancel k hne,
+    CommRing.mul_one]
+
+end OrderedField
+
 /-! ## `Rat` -/
 
 namespace Rat
