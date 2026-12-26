@@ -361,6 +361,21 @@ impl<'a> Elab<'a> {
 
     fn run_tac_inner(&mut self, t: &Tactic, goals: &mut Vec<Goal>) -> EResult<()> {
         let pos = t.pos;
+        if matches!(t.kind, TacticKind::TraceState) {
+            if self.st.importing.is_empty() {
+                let text = if goals.is_empty() {
+                    "no goals".to_string()
+                } else {
+                    self.show_goals(goals)
+                };
+                let file = self.st.file.clone();
+                self.st.trace_out.borrow_mut().push(format!(
+                    "{file}:{}:{}: trace_state\n{text}",
+                    pos.line, pos.col
+                ));
+            }
+            return Ok(());
+        }
         match &t.kind {
             TacticKind::Focus(ts) => {
                 let g = self.main_goal(goals, pos)?;
@@ -632,6 +647,7 @@ impl<'a> Elab<'a> {
                 }
                 Ok(goals)
             }
+            TacticKind::TraceState => Ok(vec![g.clone()]),
             TacticKind::Rfl => self.tac_rfl(g, pos).map(|_| vec![]),
             TacticKind::Assumption => self.tac_assumption(g, pos).map(|_| vec![]),
             TacticKind::Cc => self.tac_cc(g, pos).map(|_| vec![]),

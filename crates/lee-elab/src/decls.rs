@@ -475,6 +475,8 @@ fn with_variables(st: &State, d: &ast::Decl) -> Option<ast::Decl> {
 fn elab_decl_at(st: &mut State, d: &ast::Decl) -> EResult<()> {
     let g0 = st.env.groups().len();
     let r = elab_decl(st, d);
+    let traced = std::mem::take(&mut *st.trace_out.borrow_mut());
+    st.messages.extend(traced);
     let at = (st.file.clone(), d.pos());
     for g in &st.env.groups()[g0..] {
         for n in g {

@@ -2046,6 +2046,7 @@ impl Parser {
                 }))
             }
             "rfl" => k(TacticKind::Rfl),
+            "trace_state" => k(TacticKind::TraceState),
             "assumption" => k(TacticKind::Assumption),
             "cc" => k(TacticKind::Cc),
             "constructor" => k(TacticKind::Constructor),

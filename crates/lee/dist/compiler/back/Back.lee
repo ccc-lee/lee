@@ -586,7 +586,8 @@ def ffiExport (o : Out) (sym c : String) (n : Nat) : Out :=
   let args := ", ".intercalate ((List.range n).map (fun i => "lee_ffi_ret(a" ++ toString i ++ ")"))
   line o ("uint64_t " ++ sym ++ "(" ++ u64Params n ++ ") { return lee_ffi_arg(" ++ c ++ "(" ++ args ++ ")); }")
 
-def compile (items0 : List Item) (exports : List (String × String × Nat)) : String :=
+def compile (items0 : List Item) (exports : List (String × String × Nat))
+    (shape : Bool × Bool) : String :=
   let kn := items0.foldl knownItem ⟨HashMap.empty, HashMap.empty⟩
   let items := items0.map (fun it => match it with
     | .defn n b => Item.defn n (simp kn b)
@@ -638,10 +639,18 @@ def compile (items0 : List Item) (exports : List (String × String × Nat)) : St
   let o := line o "}"
   -- Bodies.
   let o := fns.foldl (emitFn g) o
-  let start : String := match g.get? "main" with
-    | some (.fn c 1) => c ++ "(LEE_UNIT)"
-    | some _ => "lee_apply(" ++ cAtom g (.glob "main") ++ ", 1, LEE_UNIT)"
+  let mainClo : String := cAtom g (.glob "main")
+  let argv : String := "lee_IO_getArgs(LEE_UNIT)"
+  let apply2 : String := "lee_apply(" ++ mainClo ++ ", 2, " ++ argv ++ ", LEE_UNIT)"
+  let apply1 : String := "lee_apply(" ++ mainClo ++ ", 1, LEE_UNIT)"
+  let applyAll : String := if shape.1 then apply2 else apply1
+  let call : String := match g.get? "main" with
+    | some (.fn c 2) => if shape.1 then c ++ "(" ++ argv ++ ", LEE_UNIT)" else applyAll
+    | some (.fn c 1) => if shape.1 then applyAll else c ++ "(LEE_UNIT)"
+    | some _ => applyAll
     | none => "LEE_UNIT"
+  -- `main : … → IO UInt32`: the result is the exit status.
+  let start : String := if shape.2 then "lee_set_exit(" ++ call ++ ")" else call
   -- `@[export_c]` functions.
   let o := exports.foldl (fun o e => match g.get? e.2.1 with
     | some (.fn c a) => if a == e.2.2 then ffiExport o e.1 c a else line o ("#error export " ++ e.1)
@@ -655,5 +664,5 @@ def main : IO Unit := do
   match args with
   | inp :: out :: _ =>
     let text ← IO.readFile inp
-    IO.writeFile out (compile (parseProgram text) (parseExports text))
+    IO.writeFile out (compile (parseProgram text) (parseExports text) (parseMainShape text))
   | _ => IO.println "usage: Back IN.ir OUT.c"

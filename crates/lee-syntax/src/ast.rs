@@ -412,6 +412,8 @@ pub enum TacticKind {
     Apply(Expr),
     Refine(Expr),
     Rfl,
+    /// `trace_state`: print the goals (leemath #53).
+    TraceState,
     Assumption,
     /// `cc`: congruence closure over the equality hypotheses.
     Cc,

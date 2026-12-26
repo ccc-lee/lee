@@ -113,3 +113,16 @@ theorem natCast_dvd {a b : Nat} (h : a ∣ b) : (a : Int) ∣ (b : Int) := by
   exact dvd_intro (c : Int) (by rw [hc, Int.natCast_mul])
 
 end Int
+
+namespace Int
+
+/-- The greatest common divisor of two integers, a natural number (leemath #45). -/
+def gcd (m n : Int) : Nat := Nat.gcd m.natAbs n.natAbs
+
+theorem gcd_eq_natAbs (m n : Int) : gcd m n = Nat.gcd m.natAbs n.natAbs unfolding gcd := rfl
+
+theorem gcd_comm (m n : Int) : gcd m n = gcd n m := by
+  rw [gcd_eq_natAbs, gcd_eq_natAbs, Nat.gcd_comm]
+
+end Int
+

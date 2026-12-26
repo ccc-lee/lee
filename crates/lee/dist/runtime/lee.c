@@ -2324,6 +2324,17 @@ __attribute__((weak)) int lee_platform_main(int argc, char **argv, void (*run_le
     return 0;
 }
 
+/* `main : IO UInt32`: its result is the exit status (the low 8 bits). */
+static int g_exit;
+rv lee_set_exit(rv v) {
+    rv x = v;
+    while (LEE_IS_PTR(x) && ((lee_obj *)x)->kind == LEE_CTOR && ((lee_obj *)x)->n == 1)
+        x = ((lee_ctor_t *)x)->f[0];
+    if (LEE_IS_SMALL(x)) g_exit = (int)((x >> 2) & 0xff);
+    lee_dec(v);
+    return LEE_UNIT;
+}
+
 int lee_main(int argc, char **argv, rv (*run)(void)) {
     g_argc = argc;
     g_argv = argv;
@@ -2332,7 +2343,7 @@ int lee_main(int argc, char **argv, rv (*run)(void)) {
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
     int r = lee_platform_main(argc, argv, lee_run_program);
     fflush(stdout);
-    return r;
+    return r ? r : g_exit;
 }
 
 /* `@[extern_c]` strings. */

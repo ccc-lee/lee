@@ -133,12 +133,22 @@ def toItem : Sx → Item
 
 def isExport : Sx → Bool
   | .list (.atom "export" :: _) => true
+  | .list (.atom "main-shape" :: _) => true
   | _ => false
 
 def parseProgram (text : String) : List Item :=
   ((parseAll ⟨text.toList.toArray, 0⟩ []).filter (fun x => !isExport x)).map toItem
 
 /-- `(export "sym" "name" arity)`: a C function `sym` that runs `name`. -/
+/-- `(main-shape args u32)`: whether `main` takes the argument list
+(`List String → …`) and whether it returns `IO UInt32` (the exit status). -/
+def parseMainShape (text : String) : Bool × Bool :=
+  match (parseAll ⟨text.toList.toArray, 0⟩ []).filterMap (fun x => match x with
+    | .list (.atom "main-shape" :: .atom a :: .atom r :: []) => some (a == "1", r == "1")
+    | _ => none) with
+  | s :: _ => s
+  | [] => (false, false)
+
 def parseExports (text : String) : List (String × String × Nat) :=
   (parseAll ⟨text.toList.toArray, 0⟩ []).filterMap (fun x => match x with
     | .list (.atom "export" :: .str s :: .str n :: .atom a :: []) => some (s, n, a.toNat!)

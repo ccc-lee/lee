@@ -246,6 +246,8 @@ pub struct State {
     /// the file being checked (not of its imports), with the tactic's
     /// position.
     pub goal_log: std::cell::RefCell<Option<Vec<(Pos, String)>>>,
+    /// `trace_state` output, moved to `messages` after each declaration.
+    pub trace_out: std::cell::RefCell<Vec<String>>,
     /// While goals are recorded: each local a term binds, as (line, name,
     /// type), for hovering in `def` bodies.
     pub local_log: std::cell::RefCell<Vec<(u32, String, String)>>,
@@ -455,6 +457,7 @@ impl Elaborator {
             exports: Vec::new(),
             decl_pos: HashMap::new(),
             goal_log: std::cell::RefCell::new(None),
+            trace_out: std::cell::RefCell::new(Vec::new()),
             local_log: std::cell::RefCell::new(Vec::new()),
             after_log: std::cell::RefCell::new(Vec::new()),
             decl_text: String::new(),

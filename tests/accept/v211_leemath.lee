@@ -1,0 +1,25 @@
+-- v2.11: leemath #45 (Int.gcd), #53 (List.filter/attach lemmas, generalize).
+import Std.List
+import Std.Dvd
+import Std.Arith
+
+namespace V211
+
+example (l : List Nat) (x : Nat) (h : x ∈ List.filter (fun n => n < 3) l) : x ∈ l :=
+  (List.mem_filter.mp h).1
+
+example : (2 : Nat) ∈ List.filter (fun n => n < 3) [5, 2, 7] :=
+  List.mem_filter.mpr ⟨by simp, by decide⟩
+
+example (l : List Nat) (x : Subtype (fun n => n ∈ l)) : x ∈ List.attach l := List.mem_attach l x
+
+example (l : List Nat) (a : Nat) (h : a ∈ l) :
+    (⟨a, h⟩ : Subtype (fun n => n ∈ l)) ∈ List.attach l := List.mem_attach l _
+
+example (m n : Int) : Int.gcd m n = Int.gcd n m := Int.gcd_comm m n
+
+theorem gen (f : Nat → Nat) (a : Nat) (h : f a = 3) : f a + 1 = 4 := by
+  generalize e : f a = y at h ⊢
+  omega
+
+end V211

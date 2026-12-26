@@ -694,3 +694,59 @@ fn all_errors_failed_dotted() {
     let err = String::from_utf8_lossy(&all.stderr);
     assert!(err.contains("`Q.g` did not check"), "{err}");
 }
+
+/// `trace_state` prints the goals (leemath #53).
+#[test]
+fn trace_state() {
+    let tmp = scratch("tracestate");
+    std::fs::write(
+        tmp.join("t.lee"),
+        "theorem t (a b : Nat) (h : a = b) : b = a := by\n  trace_state\n  exact h.symm\n",
+    )
+    .unwrap();
+    let out = lee(&tmp, &["check", "t.lee"]);
+    assert_eq!(out.status.code(), Some(0));
+    let so = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        so.contains("t.lee:2:3: trace_state") && so.contains("⊢ b = a"),
+        "{so}"
+    );
+}
+
+/// `main` with the argument list, and `IO UInt32` as the exit status, under
+/// `lee run` and in a built program; any other type of `main` is an error
+/// (leemath: `main (args : List String)` used to do nothing, with status 0).
+#[test]
+fn main_args_and_status() {
+    let tmp = scratch("mainargs");
+    let write = |f: &str, s: &str| std::fs::write(tmp.join(f), s).unwrap();
+    write(
+        "a.lee",
+        "def main (args : List String) : IO UInt32 := do\n  IO.println s!\"args: {args}\"\n  pure (UInt32.ofNat args.length)\n",
+    );
+    write(
+        "u.lee",
+        "def main : IO UInt32 := do\n  IO.println \"hi\"\n  pure 0\n",
+    );
+    write("bad.lee", "def main : Nat := 3\n");
+    let so = |o: &Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    let out = lee(&tmp, &["run", "a.lee", "x", "y"]);
+    assert_eq!(
+        (out.status.code(), so(&out).as_str()),
+        (Some(2), "args: [x, y]\n")
+    );
+    let out = lee(&tmp, &["run", "u.lee"]);
+    assert_eq!((out.status.code(), so(&out).as_str()), (Some(0), "hi\n"));
+    let out = lee(&tmp, &["run", "bad.lee"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`main` has type `Nat`"));
+    ok(&lee(&tmp, &["build", "-o", "a", "a.lee"]));
+    let out = Command::new(tmp.join("a"))
+        .args(["p", "q", "r"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        (out.status.code(), so(&out).as_str()),
+        (Some(3), "args: [p, q, r]\n")
+    );
+}

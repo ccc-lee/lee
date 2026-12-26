@@ -462,10 +462,26 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         externs: &el.st.externs,
         inline: &el.st.macro_inline,
     };
+    // `main : IO Unit`, `IO UInt32`, or either after `List String →`.
+    let shape = match el.env().get("main").map(|d| main_shape(&d.ty)) {
+        Some(Ok(s)) => s,
+        Some(Err(t)) => {
+            eprintln!(
+                "lee build: `main` has type `{t}`; it must be `IO Unit`, `IO UInt32`, \
+                 `List String → IO Unit` or `List String → IO UInt32`"
+            );
+            return ExitCode::from(1);
+        }
+        None => (false, false),
+    };
     let mut roots: Vec<lee_core::Name> = vec!["main".into()];
     roots.extend(el.st.exports.iter().map(|e| e.1.as_str().into()));
     let ir = match lee_vm::export::export(&src, &roots) {
         Ok(mut t) => {
+            t.push_str(&format!(
+                "(main-shape {} {})\n",
+                shape.0 as u8, shape.1 as u8
+            ));
             // `@[export_c]`: the C symbol, the function it runs, its arity.
             for (sym, f, n) in &el.st.exports {
                 t.push_str(&format!("(export \"{sym}\" \"{f}\" {n})\n"));
@@ -699,13 +715,44 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
         _ => true,
     };
     if main_here && el.env().get("main").is_some() {
+        // `main : IO Unit`, `IO UInt32`, or the same after `List String →`
+        // (the command-line arguments), as in Lean.
+        let shape = match main_shape(&el.env().get("main").unwrap().ty) {
+            Ok(s) => s,
+            Err(t) => {
+                eprintln!(
+                    "{file}: `main` has type `{t}`; it must be `IO Unit`, `IO UInt32`, \
+                     `List String → IO Unit` or `List String → IO UInt32`"
+                );
+                return ExitCode::from(1);
+            }
+        };
         // `main`: `None` on success, else the exit status.
         let run_main = |prog: &mut lee_vm::Program| -> Option<u8> {
             let r = prog
                 .eval(&lee_core::Expr::cnst("main".into(), vec![]))
+                .and_then(|v| {
+                    if shape.0 {
+                        let args = lee_vm::value::Value::list(
+                            prog.m
+                                .args
+                                .iter()
+                                .map(|a| lee_vm::value::Value::string(a))
+                                .collect(),
+                        );
+                        prog.m.call(v, vec![args])
+                    } else {
+                        Ok(v)
+                    }
+                })
                 .and_then(|v| prog.run_io(v));
             prog.flush();
             match r {
+                Ok(v) if shape.1 => match exit_status(&v) {
+                    Some(0) => None,
+                    Some(c) => Some(c),
+                    None => None,
+                },
                 Ok(_) => None,
                 Err(e) => {
                     if let Some(c) = lee_vm::vm::exit_code(&e) {
@@ -735,6 +782,44 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
     }
     prog.flush();
     ExitCode::SUCCESS
+}
+
+/// What `main`'s type is: (takes the argument list, returns `UInt32`), or
+/// the type's text when it is none of the four forms.
+fn main_shape(ty: &lee_core::Expr) -> Result<(bool, bool), String> {
+    use lee_core::expr::Kind;
+    let is = |e: &lee_core::Expr, n: &str| e.const_name().is_some_and(|c| c.to_string() == n);
+    let (args, io) = match ty.kind() {
+        Kind::Pi(_, t, body) => {
+            let (h, xs) = t.unfold_apps();
+            if !(is(&h, "List") && xs.len() == 1 && is(&xs[0], "String")) || body.bvar_range() > 0 {
+                return Err(format!("{ty:?}"));
+            }
+            (true, body.clone())
+        }
+        _ => (false, ty.clone()),
+    };
+    let (h, xs) = io.unfold_apps();
+    if !is(&h, "IO") || xs.len() != 1 {
+        return Err(format!("{ty:?}"));
+    }
+    if is(&xs[0], "Unit") || is(&xs[0], "PUnit") {
+        Ok((args, false))
+    } else if is(&xs[0], "UInt32") {
+        Ok((args, true))
+    } else {
+        Err(format!("{ty:?}"))
+    }
+}
+
+/// The exit status a `UInt32` result gives (its low 8 bits, as on Unix).
+fn exit_status(v: &lee_vm::value::Value) -> Option<u8> {
+    use lee_vm::value::Value;
+    match v {
+        Value::Nat(n) => Some((*n & 0xff) as u8),
+        Value::Ctor(c) if c.fields.len() == 1 => exit_status(&c.fields[0]),
+        _ => None,
+    }
 }
 
 /// The proof cache's entries: path, size, last use.

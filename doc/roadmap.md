@@ -630,6 +630,7 @@ flowchart LR
 | v2.8.0 ✅ | leemath 的請求：instance 欄位直接給帶隱式與 instance 參數的定理（父欄位還是洞時，失敗那次留下的 instance 待解項目一併撤回，#35）；`unfold f at h₁ h₂ ⊢`（#37）；`rw` 把繼承來的欄位存取（`D.inv`）看成父類別的（`C.inv`，#38）；`Or.resolve_left/right`、`List.cons_ne_nil`、`List.length_nil/cons`、`foldr_nil/cons`、`foldl_nil/cons`（#39、#41）；`lee check --all-errors` 遇錯繼續、列出每個失敗的宣告（#40） | v2.8 |
 | v2.9.0 ✅ | leemath 的請求：rollback 撤回的 metavariable 上掛的 instance 問題一律丟掉（#47：2.6/2.7 起，作用域裡有除法事實時，函式參數裡的 `by linarith` 會失敗）；`linarith` 的 atom 在綁定變數改名、繼承的欄位存取、instance 參數 defeq、β 之下視為相同（#42、#43）；`ring` 和 `rw` 看穿 β-redex（#44）；`Nat.Coprime` 與 gcd／整除引理、`List.Pairwise`、`Classical.axiomOfChoice`（#45、#49）；`attribute [instance] f`／`attribute [simp] f`；只透過 `open` 在多個命名空間找到的名稱，依型別挑出唯一能 elaborate 的那個（同 Lean）；不只一個能用時報 ambiguous（繼承的欄位存取不算；都不能用時照舊取最後打開的） | v2.9 |
 | v2.10.0 ✅ | leemath 的請求：`rw` 的規則左邊有 `fun x => g (f x)` 時，以一階近似解出延後的 `?g (?f x) =?= g (f x)`，只出現在其他參數型別裡的參數（`β`）由已配對值的型別推出（#50）；`rw [if_pos h]` 配對 `ite`／`dite`／`decide` 時，規則的 `Decidable` instance 可由目標的填上（`open Classical` 下的 `propDecidable`，#51）；`--all-errors` 下用到先前失敗的宣告時，直接說它沒通過檢查（#52） | v2.10 |
+| v2.11.0 ✅ | `main` 可以是 `List String → IO Unit` 或 `→ IO UInt32`（和 Lean 一樣）：`lee run` 和 `lee build` 的程式都會傳入命令列參數，`UInt32` 結果是結束碼；其他型別的 `main` 會報錯（原本什麼都不做、結束碼 0）。leemath 的請求：`trace_state` 印出目前的目標（#53）；Std 新增 `List.filter_nil/cons`、`filter_cons_of_pos/neg`、`mem_filter`、`List.pmap`、`List.attach`、`mem_pmap_of_mem`、`mem_attach`、`attach_eq`（#53），`Int.gcd`、`Int.gcd_eq_natAbs`、`Int.gcd_comm`（#45）；`generalize h : e = x at h' ⊢` 早已支援，寫進文件 | v2.11 |
 
 ### M0：專案骨架
 

@@ -61,6 +61,7 @@ _Noreturn void lee_panic(const char *msg);
 
 /* Program entry: runs `run` on a large stack. */
 int lee_main(int argc, char **argv, rv (*run)(void));
+rv lee_set_exit(rv v);
 /* The hook for the process main thread (see lee.c); a `--ffi` library may define it. */
 int lee_platform_main(int argc, char **argv, void (*run_lee)(void));
 

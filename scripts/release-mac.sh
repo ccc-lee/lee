@@ -21,3 +21,6 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   rm -rf "$tmp"
   echo "uploaded $name.tar.gz"
 done
+
+# Cargo never deletes old build output; each release leaves a full copy.
+scripts/clean-target.sh
