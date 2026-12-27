@@ -259,7 +259,7 @@ fn lift_proofs(
 fn add(st: &mut State, cmd: &Command, pos: Pos) -> EResult<()> {
     lee_core::add_command(&mut st.env, cmd)
         .map(|_| ())
-        .map_err(|e| {
+        .inspect_err(|_| {
             if std::env::var("LEE_DEBUG").is_ok() {
                 if let Command::Def { value, .. } | Command::Theorem { value, .. } = cmd {
                     eprintln!(
@@ -268,7 +268,6 @@ fn add(st: &mut State, cmd: &Command, pos: Pos) -> EResult<()> {
                     );
                 }
             }
-            e
         })
         .map_err(|e| ElabError {
             pos,
@@ -727,9 +726,47 @@ fn package_module(m: &str) -> Option<std::path::PathBuf> {
             None => std::path::PathBuf::from(main),
             Some(r) => std::path::Path::new(src).join(format!("{}.lee", r.replace('.', "/"))),
         };
-        return p.is_file().then_some(p);
+        let there = match rest {
+            None => p.is_file(),
+            Some(r) => is_module(
+                std::path::Path::new(src),
+                &format!("{}.lee", r.replace('.', "/")),
+            ),
+        };
+        return there.then_some(p);
     }
     None
+}
+
+/// Whether `root` holds the file `rel` (`A/B.lee`) under that very name. Where
+/// case does not count (macOS, Windows) the file system also answers for
+/// `a/b.lee`: a file `markdown.lee` that says `import Markdown` would import
+/// itself, and a program would build there but not on Linux.
+fn is_module(root: &std::path::Path, rel: &str) -> bool {
+    if !root.join(rel).is_file() {
+        return false;
+    }
+    let mut dir = root.to_path_buf();
+    rel.split('/').all(|part| {
+        let names: Vec<String> = std::fs::read_dir(if dir.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            &dir
+        })
+        .map(|es| {
+            es.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+        dir.push(part);
+        // Only a name that differs in case is refused: a folder may not be
+        // readable, or spell an accent in another way.
+        names.iter().any(|n| n == part)
+            || !names
+                .iter()
+                .any(|n| n.to_lowercase() == part.to_lowercase())
+    })
 }
 
 /// Where `import A.B` looks for `A/B.lee`: the importing file's directory,
@@ -1028,7 +1065,7 @@ impl FfiTy {
                 for (f, t) in fs {
                     let k = t.c_size();
                     align = align.max(k);
-                    while bytes.len() % k != 0 {
+                    while !bytes.len().is_multiple_of(k) {
                         bytes.push("0".into());
                     }
                     let v = t.to_c(&format!("({x}).{f}"));
@@ -1042,7 +1079,7 @@ impl FfiTy {
                         d *= 256;
                     }
                 }
-                while bytes.len() % align != 0 {
+                while !bytes.len().is_multiple_of(align) {
                     bytes.push("0".into());
                 }
                 format!("(#[{}] : Array Nat)", bytes.join(", "))
@@ -1464,8 +1501,8 @@ fn import_lee(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
     let Some(path) = package_module(m).or_else(|| {
         search_roots(&st.file)
             .into_iter()
+            .find(|r| is_module(r, &rel))
             .map(|r| r.join(&rel))
-            .find(|p| p.is_file())
     }) else {
         return err(pos, format!("cannot find module `{m}` (looked for `{rel}` beside this file, in `lib/`, in LEE_PATH and in the folders above this file)"));
     };

@@ -8650,11 +8650,7 @@ impl<'a> Elab<'a> {
         })
     }
 
-    fn omega_facts(
-        &mut self,
-        ty: &Expr,
-        h: Expr,
-    ) -> (Vec<(Expr, Expr, Expr)>, Vec<(Expr, Expr, Expr)>) {
+    fn omega_facts(&mut self, ty: &Expr, h: Expr) -> (Vec<OmegaFact>, Vec<OmegaFact>) {
         let (hd, args) = ty.unfold_apps();
         let name = hd.const_name().map(|n| n.to_string()).unwrap_or_default();
         // `a ∧ b`: both.
@@ -10202,11 +10198,14 @@ fn nat_ground(e: &Expr) -> Option<u64> {
         "add" => x.checked_add(y),
         "sub" => Some(x.saturating_sub(y)),
         "mul" => x.checked_mul(y),
-        "div" => Some(if y == 0 { 0 } else { x / y }),
+        "div" => Some(x.checked_div(y).unwrap_or(0)),
         "mod" => Some(if y == 0 { x } else { x % y }),
         _ => None,
     }
 }
+
+/// Two `Nat` terms and a proof relating them.
+type OmegaFact = (Expr, Expr, Expr);
 
 /// A Nat term as an `Omega.Term` and its coefficients (constant first).
 type Same<'a> = &'a mut dyn FnMut(&Expr, &Expr) -> bool;
