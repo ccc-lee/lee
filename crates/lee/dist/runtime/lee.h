@@ -250,6 +250,12 @@ static inline rv lee_Nat_div(rv a, rv b) {
 
 static inline rv lee_Nat_mod(rv a, rv b) {
     if (LEE_BOTH_SMALL(a, b)) return LEE_NAT(LEE_V(b) == 0 ? LEE_V(a) : LEE_V(a) % LEE_V(b));
+    /* A small a is below every big b: `x % 2^64`, as every UInt64 operation
+       and every number from an `@[extern_c]` function does. */
+    if (LEE_IS_SMALL(a) && LEE_IS_PTR(b)) {
+        lee_dec(b);
+        return a;
+    }
     return lee_Nat_mod_big(a, b);
 }
 
