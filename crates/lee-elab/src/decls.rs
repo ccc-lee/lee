@@ -259,7 +259,7 @@ fn lift_proofs(
 fn add(st: &mut State, cmd: &Command, pos: Pos) -> EResult<()> {
     lee_core::add_command(&mut st.env, cmd)
         .map(|_| ())
-        .map_err(|e| {
+        .inspect_err(|_| {
             if std::env::var("LEE_DEBUG").is_ok() {
                 if let Command::Def { value, .. } | Command::Theorem { value, .. } = cmd {
                     eprintln!(
@@ -268,7 +268,6 @@ fn add(st: &mut State, cmd: &Command, pos: Pos) -> EResult<()> {
                     );
                 }
             }
-            e
         })
         .map_err(|e| ElabError {
             pos,
@@ -1028,7 +1027,7 @@ impl FfiTy {
                 for (f, t) in fs {
                     let k = t.c_size();
                     align = align.max(k);
-                    while bytes.len() % k != 0 {
+                    while !bytes.len().is_multiple_of(k) {
                         bytes.push("0".into());
                     }
                     let v = t.to_c(&format!("({x}).{f}"));
@@ -1042,7 +1041,7 @@ impl FfiTy {
                         d *= 256;
                     }
                 }
-                while bytes.len() % align != 0 {
+                while !bytes.len().is_multiple_of(align) {
                     bytes.push("0".into());
                 }
                 format!("(#[{}] : Array Nat)", bytes.join(", "))
