@@ -629,6 +629,18 @@ fn ffi_from_dependency() {
     ok(&lee(&app, &["build"]));
     let out = Command::new(app.join("build/app")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hook on main: 1\n");
+    // The backend on the VM, as the first `lee build` after an installation
+    // runs it, does without the project's hook: it would end the process
+    // with status 0 and nothing built.
+    std::fs::remove_file(app.join("build/app")).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_lee"))
+        .arg("build")
+        .current_dir(&app)
+        .env("LEE_VM_BACKEND", "1")
+        .output()
+        .unwrap();
+    ok(&vm);
+    assert!(app.join("build/app").is_file());
     // A key `[ffi]` does not know.
     std::fs::write(
         app.join("lee.toml"),
