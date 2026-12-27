@@ -110,6 +110,8 @@ struct Opts {
     target: Option<String>,
     /// Without a file: the project's executable, the default of `-o`.
     project_out: Option<String>,
+    /// `lee build`'s own backend: the project's `[ffi]` is not for it.
+    backend: bool,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -127,6 +129,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         ffi: vec![],
         target: None,
         project_out: None,
+        backend: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -400,6 +403,7 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
         ffi: vec![],
         target: None,
         project_out: None,
+        backend: true,
     };
     let c = build_with(&o, home, None);
     if c != ExitCode::SUCCESS {
@@ -518,6 +522,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
                 ffi: vec![],
                 target: None,
                 project_out: None,
+                backend: true,
                 files: vec![home
                     .join("compiler/back/Back.lee")
                     .to_string_lossy()
@@ -591,7 +596,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
         .arg(&c_path)
         .arg(rt.join("lee.c"))
         .args(&o.ffi)
-        .args(deps::ffi_build())
+        .args(if o.backend { vec![] } else { deps::ffi_build() })
         .args(&virt)
         .args(["-o", &out])
         .args(if is_virt {
@@ -619,6 +624,10 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
 /// The shared libraries for `run --ffi`: `.c` files are compiled first.
 fn ffi_libs(o: &Opts) -> Result<Vec<String>, String> {
     let mut libs = Vec::new();
+    // Its `lee_platform_main` would end the process with the backend's run.
+    if o.backend {
+        return Ok(libs);
+    }
     let all: Vec<String> = o.ffi.iter().cloned().chain(deps::ffi_run()).collect();
     // Entries starting with `-` (`-lsqlite3`, `-L…`, `-framework X`) are
     // flags for compiling the `.c` files into shared libraries (leedb #2).
