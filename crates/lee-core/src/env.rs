@@ -2,7 +2,6 @@
 
 use crate::expr::Expr;
 use crate::level::Name;
-use std::collections::HashMap;
 
 /// Whether a definition unfolds for the kernel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

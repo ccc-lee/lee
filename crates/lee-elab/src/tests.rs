@@ -27,6 +27,22 @@ fn prelude_elaborates() {
     assert!(e.env().get("Nat.brecOn").is_some());
 }
 
+/// Startup cost: `cargo test --release -p lee-elab prelude_bench -- --ignored`
+/// builds the prelude many times, for a profiler.
+#[test]
+#[ignore]
+fn prelude_bench() {
+    let n: usize = std::env::var("LEE_BENCH_N")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30);
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(Elaborator::new());
+    }
+    eprintln!("prelude: {:?} each", t.elapsed() / n as u32);
+}
+
 #[test]
 fn core_output_rechecks() {
     let e = ok("theorem t : 2 + 2 = 4 := rfl\n");

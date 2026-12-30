@@ -1,5 +1,6 @@
 //! `lee`: the Lee command: projects, checking, running, building.
 
+mod alloc;
 mod deps;
 mod doc;
 mod fmt;
@@ -10,6 +11,9 @@ mod registry;
 mod selfupdate;
 mod test;
 mod toolchain;
+
+#[global_allocator]
+static GLOBAL: alloc::LeeAlloc = alloc::LeeAlloc;
 
 use std::io::Write;
 use std::process::ExitCode;
