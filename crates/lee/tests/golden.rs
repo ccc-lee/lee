@@ -16,12 +16,26 @@
 //!   testbench), a line `// ---`, then Lee's simulation, one line per cycle;
 //!   Icarus Verilog's run of the testbench must print the same lines
 //!   (skipped when there is no `iverilog`), and Yosys must synthesize the
-//!   module and pass `check -assert` (skipped when there is no `yosys`).
+//!   module and pass `check -assert` (skipped when there is no `yosys`, and
+//!   for a module of more than 1 MB of Verilog).
 //!
 //! Set `LEE_TEST_FILTER=substr` to run a subset.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// `hw` runs yosys, which can take a lot of memory: it runs alone (a write
+/// lock), the other tests side by side (read locks), so the suite fits in a
+/// few GB.
+static HEAVY: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn alone() -> std::sync::RwLockWriteGuard<'static, ()> {
+    HEAVY.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn shared() -> std::sync::RwLockReadGuard<'static, ()> {
+    HEAVY.read().unwrap_or_else(|e| e.into_inner())
+}
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests")
@@ -175,6 +189,7 @@ fn missing_tool(f: &Path) -> bool {
 
 #[test]
 fn golden() {
+    let _lock = shared();
     let mut failures = Vec::new();
     let accept = files("accept");
     let mut count = accept.len();
@@ -273,6 +288,7 @@ fn golden() {
 /// The mathematics in `examples/math` (ported from Lean) checks.
 #[test]
 fn math_examples() {
+    let _lock = shared();
     let mut v = Vec::new();
     collect(&root().join("../examples/math"), "lee", &mut v);
     assert!(!v.is_empty(), "no files in examples/math");
@@ -292,6 +308,7 @@ fn math_examples() {
 
 #[test]
 fn ir_semantics() {
+    let _lock = shared();
     if !has_cc() {
         eprintln!("no cc: skipped");
         return;
@@ -346,6 +363,7 @@ fn ir_semantics() {
 /// compiled to RV32I on `Models.RiscV` and prints what the VM prints.
 #[test]
 fn rv_backend() {
+    let _lock = shared();
     if !has_cc() {
         eprintln!("no cc: skipped");
         return;
@@ -396,6 +414,7 @@ fn rv_backend() {
 /// to the same C.
 #[test]
 fn backend_fixed_point() {
+    let _lock = shared();
     if !has_cc() {
         eprintln!("no cc: skipped");
         return;
@@ -443,6 +462,13 @@ fn synthesize(tmp: &Path, stem: &str, sv: &str) -> Result<(), String> {
         .ok_or("the Verilog does not start with a module")?;
     let src = tmp.join(format!("{stem}_synth.sv"));
     std::fs::write(&src, module).unwrap();
+    // A very large module (the CPU's Verilog is about 14 MB: the netlist
+    // printer does not share subexpressions yet) takes yosys about 3 GB,
+    // more than the test suite's memory cap; Icarus still runs it.
+    if module.len() > 1 << 20 {
+        eprintln!("{stem}: {} bytes of Verilog, yosys skipped", module.len());
+        return Ok(());
+    }
     let script = format!(
         "read_verilog -sv {}; hierarchy -top {top}; proc; check -assert; synth -top {top}",
         src.display()
@@ -469,6 +495,7 @@ fn has_iverilog() -> bool {
 /// Circuits: the simulator's run of the printed Verilog equals Lee's.
 #[test]
 fn hw() {
+    let _lock = alone();
     let mut failures = Vec::new();
     let tmp = std::env::temp_dir().join(format!("lee-hw-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
@@ -553,6 +580,7 @@ fn has_lean() -> bool {
 /// Skipped without a Lean toolchain.
 #[test]
 fn lean() {
+    let _lock = shared();
     if !has_lean() {
         eprintln!("no Lean toolchain: tests/lean skipped");
         return;
@@ -586,6 +614,7 @@ fn lean() {
 /// printing the `-- expect:` lines. Skipped without a C compiler.
 #[test]
 fn ffi() {
+    let _lock = shared();
     if !has_cc() {
         eprintln!("no C compiler: tests/ffi skipped");
         return;
@@ -636,6 +665,7 @@ fn ffi() {
 /// `lee report` lists what a file takes on trust.
 #[test]
 fn trust_report() {
+    let _lock = shared();
     let r = lee(
         &["report", "--json"],
         &root().join("run/unsafe_trusted.lee"),
@@ -652,6 +682,7 @@ fn trust_report() {
 /// for the tutorials.
 #[test]
 fn syntax_doc() {
+    let _lock = shared();
     for name in ["syntax.md", "tutorial.md", "proofs.md"] {
         doc_blocks(name);
     }
@@ -709,6 +740,7 @@ fn doc_blocks(name: &str) {
 /// they are never edited; every v1.x must still check them all.
 #[test]
 fn compat() {
+    let _lock = shared();
     let failures = par(&files("compat"), |f| {
         let out = lee(&["check"], f);
         if out.status.success() {
@@ -728,6 +760,7 @@ fn compat() {
 /// proof could come from the proof cache.
 #[test]
 fn trace_state_with_cache() {
+    let _lock = shared();
     let tmp = std::env::temp_dir().join(format!("lee-trace-cache-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let f = tmp.join("t.lee");

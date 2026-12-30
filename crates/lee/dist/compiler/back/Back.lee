@@ -537,11 +537,18 @@ def isFloatOp : Rhs → Bool
   | .call c (.small _ :: _) => c == floatBin || c == floatUn
   | _ => false
 
-/-- A call whose result is a Float. -/
-def floatProducer : Rhs → Bool
+/-- A call whose result is a Float without a box. -/
+def floatProducer0 : Rhs → Bool
   | .call c (.small op :: _) => (c == floatBin && !(op == 6 || op == 7 || op == 8)) || c == floatUn
   | .call c _ => c == "lee_Float_ofSciPos" || c == "lee_Float_ofSciNeg"
   | _ => false
+
+/-- A call whose result is a Float without a box: also a call, not in tail
+position, of a function `fr` that has a double variant. -/
+def floatProducer (fr : List String) (tail : Bool) (r : Rhs) : Bool :=
+  match r with
+  | .call c _ => (fr.contains c && !tail) || floatProducer0 r
+  | _ => floatProducer0 r
 
 def atomVar : Atom → List Nat
   | .var x => [x]
@@ -600,13 +607,15 @@ partial def aliases (acc : List (Nat × Nat)) : Code → List (Nat × Nat)
   | .dec _ k => aliases acc k
   | _ => acc
 
-partial def floatProduced (acc : List Nat) : Code → List Nat
-  | .elet x (.atom (.var y)) k => floatProduced (if acc.contains y then x :: acc else acc) k
-  | .elet x r k => floatProduced (if floatProducer r then x :: acc else acc) k
-  | .join _ c k => floatProduced (floatProduced acc c) k
-  | .cas _ arms => arms.foldl floatProduced acc
-  | .inc _ k => floatProduced acc k
-  | .dec _ k => floatProduced acc k
+partial def floatProduced (fr : List String) (anyPos : Bool) (acc : List Nat) : Code → List Nat
+  | .elet x (.atom (.var y)) k => floatProduced fr anyPos (if acc.contains y then x :: acc else acc) k
+  | .elet x r k =>
+    let tail := !anyPos && (tailRet x [] k).isSome
+    floatProduced fr anyPos (if floatProducer fr tail r then x :: acc else acc) k
+  | .join _ c k => floatProduced fr anyPos (floatProduced fr anyPos acc c) k
+  | .cas _ arms => arms.foldl (floatProduced fr anyPos) acc
+  | .inc _ k => floatProduced fr anyPos acc k
+  | .dec _ k => floatProduced fr anyPos acc k
   | _ => acc
 
 /-- The function's double variables. -/
@@ -619,21 +628,21 @@ partial def spreadBad (al : List (Nat × Nat)) (cand bad : List Nat) : List Nat 
   if more.length == bad.length then bad else spreadBad al cand more
 
 /-- The double variables for parameters `fp` taken as doubles. -/
-def doublesWith (me : String × List Nat) (fp : List Nat) (c : Code) : List Nat :=
-  let cand := floatProduced fp c
+def doublesWith (fr : List String) (me : String × List Nat) (fp : List Nat) (c : Code) : List Nat :=
+  let cand := floatProduced fr false fp c
   let bad := spreadBad (aliases [] c) cand (nonFloatUses me fp [] c)
   cand.filter (fun x => !bad.contains x)
 
 /-- The double parameters and variables: parameters start as candidates; a
 parameter stays one while it is a double and every self tail call passes
 a double in its place. -/
-partial def doublesFix (me : String × List Nat) (calls : List (List Atom)) (fp : List Nat) (c : Code) : List Nat × List Nat :=
-  let d := doublesWith me fp c
+partial def doublesFix (fr : List String) (me : String × List Nat) (calls : List (List Atom)) (fp : List Nat) (c : Code) : List Nat × List Nat :=
+  let d := doublesWith fr me fp c
   let fp' := fp.filter (fun p => d.contains p &&
     calls.all (fun as => match ((me.2.zip as).find? (fun q => q.1 == p)).map (fun q => q.2) with
       | some (.var v) => d.contains v
       | _ => false))
-  if fp'.length == fp.length then (fp, d) else doublesFix me calls fp' c
+  if fp'.length == fp.length then (fp, d) else doublesFix fr me calls fp' c
 
 /-- A parameter is a double candidate only if some Float operation uses it. -/
 partial def floatOperands (acc : List Nat) : Code → List Nat
@@ -644,9 +653,69 @@ partial def floatOperands (acc : List Nat) : Code → List Nat
   | .dec _ k => floatOperands acc k
   | _ => acc
 
-def doubles (me : String × List Nat) (c : Code) : List Nat × List Nat :=
+def doubles (fr : List String) (me : String × List Nat) (c : Code) : List Nat × List Nat :=
   let ops := floatOperands [] c
-  doublesFix me (selfTailArgs me [] c) (me.2.filter ops.contains) c
+  doublesFix fr me (selfTailArgs me [] c) (me.2.filter ops.contains) c
+
+/-! ### Functions that return a double
+
+A function every return of which is a Float (an operation's result, a
+double parameter, a join point's result, or the result of another such
+function) gets a variant `name_d` returning a C `double`; a call whose
+result only feeds Float operations calls it, so no box is made. -/
+
+partial def retAtoms (acc : List Atom) : Code → List Atom
+  | .ret a => a :: acc
+  | .elet _ _ k => retAtoms acc k
+  | .join _ c k => retAtoms (retAtoms acc c) k
+  | .cas _ arms => arms.foldl retAtoms acc
+  | .inc _ k => retAtoms acc k
+  | .dec _ k => retAtoms acc k
+  | .take _ _ _ k => retAtoms acc k
+  | .drop _ k => retAtoms acc k
+  | .panic _ => acc
+
+partial def joinVars (acc : List Nat) : Code → List Nat
+  | .join x c k => joinVars (joinVars (x :: acc) c) k
+  | .elet _ _ k => joinVars acc k
+  | .cas _ arms => arms.foldl joinVars acc
+  | .inc _ k => joinVars acc k
+  | .dec _ k => joinVars acc k
+  | _ => acc
+
+/-- Calls in tail position (other than of the function itself) must be of
+functions with a double variant too. -/
+partial def tailCallsIn (me : String) (fr : List String) : Code → Bool
+  | .elet x r k =>
+    match r, tailRet x [] k with
+    | .call f _, some _ => (f == me || fr.contains f) && tailCallsIn me fr k
+    | _, _ => tailCallsIn me fr k
+  | .join _ c k => tailCallsIn me fr c && tailCallsIn me fr k
+  | .cas _ arms => arms.all (tailCallsIn me fr)
+  | .inc _ k => tailCallsIn me fr k
+  | .dec _ k => tailCallsIn me fr k
+  | _ => true
+
+def returnsFloat (fr : List String) (f : Fn) : Bool :=
+  if f.isConst || f.params.isEmpty then false else
+  let (fp, _) := doubles fr (f.name, f.params) f.body
+  -- The function itself counts: a self call in tail position returns
+  -- what the function returns.
+  let vals := floatProduced (f.name :: fr) true fp f.body ++ joinVars [] f.body
+  let rs := retAtoms [] f.body
+  !rs.isEmpty && rs.all (fun a => match a with
+    | .var y => vals.contains y
+    | _ => false) && tailCallsIn f.name fr f.body
+
+/-- The functions with a double variant: from all of them, those that do
+not return only Floats (or results of the others left) are dropped until
+nothing changes, so that mutually recursive functions qualify together. -/
+partial def floatFnsGo (fns : List Fn) (fr : List String) : List String :=
+  let fr' := ((fns.filter (fun f => fr.contains f.name)).filter (returnsFloat fr)).map (·.name)
+  if fr'.length == fr.length then fr' else floatFnsGo fns fr'
+
+def floatFns (fns : List Fn) : List String :=
+  floatFnsGo fns ((fns.filter (fun f => !f.isConst && !f.params.isEmpty)).map (·.name))
 
 partial def stripRc (d : List Nat) : Code → Code
   | .inc x k => if d.contains x then stripRc d k else .inc x (stripRc d k)
@@ -666,7 +735,7 @@ def fOperand (g : Globs) (d : List Nat) (a : Atom) : String :=
 
 /-- A Float operation in C on doubles: the expression and whether it is a
 double (else a Lee value). -/
-def floatExpr (g : Globs) (d : List Nat) : Rhs → Option (String × Bool)
+def floatExpr0 (g : Globs) (d : List Nat) : Rhs → Option (String × Bool)
   | .call c [.small op, a, b] =>
     if c == floatBin then
       if op == 6 || op == 7 || op == 8 then
@@ -681,27 +750,37 @@ def floatExpr (g : Globs) (d : List Nat) : Rhs → Option (String × Bool)
     else none
   | _ => none
 
-partial def emit (g : Globs) (d : List Nat) (me : String × List Nat) (dest : Option (Nat × Nat)) (o : Out) : Code → Out
+def floatExpr (g : Globs) (d : List Nat) (fr : List String) (tail : Bool) (r : Rhs) : Option (String × Bool) :=
+  match r with
+  | .call c as =>
+    if fr.contains c && !tail then some (c ++ "_d(" ++ ", ".intercalate (as.map (cAtom g)) ++ ")", true)
+    else floatExpr0 g d r
+  | _ => floatExpr0 g d r
+
+partial def emit (g : Globs) (d : List Nat) (fx : List String × Bool) (me : String × List Nat) (dest : Option (Nat × Nat)) (o : Out) : Code → Out
   | .elet x (.proj y i) k =>
     let (ps, rest) := projRun y (.elet x (.proj y i) k)
-    let plain := fun (_ : Unit) => emit g d me dest (line o ("  " ++ cVar x ++ " = lee_proj(" ++ cVar y ++ ", " ++ toString i ++ ");")) k
+    let plain := fun (_ : Unit) => emit g d fx me dest (line o ("  " ++ cVar x ++ " = lee_proj(" ++ cVar y ++ ", " ++ toString i ++ ");")) k
     match rest with
     | .dec z k2 =>
-      if z == y && ps.all (fun p => p.2 < 64) then emit g d me dest (takeApart o y ps) k2
+      if z == y && ps.all (fun p => p.2 < 64) then emit g d fx me dest (takeApart o y ps) k2
       else plain ()
     | _ => plain ()
   | .ret a =>
-    let ca := match a with
-      | .var y => if d.contains y then "lee_f_box(" ++ cVar y ++ ")" else cAtom g a
-      | _ => cAtom g a
+    -- In a double variant (`fx.2`), the function's own return is a double.
+    let ca := match a, fx.2 && dest.isNone with
+      | .var y, true => if d.contains y then cVar y else "lee_f_of(" ++ cVar y ++ ")"
+      | .var y, false => if d.contains y then "lee_f_box(" ++ cVar y ++ ")" else cAtom g a
+      | _, true => "lee_f_of(" ++ cAtom g a ++ ")"
+      | _, false => cAtom g a
     match dest with
     | none => line o ("  return " ++ ca ++ ";")
     | some (x, j) => line o ("  " ++ cVar x ++ " = " ++ ca ++ "; goto J" ++ toString j ++ ";")
   | .elet x r k =>
-    match floatExpr g d r with
+    match floatExpr g d fx.1 (dest.isNone && (tailRet x [] k).isSome) r with
     | some (ex, dbl) =>
       let rhs := if dbl && !d.contains x then "lee_f_box(" ++ ex ++ ")" else ex
-      emit g d me dest (line o ("  " ++ cVar x ++ " = " ++ rhs ++ ";")) k
+      emit g d fx me dest (line o ("  " ++ cVar x ++ " = " ++ rhs ++ ";")) k
     | none =>
       match dest, r, tailRet x [] k with
       | none, .call f as, some ds =>
@@ -719,28 +798,32 @@ partial def emit (g : Globs) (d : List Nat) (me : String × List Nat) (dest : Op
           let sets := String.join ((List.range as.length).zip me.2 |>.map (fun p =>
             " " ++ cVar p.2 ++ " = t" ++ toString p.1 ++ ";"))
           line o ("  {" ++ temps ++ sets ++ " } goto TOP;")
+        else if fx.2 then
+          match r with
+          | .call c as2 => line o ("  return " ++ c ++ "_d(" ++ ", ".intercalate (as2.map (cAtom g)) ++ ");")
+          | _ => line o ("  return lee_f_of(" ++ cRhs g r ++ ");")
         else line o ("  return " ++ cRhs g r ++ ";")
-      | _, _, _ => emit g d me dest (line o ("  " ++ cVar x ++ " = " ++ cRhs g r ++ ";")) k
+      | _, _, _ => emit g d fx me dest (line o ("  " ++ cVar x ++ " = " ++ cRhs g r ++ ";")) k
   | .join x c k =>
     let j := o.2
-    let o := emit g d me (some (x, j)) (o.1, j + 1) c
-    emit g d me dest (line o ("  J" ++ toString j ++ ":;")) k
+    let o := emit g d fx me (some (x, j)) (o.1, j + 1) c
+    emit g d fx me dest (line o ("  J" ++ toString j ++ ":;")) k
   | .cas x arms =>
     let o := line o ("  switch (lee_tag(" ++ cVar x ++ ")) {")
     let (o, _) := arms.foldl (fun (st : Out × Nat) a =>
       let o := line st.1 ("  case " ++ toString st.2 ++ ": {")
-      (line (emit g d me dest o a) "  }", st.2 + 1)) (o, 0)
+      (line (emit g d fx me dest o a) "  }", st.2 + 1)) (o, 0)
     line (line o "  default: lee_panic(\"no such constructor\");") "  }"
-  | .inc x k => emit g d me dest (line o ("  lee_inc(" ++ cVar x ++ ");")) k
-  | .dec x k => emit g d me dest (line o ("  lee_dec(" ++ cVar x ++ ");")) k
+  | .inc x k => emit g d fx me dest (line o ("  lee_inc(" ++ cVar x ++ ");")) k
+  | .dec x k => emit g d fx me dest (line o ("  lee_dec(" ++ cVar x ++ ");")) k
   | .panic m => line o ("  lee_panic(" ++ (cString m).1 ++ ");")
   | .take y ps t k =>
     let moved := String.join (ps.map (fun p => " " ++ cVar p.1 ++ " = LEE_FIELD(" ++ cVar y ++ ", " ++ toString p.2 ++ ");"))
     let shared := String.join (ps.map (fun p => " " ++ cVar p.1 ++ " = lee_proj(" ++ cVar y ++ ", " ++ toString p.2 ++ ");"))
     let o := line o ("  if (lee_unique_ctor(" ++ cVar y ++ ")) {" ++ moved ++ " " ++ cVar t ++ " = lee_take_shell(" ++ cVar y ++ ", "
       ++ toString (bitMask ps) ++ "ULL); } else {" ++ shared ++ " lee_dec(" ++ cVar y ++ "); " ++ cVar t ++ " = 0; }")
-    emit g d me dest o k
-  | .drop t k => emit g d me dest (line o ("  lee_drop_token(" ++ cVar t ++ ");")) k
+    emit g d fx me dest o k
+  | .drop t k => emit g d fx me dest (line o ("  lee_drop_token(" ++ cVar t ++ ");")) k
 
 /-- The variables a body binds. -/
 partial def boundVars (acc : List Nat) : Code → List Nat
@@ -761,10 +844,18 @@ def typedParams (fp ps : List Nat) : String :=
   if ps.isEmpty then "void"
   else ", ".intercalate (ps.map (fun p => "rv " ++ cVar p ++ (if fp.contains p then "_b" else "")))
 
-def emitFn (g : Globs) (o : Out) (f : Fn) : Out :=
-  let (fp, d) := doubles (f.name, f.params) f.body
+/-- The plain function of one with a double variant: it boxes the result. -/
+def boxWrapper (f : Fn) : String :=
+  "static rv " ++ f.name ++ "(" ++ params f.params ++ ") { return lee_f_box(" ++ f.name ++ "_d("
+    ++ ", ".intercalate (f.params.map cVar) ++ ")); }"
+
+def emitFn (g : Globs) (fr : List String) (o : Out) (f : Fn) : Out :=
+  let dv := fr.contains f.name
+  -- A function with a double variant: the plain one boxes its result.
+  let o := if dv then line o (boxWrapper f) else o
+  let (fp, d) := doubles fr (f.name, f.params) f.body
   let ps := typedParams fp f.params
-  let o := line o ("static rv " ++ f.name ++ "(" ++ ps ++ ") {")
+  let o := line o ((if dv then "static double " ++ f.name ++ "_d(" else "static rv " ++ f.name ++ "(") ++ ps ++ ") {")
   let body := reuse (stripRc d f.body)
   let vs := (boundVars [] body).filter (fun v => !f.params.contains v && !d.contains v)
   let o := if vs.isEmpty then o else line o ("  rv " ++ ", ".intercalate (vs.map cVar) ++ ";")
@@ -772,7 +863,7 @@ def emitFn (g : Globs) (o : Out) (f : Fn) : Out :=
   -- Double parameters: unboxed once, before the loop of self tail calls.
   let o := fp.foldl (fun o p => line o ("  " ++ cVar p ++ " = lee_f_of(" ++ cVar p ++ "_b);")) o
   let o := line o "  TOP:;"
-  line (emit g d (f.name, f.params) none o body) "}"
+  line (emit g d (fr, dv) (f.name, f.params) none o body) "}"
 
 def boxArgs (n : Nat) : String :=
   ", ".intercalate ((List.range n).map (fun i => "a[" ++ toString i ++ "]"))
@@ -965,7 +1056,10 @@ def compile (items0 : List Item) (exports : List (String × String × Nat × Str
     | _ => acc) []
   let o := ffis.foldl (fun o q => ffiWrapper o q.1 q.2) o
   -- Prototypes.
+  let fr := floatFns fns
   let o := fns.foldl (fun o f => line o ("static rv " ++ f.name ++ "(" ++ params f.params ++ ");")) o
+  let o := fns.foldl (fun o f => if fr.contains f.name then
+    line o ("static double " ++ f.name ++ "_d(" ++ params f.params ++ ");") else o) o
   let funs : List (String × Nat) := infos.filterMap (fun p => match p.2 with
     | .fn c a => some (c, a)
     | _ => none) ++ (fns.filter (fun f => !f.isConst)).filterMap (fun f =>
@@ -990,7 +1084,7 @@ def compile (items0 : List Item) (exports : List (String × String × Nat × Str
       line o ("  L" ++ toString p.1 ++ " = lee_str_lit(" ++ q ++ ", " ++ toString len ++ ");")) o
   let o := line o "}"
   -- Bodies.
-  let o := fns.foldl (emitFn g) o
+  let o := fns.foldl (emitFn g fr) o
   let mainClo : String := cAtom g (.glob "main")
   let argv : String := "lee_IO_getArgs(LEE_UNIT)"
   let apply2 : String := "lee_apply(" ++ mainClo ++ ", 2, " ++ argv ++ ", LEE_UNIT)"

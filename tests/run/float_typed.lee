@@ -26,6 +26,25 @@ def nanLoop : Nat → Float → Float
   | 0, x => x
   | n + 1, x => nanLoop n (x * 0.0 / 0.0 + 1.0)
 
+-- Functions that return a double (a `_d` variant): called for a Float
+-- operand, stored boxed, through a join point, and a tail call between two
+-- of them.
+def half (x : Float) : Float := x / 2.0
+
+def pick (b : Bool) (x : Float) : Float :=
+  let y := if b then x * 3.0 else x + 1.0
+  y - 0.5
+
+mutual
+partial def pingF : Nat → Float → Float
+  | 0, x => x
+  | n + 1, x => pongF n (x + 1.0)
+
+partial def pongF : Nat → Float → Float
+  | 0, x => x
+  | n + 1, x => pingF n (x * 1.5)
+end
+
 def main : IO Unit := do
   IO.println (toString (sumSq 1000 0.0))
   IO.println (toString (approach 10.0 50 0.0))
@@ -36,6 +55,9 @@ def main : IO Unit := do
   IO.println (toString (Float.sqrt 2.0 * Float.sqrt 2.0 == 2.0))
   IO.println (toString (-0.0 * 1.0 : Float))
   IO.println (toString (Float.floor 2.5 + Float.ceil (-2.5)))
+  IO.println (toString (half 3.0 + half (half 10.0)))
+  IO.println (toString [half 1.0, pick true 2.0, pick false 2.0])
+  IO.println (toString (pingF 7 1.0 + pick (half 4.0 < 3.0) 1.0))
 -- expect: 332833500.0
 -- expect: 9.999999999999991
 -- expect: [3.0, 1.5, 0.75, 0.375, 0.1875]
@@ -45,3 +67,6 @@ def main : IO Unit := do
 -- expect: false
 -- expect: -0.0
 -- expect: 0.0
+-- expect: 4.0
+-- expect: [0.5, 5.5, 2.5]
+-- expect: 14.0

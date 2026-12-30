@@ -645,6 +645,7 @@ flowchart LR
 | v2.23.0 ✅ | 原生串列與樹：配置器快速路徑內聯、建構子格子重用（mapfold 0.26 → 0.18 秒、quicksort 0.22 → 0.15 秒） | v2.23 |
 | v2.24.0 ✅ | 原生碼：單一建構子的 `case` 不產生 switch、小 `Nat` 的 `match` 內聯、`Nat.toFloat`／`Nat.repr` 更快；與 Lean 的差距在 10–20%（floats 除外） | v2.24 |
 | v2.25.0 ✅ | 檢查與 VM 速度：`lee` 自己的小區塊配置器（啟動 0.22 → 0.14 秒、`Int.lee` 1.8 → 1.0 秒、`bv_decide` 14.4 → 5.3 秒、VM 4.6 → 1.2 秒） | v2.25 |
+| v2.26.0 ✅ | 原生碼：回傳 Float 的函數有 `double` 版本，呼叫之間不 box（floats 0.04 秒，Lean 0.03–0.04）；測試：yosys 跳過超過 1 MB 的模組、`hw` 單獨跑 | v2.26 |
 
 ### M0：專案骨架
 
