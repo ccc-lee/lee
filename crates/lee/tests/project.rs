@@ -263,6 +263,33 @@ fn lee_test() {
 /// Dependencies: a path library that depends on another one, a git
 /// library at a tag (kept in lee.lock, moved by `lee update`), `tree`,
 /// `remove`.
+/// `import Greet` is `Greet.lee`, not a `greet.lee` that is found first where
+/// case does not count (macOS; elsewhere this holds anyway).
+#[test]
+fn module_names_match_case() {
+    let tmp = scratch("case");
+    ok(&lee(&tmp, &["new", "p"]));
+    let p = tmp.join("p");
+    std::fs::write(p.join("src/Greet.lee"), "def greet : String := \"hello\"\n").unwrap();
+    std::fs::create_dir_all(p.join("tests")).unwrap();
+    std::fs::write(
+        p.join("tests/greet.lee"),
+        "import Greet\n\ndef main : IO Unit := IO.println greet\n\n-- expect: hello\n",
+    )
+    .unwrap();
+    ok(&lee(&p, &["test"]));
+    // A module spelled another way is not there, as on Linux.
+    std::fs::write(
+        p.join("src/Main.lee"),
+        "import greet\n\ndef main : IO Unit := IO.println greet\n",
+    )
+    .unwrap();
+    let o = lee(&p, &["check"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cannot find module `greet`"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn dependencies() {
     let tmp = scratch("deps");
@@ -602,6 +629,18 @@ fn ffi_from_dependency() {
     ok(&lee(&app, &["build"]));
     let out = Command::new(app.join("build/app")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hook on main: 1\n");
+    // The backend on the VM, as the first `lee build` after an installation
+    // runs it, does without the project's hook: it would end the process
+    // with status 0 and nothing built.
+    std::fs::remove_file(app.join("build/app")).unwrap();
+    let vm = Command::new(env!("CARGO_BIN_EXE_lee"))
+        .arg("build")
+        .current_dir(&app)
+        .env("LEE_VM_BACKEND", "1")
+        .output()
+        .unwrap();
+    ok(&vm);
+    assert!(app.join("build/app").is_file());
     // A key `[ffi]` does not know.
     std::fs::write(
         app.join("lee.toml"),

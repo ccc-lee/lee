@@ -1,0 +1,29 @@
+-- `%` when only one side fits a machine word: a small number is below every
+-- big one, so it is its own remainder. Every `UInt64` operation takes one
+-- modulo 2^64.
+def big : Nat := 2 ^ 64
+
+def step (x : UInt64) (n : Nat) : UInt64 := x * 6364136223846793005 + n.toUInt64
+
+def main : IO Unit := do
+  IO.println (toString (7 % big))
+  IO.println (toString (0 % big))
+  IO.println (toString ((2 ^ 62 - 1) % (2 ^ 62)))
+  IO.println (toString ((2 ^ 63) % (2 ^ 63 + 1)))
+  IO.println (toString (big % 10))
+  IO.println (toString (big % big))
+  IO.println (toString ((big + 5) % big))
+  IO.println (toString ((big - 1) % big))
+  IO.println (toString (big % 0))
+  IO.println (toString ((List.range 1000).foldl step 1))
+
+-- expect: 7
+-- expect: 0
+-- expect: 4611686018427387903
+-- expect: 9223372036854775808
+-- expect: 6
+-- expect: 0
+-- expect: 5
+-- expect: 18446744073709551615
+-- expect: 18446744073709551616
+-- expect: 14758347610305939661
