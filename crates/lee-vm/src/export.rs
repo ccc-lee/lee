@@ -35,7 +35,7 @@ fn quote(s: &str, out: &mut String) {
     out.push('"');
 }
 
-fn write_ir(ir: &Ir, out: &mut String, globals: &mut Vec<Name>) {
+pub(crate) fn write_ir(ir: &Ir, out: &mut String, globals: &mut Vec<Name>) {
     match ir {
         Ir::Var(v) => {
             let _ = write!(out, "x{v}");
@@ -156,6 +156,23 @@ pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
         order.extend(opt.added.iter().cloned());
         if std::env::var_os("LEE_NO_WORLD").is_none() {
             opt.raise_io();
+        }
+        if std::env::var_os("LEE_NO_CSE").is_none() {
+            let names: Vec<Name> = opt.defs.keys().cloned().collect();
+            for n in names {
+                let ir = opt.defs[&n].clone();
+                let ir = opt.cse(&ir);
+                opt.defs.insert(n, ir);
+            }
+        }
+        if std::env::var_os("LEE_NO_CLOSED").is_none() {
+            let mut names: Vec<Name> = opt.defs.keys().cloned().collect();
+            names.sort();
+            for n in names {
+                let ir = opt.defs[&n].clone();
+                let ir = opt.extract_closed(&n, &ir);
+                opt.defs.insert(n, ir);
+            }
         }
         defs = opt.defs;
     }

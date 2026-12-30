@@ -1,0 +1,47 @@
+-- Typed floats in the native backend (doubles in C, boxed only where a
+-- Float leaves Float operations): output must match the VM.
+-- sem: Sem.lee has no floating-point primitives
+def sumSq : Nat → Float → Float
+  | 0, acc => acc
+  | n + 1, acc => sumSq n (acc + n.toFloat * n.toFloat)
+
+-- A double parameter also returned and compared.
+def approach (target : Float) : Nat → Float → Float
+  | 0, x => x
+  | k + 1, x => if x < target then approach target k (x + (target - x) / 2.0) else x
+
+-- A Float that leaves the operations: stored in a list, passed on.
+def halves : Nat → Float → List Float
+  | 0, _ => []
+  | n + 1, x => x :: halves n (x / 2.0)
+
+def keep (x : Float) : Float := x
+
+def mix (a b : Float) : Float :=
+  let s := a + b
+  let t := keep s
+  t * s - (a - b) / (if b == 0.0 then 1.0 else b)
+
+def nanLoop : Nat → Float → Float
+  | 0, x => x
+  | n + 1, x => nanLoop n (x * 0.0 / 0.0 + 1.0)
+
+def main : IO Unit := do
+  IO.println (toString (sumSq 1000 0.0))
+  IO.println (toString (approach 10.0 50 0.0))
+  IO.println (toString (halves 5 3.0))
+  IO.println (toString (mix 1.5 (-2.25)))
+  IO.println (toString (mix 0.0 0.0))
+  IO.println (toString (nanLoop 3 1.0))
+  IO.println (toString (Float.sqrt 2.0 * Float.sqrt 2.0 == 2.0))
+  IO.println (toString (-0.0 * 1.0 : Float))
+  IO.println (toString (Float.floor 2.5 + Float.ceil (-2.5)))
+-- expect: 332833500.0
+-- expect: 9.999999999999991
+-- expect: [3.0, 1.5, 0.75, 0.375, 0.1875]
+-- expect: 2.229166666666667
+-- expect: 0.0
+-- expect: NaN
+-- expect: false
+-- expect: -0.0
+-- expect: 0.0

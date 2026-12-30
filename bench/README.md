@@ -7,7 +7,27 @@ Each program has a Lee version (`*.lee`) and a straightforward Rust version
 bench/run.sh
 ```
 
-## Results
+## Against Lean
+
+`bench/lean/run.sh` builds the same programs in Lean 4 (`bench/lean/*.lean`,
+`lean -c` and `leanc -O3`; `LEAN_BIN` is the toolchain's `bin`) and times
+both. The goal (v2.21 on) is to be at least as fast as Lean.
+
+User time in seconds, Apple M-series, Lean 4.37.0, 2026-12-30:
+
+| Program | Lee v2.20 | Lee v2.21 | Lean |
+|---|---|---|---|
+| bintree | 0.17 | 0.01 | 0.01 |
+| floats | 0.26 | 0.06–0.09 | 0.03 |
+| json | 0.16 | 0.16 | 0.09 |
+| mapfold | 0.33 | 0.29 | 0.15 |
+| quicksort | 0.25 | 0.25 | 0.13 |
+
+v2.21: common subexpressions and closed terms (a closed `sum (make 20)` is a
+constant computed once, as Lean's `extractClosed` does), and typed floats:
+a Float that only flows into Float operations is a C `double`, and a loop
+parameter used only as a Float stays a double across the loop.
+
 
 Apple M-series, `lee build` (cc -O2 -flto) against `rustc -O`, user time in
 seconds, 2026-12-25 (v1.1.1; v1.0 in parentheses). CI runs `bench/run.sh`

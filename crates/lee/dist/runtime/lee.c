@@ -1884,6 +1884,11 @@ static rv f_ret(double d) {
     return lee_ffi_ret(x);
 }
 
+/* For typed code (compiler/back/Back.lee): a Float value as a double
+   (consuming it) and back, and the operations on doubles. */
+double lee_f_of(rv v) { return f_of(v); }
+rv lee_f_box(double d) { return f_ret(d); }
+
 static rv f_of_sci(rv m, rv e, int neg) {
     /* Clinger's fast path: m and 10^e exact in a double, one rounding. */
     uint64_t mu, eu;
@@ -1911,11 +1916,16 @@ static rv f_of_sci(rv m, rv e, int neg) {
 }
 
 rv lee_Float_ofSciPos(rv m, rv e) { return f_of_sci(m, e, 0); }
+double lee_f_sci_d(rv m, rv e, int neg) { return f_of(f_of_sci(m, e, neg)); }
 rv lee_Float_ofSciNeg(rv m, rv e) { return f_of_sci(m, e, 1); }
 
 rv lee_Float_un(rv op, rv a) {
     uint64_t o = lee_ffi_arg(op);
-    double x = f_of(a), r;
+    return f_ret(lee_f_un_d(o, f_of(a)));
+}
+
+double lee_f_un_d(uint64_t o, double x) {
+    double r;
     switch (o) {
     case 0: r = -x; break;
     case 1: r = fabs(x); break;
@@ -1941,28 +1951,29 @@ rv lee_Float_un(rv op, rv a) {
     case 21: r = cbrt(x); break;
     default: r = NAN;
     }
-    return f_ret(r);
+    return r;
 }
 
 rv lee_Float_bin(rv op, rv a, rv b) {
     uint64_t o = lee_ffi_arg(op);
-    double x = f_of(a), y = f_of(b), r;
+    double x = f_of(a), y = f_of(b);
+    if (o >= 6 && o <= 8) return LEE_NAT(lee_f_cmp(o, x, y));
+    return f_ret(lee_f_bin_d(o, x, y));
+}
+
+double lee_f_bin_d(uint64_t o, double x, double y) {
     switch (o) {
-    case 0: r = x + y; break;
-    case 1: r = x - y; break;
-    case 2: r = x * y; break;
-    case 3: r = x / y; break;
-    case 4: r = pow(x, y); break;
-    case 5: r = atan2(x, y); break;
-    case 6: return LEE_NAT(x < y);
-    case 7: return LEE_NAT(x <= y);
-    case 8: return LEE_NAT(x == y);
-    case 9: r = fmin(x, y); break;
-    case 10: r = fmax(x, y); break;
-    case 11: r = fmod(x, y); break;
-    default: r = NAN;
+    case 0: return x + y;
+    case 1: return x - y;
+    case 2: return x * y;
+    case 3: return x / y;
+    case 4: return pow(x, y);
+    case 5: return atan2(x, y);
+    case 9: return fmin(x, y);
+    case 10: return fmax(x, y);
+    case 11: return fmod(x, y);
+    default: return NAN;
     }
-    return f_ret(r);
 }
 
 /* The shortest d.ddde±x that reads back as the number, written as Rust

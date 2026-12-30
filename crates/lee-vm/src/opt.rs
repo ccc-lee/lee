@@ -19,6 +19,18 @@
 //!   the backend turns into a jump: an `IO` loop runs in constant stack
 //!   (leeos ran out of kernel stack without it).
 //!
+//! - common subexpressions (`cse`): a call of a global on atoms that was
+//!   already computed where it is in scope is not computed again, and the
+//!   same call twice among one node's arguments (`.node (make n) n (make n)`)
+//!   is computed once (Lean's compiler does the same). Calls that run an
+//!   effect take a world token, a different one each time, so they never
+//!   repeat.
+//!
+//! - closed terms (`extract_closed`): a call or constructor whose
+//!   arguments are all literals and globals becomes a constant of its own,
+//!   which the backend computes on first use and keeps (as Lean's
+//!   `extractClosed`), so `sum (make 20)` in a loop runs once.
+//!
 //! Evaluation is strict and arguments may be effects (`IO` passes a world
 //! token), so an argument that is not an atom is bound by a `let` (it runs
 //! once, where the call would have run it), never copied.
@@ -131,6 +143,27 @@ fn free_vars(ir: &Ir, bound: &mut Vec<Var>, out: &mut Vec<Var>) {
     }
 }
 
+/// The printed form of `ir` if it is a call of a global on atoms (a pure
+/// computation: effects take a world token, a different one each time).
+fn pure_key(ir: &Ir) -> Option<String> {
+    let Ir::App(f, a) = ir else {
+        return None;
+    };
+    if !matches!(**f, Ir::Global(_)) || a.is_empty() || !a.iter().all(is_atom) {
+        return None;
+    }
+    let mut s = String::new();
+    crate::export::write_ir(ir, &mut s, &mut Vec::new());
+    Some(s)
+}
+
+fn wrap_lets(binds: Vec<(Var, Ir)>, body: Ir) -> Ir {
+    binds
+        .into_iter()
+        .rev()
+        .fold(body, |b, (v, e)| Ir::Let(v, Box::new(e), Box::new(b)))
+}
+
 /// How many times `v` occurs in `ir`.
 fn var_count(ir: &Ir, v: Var) -> usize {
     match ir {
@@ -223,6 +256,194 @@ impl Opt {
             }
             other => other.clone(),
         }
+    }
+
+    /// Common subexpression elimination over a definition (see the
+    /// module documentation). `seen` maps a pure call (its printed form,
+    /// after `sub`) to the variable holding its value.
+    pub fn cse(&mut self, ir: &Ir) -> Ir {
+        self.cse_in(ir, &mut HashMap::new(), &HashMap::new())
+    }
+
+    fn cse_in(&mut self, ir: &Ir, sub: &mut HashMap<Var, Var>, seen: &HashMap<String, Var>) -> Ir {
+        match ir {
+            Ir::Var(v) => Ir::Var(*sub.get(v).unwrap_or(v)),
+            Ir::Lam(ps, b) => Ir::Lam(ps.clone(), Box::new(self.cse_in(b, sub, seen))),
+            Ir::Let(v, x, b) => {
+                let x = self.cse_in(x, sub, seen);
+                if let Some(k) = pure_key(&x) {
+                    if let Some(&y) = seen.get(&k) {
+                        sub.insert(*v, y);
+                        return self.cse_in(b, sub, seen);
+                    }
+                    let mut seen2 = seen.clone();
+                    seen2.insert(k, *v);
+                    let b = self.cse_in(b, sub, &seen2);
+                    return Ir::Let(*v, Box::new(x), Box::new(b));
+                }
+                Ir::Let(*v, Box::new(x), Box::new(self.cse_in(b, sub, seen)))
+            }
+            Ir::App(f, a) => {
+                let f = self.cse_in(f, sub, seen);
+                let a: Vec<Ir> = a.iter().map(|x| self.cse_in(x, sub, seen)).collect();
+                let (binds, a) = self.share_args(a, seen);
+                wrap_lets(binds, Ir::App(Box::new(f), a))
+            }
+            Ir::Ctor(t, fs) => {
+                let fs: Vec<Ir> = fs.iter().map(|x| self.cse_in(x, sub, seen)).collect();
+                let (binds, fs) = self.share_args(fs, seen);
+                wrap_lets(binds, Ir::Ctor(*t, fs))
+            }
+            Ir::Case(sc, arms) => {
+                let sc = self.cse_in(sc, sub, seen);
+                let arms = arms
+                    .iter()
+                    .map(|(fs, b)| (fs.clone(), self.cse_in(b, sub, seen)))
+                    .collect();
+                Ir::Case(Box::new(sc), arms)
+            }
+            other => other.clone(),
+        }
+    }
+
+    /// Closed subterms of the definition `base` become constants named
+    /// `base._cN` (added to `defs` and `added`).
+    pub fn extract_closed(&mut self, base: &Name, ir: &Ir) -> Ir {
+        let mut n = 0;
+        match ir {
+            // A constant is computed once already.
+            Ir::Lam(..) => self.closed_in(base, ir, &mut n).0,
+            _ => ir.clone(),
+        }
+    }
+
+    fn closed_in(&mut self, base: &Name, ir: &Ir, n: &mut usize) -> (Ir, bool) {
+        match ir {
+            Ir::Lit(_) | Ir::Global(_) | Ir::Str(_) | Ir::Erased => (ir.clone(), true),
+            Ir::Var(_) | Ir::Panic(_) => (ir.clone(), false),
+            Ir::Lam(ps, b) => {
+                let b = self.closed_child(base, b, n);
+                (Ir::Lam(ps.clone(), Box::new(b)), false)
+            }
+            Ir::App(f, a) => {
+                let (f2, fc) = self.closed_in(base, f, n);
+                let parts: Vec<(Ir, bool)> = a.iter().map(|x| self.closed_in(base, x, n)).collect();
+                if fc && matches!(f2, Ir::Global(_)) && parts.iter().all(|p| p.1) {
+                    return (
+                        Ir::App(Box::new(f2), parts.into_iter().map(|p| p.0).collect()),
+                        true,
+                    );
+                }
+                let f2 = if fc { self.lift(base, f2, n) } else { f2 };
+                let a = parts
+                    .into_iter()
+                    .map(|(x, c)| if c { self.lift(base, x, n) } else { x })
+                    .collect();
+                (Ir::App(Box::new(f2), a), false)
+            }
+            Ir::Ctor(t, fs) => {
+                let parts: Vec<(Ir, bool)> =
+                    fs.iter().map(|x| self.closed_in(base, x, n)).collect();
+                if parts.iter().all(|p| p.1) {
+                    return (Ir::Ctor(*t, parts.into_iter().map(|p| p.0).collect()), true);
+                }
+                let fs = parts
+                    .into_iter()
+                    .map(|(x, c)| if c { self.lift(base, x, n) } else { x })
+                    .collect();
+                (Ir::Ctor(*t, fs), false)
+            }
+            Ir::Let(v, x, b) => {
+                let x = self.closed_child(base, x, n);
+                let b = self.closed_child(base, b, n);
+                (Ir::Let(*v, Box::new(x), Box::new(b)), false)
+            }
+            Ir::Case(sc, arms) => {
+                let sc = self.closed_child(base, sc, n);
+                let arms = arms
+                    .iter()
+                    .map(|(fs, b)| (fs.clone(), self.closed_child(base, b, n)))
+                    .collect();
+                (Ir::Case(Box::new(sc), arms), false)
+            }
+        }
+    }
+
+    fn closed_child(&mut self, base: &Name, ir: &Ir, n: &mut usize) -> Ir {
+        let (x, c) = self.closed_in(base, ir, n);
+        if c {
+            self.lift(base, x, n)
+        } else {
+            x
+        }
+    }
+
+    /// A closed term worth a constant (a call, or a constructor with
+    /// fields) becomes one; atoms stay.
+    fn lift(&mut self, base: &Name, ir: Ir, n: &mut usize) -> Ir {
+        let worth = match &ir {
+            Ir::App(..) => true,
+            Ir::Ctor(_, fs) => !fs.is_empty(),
+            _ => false,
+        };
+        if !worth {
+            return ir;
+        }
+        let name: Name = format!("{base}._c{n}").as_str().into();
+        *n += 1;
+        self.defs.insert(name.clone(), ir);
+        self.added.push(name.clone());
+        Ir::Global(name)
+    }
+
+    /// Arguments: a pure call already in `seen` becomes its variable; one
+    /// that occurs twice is bound once by a `let` around the node. Only up
+    /// to the first argument that is neither an atom nor a pure call, so
+    /// nothing moves ahead of an effect.
+    fn share_args(
+        &mut self,
+        args: Vec<Ir>,
+        seen: &HashMap<String, Var>,
+    ) -> (Vec<(Var, Ir)>, Vec<Ir>) {
+        let keys: Vec<Option<String>> = args.iter().map(pure_key).collect();
+        let stop = args
+            .iter()
+            .zip(&keys)
+            .position(|(a, k)| k.is_none() && !is_atom(a))
+            .unwrap_or(args.len());
+        let mut binds: Vec<(Var, Ir)> = Vec::new();
+        let mut local: HashMap<String, Var> = HashMap::new();
+        let mut out = Vec::with_capacity(args.len());
+        for (i, (a, k)) in args.into_iter().zip(keys).enumerate() {
+            let Some(k) = k.filter(|_| i < stop) else {
+                out.push(a);
+                continue;
+            };
+            if let Some(&y) = seen.get(&k).or_else(|| local.get(&k)) {
+                out.push(Ir::Var(y));
+                continue;
+            }
+            let v = self.fresh();
+            local.insert(k, v);
+            binds.push((v, a));
+            out.push(Ir::Var(v));
+        }
+        // A call that occurs once stays in place.
+        let mut uses: HashMap<Var, usize> = HashMap::new();
+        for a in &out {
+            if let Ir::Var(v) = a {
+                *uses.entry(*v).or_default() += 1;
+            }
+        }
+        let mut keep = Vec::new();
+        for (v, e) in binds {
+            if uses.get(&v).copied().unwrap_or(0) > 1 {
+                keep.push((v, e));
+            } else if let Some(slot) = out.iter_mut().find(|a| matches!(a, Ir::Var(w) if *w == v)) {
+                *slot = e;
+            }
+        }
+        (keep, out)
     }
 
     /// `(fun ps => body) args`, with as many arguments as parameters or

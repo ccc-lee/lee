@@ -270,4 +270,24 @@ static inline rv lee_Nat_ble(rv a, rv b) {
     return lee_Nat_ble_big(a, b);
 }
 
+/* Typed Float code (compiler/back/Back.lee keeps a Float that flows only
+   into Float operations in a C double). */
+double lee_f_of(rv v);
+rv lee_f_box(double d);
+double lee_f_un_d(uint64_t op, double x);
+double lee_f_bin_d(uint64_t op, double x, double y);
+double lee_f_sci_d(rv m, rv e, int neg);
+static inline double lee_f_bin_i(uint64_t op, double x, double y) {
+    switch (op) {
+    case 0: return x + y;
+    case 1: return x - y;
+    case 2: return x * y;
+    case 3: return x / y;
+    default: return lee_f_bin_d(op, x, y);
+    }
+}
+static inline int lee_f_cmp(uint64_t op, double x, double y) {
+    return op == 6 ? x < y : op == 7 ? x <= y : x == y;
+}
+
 #endif
