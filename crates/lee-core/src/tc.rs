@@ -121,7 +121,7 @@ const POW_MAX_BITS: u64 = 1 << 24;
 
 pub struct TypeChecker<'a> {
     pub env: &'a Environment,
-    lctx: HashMap<u64, Local>,
+    lctx: crate::fxhash::FxHashMap<u64, Local>,
     next_fvar: u64,
     /// Level parameters in scope.
     lparams: Vec<Name>,
@@ -131,27 +131,27 @@ pub struct TypeChecker<'a> {
     fuel: u64,
     /// Compute `Nat` operations on literals natively.
     pub native_nat: bool,
-    infer_cache: HashMap<Expr, Expr>,
+    infer_cache: crate::fxhash::FxHashMap<Expr, Expr>,
     /// Weak head normal forms of terms without loose bound variables. A
     /// free variable's id is never reused in one checker (`push_local`
     /// counts up and nothing leaves `lctx`), so its type and value are fixed
     /// and the form does not depend on when it was computed. Cleared when it
     /// grows large.
-    whnf_cache: HashMap<Expr, Expr>,
+    whnf_cache: crate::fxhash::FxHashMap<Expr, Expr>,
 }
 
 impl<'a> TypeChecker<'a> {
     pub fn new(env: &'a Environment, lparams: Vec<Name>, unfold: Vec<Name>) -> Self {
         TypeChecker {
             env,
-            lctx: HashMap::new(),
+            lctx: Default::default(),
             next_fvar: 0,
             lparams,
             unfold,
             fuel: 50_000_000,
             native_nat: true,
-            infer_cache: HashMap::new(),
-            whnf_cache: HashMap::new(),
+            infer_cache: Default::default(),
+            whnf_cache: Default::default(),
         }
     }
 

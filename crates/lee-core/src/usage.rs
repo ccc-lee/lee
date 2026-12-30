@@ -113,7 +113,7 @@ fn positions(tc: &TypeChecker, head: &Name, nargs: usize) -> (Vec<bool>, Vec<boo
 pub struct UsageChecker<'t, 'a> {
     tc: &'t mut TypeChecker<'a>,
     name: Name,
-    erased_cache: HashMap<Expr, bool>,
+    erased_cache: crate::fxhash::FxHashMap<Expr, bool>,
 }
 
 impl<'t, 'a> UsageChecker<'t, 'a> {
@@ -121,7 +121,7 @@ impl<'t, 'a> UsageChecker<'t, 'a> {
         UsageChecker {
             tc,
             name,
-            erased_cache: HashMap::new(),
+            erased_cache: Default::default(),
         }
     }
 

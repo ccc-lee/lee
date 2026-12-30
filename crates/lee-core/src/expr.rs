@@ -103,7 +103,7 @@ impl std::hash::Hash for Expr {
 
 fn kind_hash(kind: &Kind) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = crate::fxhash::FxHasher::default();
     match kind {
         Kind::BVar(i) => (0u8, i).hash(&mut h),
         Kind::FVar(i) => (1u8, i).hash(&mut h),

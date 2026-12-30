@@ -13,6 +13,7 @@ pub mod bignum;
 pub mod check;
 pub mod env;
 pub mod expr;
+pub mod fxhash;
 pub mod inductive;
 pub mod level;
 pub mod nested;

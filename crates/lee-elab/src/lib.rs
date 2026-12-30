@@ -475,16 +475,26 @@ impl Elaborator {
             messages: vec![],
             file: "<prelude>".into(),
         };
+        // LEE_TIME: the time each part of the prelude takes, on stderr.
+        let timing = std::env::var_os("LEE_TIME").is_some();
+        let t0 = std::time::Instant::now();
         if let Err(e) = decls::elab_source(&mut st, PRELUDE) {
             panic!("the Lee prelude failed to elaborate: {e}");
         }
+        if timing {
+            eprintln!("lee: prelude {:?}", t0.elapsed());
+        }
         for (file, src) in CORE {
+            let t = std::time::Instant::now();
             st.file = file.to_string();
             if let Err(e) = decls::elab_source(&mut st, src) {
                 panic!("the core library failed to elaborate: {e}");
             }
             st.ns.clear();
             st.opens.clear();
+            if timing {
+                eprintln!("lee: {file} {:?}", t.elapsed());
+            }
         }
         st.file.clear();
         st.prelude_groups = st.env.groups().len();

@@ -1923,11 +1923,11 @@ fn elab_def_main(
     }
     let recursive = mentions(body, &[name, full, &short_last]);
     let mut wf = false;
-    // The proof cache, for theorems that are not recursive, while goals are
-    // not recorded (the language server shows them), and not when the proof
-    // prints its goals with `trace_state` (output a cached proof would lose).
+    // The proof cache, for theorems (recursive ones too: the result is one
+    // kernel term), while goals are not recorded (the language server shows
+    // them), and not when the proof prints its goals with `trace_state`
+    // (output a cached proof would lose).
     let cache_key = (kind == DefKind::Theorem
-        && !recursive
         && ty.is_some()
         && !st.cache_off.get()
         && st.goal_log.borrow().is_none()
@@ -1947,7 +1947,18 @@ fn elab_def_main(
                 ..
             })
         );
-    let (lps, kty, kval, runtime) = if opaque_body {
+    let cached = if kind == DefKind::Theorem {
+        cache_key
+            .as_deref()
+            .and_then(|k| cached_proof(st, &spec, k, full))
+    } else {
+        None
+    };
+    let (lps, kty, kval, runtime) = if let Some((lps, t, v, unfold)) = cached {
+        from_cache = true;
+        st.tac_unfold.borrow_mut().extend(unfold);
+        (lps, t, v, None)
+    } else if opaque_body {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
         (lps, t, v, None)
     } else if kind == DefKind::Partial || kind == DefKind::Opaque {
@@ -1959,23 +1970,18 @@ fn elab_def_main(
         };
         (lps, t, v, rt)
     } else if !recursive {
-        let cached = cache_key
-            .as_deref()
-            .and_then(|k| cached_proof(st, &spec, k, full));
-        let (lps, t, v) = match cached {
-            Some((lps, t, v, unfold)) => {
-                from_cache = true;
-                st.tac_unfold.borrow_mut().extend(unfold);
-                (lps, t, v)
-            }
-            None => elab_defn(st, &spec, Mode::Plain)?,
-        };
+        let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
         (lps, t, v, None)
     } else if spec.termination.is_some() {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Wf)?;
-        let rt = elab_defn(st, &spec, Mode::Runtime)?.2;
+        // A theorem never runs: no runtime body.
+        let rt = if kind == DefKind::Theorem {
+            None
+        } else {
+            Some(elab_defn(st, &spec, Mode::Runtime)?.2)
+        };
         wf = true;
-        (lps, t, v, Some(rt))
+        (lps, t, v, rt)
     } else {
         // Structural recursion: try each explicit argument, left to right,
         // then the implicit ones (an index such as a vector's length is a
@@ -2063,8 +2069,13 @@ fn elab_def_main(
         }
         match found {
             Some((lps, t, v)) => {
-                let rt = elab_defn(st, &spec, Mode::Runtime)?.2;
-                (lps, t, v, Some(rt))
+                // A theorem never runs: no runtime body.
+                let rt = if kind == DefKind::Theorem {
+                    None
+                } else {
+                    Some(elab_defn(st, &spec, Mode::Runtime)?.2)
+                };
+                (lps, t, v, rt)
             }
             None => {
                 let e = first_err.unwrap_or(ElabError {

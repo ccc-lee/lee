@@ -105,7 +105,7 @@ impl Decl {
 /// inductive block with its constructors and recursors.
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
-    decls: HashMap<Name, Decl>,
+    decls: crate::fxhash::FxHashMap<Name, Decl>,
     order: Vec<Name>,
     /// Groups in the order they were added; an inductive block is one group.
     groups: Vec<Vec<Name>>,
