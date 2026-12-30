@@ -639,6 +639,7 @@ flowchart LR
 | v2.17.0 ✅ | 文件：語言教學 `doc/tutorial.md` 與證明教學 `doc/proofs.md`，程式碼區塊由測試逐一檢查；README 連到兩份教學 | v2.17 |
 | v2.18.0 ✅ | Freestanding RISC-V：`--target riscv64-virt` 不連結 newlib，改用 Lee 自己的小 C 函式庫（`runtime/virt/libc.c`）；浮點輸出與數學函數和主機一致 | v2.18 |
 | v2.19.0 ✅ | effect 追蹤：`Ptr` effect（傳 `Ptr` 給 C 的定義，`lee report` 列出）與 `@[safe]`（不能用到 `Ptr` effect 或 unsafe，要經過 `@[trusted]`）；freestanding 的 stdin 經過可替換的 `_read`（leeos #17） | v2.19 |
+| v2.20.0 ✅ | `@[extern_c]` 的 C 宣告用精確的型別（`uint32_t`、`bool`、`void`、`void *`…，不再一律 `uint64_t`；VM 也依寬度截斷結果）；`trace_state` 在證明快取命中時也印出目標 | v2.20 |
 
 ### M0：專案骨架
 

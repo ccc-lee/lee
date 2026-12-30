@@ -545,8 +545,30 @@ def normItem (g : Globs) (it : Item × Nat) : M Unit :=
     addFn ⟨cName it.2, [], body, true⟩
   | .prim _ _ _ => pure ()
 
-def u64Params (n : Nat) : String :=
-  if n == 0 then "void" else ", ".intercalate ((List.range n).map (fun i => "uint64_t a" ++ toString i))
+/-- The C type of an `@[extern_c]` argument code: the C function is
+declared exactly as the documentation tells C programmers to define it. -/
+def cArgTys (c : Char) : List String :=
+  if c == '1' then ["uint8_t"]
+  else if c == '2' then ["uint16_t"]
+  else if c == '4' then ["uint32_t"]
+  else if c == 'o' then ["bool"]
+  else if c == 'r' then ["void *"]
+  else if c == 's' then ["const char *"]
+  else if c == 'b' then ["const uint8_t *", "uint64_t"]
+  else if c == 'p' then ["const void *"]
+  else ["uint64_t"]
+
+/-- The C type of an `@[extern_c]` result code. -/
+def cRetTy (c : Char) : String :=
+  if c == '1' then "uint8_t"
+  else if c == '2' then "uint16_t"
+  else if c == '4' then "uint32_t"
+  else if c == 'o' then "bool"
+  else if c == 'r' then "void *"
+  else if c == 's' then "const char *"
+  else if c == 'b' then "uint8_t *"
+  else if c == 'u' then "void"
+  else "uint64_t"
 
 /-- The wrapper of a C function: numbers as `uint64_t`, strings as
 NUL-terminated copies freed after the call; for `IO` the world argument
@@ -574,12 +596,22 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
     ++ (if ret == 'b' then "uint64_t rn = 0; " else "")
   -- `Array UInt8`: a pointer and a length; as a result, the length's address last.
   let cargs := ks.foldr (fun p acc =>
-    if p.2 == 's' then ("(uint64_t)(uintptr_t)s" ++ toString p.1) :: acc
+    if p.2 == 's' then ("s" ++ toString p.1) :: acc
     else if p.2 == 'f' then ("(uint64_t)" ++ a p.1) :: acc
-    else if p.2 == 'p' then ("(uint64_t)(uintptr_t)b" ++ toString p.1) :: acc
-    else if p.2 == 'b' then ("(uint64_t)(uintptr_t)b" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
+    else if p.2 == 'p' then ("b" ++ toString p.1) :: acc
+    else if p.2 == 'b' then ("b" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
+    else if p.2 == 'r' then ("(void *)(uintptr_t)lee_ffi_arg(" ++ a p.1 ++ ")") :: acc
+    else if p.2 == 'o' then ("lee_ffi_arg(" ++ a p.1 ++ ") != 0") :: acc
     else ("lee_ffi_arg(" ++ a p.1 ++ ")") :: acc)
-    (if ret == 'b' then ["(uint64_t)(uintptr_t)&rn"] else [])
+    (if ret == 'b' then ["&rn"] else [])
+  let ctys := (argc.map cArgTys).foldr (· ++ ·) (if ret == 'b' then ["uint64_t *"] else [])
+  -- Lee does not know what a pointer argument points to (`uint64_t *`,
+  -- `struct point *`): such a function is declared without a parameter
+  -- list, which its definition is compatible with whatever the pointers'
+  -- types. A `Ptr` result is `void *`.
+  let ptrs := argc.contains 'r' || argc.contains 'p'
+  let proto := if ptrs then "" else if ctys.isEmpty then "void" else ", ".intercalate ctys
+  let cname := sym
   let post := String.join (strs.map (fun p => "free(s" ++ toString p.1 ++ "); "))
     ++ String.join (byts.map (fun p => "free(b" ++ toString p.1 ++ "); "))
     ++ String.join ((ks.filter (fun p => p.2 == 'f')).map (fun p => "lee_dec(" ++ a p.1 ++ "); "))
@@ -588,12 +620,17 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
     else if ret == 'b' then "lee_ffi_bytes_ret(r, rn)"
     else if ret == 'u' then "((void)r, LEE_UNIT)"
     else "lee_ffi_ret(r)"
-  let o := line o ("extern uint64_t " ++ sym ++ "(" ++ u64Params cargs.length ++ ");")
+  let callE := cname ++ "(" ++ ", ".intercalate cargs ++ ")"
+  let callS :=
+    if ret == 'u' then callE ++ "; uint64_t r = 0; "
+    else if ret == 's' || ret == 'b' || ret == 'r' then "uint64_t r = (uint64_t)(uintptr_t)" ++ callE ++ "; "
+    else "uint64_t r = (uint64_t)" ++ callE ++ "; "
+  let o := line o ("extern " ++ cRetTy ret ++ " " ++ cname ++ "(" ++ proto ++ ")"
+    ++ ";")
   line o ("__attribute__((unused)) static rv lee_ffi_" ++ sym ++ "("
     ++ (if params.isEmpty then "void" else ", ".intercalate params) ++ ") { "
     ++ (if io then "lee_dec(w); " else "") ++ pre
-    ++ "uint64_t r = " ++ sym ++ "(" ++ ", ".intercalate cargs ++ "); "
-    ++ post ++ "return " ++ result ++ "; }")
+    ++ callS ++ post ++ "return " ++ result ++ "; }")
 
 /-- The code of argument `i` (`n` when the codes are missing). -/
 def exportCode (codes : String) (i : Nat) : Char :=

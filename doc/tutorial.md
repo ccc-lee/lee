@@ -241,7 +241,7 @@ def addU64 (a b : UInt64) : UInt64 := a + b
 theorem addU64_def (a b : UInt64) : addU64 a b = a + b unfolding addU64 := rfl
 ```
 
-C 端寫 `uint64_t lee_add_u64(uint64_t a, uint64_t b)`，用 `lee run --ffi add.c File.lee` 或 `lee build --ffi add.c` 帶入。參數可以是數字、`String`（`const char *`）、`Ptr`、`Array UInt8`、數字的結構（`const struct S *`）與數字到數字的函數（C 以 `lee_callback` 呼叫）。
+C 端寫 `uint64_t lee_add_u64(uint64_t a, uint64_t b)`，用 `lee run --ffi add.c File.lee` 或 `lee build --ffi add.c` 帶入。參數可以是數字（`UInt8`…`UInt64` 是 `uint8_t`…`uint64_t`，`Bool` 是 `bool`）、`String`（`const char *`）、`Ptr`（任何指標；當結果是 `void *`）、`Array UInt8`、數字的結構（`const struct S *`）與數字到數字的函數（C 以 `lee_callback` 呼叫）。C 函數要依這些型別定義：`lee build` 依它們宣告 C 函數，型別不符在 C 裡是未定義行為。
 
 ## 9. 接下來
 

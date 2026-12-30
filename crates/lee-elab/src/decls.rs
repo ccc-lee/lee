@@ -943,10 +943,19 @@ impl FfiTy {
         })
     }
 
-    /// The code in the primitive's name `ffi:CODES:sym`.
+    /// The code in the primitive's name `ffi:CODES:sym`: the C type, so
+    /// the native backend declares the function exactly (`1`/`2`/`4`/`n`
+    /// for `uint8_t`…`uint64_t`, `o` for `bool`, `r` for a pointer).
     fn code(&self) -> char {
         match self {
-            FfiTy::Num(_) | FfiTy::Ptr => 'n',
+            FfiTy::Num(n) => match n.as_str() {
+                "UInt8" => '1',
+                "UInt16" => '2',
+                "UInt32" => '4',
+                "Bool" => 'o',
+                _ => 'n',
+            },
+            FfiTy::Ptr => 'r',
             FfiTy::Str => 's',
             FfiTy::Unit => 'u',
             FfiTy::Bytes => 'b',
@@ -1878,13 +1887,15 @@ fn elab_def_main(
     let recursive = mentions(body, &[name, full, &short_last]);
     let mut wf = false;
     // The proof cache, for theorems that are not recursive, while goals are
-    // not recorded (the language server shows them).
+    // not recorded (the language server shows them), and not when the proof
+    // prints its goals with `trace_state` (output a cached proof would lose).
     let cache_key = (kind == DefKind::Theorem
         && !recursive
         && ty.is_some()
         && !st.cache_off.get()
         && st.goal_log.borrow().is_none()
         && !st.decl_text.is_empty()
+        && !st.decl_text.contains("trace_state")
         && crate::cache::dir().is_some())
     .then(|| crate::cache::key(full, &st.decl_text));
     let msgs_before = st.messages.len();

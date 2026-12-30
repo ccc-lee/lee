@@ -723,3 +723,36 @@ fn compat() {
     });
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `trace_state` prints the goals on every check, also when the theorem's
+/// proof could come from the proof cache.
+#[test]
+fn trace_state_with_cache() {
+    let tmp = std::env::temp_dir().join(format!("lee-trace-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let f = tmp.join("t.lee");
+    std::fs::write(
+        &f,
+        "theorem t (a b : Nat) (h : a = b) : b = a := by\n  trace_state\n  exact h.symm\n",
+    )
+    .unwrap();
+    for run in 1..=2 {
+        let out = Command::new(env!("CARGO_BIN_EXE_lee"))
+            .arg("check")
+            .arg(&f)
+            .env("LEE_CACHE_DIR", tmp.join("cache"))
+            .output()
+            .expect("spawn lee");
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "run {run}: {all}");
+        assert!(
+            all.contains("⊢ b = a"),
+            "run {run}: no goal printed:\n{all}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

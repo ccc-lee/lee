@@ -20,7 +20,7 @@ uint64_t lee_test_next(void) { return ++counter; }
 void lee_test_say(const char *s) { printf("C says %s\n", s); }
 
 /* Memory behind an opaque pointer. */
-uint64_t *lee_test_alloc(uint64_t n) { return calloc(n, sizeof(uint64_t)); }
+void *lee_test_alloc(uint64_t n) { return calloc(n, sizeof(uint64_t)); }
 void lee_test_store(uint64_t *p, uint64_t i, uint64_t v) { p[i] = v; }
 uint64_t lee_test_load(uint64_t *p, uint64_t i) { return p[i]; }
 void lee_test_free(uint64_t *p) { free(p); }

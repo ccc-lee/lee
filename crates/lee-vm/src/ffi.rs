@@ -48,14 +48,16 @@ impl Sig {
             None => (r, false),
         };
         let args = a.as_bytes().to_vec();
-        if !args
-            .iter()
-            .all(|c| matches!(c, b'n' | b's' | b'b' | b'f' | b'p'))
-        {
+        if !args.iter().all(|c| {
+            matches!(
+                c,
+                b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'b' | b'f' | b'p'
+            )
+        }) {
             return None;
         }
         let ret = match r.as_bytes() {
-            [c @ (b'n' | b's' | b'u' | b'b')] => *c,
+            [c @ (b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'u' | b'b')] => *c,
             _ => return None,
         };
         // A byte array takes two words, and as a result a third (`len *`).
@@ -189,6 +191,11 @@ pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
                 Ret::Bytes(v)
             }
         }
+        // A narrower C result leaves the register's upper bits unspecified.
+        b'1' => Ret::Num(r & 0xff),
+        b'2' => Ret::Num(r & 0xffff),
+        b'4' => Ret::Num(r & 0xffff_ffff),
+        b'o' => Ret::Num((r & 0xff != 0) as u64),
         _ => Ret::Num(r),
     })
 }
