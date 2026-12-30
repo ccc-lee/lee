@@ -63,7 +63,8 @@ flowchart LR
 - [x] 有型別的 Float（見下面 Unboxing 的子項目）：v2.21，floats 0.26 → 0.06 秒
 - [x] 串列與樹的程式（mapfold、quicksort、json）慢約 2 倍：v2.23 把配置器的快速路徑內聯到產生的 C（1–3 個欄位的建構子直接從大小類別的空閒串列取格子，欄位全部移出的格子直接放回），並加入建構子重用（拆開的唯一格子在同一條直線路徑上的建構子中重建）。mapfold 0.26 → 0.18 秒（Lean 0.15）、quicksort 0.22 → 0.15 秒（Lean 0.13）、json 0.13 → 0.12 秒（Lean 0.09）
   - 重用只用在拆開之後、分支之前就建構的格子：放進分支裡（filter 留下的元素）時 mapfold 反而變成 0.55 秒，和 M9 記錄的一樣是格子在記憶體中的順序變差
-  - [ ] 還沒做：借用推論（唯讀參數不增減計數）、`List.range`／`map`／`filter` 的融合、json 的字串處理
+  - [x] v2.24：只有一個建構子的 `case`（結構、序對）直接取欄位，不產生 switch 與 join；小 `Nat` 的 `match` 內聯（不呼叫 `lee_tag_slow`、`lee_proj_slow`）；`Nat.toFloat` 不經過 box；`Nat.repr` 不用 `printf`。mapfold 0.17、quicksort 0.14、json 0.10、floats 0.05 秒（Lean 0.15、0.13、0.09、0.03）
+  - [ ] 還沒做：借用推論（唯讀參數不增減計數）、`List.range`／`map`／`filter` 的融合；Float 在非尾呼叫之間仍要 box（`newton` 每次回傳配置一次）
 - [ ] 編譯速度：量 `lee check`／`lee build` 與 Lean 在同等檔案上的時間，找出熱點
   - [x] v2.22：遞迴定理的證明也進證明快取（結果同樣是一個核心項，核心照樣重新檢查）；定理不再產生執行期本體；核心的表格（運算式雜湊、`infer`／`whnf` 快取、環境）改用 Fx 雜湊（SipHash 原本是最大的單一成本）。`lib/Std/Int.lee` 快取熱時 5.5 → 1.9 秒；空檔案 0.25 → 0.22 秒（Lean 0.11）。`LEE_TIME=1` 印出前導各部分的時間
   - [ ] 剩下的時間：快取熱時約三分之二是核心重新檢查快取的證明（信任模型要求，見 `doc/trust.md`，不跳過）；啟動的 0.22 秒是每次重新展開前導與 `lib/core`（約 900 個宣告，都很小）。可做：把展開後的前導狀態存成快照（像 Lean 的 `.olean`，但要經核心重新檢查或以雜湊驗證，需先定信任規則）

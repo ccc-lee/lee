@@ -196,6 +196,7 @@ static inline void lee_dec(rv v) {
 /* Borrows. */
 static inline uint32_t lee_tag(rv v) {
     if ((v & 3) == 3) return (uint32_t)(v >> 2);
+    if ((v & 3) == 1) return v != LEE_NAT(0); /* a small Nat: zero or succ */
     if (LEE_IS_PTR(v) && ((lee_obj *)v)->kind == LEE_CTOR) return ((lee_obj *)v)->tag;
     return lee_tag_slow(v);
 }
@@ -207,6 +208,7 @@ static inline rv lee_proj(rv v, uint32_t i) {
         lee_inc(f);
         return f;
     }
+    if ((v & 3) == 1) return v - 4; /* the predecessor of a small Nat (not 0) */
     return lee_proj_slow(v, i);
 }
 

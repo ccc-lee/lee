@@ -742,8 +742,14 @@ static rv mk_str(const char *s, size_t len) {
 rv lee_Nat_repr(rv a) {
     char buf[32];
     if (LEE_IS_SMALL(a)) {
-        int n = snprintf(buf, sizeof buf, "%llu", (unsigned long long)(a >> 2));
-        return mk_str(buf, (size_t)n);
+        /* Digits from the right: no printf on this hot path. */
+        unsigned long long v = (unsigned long long)(a >> 2);
+        char *p = buf + sizeof buf;
+        do {
+            *--p = (char)('0' + v % 10);
+            v /= 10;
+        } while (v);
+        return mk_str(p, (size_t)(buf + sizeof buf - p));
     }
     bn x = bn_of(a);
     lee_dec(a);
@@ -1954,7 +1960,18 @@ static rv f_of_sci(rv m, rv e, int neg) {
 }
 
 rv lee_Float_ofSciPos(rv m, rv e) { return f_of_sci(m, e, 0); }
-double lee_f_sci_d(rv m, rv e, int neg) { return f_of(f_of_sci(m, e, neg)); }
+double lee_f_sci_d(rv m, rv e, int neg) {
+    /* The same fast path as f_of_sci, without boxing the result. */
+    if (LEE_IS_SMALL(m) && LEE_IS_SMALL(e)) {
+        uint64_t mu = m >> 2, eu = e >> 2;
+        if (mu < (1ull << 53) && eu <= 22) {
+            static const double p10[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+                                         1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+            return neg ? (double)mu / p10[eu] : (double)mu * p10[eu];
+        }
+    }
+    return f_of(f_of_sci(m, e, neg));
+}
 rv lee_Float_ofSciNeg(rv m, rv e) { return f_of_sci(m, e, 1); }
 
 rv lee_Float_un(rv op, rv a) {

@@ -15,13 +15,13 @@ both. The goal (v2.21 on) is to be at least as fast as Lean.
 
 User time in seconds, Apple M-series, Lean 4.37.0, 2026-12-30:
 
-| Program | Lee v2.20 | Lee v2.21 | Lee v2.23 | Lean |
-|---|---|---|---|---|
-| bintree | 0.17 | 0.01 | 0.01 | 0.01 |
-| floats | 0.26 | 0.06–0.09 | 0.06 | 0.03 |
-| json | 0.16 | 0.16 | 0.12 | 0.09 |
-| mapfold | 0.33 | 0.29 | 0.18 | 0.15 |
-| quicksort | 0.25 | 0.25 | 0.15 | 0.13 |
+| Program | Lee v2.20 | Lee v2.21 | Lee v2.23 | Lee v2.24 | Lean |
+|---|---|---|---|---|---|
+| bintree | 0.17 | 0.01 | 0.01 | 0.01 | 0.01 |
+| floats | 0.26 | 0.06–0.09 | 0.06 | 0.05 | 0.03 |
+| json | 0.16 | 0.16 | 0.12 | 0.10 | 0.09 |
+| mapfold | 0.33 | 0.29 | 0.18 | 0.17 | 0.15 |
+| quicksort | 0.25 | 0.25 | 0.15 | 0.14 | 0.13 |
 
 v2.21: common subexpressions and closed terms (a closed `sum (make 20)` is a
 constant computed once, as Lean's `extractClosed` does), and typed floats:
@@ -30,6 +30,9 @@ parameter used only as a Float stays a double across the loop.
 
 v2.23: the allocator's fast path inlined into the generated C, and reuse
 of a unique constructor cell by a constructor built right after it.
+
+v2.24: a `match` on a structure reads its fields without a switch; a
+`match` on a small `Nat`, `Nat.toFloat` and `Nat.repr` are cheaper.
 
 
 Apple M-series, `lee build` (cc -O2 -flto) against `rustc -O`, user time in

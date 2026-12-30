@@ -32,6 +32,16 @@ def bump : List Nat → List Nat
   | [] => []
   | x :: xs => (x + 1) :: bump xs
 
+-- A field read twice (`g.w`) while the structure is rebuilt: the field
+-- moves out of the cell once.
+structure Grid where
+  h : Nat
+  w : Nat
+  cells : Array Nat
+
+def Grid.set (g : Grid) (i j v : Nat) : Grid :=
+  ⟨g.h, g.w, g.cells.set! (i * g.w + j) v⟩
+
 def main : IO Unit := do
   let xs := List.range 10
   IO.println (toString (uncons xs))
@@ -43,6 +53,9 @@ def main : IO Unit := do
   IO.println (toString (flat (mirror t)))
   IO.println (toString (flat t))
   IO.println (toString ((List.range 100000).map (· * 3) |>.foldl (· + ·) 0))
+  let g : Grid := ⟨2, 3, Array.mkArray 6 0⟩
+  let g := (g.set 1 2 7).set 0 1 5
+  IO.println (toString (g.h, g.w, g.cells))
 -- expect: (some (0, [1, 2, 3, 4, 5, 6, 7, 8, 9]))
 -- expect: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 -- expect: ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
@@ -50,3 +63,4 @@ def main : IO Unit := do
 -- expect: [10, 8, 6, 4, 2, 0, 0, 4, 2, 0, 0, 8, 6, 4, 2, 0, 0, 4, 2, 0, 0]
 -- expect: [5, 4, 3, 2, 1, 0, 0, 2, 1, 0, 0, 4, 3, 2, 1, 0, 0, 2, 1, 0, 0]
 -- expect: 14999850000
+-- expect: (2, 3, #[0, 5, 0, 0, 0, 7])

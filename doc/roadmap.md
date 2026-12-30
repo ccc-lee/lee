@@ -643,6 +643,7 @@ flowchart LR
 | v2.21.0 ✅ | 速度：共同子運算式、閉合項變常數（bintree 與 Lean 相同）、有型別的 Float（floats 0.26 → 0.06 秒）；`bench/lean` 與 Lean 4 比較 | v2.21 |
 | v2.22.0 ✅ | 檢查速度：遞迴定理進證明快取、定理不產生執行期本體、核心表格用 Fx 雜湊（`lib/Std/Int.lee` 快取熱時 5.5 → 1.9 秒） | v2.22 |
 | v2.23.0 ✅ | 原生串列與樹：配置器快速路徑內聯、建構子格子重用（mapfold 0.26 → 0.18 秒、quicksort 0.22 → 0.15 秒） | v2.23 |
+| v2.24.0 ✅ | 原生碼：單一建構子的 `case` 不產生 switch、小 `Nat` 的 `match` 內聯、`Nat.toFloat`／`Nat.repr` 更快；與 Lean 的差距在 10–20%（floats 除外） | v2.24 |
 
 ### M0：專案骨架
 

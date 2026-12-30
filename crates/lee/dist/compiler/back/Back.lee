@@ -269,6 +269,11 @@ partial def norm (g : Globs) (e : Ir) (k : Atom → M Code) : M Code :=
   | .ctor t fs =>
     if fs.isEmpty then k (.tag t)
     else normList g fs [] (fun as => bindRhs (.ctor t as) k)
+  | .cas s [(fs, b)] => norm g s (fun a => withVar a (fun x => do
+    -- One constructor (a structure, a pair): its fields, no switch and no
+    -- join point.
+    let c ← norm g b k
+    pure (projections x (codeFv [] [] c) fs 0 c)))
   | .cas s arms => norm g s (fun a => withVar a (fun x => do
     let arms' ← normArms g x arms
     let j ← fresh
@@ -291,6 +296,9 @@ partial def normTail (g : Globs) (e : Ir) : M Code :=
   | .elet x v b => norm g v (fun a => do
     let c ← normTail g b
     pure (.elet x (.atom a) c))
+  | .cas s [(fs, b)] => norm g s (fun a => withVar a (fun x => do
+    let c ← normTail g b
+    pure (projections x (codeFv [] [] c) fs 0 c)))
   | .cas s arms => norm g s (fun a => withVar a (fun x => do
     let arms' ← normArms g x arms
     pure (.cas x arms')))
@@ -419,13 +427,17 @@ def line (o : Out) (s : String) : Out := (s :: o.1, o.2)
 
 /-- The projections of `y` at the start of `c` (variable, field), and the
 code after them. -/
-partial def projRun (y : Nat) : Code → List (Nat × Nat) × Code
+/-- A field taken twice (two reads of one structure field) ends the run:
+a field moves out once. -/
+partial def projRunGo (y : Nat) (seen : List Nat) : Code → List (Nat × Nat) × Code
   | .elet x (.proj z i) k =>
-    if z == y then
-      let (ps, r) := projRun y k
+    if z == y && !seen.contains i then
+      let (ps, r) := projRunGo y (i :: seen) k
       ((x, i) :: ps, r)
     else ([], .elet x (.proj z i) k)
   | c => ([], c)
+
+def projRun (y : Nat) (c : Code) : List (Nat × Nat) × Code := projRunGo y [] c
 
 def bitMask (ps : List (Nat × Nat)) : Nat := ps.foldl (fun m p => m + 2 ^ p.2) 0
 
