@@ -219,6 +219,60 @@ static inline int lee_unique_ctor(rv v) {
 }
 #define LEE_FIELD(v, i) (((lee_ctor_t *)(v))->f[i])
 void lee_free_shell(rv v, uint64_t mask);
+rv lee_take_shell(rv v, uint64_t mask);
+
+/* Inline fast paths of the small-object allocator (8-byte size classes;
+ * class k holds objects of k words): constructors of 1 to 3 fields, and
+ * freeing a cell whose fields were all moved out. */
+#ifdef LEE_PLAIN_MALLOC
+#define lee_ctor1(t, a) lee_ctor((t), 1, (a))
+#define lee_ctor2(t, a, b) lee_ctor((t), 2, (a), (b))
+#define lee_ctor3(t, a, b, c) lee_ctor((t), 3, (a), (b), (c))
+#define lee_free_shell_i(v, m) lee_free_shell((v), (m))
+#else
+extern void *lee_free_lists[];
+void *lee_cell_slow(uint32_t n);
+static inline lee_ctor_t *lee_cell(uint32_t tag, uint32_t n) {
+    void *p = lee_free_lists[n + 1];
+    if (p) lee_free_lists[n + 1] = *(void **)p;
+    else p = lee_cell_slow(n);
+    lee_ctor_t *c = (lee_ctor_t *)p;
+    c->h.rc = 1;
+    c->h.kind = LEE_CTOR;
+    c->h.tag = tag;
+    c->h.n = (uint16_t)n;
+    return c;
+}
+static inline rv lee_ctor1(uint32_t t, rv a) {
+    lee_ctor_t *c = lee_cell(t, 1);
+    c->f[0] = a;
+    return (rv)c;
+}
+static inline rv lee_ctor2(uint32_t t, rv a, rv b) {
+    lee_ctor_t *c = lee_cell(t, 2);
+    c->f[0] = a;
+    c->f[1] = b;
+    return (rv)c;
+}
+static inline rv lee_ctor3(uint32_t t, rv a, rv b, rv d) {
+    lee_ctor_t *c = lee_cell(t, 3);
+    c->f[0] = a;
+    c->f[1] = b;
+    c->f[2] = d;
+    return (rv)c;
+}
+static inline void lee_free_shell_i(rv v, uint64_t mask) {
+    uint32_t n = ((lee_obj *)v)->n;
+    if (n < 32 && mask == ((1ULL << n) - 1)) {
+        *(void **)v = lee_free_lists[n + 1];
+        lee_free_lists[n + 1] = (void *)v;
+    } else {
+        lee_free_shell(v, mask);
+    }
+}
+#endif
+void lee_drop_token(rv t);
+rv lee_ctor_at(rv t, uint32_t tag, uint32_t n, ...);
 
 #define LEE_BOTH_SMALL(a, b) (LEE_IS_SMALL(a) && LEE_IS_SMALL(b))
 #define LEE_V(a) ((uint64_t)((a) >> 2))

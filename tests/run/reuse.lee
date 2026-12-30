@@ -1,0 +1,52 @@
+-- Reuse of constructor cells in the native backend: a cell taken apart
+-- while unique is built again in place (Perceus reuse); output must match
+-- the VM, whether the cell is unique or shared.
+inductive T where
+  | leaf : T
+  | node : T → Nat → T → T
+
+-- A cons cell becomes a pair (another constructor, same size).
+def uncons : List Nat → Option (Nat × List Nat)
+  | [] => none
+  | x :: xs => some (x, xs)
+
+-- A node of three fields becomes a cons of two (does not fit).
+def flat : T → List Nat
+  | .leaf => []
+  | .node l v r => v :: (flat l ++ flat r)
+
+def mirror : T → T
+  | .leaf => .leaf
+  | .node l v r => .node (mirror r) (v * 2) (mirror l)
+
+def build : Nat → T
+  | 0 => .leaf
+  | n + 1 => .node (build n) n (if n % 2 == 0 then .leaf else build n)
+
+-- The token is freed before a tail call.
+def skipTo (k : Nat) : List Nat → List Nat
+  | [] => []
+  | x :: xs => if x == k then x :: xs else skipTo k xs
+
+def bump : List Nat → List Nat
+  | [] => []
+  | x :: xs => (x + 1) :: bump xs
+
+def main : IO Unit := do
+  let xs := List.range 10
+  IO.println (toString (uncons xs))
+  IO.println (toString (bump xs))
+  -- `xs` is shared here: no reuse, and it must be unchanged.
+  IO.println (toString (bump xs, xs))
+  IO.println (toString (skipTo 7 (bump xs)))
+  let t := build 6
+  IO.println (toString (flat (mirror t)))
+  IO.println (toString (flat t))
+  IO.println (toString ((List.range 100000).map (· * 3) |>.foldl (· + ·) 0))
+-- expect: (some (0, [1, 2, 3, 4, 5, 6, 7, 8, 9]))
+-- expect: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+-- expect: ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+-- expect: [7, 8, 9, 10]
+-- expect: [10, 8, 6, 4, 2, 0, 0, 4, 2, 0, 0, 8, 6, 4, 2, 0, 0, 4, 2, 0, 0]
+-- expect: [5, 4, 3, 2, 1, 0, 0, 2, 1, 0, 0, 4, 3, 2, 1, 0, 0, 2, 1, 0, 0]
+-- expect: 14999850000

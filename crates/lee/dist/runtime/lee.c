@@ -67,7 +67,8 @@ static void *obj_alloc(size_t size) { return xmalloc(size); }
 static void obj_release(void *p, size_t size) { (void)size; free(p); }
 #else
 #define NCLASS 32
-static void *free_lists[NCLASS + 1];
+void *lee_free_lists[NCLASS + 1];
+#define free_lists lee_free_lists
 
 static void *obj_alloc(size_t size) {
     size_t k = (size + 7) / 8;
@@ -165,6 +166,43 @@ void lee_free_shell(rv v, uint64_t mask) {
     for (uint32_t i = 0; i < c->h.n; i++)
         if (i >= 64 || !((mask >> i) & 1)) lee_dec(c->f[i]);
     obj_release((void *)v, obj_size(v));
+}
+
+static rv mk_ctor(uint32_t tag, uint32_t n);
+
+/* Reuse (Perceus): a unique constructor's cell, its fields `mask` moved
+ * out and the others dropped, kept as a token for a constructor built
+ * later; 0 when the cell is shared. */
+rv lee_take_shell(rv v, uint64_t mask) {
+    ctor_t *c = (ctor_t *)v;
+    for (uint32_t i = 0; i < c->h.n; i++)
+        if (i >= 64 || !((mask >> i) & 1)) lee_dec(c->f[i]);
+    return v;
+}
+
+void *lee_cell_slow(uint32_t n) { return obj_alloc(sizeof(ctor_t) + n * sizeof(rv)); }
+
+void lee_drop_token(rv t) {
+    if (t) obj_release((void *)t, obj_size(t));
+}
+
+/* A constructor in the token's cell when it has as many fields, else a
+ * new one (the token freed). */
+rv lee_ctor_at(rv t, uint32_t tag, uint32_t n, ...) {
+    va_list ap;
+    rv r;
+    if (t && ((ctor_t *)t)->h.n == n && tag < 4096) {
+        OBJ(t)->tag = tag;
+        r = t;
+    } else {
+        lee_drop_token(t);
+        if (n == 0) return LEE_TAG(tag);
+        r = mk_ctor(tag, n);
+    }
+    va_start(ap, n);
+    for (uint32_t i = 0; i < n; i++) ((ctor_t *)r)->f[i] = va_arg(ap, rv);
+    va_end(ap);
+    return r;
 }
 
 rv lee_persist(rv v) {
