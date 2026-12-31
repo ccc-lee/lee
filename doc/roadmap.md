@@ -649,6 +649,7 @@ flowchart LR
 | v2.27.0 ✅ | 電路：`Circuit.verilog` 共用子電路（每個節點一條 `wire`），CPU 的 Verilog 14 MB → 0.35 MB、yosys 3 GB → 164 MB | v2.27 |
 | v2.28.0 ✅ | `FloatArray`（不裝箱的 double 陣列，FFI 可收發）；陣列唯讀操作借用參數、小常數內嵌；`bench/matmul`：Lee 0.25 秒、Lean 0.22 | v2.28 |
 | v2.29.0 ✅ | `@[csimp]`；建構子重用的 C 內嵌（mapfold 約快 5–8%） | v2.29 |
+| v2.30.0 ✅ | 執行期：新的小物件從大塊依序配置；json 0.07（Lean 0.09）、quicksort 0.13（=）、matmul 0.22（=）、mapfold 0.15（Lean 0.12） | v2.30 |
 
 ### M0：專案骨架
 

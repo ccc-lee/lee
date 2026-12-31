@@ -71,12 +71,38 @@ static void obj_release(void *p, size_t size) { (void)size; free(p); }
 void *lee_free_lists[NCLASS + 1];
 #define free_lists lee_free_lists
 
+/* New small objects are carved one after another from large chunks, so
+ * that cells built in sequence (a list) are adjacent in memory: walking
+ * them again is cache- and prefetch-friendly, unlike blocks spread out by
+ * malloc. Chunks are never returned (freed objects go to the lists). */
+#define CHUNK (256 * 1024)
+static char *bump_ptr, *bump_end;
+
+static void *bump_alloc(size_t bytes) {
+    if ((size_t)(bump_end - bump_ptr) < bytes) {
+        /* The rest of the old chunk goes to the free list of its size. */
+        size_t rest = (size_t)(bump_end - bump_ptr) / 8;
+        if (rest >= 2 && rest <= NCLASS) {
+            *(void **)bump_ptr = free_lists[rest];
+            free_lists[rest] = bump_ptr;
+        }
+        bump_ptr = xmalloc(CHUNK);
+        bump_end = bump_ptr + CHUNK;
+    }
+    void *p = bump_ptr;
+    bump_ptr += bytes;
+    return p;
+}
+
 static void *obj_alloc(size_t size) {
     size_t k = (size + 7) / 8;
-    if (k <= NCLASS && free_lists[k]) {
-        void *p = free_lists[k];
-        free_lists[k] = *(void **)p;
-        return p;
+    if (k <= NCLASS) {
+        if (free_lists[k]) {
+            void *p = free_lists[k];
+            free_lists[k] = *(void **)p;
+            return p;
+        }
+        return bump_alloc(k * 8);
     }
     return xmalloc(k * 8);
 }
