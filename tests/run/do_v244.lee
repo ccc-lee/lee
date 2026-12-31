@@ -1,0 +1,77 @@
+-- v2.44 `do` additions (requests from leeos): `while`, `repeat`,
+-- `for x in ← e`, `let pat ← e | alt`, `return none` in a `for` of
+-- `Id.run`, an `else` that ends its line, `IO.exit : IO α`.
+import Std.DecEq
+
+def h (n : Nat) : IO (Option Nat) := pure (if n > 0 then some n else none)
+
+def f (n : Nat) : IO String := do
+  let some x ← h n | return "none"
+  let some y := (if x > 5 then some (x * 2) else none) | return s!"small {x}"
+  return s!"big {y}"
+
+def g (xs : List Nat) : Nat := Id.run do
+  let x :: _ := xs | return 0
+  let mut i := x
+  while i < 100 do
+    i := i * 2
+  let mut j := 0
+  repeat
+    j := j + 1
+    if j == 3 then break
+  return i + j
+
+def find (xs : List Nat) : Option Nat := Id.run do
+  for x in xs do
+    if x > 2 then return some x
+  return none
+
+def classify (n : Nat) : IO String := do
+  if n == 0 then return "zero" else
+  let m := n * 2
+  if m > 10 then return "big" else
+  return s!"small {m}"
+
+def items : IO (List Nat) := pure [1, 2]
+
+def never : IO Nat := IO.exit 0
+
+def main : IO Unit := do
+  IO.println (← f 0)
+  IO.println (← f 3)
+  IO.println (← f 7)
+  IO.println (toString (g []))
+  IO.println (toString (g [3]))
+  IO.println (toString (find [1, 5]))
+  IO.println (toString (find [1]))
+  IO.println (← classify 0)
+  IO.println (← classify 3)
+  IO.println (← classify 9)
+  for x in ← items do
+    IO.println (toString x)
+  IO.println (toString (decide (["a", "b"] = ["a", "b"])))
+  IO.println (toString (decide ("x" = "y")))
+  let mut k := 0
+  while k < 100000 do
+    k := k + 1
+  IO.println (toString k)
+  IO.println "end"
+  IO.exit 0
+  IO.println "unreachable"
+
+-- expect: none
+-- expect: small 3
+-- expect: big 14
+-- expect: 0
+-- expect: 195
+-- expect: (some 5)
+-- expect: none
+-- expect: zero
+-- expect: small 6
+-- expect: big
+-- expect: 1
+-- expect: 2
+-- expect: true
+-- expect: false
+-- expect: 100000
+-- expect: end

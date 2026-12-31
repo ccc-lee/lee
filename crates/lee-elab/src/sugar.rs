@@ -31,11 +31,11 @@ fn binder(name: &str, ty: Option<Expr>, pos: Pos) -> Binder {
     }
 }
 
-/// `throw e`, `IO.throw e`.
+/// `throw e`, `IO.throw e`, `IO.exit n`: no value to infer a type from.
 fn is_throw(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::App(f, _) => is_throw(f),
-        ExprKind::Ident(n, _) => n == "throw" || n == "IO.throw",
+        ExprKind::Ident(n, _) => matches!(n.as_str(), "throw" | "IO.throw" | "IO.exit" | "exit"),
         _ => false,
     }
 }

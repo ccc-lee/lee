@@ -524,7 +524,7 @@ opaque IO.writeFile (path contents : String) : IO Unit
 @[extern "IO.eprint"]
 opaque IO.eprint (s : String) : IO Unit
 @[extern "IO.exit"]
-opaque IO.exit (code : Nat) : IO Unit
+opaque IO.exitPrim (code : Nat) : IO Unit
 -- File system primitives (`IO.FS` in lib/core/IO.lee wraps them): each
 -- sets the error code that `IO.errno` reads (0: none) and `IO.errmsg`
 -- describes, and returns an empty result on an error.
@@ -596,6 +596,29 @@ def List.forIn {m : Type u → Type v} [Monad m] {α : Type w} {β : Type u}
   | x :: xs => Monad.bind (f x b) (fun r => (match r with
       | .done b => pure b
       | .yield b => List.forIn xs b f : m β))
+
+-- What `while c do …` and `repeat …` iterate over: runs the body until it
+-- says `done` (`break`). Structural in a fuel of 2^63 - 1 turns, so it is
+-- an ordinary total function (no loop runs that long).
+structure Loop where
+  mk ::
+
+def Loop.forInAux {m : Type u → Type v} [Monad m] {β : Type u}
+    (f : Unit → β → m (ForInStep β)) : Nat → β → m β
+  | 0, b => pure b
+  | fuel + 1, b =>
+    Monad.bind (f () b) (fun r => (match r with
+      | .done b => pure b
+      | .yield b => Loop.forInAux f fuel b : m β))
+
+def Loop.forIn {m : Type u → Type v} [Monad m] {β : Type u}
+    (_ : Loop) (b : β) (f : Unit → β → m (ForInStep β)) : m β :=
+  Loop.forInAux f 9223372036854775807 b
+
+-- Ends the program with the exit code; never returns, so it has any type
+-- `IO α` (leeos #11). As a statement of a `do` block it is `IO Unit`.
+def IO.exit {α : Type} [Inhabited α] (code : Nat) : IO α :=
+  IO.bind (IO.exitPrim code) (fun _ => IO.pure default)
 
 -- The identity monad, for `do` in pure code: `Id.run do …`.
 def Id (α : Type u) : Type u := α

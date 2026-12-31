@@ -1756,6 +1756,24 @@ impl<'e> Meta<'e> {
         let mut extra = Vec::new();
         collect_fvars(&t, &mut extra);
         extra.retain(|x| !ids.contains(x));
+        // A hole inside `t` applied to such a local only because it was
+        // made in a larger context (`?a xs y` for `none`'s type in a loop
+        // body) is pruned to `?a' xs` when it cannot depend on it (leeos
+        // #4); then the local is gone from `t`.
+        if !extra.is_empty() && t.has_mvar() {
+            let drop: Vec<u64> = extra
+                .iter()
+                .copied()
+                .filter(|x| self.locals.get(x).is_some_and(|d| d.val.is_none()))
+                .collect();
+            if !drop.is_empty() {
+                self.prune(&t, &drop);
+                t = self.instantiate(&t);
+                extra.clear();
+                collect_fvars(&t, &mut extra);
+                extra.retain(|x| !ids.contains(x));
+            }
+        }
         if !extra.is_empty() {
             let lets: Vec<u64> = extra
                 .iter()

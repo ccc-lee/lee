@@ -1,5 +1,5 @@
 /-!
-Decidable equality of lists, opt-in: `import Std.DecEq` (leecs #2).
+Decidable equality of lists and strings, opt-in: `import Std.DecEq` (leecs #2).
 
 It is not in the core because a library that decides equality classically
 (`Classical.propDecidable` as an instance) would then get two different
@@ -22,3 +22,10 @@ instance List.decEq {α : Type u} [d : DecidableEq α] : (xs ys : List α) → D
         (congrArg (fun (l : List α) => match l with | [] => x | z :: _ => z) e))
     | _, .isFalse h2 => .isFalse (fun e => h2
         (congrArg (fun (l : List α) => match l with | [] => xs | _ :: t => t) e))
+
+/-- Strings are equal when their characters are (leecs #2). -/
+instance String.decEq : (a b : String) → Decidable (a = b)
+  | ⟨xs⟩, ⟨ys⟩ =>
+    match List.decEq xs ys with
+    | .isTrue h => .isTrue (congrArg String.mk h)
+    | .isFalse h => .isFalse (fun e => h (congrArg String.data e))

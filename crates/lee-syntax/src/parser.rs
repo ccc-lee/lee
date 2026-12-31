@@ -3183,7 +3183,85 @@ impl Parser {
             }
             break;
         }
+        // `let pat ← e | alt`: the statements after it are its first arm.
+        for k in (0..stmts.len()).rev() {
+            if let DoStmt::Match { arms, .. } = &stmts[k] {
+                if arms.first().is_some_and(|a| a.1.is_empty()) {
+                    let mut rest = stmts.split_off(k + 1);
+                    if rest.is_empty() {
+                        rest.push(DoStmt::Expr(Expr {
+                            pos: first,
+                            kind: ExprKind::App(
+                                Box::new(Expr {
+                                    pos: first,
+                                    kind: ExprKind::Ident("pure".into(), None),
+                                }),
+                                vec![Arg::Pos(Expr {
+                                    pos: first,
+                                    kind: ExprKind::Ident("Unit.unit".into(), None),
+                                })],
+                            ),
+                        }));
+                    }
+                    if let DoStmt::Match { arms, .. } = &mut stmts[k] {
+                        arms[0].1 = rest;
+                    }
+                }
+            }
+        }
         Ok(stmts)
+    }
+
+    /// `let pat ← e | alt` or `let pat := e | alt` (leeos #10): a `match`
+    /// whose first arm, left empty here, `do_block` fills with the rest of
+    /// the block; `alt` runs when `e`'s result does not match. `None` (and
+    /// nothing consumed) when the statement is not of this form.
+    fn try_let_else(&mut self, pos: Pos) -> PResult<Option<DoStmt>> {
+        let (i0, frames0, pending0) = (self.i, self.frames.len(), self.pending.len());
+        let (ntd0, eic0) = (self.no_trailing_do, self.else_if_col);
+        let attempt = (|| -> PResult<Option<DoStmt>> {
+            let pat = self.pattern()?;
+            let lift = if self.is_larrow() {
+                true
+            } else if self.is_sym(":=") {
+                false
+            } else {
+                return Ok(None);
+            };
+            self.next();
+            let val = self.term()?;
+            if !self.eat_sym("|") {
+                return Ok(None);
+            }
+            let alt = self.do_stmt()?;
+            let discr = if lift {
+                Expr {
+                    pos: val.pos,
+                    kind: ExprKind::Lift(Box::new(val)),
+                }
+            } else {
+                val
+            };
+            Ok(Some(DoStmt::Match {
+                discrs: vec![discr],
+                arms: vec![
+                    (vec![pat], Vec::new(), pos),
+                    (vec![Pattern::Wild(pos)], vec![alt], pos),
+                ],
+                pos,
+            }))
+        })();
+        match attempt {
+            Ok(Some(st)) => Ok(Some(st)),
+            _ => {
+                self.i = i0;
+                self.frames.truncate(frames0);
+                self.pending.truncate(pending0);
+                self.no_trailing_do = ntd0;
+                self.else_if_col = eic0;
+                Ok(None)
+            }
+        }
     }
 
     fn do_stmt(&mut self) -> PResult<DoStmt> {
@@ -3192,6 +3270,11 @@ impl Parser {
             self.next();
             self.no_let_rec()?;
             let mutable = self.eat_kw("mut");
+            if !mutable {
+                if let Some(st) = self.try_let_else(pos)? {
+                    return Ok(st);
+                }
+            }
             if self.is_sym("⟨") || self.is_sym("(") {
                 let pat = self.pattern_atom()?;
                 if self.is_larrow() {
@@ -3289,6 +3372,49 @@ impl Parser {
                 pos,
             });
         }
+        // `while c do body` and `repeat body`: a `for` over `Loop.mk`, which
+        // runs until `break` (leeos #5). Only at the start of a statement,
+        // and not when the word is assigned or bound (`while := …`).
+        let loop_word = |p: &Self, w: &str| {
+            p.is_kw(w)
+                && !matches!(
+                    p.peek_at(1),
+                    Tok::Sym(":=") | Tok::Sym("←") | Tok::Sym("<-")
+                )
+        };
+        if loop_word(self, "while") || loop_word(self, "repeat") {
+            let is_while = self.is_kw("while");
+            self.next();
+            let cond = if is_while {
+                let saved = std::mem::replace(&mut self.no_trailing_do, true);
+                let c = self.term();
+                self.no_trailing_do = saved;
+                let c = c?;
+                self.expect_kw("do")?;
+                Some(c)
+            } else {
+                None
+            };
+            let body = self.do_block()?;
+            let body = match cond {
+                Some(cond) => vec![DoStmt::If {
+                    cond,
+                    then: body,
+                    els: Some(vec![DoStmt::Break(pos)]),
+                    pos,
+                }],
+                None => body,
+            };
+            return Ok(DoStmt::For {
+                pat: Pattern::Wild(pos),
+                coll: Expr {
+                    pos,
+                    kind: ExprKind::Ident("Loop.mk".into(), None),
+                },
+                body,
+                pos,
+            });
+        }
         if let Tok::Ident(n) = self.peek().clone() {
             if !KEYWORDS.contains(&n.as_str()) {
                 if matches!(self.peek_at(1), Tok::Sym("←") | Tok::Sym("<-")) {
@@ -3347,11 +3473,22 @@ impl Parser {
             self.with_frame(ex, |p| p.expect_kw("then"))?;
             let then = self.with_frame(ex, |p| p.do_branch())?;
             let els = if self.with_frame(ex, |p| Ok(p.is_kw("else")))? {
+                let else_line = self.raw().pos.line;
                 self.with_frame(ex, |p| {
                     p.next();
                     Ok(())
                 })?;
-                if self.is_kw("if") {
+                // `… else` ending a line, the rest at the `if`'s column: the
+                // rest of the block is the `else` branch (leeos #6).
+                let t = self.raw();
+                if t.tok != Tok::Eof && t.pos.line > else_line && t.pos.col == col {
+                    let f = Frame {
+                        min_col: col,
+                        exc_col: None,
+                        start: None,
+                    };
+                    Some(self.with_frame(f, |p| p.do_block())?)
+                } else if self.is_kw("if") {
                     self.else_if_col = Some(col);
                     Some(vec![self.do_stmt()?])
                 } else {
@@ -3390,10 +3527,23 @@ impl Parser {
             self.next();
             let pat = self.pattern()?;
             self.expect_kw("in")?;
+            // `for x in ← e do`: the result of running `e`, as `(← e)` (leeos #15).
+            let lift = if self.is_larrow() {
+                self.next();
+                true
+            } else {
+                false
+            };
             let saved = std::mem::replace(&mut self.no_trailing_do, true);
             let coll = self.term();
             self.no_trailing_do = saved;
-            let coll = coll?;
+            let mut coll = coll?;
+            if lift {
+                coll = Expr {
+                    pos: coll.pos,
+                    kind: ExprKind::Lift(Box::new(coll)),
+                };
+            }
             self.expect_kw("do")?;
             let body = self.do_block()?;
             return Ok(DoStmt::For {

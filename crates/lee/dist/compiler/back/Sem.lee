@@ -214,6 +214,9 @@ def runPrim (p : String) (args : List Val) : E Val :=
   | "IO.println", [a, _] => do
     let s ← need p (strOf a)
     emit (s ++ "\n")
+  | "IO.exit", [c, _] => do
+    let k ← need p (natOf c)
+    fail ("exit " ++ toString k)
   | _, _ => fail ("runtime error: the evaluator has no primitive `" ++ p ++ "`")
 
 /-! ## Evaluation -/
@@ -320,6 +323,9 @@ def main : IO Unit := do
     let r := runMain text
     IO.print r.1
     match r.2 with
-    | some m => IO.println ("error: " ++ m)
+    | some m =>
+      -- `IO.exit k` ends the evaluation as an error `exit k`.
+      if m.startsWith "exit " then IO.exit ((m.drop 5).toNat!)
+      else IO.println ("error: " ++ m)
     | none => pure ()
   | _ => IO.println "usage: lee run compiler/back/Sem.lee IN.ir"

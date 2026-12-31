@@ -259,6 +259,9 @@ Lee 這邊只做：
 - v1.6 的 freestanding、`volatile`、inline assembly、QEMU 執行等語言與工具鏈功能
 - v1.8 穩定的 `Models.RiscV`、`models/platform` API；v1.9 的定理 ②④（編譯器與 RTL 的語意保持）
 - leeos 的需求清單（`leeos/doc/lee-requests.md`）中屬於 Lee 的項目
+  - [x] v2.44：`while`、`repeat`、`for x in ← e`、`let some x ← e | alt`、行尾 `else`、`Id.run` 的 `for` 裡 `return none`、`IO.exit : IO α`、`DecidableEq String`；`s!"{← g}"` 在 `do` 裡本來就可以
+  - [ ] 相互結構遞迴：`where` 輔助函式呼叫外層函式（leeda）、`mutual` 裡的非 `partial` `def`。現在只有 `partial def` 可以；計畫：整組編成一個以標籤分派的函式，用 `sizeOf` 量度的良基遞迴，再為每個成員產生定義與方程式。Lee 還沒有 `sizeOf`，所以成本高；目前的需求只是方便（`partial def` 可以跑），等有證明需求時再做
+  - 不做（v2.44）：`ByteArray`。Lee 的二進位檔 API 是 `IO.FS.readBinFile`／`writeBinFile`，用 `Array UInt8`，結果是 `Except`
 
 既有的 `lib/Os`、`runtime/virt` 與 `tests/virt` 留在 Lee 當作範例與回歸測試，不再擴充；leeos 需要時可搬過去。
 
