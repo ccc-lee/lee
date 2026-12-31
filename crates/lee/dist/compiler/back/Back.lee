@@ -1003,6 +1003,8 @@ def cArgTys (c : Char) : List String :=
   else if c == 's' then ["const char *"]
   else if c == 'b' then ["const uint8_t *", "uint64_t"]
   else if c == 'd' then ["const double *", "uint64_t"]
+  else if c == 'q' then ["const uint64_t *", "uint64_t"]
+  else if c == 'g' then ["double"]
   else if c == 'p' then ["const void *"]
   else ["uint64_t"]
 
@@ -1016,6 +1018,8 @@ def cRetTy (c : Char) : String :=
   else if c == 's' then "const char *"
   else if c == 'b' then "uint8_t *"
   else if c == 'd' then "double *"
+  else if c == 'q' then "uint64_t *"
+  else if c == 'g' then "double"
   else if c == 'u' then "void"
   else "uint64_t"
 
@@ -1045,7 +1049,10 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
     ++ String.join ((ks.filter (fun p => p.2 == 'd')).map (fun p =>
       "uint64_t n" ++ toString p.1 ++ "; const double *d" ++ toString p.1 ++ " = lee_ffi_floats_arg("
         ++ a p.1 ++ ", &n" ++ toString p.1 ++ "); "))
-    ++ (if ret == 'b' || ret == 'd' then "uint64_t rn = 0; " else "")
+    ++ String.join ((ks.filter (fun p => p.2 == 'q')).map (fun p =>
+      "uint64_t n" ++ toString p.1 ++ "; uint64_t *w" ++ toString p.1 ++ " = lee_ffi_words_arg("
+        ++ a p.1 ++ ", &n" ++ toString p.1 ++ "); "))
+    ++ (if ret == 'b' || ret == 'd' || ret == 'q' then "uint64_t rn = 0; " else "")
   -- `Array UInt8`: a pointer and a length; as a result, the length's address last.
   let cargs := ks.foldr (fun p acc =>
     if p.2 == 's' then ("s" ++ toString p.1) :: acc
@@ -1053,11 +1060,13 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
     else if p.2 == 'p' then ("b" ++ toString p.1) :: acc
     else if p.2 == 'b' then ("b" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
     else if p.2 == 'd' then ("d" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
+    else if p.2 == 'q' then ("w" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
+    else if p.2 == 'g' then ("lee_f_of(" ++ a p.1 ++ ")") :: acc
     else if p.2 == 'r' then ("(void *)(uintptr_t)lee_ffi_arg(" ++ a p.1 ++ ")") :: acc
     else if p.2 == 'o' then ("lee_ffi_arg(" ++ a p.1 ++ ") != 0") :: acc
     else ("lee_ffi_arg(" ++ a p.1 ++ ")") :: acc)
-    (if ret == 'b' || ret == 'd' then ["&rn"] else [])
-  let ctys := (argc.map cArgTys).foldr (· ++ ·) (if ret == 'b' || ret == 'd' then ["uint64_t *"] else [])
+    (if ret == 'b' || ret == 'd' || ret == 'q' then ["&rn"] else [])
+  let ctys := (argc.map cArgTys).foldr (· ++ ·) (if ret == 'b' || ret == 'd' || ret == 'q' then ["uint64_t *"] else [])
   -- Lee does not know what a pointer argument points to (`uint64_t *`,
   -- `struct point *`): such a function is declared without a parameter
   -- list, which its definition is compatible with whatever the pointers'
@@ -1067,17 +1076,21 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
   let cname := sym
   let post := String.join (strs.map (fun p => "free(s" ++ toString p.1 ++ "); "))
     ++ String.join (byts.map (fun p => "free(b" ++ toString p.1 ++ "); "))
+    ++ String.join ((ks.filter (fun p => p.2 == 'q')).map (fun p => "free(w" ++ toString p.1 ++ "); "))
     ++ String.join ((ks.filter (fun p => p.2 == 'f' || p.2 == 'd')).map (fun p => "lee_dec(" ++ a p.1 ++ "); "))
   let result :=
     if ret == 's' then "lee_ffi_str_ret(r)"
     else if ret == 'b' then "lee_ffi_bytes_ret(r, rn)"
     else if ret == 'd' then "lee_ffi_floats_ret(r, rn)"
+    else if ret == 'q' then "lee_ffi_words_ret(r, rn)"
+    else if ret == 'g' then "lee_f_box(r)"
     else if ret == 'u' then "((void)r, LEE_UNIT)"
     else "lee_ffi_ret(r)"
   let callE := cname ++ "(" ++ ", ".intercalate cargs ++ ")"
   let callS :=
     if ret == 'u' then callE ++ "; uint64_t r = 0; "
-    else if ret == 's' || ret == 'b' || ret == 'd' || ret == 'r' then "uint64_t r = (uint64_t)(uintptr_t)" ++ callE ++ "; "
+    else if ret == 'g' then "double r = " ++ callE ++ "; "
+    else if ret == 's' || ret == 'b' || ret == 'd' || ret == 'q' || ret == 'r' then "uint64_t r = (uint64_t)(uintptr_t)" ++ callE ++ "; "
     else "uint64_t r = (uint64_t)" ++ callE ++ "; "
   let o := line o ("extern " ++ cRetTy ret ++ " " ++ cname ++ "(" ++ proto ++ ")"
     ++ ";")

@@ -71,8 +71,8 @@ flowchart LR
   - [x] v2.29：`@[csimp]`（像 Lean：定理 `f x₁ … xₙ = g x₁ … xₙ` 讓編譯後的程式執行 `g`，由核心檢查，不增加信任）；`ctorAt` 的重用在 C 裡內嵌（`lee_ctor_at1/2/3`），mapfold 約快 5–8%
   - [x] v2.30：新的小物件從 256 KB 大塊依序切出（以前每個都 `malloc`，位址分散）：json 0.11 → 0.07（Lean 0.09）、quicksort 0.15 → 0.13（Lean 0.13）、mapfold 0.18 → 0.15（Lean 0.12）、matmul 0.25 → 0.22（Lean 0.22）、floats 0.03
   - [ ] 試過以 `@[csimp]` 把 `List.map`／`filter` 換成尾遞迴版（累積後反轉，像 Lean 的 `mapTR`）：mapfold 反而 0.18 → 0.9 秒。原因是記憶體位置：多兩次走訪，且 filter 釋放的格子經 LIFO 空閒串列被打散，硬體預取失效。Lean 的配置器保留了位置。v2.30 的大塊配置後重試仍是 0.64 秒：剩下的是空閒串列 LIFO 重用的順序，要按頁的空閒串列才可能解決；做好後長串列也不再需要深堆疊
-  - [ ] leeai #2 的另一半：`@[extern_c]` 收發 `Array Nat`
-  - [ ] `@[extern_c]` 的純量 `Float` 參數與結果：VM 以整數暫存器呼叫 C，double 要走浮點暫存器，需要另一條呼叫路徑
+  - [x] v2.31： leeai #2 的另一半：`@[extern_c]` 收發 `Array Nat`
+  - [x] v2.31： `@[extern_c]` 的純量 `Float` 參數與結果：VM 以整數暫存器呼叫 C，double 要走浮點暫存器，需要另一條呼叫路徑
   - [ ] 還沒做：借用推論（唯讀參數不增減計數）、`List.range`／`map`／`filter` 的融合；~~Float 在非尾呼叫之間仍要 box~~（v2.26：每個回傳都是 Float 的函數有回傳 C `double` 的版本 `name_d`，結果只進 Float 運算的呼叫直接用它；互相遞迴的函數一起算。floats 0.05 → 0.04 秒，Lean 0.03–0.04）
 - [ ] 編譯速度：量 `lee check`／`lee build` 與 Lean 在同等檔案上的時間，找出熱點
   - [x] v2.22：遞迴定理的證明也進證明快取（結果同樣是一個核心項，核心照樣重新檢查）；定理不再產生執行期本體；核心的表格（運算式雜湊、`infer`／`whnf` 快取、環境）改用 Fx 雜湊（SipHash 原本是最大的單一成本）。`lib/Std/Int.lee` 快取熱時 5.5 → 1.9 秒；空檔案 0.25 → 0.22 秒（Lean 0.11）。`LEE_TIME=1` 印出前導各部分的時間

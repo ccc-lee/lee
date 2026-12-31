@@ -2585,6 +2585,27 @@ rv lee_ffi_bytes_ret(uint64_t p, uint64_t len) {
     return (rv)t;
 }
 
+/* An array of numbers below 2^64 as a `malloc`ed `uint64_t` buffer for C
+   (consumes the array); the caller frees it. */
+uint64_t *lee_ffi_words_arg(rv a, uint64_t *len) {
+    arr_t *t = as_arr(a);
+    uint64_t *w = xmalloc((t->size ? t->size : 1) * sizeof(uint64_t));
+    for (size_t i = 0; i < t->size; i++)
+        if (!to_u64(t->a[i], &w[i])) lee_panic("ffi: an array element does not fit in 64 bits");
+    *len = t->size;
+    lee_dec(a);
+    return w;
+}
+
+/* A C function's `malloc`ed buffer of `len` words as an array; frees it. */
+rv lee_ffi_words_ret(uint64_t p, uint64_t len) {
+    uint64_t *w = (uint64_t *)(uintptr_t)p;
+    arr_t *t = mk_arr(w ? len : 0);
+    for (uint64_t i = 0; w && i < len; i++) t->a[t->size++] = lee_ffi_ret(w[i]);
+    free(w);
+    return (rv)t;
+}
+
 /* A float array's doubles for C, not copied: valid during the call (the
    wrapper drops the array after it). */
 const double *lee_ffi_floats_arg(rv a, uint64_t *len) {

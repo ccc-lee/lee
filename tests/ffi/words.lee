@@ -1,0 +1,23 @@
+-- `Array Nat` and `Array UInt64` across the FFI (leeai #2): C gets
+-- `const uint64_t *` and a length, and returns a `malloc`ed buffer with its
+-- length written through a last `uint64_t *` (tests/ffi/words.c).
+
+@[extern_c "lee_test_wsum"]
+def wsum (a : Array Nat) : UInt64 := UInt64.ofNat (a.foldl (· + ·) 0)
+
+@[extern_c "lee_test_wdouble"]
+def wdouble (a : Array UInt64) : Array UInt64 := a.map (fun x => x + x)
+
+@[extern_c "lee_test_wiota"]
+def wiota (n : UInt64) : Array Nat := Array.range n.toNat
+
+def main : IO Unit := do
+  IO.println (toString (wsum #[1, 2, 3, 18446744073709551610]).toNat)
+  IO.println (toString ((wdouble #[UInt64.ofNat 5, UInt64.ofNat 9223372036854775808]).map (·.toNat)))
+  IO.println (toString (wiota (UInt64.ofNat 4)))
+  IO.println (toString (wiota (UInt64.ofNat 0)))
+
+-- expect: 0
+-- expect: #[10, 0]
+-- expect: #[0, 1, 2, 3]
+-- expect: #[]

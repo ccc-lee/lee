@@ -77,6 +77,8 @@ rv lee_ffi_str_ret(uint64_t p);
 uint8_t *lee_ffi_bytes_arg(rv a, uint64_t *len);
 rv lee_ffi_bytes_ret(uint64_t p, uint64_t len);
 const double *lee_ffi_floats_arg(rv a, uint64_t *len);
+uint64_t *lee_ffi_words_arg(rv a, uint64_t *len);
+rv lee_ffi_words_ret(uint64_t p, uint64_t len);
 rv lee_ffi_floats_ret(uint64_t p, uint64_t len);
 /* Calls a Lee function handed to C (`@[extern_c]` argument of type
    `UInt64 → … → UInt64`) with `n` numbers; the handle is valid during

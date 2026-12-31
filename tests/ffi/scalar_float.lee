@@ -1,0 +1,22 @@
+-- A `Float` argument or result of `@[extern_c]` is a C `double`, passed in
+-- floating-point registers, mixed freely with integers (tests/ffi/scalar_float.c).
+
+@[extern_c "lee_test_fma"]
+def fma (a : Float) (k : UInt64) (b : Float) : Float := a * Float.ofNat k.toNat + b
+
+@[extern_c "lee_test_floor"]
+def floorN (x : Float) : UInt64 := UInt64.ofNat x.floor.toNat
+
+@[extern_c "lee_test_half"]
+def half (x : Float) : Float := x / 2.0
+
+def main : IO Unit := do
+  IO.println (toString (fma 1.5 4 0.25))
+  IO.println (toString (floorN 7.9).toNat)
+  IO.println (toString (half 3.0))
+  IO.println (toString (half (fma 2.0 3 (-1.0))))
+
+-- expect: 6.25
+-- expect: 7
+-- expect: 1.5
+-- expect: 2.5

@@ -40,6 +40,11 @@ pub struct Sig {
     pub io: bool,
 }
 
+/// A pointer and a length as an argument (a third word as a result).
+fn has_len(c: u8) -> bool {
+    matches!(c, b'b' | b'd' | b'q')
+}
+
 impl Sig {
     pub fn parse(codes: &str) -> Option<Sig> {
         let (a, r) = codes.split_once('>')?;
@@ -51,21 +56,30 @@ impl Sig {
         if !args.iter().all(|c| {
             matches!(
                 c,
-                b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'b' | b'd' | b'f' | b'p'
+                b'n' | b'1'
+                    | b'2'
+                    | b'4'
+                    | b'o'
+                    | b'r'
+                    | b's'
+                    | b'b'
+                    | b'd'
+                    | b'q'
+                    | b'g'
+                    | b'f'
+                    | b'p'
             )
         }) {
             return None;
         }
         let ret = match r.as_bytes() {
-            [c @ (b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'u' | b'b' | b'd')] => *c,
+            [c @ (b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'u' | b'b' | b'd' | b'q'
+            | b'g')] => *c,
             _ => return None,
         };
         // A byte array takes two words, and as a result a third (`len *`).
-        let words = args
-            .iter()
-            .map(|&c| 1 + (c == b'b' || c == b'd') as usize)
-            .sum::<usize>()
-            + (ret == b'b' || ret == b'd') as usize;
+        let words =
+            args.iter().map(|&c| 1 + has_len(c) as usize).sum::<usize>() + has_len(ret) as usize;
         if words > MAX_ARGS {
             return None;
         }
@@ -125,6 +139,10 @@ pub enum Arg {
     Ptr(Vec<u8>),
     /// `const double *`, then the length.
     Floats(Vec<f64>),
+    /// `const uint64_t *`, then the length.
+    Words(Vec<u64>),
+    /// A `double`.
+    Float(f64),
 }
 
 /// A C function's result, by its signature.
@@ -134,6 +152,7 @@ pub enum Ret {
     Unit,
     Bytes(Vec<u8>),
     Floats(Vec<f64>),
+    Words(Vec<u64>),
 }
 
 extern "C" {
@@ -144,6 +163,7 @@ extern "C" {
 pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
     let sig = sig(i);
     let mut words: Vec<u64> = Vec::new();
+    let mut floats: Vec<f64> = Vec::new();
     for a in args {
         match a {
             Arg::Num(n) => words.push(*n),
@@ -157,14 +177,19 @@ pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
                 words.push(f.as_ptr() as u64);
                 words.push(f.len() as u64);
             }
+            Arg::Words(w) => {
+                words.push(w.as_ptr() as u64);
+                words.push(w.len() as u64);
+            }
+            Arg::Float(f) => floats.push(*f),
         }
     }
     // A byte-array result: its length comes back through this word.
     let mut out_len: u64 = 0;
-    if sig.ret == b'b' || sig.ret == b'd' {
+    if has_len(sig.ret) {
         words.push(&mut out_len as *mut u64 as u64);
     }
-    let r = call(i, &words)?;
+    let r = call(i, &words, &floats, sig.ret == b'g')?;
     if sig.io {
         // What the C function printed goes out before what Lee prints next.
         // SAFETY: fflush(NULL) flushes every C output stream.
@@ -211,6 +236,23 @@ pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
                 Ret::Floats(v)
             }
         }
+        b'q' => {
+            if r == 0 {
+                Ret::Words(Vec::new())
+            } else {
+                let p = r as usize as *mut u64;
+                // SAFETY: as for `b'd'`, with `out_len` 64-bit words.
+                let v = unsafe { std::slice::from_raw_parts(p, out_len as usize) }.to_vec();
+                unsafe { free(p as *mut c_void) };
+                Ret::Words(v)
+            }
+        }
+        // A Float is its bits; every NaN is the one NaN Lee's operations make.
+        b'g' => Ret::Num(if f64::from_bits(r).is_nan() {
+            0x7ff8_0000_0000_0000
+        } else {
+            r
+        }),
         // A narrower C result leaves the register's upper bits unspecified.
         b'1' => Ret::Num(r & 0xff),
         b'2' => Ret::Num(r & 0xffff),
@@ -347,7 +389,73 @@ fn resolve(i: u32) -> Result<usize, String> {
 }
 
 /// Calls C function `i` with `uint64_t` arguments.
-pub fn call(i: u32, a: &[u64]) -> Result<u64, String> {
+/// Integer and floating-point arguments travel in separate registers
+/// (arm64 and x86-64 System V number each kind on its own), so one call
+/// with 8 of each serves every mix: the callee reads the ones it takes. A
+/// `double` result (`float_ret`) comes back as its bits.
+pub fn call(i: u32, a: &[u64], f: &[f64], float_ret: bool) -> Result<u64, String> {
+    if !f.is_empty() || float_ret {
+        let p = resolve(i)?;
+        if a.len() > MAX_ARGS || f.len() > MAX_ARGS {
+            return Err(format!("ffi: at most {MAX_ARGS} arguments of each kind"));
+        }
+        let mut x = [0u64; 8];
+        x[..a.len()].copy_from_slice(a);
+        let mut d = [0f64; 8];
+        d[..f.len()].copy_from_slice(f);
+        type FI = extern "C" fn(
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+        ) -> u64;
+        type FD = extern "C" fn(
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            u64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+        ) -> f64;
+        // SAFETY: as below; the declaration states the C types, and the
+        // registers the function does not take are ignored by it.
+        unsafe {
+            return Ok(if float_ret {
+                std::mem::transmute::<usize, FD>(p)(
+                    x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], d[0], d[1], d[2], d[3], d[4],
+                    d[5], d[6], d[7],
+                )
+                .to_bits()
+            } else {
+                std::mem::transmute::<usize, FI>(p)(
+                    x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], d[0], d[1], d[2], d[3], d[4],
+                    d[5], d[6], d[7],
+                )
+            });
+        }
+    }
     let p = resolve(i)?;
     type F0 = extern "C" fn() -> u64;
     // SAFETY: the declaration `@[extern_c]` states that the symbol is a C

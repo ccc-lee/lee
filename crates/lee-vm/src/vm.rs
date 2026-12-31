@@ -1375,6 +1375,29 @@ impl Machine {
                         args.push(crate::ffi::Arg::Num(fns.len() as u64));
                         continue;
                     }
+                    if *c == b'g' {
+                        args.push(crate::ffi::Arg::Float(f64::from_bits(
+                            self.bits_arg(base, k)?,
+                        )));
+                        continue;
+                    }
+                    if *c == b'q' {
+                        let items = self.stack[base + k]
+                            .clone()
+                            .into_array()
+                            .ok_or_else(|| "runtime error: expected an array".to_string())?;
+                        let mut ws = Vec::with_capacity(items.len());
+                        for v in items.iter() {
+                            ws.push(v.to_big().and_then(|n| n.to_u64()).ok_or_else(|| {
+                                format!(
+                                    "ffi: an array element passed to `{}` does not fit in 64 bits",
+                                    crate::ffi::symbol(i)
+                                )
+                            })?);
+                        }
+                        args.push(crate::ffi::Arg::Words(ws));
+                        continue;
+                    }
                     if *c == b'd' {
                         let items = self.stack[base + k]
                             .clone()
@@ -1477,6 +1500,11 @@ impl Machine {
                     crate::ffi::Ret::Unit => Value::Tag(0),
                     crate::ffi::Ret::Bytes(b) => Value::Array(std::rc::Rc::new(
                         b.into_iter().map(|x| Value::Nat(x as u64)).collect(),
+                    )),
+                    crate::ffi::Ret::Words(w) => Value::Array(std::rc::Rc::new(
+                        w.into_iter()
+                            .map(|x| Value::nat(lee_core::bignum::BigNat::from_u64(x)))
+                            .collect(),
                     )),
                     // A float array is a `Value::Array` of Floats (their bits).
                     crate::ffi::Ret::Floats(f) => Value::Array(std::rc::Rc::new(
