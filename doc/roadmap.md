@@ -653,6 +653,7 @@ flowchart LR
 | v2.31.0 ✅ | `@[extern_c]`：純量 `Float`、`Array Nat`／`Array UInt64`（leeai #2） | v2.31 |
 | v2.32.0 ✅ | 執行期：按頁的空閒串列；尾遞迴 `List.map`／`filter`（`@[csimp]`）；mapfold 0.12–0.13（Lean 0.13） | v2.32 |
 | v2.33.0 ✅ | `lee build` 快取預先編譯的執行期（每次建置省 0.22 秒；建置 0.3–0.6 秒，與 Lean 相當） | v2.33 |
+| v2.34.0 ✅ | `lee run -O`（原生編譯後執行：mapfold 0.77 秒，VM 11.5、`lean --run` 4.2）；安裝時預先建好原生後端 | v2.34 |
 
 ### M0：專案骨架
 

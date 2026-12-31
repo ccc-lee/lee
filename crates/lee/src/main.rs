@@ -48,6 +48,8 @@ commands:
   dump --ir FILE             print the erased program reachable from `main`
   run FILE [ARGS...]         check and run a file on the VM; in a project,
                              `lee run -- ARGS...`
+  run -O FILE [ARGS]         compile natively (as build, into the cache) and
+                             run that: much faster than the VM; only `main`
   build [-o OUT] FILE        compile a file to an executable: the Lee backend
                              (compiler/back) turns `dump --ir` into C, then cc
   build --target riscv64 FILE  cross-compile for bare RISC-V 64 with
@@ -116,6 +118,8 @@ struct Opts {
     project_out: Option<String>,
     /// `lee build`'s own backend: the project's `[ffi]` is not for it.
     backend: bool,
+    /// `lee run -O`: compile natively (as `lee build`) and run that.
+    native: bool,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -134,6 +138,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         target: None,
         project_out: None,
         backend: false,
+        native: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -141,6 +146,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--no-eval" => o.no_eval = true,
             "--eval-last" => o.eval_last = true,
             "--all-errors" => o.all_errors = true,
+            "-O" => o.native = true,
             "--eval-from" => {
                 let n = it.next().ok_or("`--eval-from` needs a line number")?;
                 o.eval_from = Some(
@@ -389,6 +395,7 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
     if fresh {
         return Ok(exe);
     }
+    eprintln!("lee build: building the native backend (once per Lee version)…");
     let _ = std::fs::create_dir_all(home.join("target"));
     // Build beside the final name, then rename, so that concurrent builds
     // never see a partial executable.
@@ -408,6 +415,7 @@ fn native_backend(home: &std::path::Path) -> Result<std::path::PathBuf, ExitCode
         target: None,
         project_out: None,
         backend: true,
+        native: false,
     };
     let c = build_with(&o, home, None);
     if c != ExitCode::SUCCESS {
@@ -527,6 +535,7 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
                 target: None,
                 project_out: None,
                 backend: true,
+                native: false,
                 files: vec![home
                     .join("compiler/back/Back.lee")
                     .to_string_lossy()
@@ -707,6 +716,47 @@ fn ffi_libs(o: &Opts) -> Result<Vec<String>, String> {
         libs.push(lib.to_string_lossy().into_owned());
     }
     Ok(libs)
+}
+
+/// `lee run -O FILE`: build the program natively (as `lee build`, into
+/// the cache: `~/.lee/cache/run/`) and run the executable, which is much
+/// faster than the VM for programs that compute. Only `main` runs (no
+/// `#eval`).
+fn run_native(mut o: Opts, prog_args: Vec<String>) -> ExitCode {
+    use std::hash::{Hash, Hasher};
+    let Some(dir) = toolchain::cache_dir() else {
+        eprintln!("lee run -O: needs the cache (LEE_CACHE_DIR is empty)");
+        return ExitCode::from(2);
+    };
+    let file = std::fs::canonicalize(&o.files[0]).unwrap_or_else(|_| o.files[0].clone().into());
+    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    file.hash(&mut hs);
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dir = dir.join("run").join(format!("{:016x}", hs.finish()));
+    let _ = std::fs::create_dir_all(&dir);
+    let exe = dir.join(stem);
+    o.out = Some(exe.to_string_lossy().into_owned());
+    let h = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || build(&o))
+        .expect("spawn");
+    let c = h.join().unwrap_or(ExitCode::from(3));
+    if c != ExitCode::SUCCESS {
+        return c;
+    }
+    match std::process::Command::new(&exe).args(&prog_args).status() {
+        Ok(st) => match st.code() {
+            Some(k) => ExitCode::from(k as u8),
+            None => ExitCode::from(1),
+        },
+        Err(e) => {
+            eprintln!("lee run -O: cannot run {}: {e}", exe.display());
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
@@ -1286,6 +1336,9 @@ fn real_main() -> ExitCode {
                 args_from += 1;
             }
             let prog_args: Vec<String> = rest[args_from.min(rest.len())..].to_vec();
+            if o.native {
+                return run_native(o, prog_args);
+            }
             // Deep recursion in erasure and in freeing long lists needs room.
             let h = std::thread::Builder::new()
                 .stack_size(1 << 30)

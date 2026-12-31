@@ -789,3 +789,29 @@ fn trace_state_with_cache() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// `lee run -O FILE ARGS`: built natively into the cache and run; the
+/// arguments reach `main`, and its exit code is `lee`'s.
+#[test]
+fn run_native() {
+    let _lock = shared();
+    if !has_cc() {
+        eprintln!("no C compiler: run -O skipped");
+        return;
+    }
+    let f = root().join("run_native/args.lee");
+    let o = Command::new(env!("CARGO_BIN_EXE_lee"))
+        .args(["run", "-O"])
+        .arg(&f)
+        .args(["a", "b c"])
+        .current_dir(root().join(".."))
+        .output()
+        .expect("spawn lee");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "[a, b c]\n");
+    assert_eq!(
+        o.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}

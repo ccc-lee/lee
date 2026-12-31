@@ -1,0 +1,4 @@
+-- `lee run -O`: built natively and run, with the program's arguments and exit code.
+def main (args : List String) : IO UInt32 := do
+  IO.println (toString args)
+  return 3

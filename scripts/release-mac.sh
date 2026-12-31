@@ -24,6 +24,12 @@ done
 
 # The sister projects use the `lee` on PATH: install the release locally.
 cargo install -q --path crates/lee --locked && echo "installed $(~/.cargo/bin/lee --version)"
+# Build the native backend (and the cached runtime) now, not on the first
+# `lee build` (about 15 s once per version).
+warm=$(mktemp -d)
+printf 'def main : IO Unit := IO.println "ok"\n' > "$warm/w.lee"
+~/.cargo/bin/lee build "$warm/w.lee" -o "$warm/w" >/dev/null && echo "native backend ready"
+rm -rf "$warm"
 
 # Cargo never deletes old build output; each release leaves a full copy.
 scripts/clean-target.sh
