@@ -32,6 +32,10 @@ parameter used only as a Float stays a double across the loop.
 v2.23: the allocator's fast path inlined into the generated C, and reuse
 of a unique constructor cell by a constructor built right after it.
 
+v2.32: small objects live in 64 KB pages of one size with their own free
+lists, and `List.map`/`filter` compile to tail-recursive loops: mapfold
+0.12–0.13 s against Lean's 0.13 (measured side by side, machine loaded).
+
 v2.30: new small objects are carved in sequence from large chunks (they
 were separate `malloc` blocks), so a list's cells are adjacent. Measured
 with other jobs running (Lean's mapfold 0.12 then, 0.15 on a quiet machine).

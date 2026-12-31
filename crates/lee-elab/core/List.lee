@@ -81,6 +81,48 @@ def reverseAux {α : Type u} : List α → List α → List α
 -- The elements in reverse order.
 def reverse {α : Type u} (as : List α) : List α := reverseAux as []
 
+/-! Tail-recursive `map` and `filter` (an accumulator, reversed at the
+end): compiled code runs these (`@[csimp]`), so a long list needs no deep
+stack; proofs see `map` and `filter`. -/
+
+def mapTR.loop {α : Type u} {β : Type v} (f : α → β) : List α → List β → List β
+  | [], acc => reverseAux acc []
+  | a :: as, acc => mapTR.loop f as (f a :: acc)
+
+def mapTR {α : Type u} {β : Type v} (f : α → β) (as : List α) : List β := mapTR.loop f as []
+
+theorem mapTR_loop_eq {α : Type u} {β : Type v} (f : α → β) (as : List α) :
+    ∀ acc : List β, mapTR.loop f as acc = reverseAux acc (map f as) := by
+  induction as with
+  | nil => intro acc; unfold mapTR.loop map; rfl
+  | cons a as ih =>
+    intro acc
+    simp only [mapTR.loop, map, ih, reverseAux]
+
+@[csimp] theorem map_eq_mapTR {α : Type u} {β : Type v} (f : α → β) (as : List α) :
+    map f as = mapTR f as := by
+  simp only [mapTR, mapTR_loop_eq, reverseAux]
+
+def filterTR.loop {α : Type u} (p : α → Bool) : List α → List α → List α
+  | [], acc => reverseAux acc []
+  | a :: as, acc => if p a then filterTR.loop p as (a :: acc) else filterTR.loop p as acc
+
+def filterTR {α : Type u} (p : α → Bool) (as : List α) : List α := filterTR.loop p as []
+
+theorem filterTR_loop_eq {α : Type u} (p : α → Bool) (as : List α) :
+    ∀ acc : List α, filterTR.loop p as acc = reverseAux acc (filter p as) := by
+  induction as with
+  | nil => intro acc; unfold filterTR.loop filter; rfl
+  | cons a as ih =>
+    intro acc
+    cases h : p a with
+    | true => simp only [filterTR.loop, filter, h, ih, reverseAux]
+    | false => simp only [filterTR.loop, filter, h, ih]
+
+@[csimp] theorem filter_eq_filterTR {α : Type u} (p : α → Bool) (as : List α) :
+    filter p as = filterTR p as := by
+  simp only [filterTR, filterTR_loop_eq, reverseAux]
+
 -- The first `n` elements (the whole list if it is shorter).
 def take {α : Type u} : Nat → List α → List α
   | 0, _ => []

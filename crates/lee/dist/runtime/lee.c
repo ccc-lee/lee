@@ -71,38 +71,88 @@ static void obj_release(void *p, size_t size) { (void)size; free(p); }
 void *lee_free_lists[NCLASS + 1];
 #define free_lists lee_free_lists
 
-/* New small objects are carved one after another from large chunks, so
- * that cells built in sequence (a list) are adjacent in memory: walking
- * them again is cache- and prefetch-friendly, unlike blocks spread out by
- * malloc. Chunks are never returned (freed objects go to the lists). */
-#define CHUNK (256 * 1024)
-static char *bump_ptr, *bump_end;
+/* Small objects live in 64 KB pages, one size class per page (as in
+ * mimalloc and Lean's allocator). A page's free cells are threaded in
+ * address order when it is made; `free_lists[k]` is the free list of class
+ * k's current page, so allocation is a pop. A freed cell goes back to its
+ * own page (found by masking the address), onto the page's list: the
+ * current page's list is taken over when its allocation list runs out,
+ * and another page with free cells is used next. So cells allocated one
+ * after another stay close in memory however the program frees them,
+ * which keeps list and tree walks cache- and prefetch-friendly. Pages are
+ * never returned to the system. */
+#define PAGE_SHIFT 16
+#define PAGE_BYTES ((size_t)1 << PAGE_SHIFT)
+#define PAGE_HDR 32
+typedef lee_page_t page_t;
+page_t *lee_cur_page[NCLASS + 1];
+#define cur_page lee_cur_page
+static page_t *avail_pages[NCLASS + 1];
+static char *seg_ptr, *seg_end;
 
-static void *bump_alloc(size_t bytes) {
-    if ((size_t)(bump_end - bump_ptr) < bytes) {
-        /* The rest of the old chunk goes to the free list of its size. */
-        size_t rest = (size_t)(bump_end - bump_ptr) / 8;
-        if (rest >= 2 && rest <= NCLASS) {
-            *(void **)bump_ptr = free_lists[rest];
-            free_lists[rest] = bump_ptr;
-        }
-        bump_ptr = xmalloc(CHUNK);
-        bump_end = bump_ptr + CHUNK;
+static void *new_page(size_t k) {
+    if (seg_ptr == seg_end) {
+        /* 64 pages, aligned by hand (plain malloc, for every target). */
+        size_t bytes = 64 * PAGE_BYTES;
+        uintptr_t m = (uintptr_t)xmalloc(bytes + PAGE_BYTES);
+        seg_ptr = (char *)((m + PAGE_BYTES - 1) & ~(uintptr_t)(PAGE_BYTES - 1));
+        seg_end = seg_ptr + bytes;
     }
-    void *p = bump_ptr;
-    bump_ptr += bytes;
-    return p;
+    page_t *pg = (page_t *)seg_ptr;
+    seg_ptr += PAGE_BYTES;
+    size_t sz = k * 8;
+    char *p = (char *)pg + PAGE_HDR, *end = (char *)pg + PAGE_BYTES;
+    void *head = NULL, **tail = &head;
+    for (; p + sz <= end; p += sz) {
+        *tail = p;
+        tail = (void **)p;
+    }
+    *tail = NULL;
+    pg->free = NULL;
+    pg->next = NULL;
+    pg->k = (uint32_t)k;
+    pg->queued = 1; /* the current page is not on the available list */
+    cur_page[k] = pg;
+    return head;
+}
+
+/* Class k's allocation list ran out: refill it from the current page's
+ * freed cells, else from another page with free cells, else a new page. */
+static void *refill(size_t k) {
+    page_t *pg = cur_page[k];
+    if (pg && pg->free) {
+        void *h = pg->free;
+        pg->free = NULL;
+        return h;
+    }
+    if (pg) pg->queued = 0;
+    while ((pg = avail_pages[k])) {
+        avail_pages[k] = pg->next;
+        if (pg->free) {
+            void *h = pg->free;
+            pg->free = NULL;
+            pg->queued = 1;
+            cur_page[k] = pg;
+            return h;
+        }
+        pg->queued = 0;
+    }
+    return new_page(k);
+}
+
+void lee_page_enqueue(lee_page_t *pg) {
+    pg->queued = 1;
+    pg->next = avail_pages[pg->k];
+    avail_pages[pg->k] = pg;
 }
 
 static void *obj_alloc(size_t size) {
     size_t k = (size + 7) / 8;
     if (k <= NCLASS) {
-        if (free_lists[k]) {
-            void *p = free_lists[k];
-            free_lists[k] = *(void **)p;
-            return p;
-        }
-        return bump_alloc(k * 8);
+        void *p = free_lists[k];
+        if (!p) p = refill(k);
+        free_lists[k] = *(void **)p;
+        return p;
     }
     return xmalloc(k * 8);
 }
@@ -110,8 +160,7 @@ static void *obj_alloc(size_t size) {
 static void obj_release(void *p, size_t size) {
     size_t k = (size + 7) / 8;
     if (k <= NCLASS) {
-        *(void **)p = free_lists[k];
-        free_lists[k] = p;
+        lee_page_free(p);
     } else {
         free(p);
     }

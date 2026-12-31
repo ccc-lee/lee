@@ -238,6 +238,27 @@ rv lee_take_shell(rv v, uint64_t mask);
 #else
 extern void *lee_free_lists[];
 void *lee_cell_slow(uint32_t n);
+/* A 64 KB page of small objects of one size (lee.c). */
+typedef struct lee_page {
+    void *free;
+    struct lee_page *next;
+    uint32_t k, queued;
+} lee_page_t;
+void lee_page_enqueue(lee_page_t *pg);
+extern lee_page_t *lee_cur_page[];
+/* A cell of a class's current page goes straight back on its allocation
+   list (reused while hot); any other onto its own page's list. */
+static inline void lee_page_free(void *p) {
+    lee_page_t *pg = (lee_page_t *)((uintptr_t)p & ~(uintptr_t)0xFFFF);
+    if (lee_cur_page[pg->k] == pg) {
+        *(void **)p = lee_free_lists[pg->k];
+        lee_free_lists[pg->k] = p;
+        return;
+    }
+    *(void **)p = pg->free;
+    pg->free = p;
+    if (!pg->queued) lee_page_enqueue(pg);
+}
 static inline lee_ctor_t *lee_cell(uint32_t tag, uint32_t n) {
     void *p = lee_free_lists[n + 1];
     if (p) lee_free_lists[n + 1] = *(void **)p;
@@ -299,8 +320,7 @@ static inline rv lee_ctor_at3(rv t, uint32_t tag, rv a, rv b, rv d) {
 static inline void lee_free_shell_i(rv v, uint64_t mask) {
     uint32_t n = ((lee_obj *)v)->n;
     if (n < 32 && mask == ((1ULL << n) - 1)) {
-        *(void **)v = lee_free_lists[n + 1];
-        lee_free_lists[n + 1] = (void *)v;
+        lee_page_free((void *)v);
     } else {
         lee_free_shell(v, mask);
     }
