@@ -241,6 +241,10 @@ pub struct State {
     /// `export` aliases: short name → full name. Also `Lean.n` → `n` for
     /// a Lean declaration that is the same as Lee's.
     pub aliases: HashMap<String, String>,
+    /// `protected` declarations: a bare last component (`mul_two_pow`)
+    /// never names them through the namespace or `open`; `Hdl.mul_two_pow`
+    /// does, as in Lean.
+    pub protected: std::collections::HashSet<String>,
     /// Lean declarations (`import Lean.…`), loaded on first use.
     pub lean: Option<Box<lee_lean::to_core::Importer>>,
     /// The source of the file being elaborated.
@@ -316,9 +320,12 @@ impl State {
         if n.starts_with("_root_.") || self.env.get(n).is_some() {
             return vec![];
         }
+        let bare = !n.contains('.');
+        let hidden = |c: &str| bare && self.protected.contains(c);
         let mut ns = self.ns.clone();
         while !ns.is_empty() {
-            if self.env.get(&format!("{ns}.{n}")).is_some() {
+            let c = format!("{ns}.{n}");
+            if self.env.get(&c).is_some() && !hidden(&c) {
                 return vec![];
             }
             match ns.rfind('.') {
@@ -329,6 +336,9 @@ impl State {
         let mut found: Vec<String> = Vec::new();
         for o in &self.opens {
             let c = format!("{o}.{n}");
+            if hidden(&c) {
+                continue;
+            }
             if let Some(d) = self.env.get(&c) {
                 // An inherited accessor is its parent's (`D.inv` is `C.inv`).
                 if self.inherited_acc.contains(&d.name) {
@@ -367,7 +377,11 @@ impl State {
         for o in self.opens.iter().rev() {
             cands.push(format!("{o}.{n}"));
         }
+        let bare = !n.contains('.');
         for c in cands {
+            if bare && c != n && self.protected.contains(&c) {
+                continue;
+            }
             if let Some(d) = self.env.get(&c) {
                 return Some(d.name.clone());
             }
@@ -477,6 +491,7 @@ impl Elaborator {
             macro_inline: HashSet::new(),
             phase: 0,
             imported: Vec::new(),
+            protected: Default::default(),
             aliases: HashMap::new(),
             lean: None,
             src: String::new(),

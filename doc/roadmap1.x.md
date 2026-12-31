@@ -180,7 +180,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] v1.4 標準函式庫留下的往返定理：`Std.Toml`、`Std.Deflate`（`inflate (deflate x) = some x`）、`Std.Regex` 符合正規式語意；用它們檢驗新的自動化
 - [x] 證明工具的缺口（寫 Utf8 證明時遇到；v1.4.15 全部修好：kernel 也快取含自由變數項的 whnf，`omega` 對 `(192 + n / 64 - 192) * 64 + n % 64 = n` 由超過步數上限變成不到一秒（`tests/accept/omega_open_whnf.lee`）；`rw` 規則裡等待比對結果的 `by` 在比對後才執行；`omega` 把 `¬(a ∧ b)` 拆成 `¬a ∨ ¬b`（`tests/accept/v15_omega_gaps.lee`））：`omega` 對含乘法與 `/`、`%` 的目標產生的證明超過 kernel 的步數上限（`(192 + n / 64 - 192) * 64 + n % 64 = n`）；`rw [if_pos (by omega)]` 在比對樣式前就展開 `by`；`simp [f]` 對有重疊樣式的定義（`[f]` 之後的 `f :: fs`）產生的等式不成立（v1.4.9 已修：後面的分支在前面分支用建構子的位置拆開，`xs@(_ :: _)` 保留變數名；帶宇宙參數的 def（`List.any` 等）的等式也能用了，`tests/accept/v15_simp_eqns.lee`）（Lean 會把後面的樣式拆開）；別的命名空間的定義的等式已修好（等式的右邊在定義所在的命名空間解析名稱）；`omega` 不會處理否定的合取假設
 - [x] v2.46 elaborator 效能（leeai #5）：`do` 區塊裡內層 `if` 同時更新兩個 `let mut` 時，前面每多一個 `let` 時間約變成 3.5 倍（6 個 26 秒）。根源：unifier 把 let 綁定的區域變數換成值（`zeta_fvars`）時用的是未代入的值，值裡的洞的 spine 帶著前面所有的 let，反覆代換使項指數成長。先代入值之後 0.24 秒，與 let 的個數無關；v2.44 的洞修剪讓這條路徑更常走到，v2.45 冷檢查 leeai 的 `tests/attention.lee` 因此卡住（v2.46 修正，約 5 秒）。重現檔移到 `tests/accept/leeai5_do_lets.lee`
-- [x] v2.47：拿掉 v2.44 加在 unifier 的洞修剪（leeos #4 用的）。它讓 leeai 的 `tests/rstat_tests.lee` 冷檢查用完 elaborator 的步數（v2.44–v2.46 都受影響；在 leeai 之外重現不出來）；所以 leeos #4 重新打開（見下）。`instantiate` 改成記住同一次呼叫裡做過的共用子項（對共用很多子項的項不再指數成長；leeai 冷檢查時間不變）。發布前固定用新版冷檢查 leeai 全部測試檔
+- [x] v2.47：拿掉 v2.44 加在 unifier 的洞修剪（leeos #4 用的）。它讓 leeai 的 `tests/rstat_tests.lee` 冷檢查用完 elaborator 的步數（v2.44–v2.46 都受影響；在 leeai 之外重現不出來）；leeos #4 在 v2.48 以只修剪型別洞的方式重做。`instantiate` 改成記住同一次呼叫裡做過的共用子項（對共用很多子項的項不再指數成長；leeai 冷檢查時間不變）。發布前固定用新版冷檢查 leeai 全部測試檔
 - [x] elaborator：`match` 的判別式是 `let` 綁定的區域變數（`let after := …; match after with …`）而結果型別未知時失敗（「internal: postponed argument」或 step limit）。修法：判別式被一般化時，事先建立的洞若依賴那個 `let` 變數，也把它從洞的脈絡中去掉（和一般區域變數判別式相同）；`tests/accept/v15_match_let.lee`
 
 - [x] tactic 的 API：讀目標、建立 metavariable、呼叫既有 tactic（`run_tac f`，`f : Meta.Goal → String`，`Std.Meta`）
@@ -261,7 +261,8 @@ Lee 這邊只做：
 - v1.8 穩定的 `Models.RiscV`、`models/platform` API；v1.9 的定理 ②④（編譯器與 RTL 的語意保持）
 - leeos 的需求清單（`leeos/doc/lee-requests.md`）中屬於 Lee 的項目
   - [x] v2.44：`while`、`repeat`、`for x in ← e`、`let some x ← e | alt`、行尾 `else`、`IO.exit : IO α`、`DecidableEq String`；`s!"{← g}"` 在 `do` 裡本來就可以
-  - [ ] leeos #4：`Id.run do` 的 `for` 裡 `return none`（沒有型別標註的 `none`）型別不合。原因：`none` 的型別洞在迴圈本體裡建立，context 比 `forIn` 的狀態型別洞多了迴圈變數，unifier 不能把它指派給外層的洞。v2.44 在 unifier 修剪洞的 context 修好了它，但同一個改動讓 leeai 的 `rstat_tests` 用完步數，v2.47 拿掉。要改在 `do` 的展開：讓 `return` 的值帶上整個區塊的結果型別（像 Lean 的 do 展開知道 `m α`）。暫時寫 `return (none : Option Nat)`
+  - [x] v2.48：`protected` 生效（以前只解析）；發布前冷檢查姊妹專案的測試時找到 leeda `tests/proofs.lee` 的模糊名稱（`Std.Bits` 與 `Std.HdlSpec` 都有 `mul_two_pow`），HdlSpec 的改為 protected
+  - [x] v2.48 leeos #4：`Id.run do` 的 `for` 裡 `return none`。`none` 的型別洞在迴圈本體裡建立，context 比外層的型別洞多了迴圈變數；unifier 解型別洞（型別是 `Sort` 的洞）失敗時，把右邊的洞修剪到外層 context（Lean 的作法）。只對型別洞、且右邊不是單獨的洞：v2.44 對所有洞修剪，leeai 的 `rstat_tests` 會用完步數（那裡修剪的是 `?m := List.cons …` 這類項的洞）
   - [x] v2.45 相互遞迴（leeda #3）：`where` 輔助函式以 arms 定義（`|` 前沒有參數）且呼叫外層函式時，外層函式在呼叫處內嵌它的 arms（`g a` 變成 `match a with …`），遞迴成為外層函式自己的結構遞迴，輔助函式之後再定義；`mutual` 裡的一般 `def` 同樣處理（第一個以外的成員要以 arms 定義）。輔助函式呼叫自己時不內嵌（報 unknown identifier）；一般情形（標籤分派＋良基遞迴）仍未做，等有需求
   - 不做（v2.44）：`ByteArray`。Lee 的二進位檔 API 是 `IO.FS.readBinFile`／`writeBinFile`，用 `Array UInt8`，結果是 `Except`
 

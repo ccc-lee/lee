@@ -31,7 +31,7 @@ theorem full_adder (x y c : Bool) :
       = bit x + bit y + bit c unfolding bit := by
   cases x <;> cases y <;> cases c <;> rfl
 
-theorem mul_two_pow (k p : Nat) : k * (p * 2) = 2 * (k * p) := by
+protected theorem mul_two_pow (k p : Nat) : k * (p * 2) = 2 * (k * p) := by
   rw [Nat.mul_comm p 2, Nat.mul_comm 2 (k * p), Nat.mul_assoc, Nat.mul_comm 2 p]
 
 /-- The ripple-carry adder adds: the sum bits and the carry out together are

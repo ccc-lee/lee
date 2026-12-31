@@ -25,6 +25,11 @@ def find (xs : List Nat) : Option Nat := Id.run do
     if x > 2 then return some x
   return none
 
+def firstBig (xs : List Nat) : Option Nat := Id.run do
+  for x in xs do
+    if x > 2 then return none
+  return some 0
+
 def classify (n : Nat) : IO String := do
   if n == 0 then return "zero" else
   let m := n * 2
@@ -43,6 +48,8 @@ def main : IO Unit := do
   IO.println (toString (g [3]))
   IO.println (toString (find [1, 5]))
   IO.println (toString (find [1]))
+  IO.println (toString (firstBig [1, 2]))
+  IO.println (toString (firstBig [5]))
   IO.println (← classify 0)
   IO.println (← classify 3)
   IO.println (← classify 9)
@@ -64,6 +71,8 @@ def main : IO Unit := do
 -- expect: 0
 -- expect: 195
 -- expect: (some 5)
+-- expect: none
+-- expect: (some 0)
 -- expect: none
 -- expect: zero
 -- expect: small 6

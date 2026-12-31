@@ -1802,10 +1802,45 @@ impl<'e> Meta<'e> {
             if lets.len() < extra.len() {
                 // A spine with fewer locals than the term uses: try
                 // reducing first.
-                let t2 = self.whnf(&t)?;
+                let mut t2 = self.whnf(&t)?;
                 let mut extra2 = Vec::new();
                 collect_fvars(&t2, &mut extra2);
                 extra2.retain(|x| !ids.contains(x));
+                // Still locals outside the spine. When the hole being solved
+                // is a type (`?β xs : Type u`, not a proposition) and `t` holds holes applied to
+                // those locals only because they were made in a larger
+                // context (`Option (?a xs x✝)` for `none` in a loop body),
+                // prune them to `?a' xs` when they cannot depend on the
+                // locals, as Lean does (leeos #4). Only for type holes, and
+                // not for `?m := ?m'`: pruning for terms changed which
+                // solutions other problems found and made leeai's rstat
+                // tests run out of steps (v2.44–v2.46).
+                let is_type_hole = {
+                    let fty = self.infer(flex).ok().map(|x| self.instantiate(&x));
+                    matches!(fty.as_ref().map(|x| x.kind()), Some(Kind::Sort(l)) if !matches!(self.inst_level(l), Level::Zero))
+                        && !matches!(t.unfold_apps().0.kind(), Kind::MVar(_))
+                };
+                if !extra2.is_empty() && t.has_mvar() && is_type_hole {
+                    let drop: Vec<u64> = extra2
+                        .iter()
+                        .copied()
+                        .filter(|x| self.locals.get(x).is_some_and(|d| d.val.is_none()))
+                        .collect();
+                    if drop.len() == extra2.len() {
+                        let mark = self.mark();
+                        self.prune(&t, &drop);
+                        let tp = self.instantiate(&t);
+                        let mut e3 = Vec::new();
+                        collect_fvars(&tp, &mut e3);
+                        e3.retain(|x| !ids.contains(x) && self.locals[x].val.is_none());
+                        if e3.is_empty() {
+                            t2 = self.zeta_fvars(&tp);
+                            extra2.clear();
+                        } else {
+                            self.rollback(mark);
+                        }
+                    }
+                }
                 if extra2.is_empty() {
                     t = t2;
                 } else {

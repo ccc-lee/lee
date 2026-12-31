@@ -1868,6 +1868,9 @@ fn elab_def(
         name.to_string()
     };
     let full = st.full_name(&name);
+    if mods.protected {
+        st.protected.insert(full.clone());
+    }
     if let (DefKind::Def | DefKind::Abbrev, DefBody::Arms(arms)) = (kind, body) {
         st.def_arms
             .insert(full.as_str().into(), (binders.to_vec(), arms.clone()));

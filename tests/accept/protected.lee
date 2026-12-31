@@ -1,0 +1,18 @@
+-- `protected` (v2.48, as Lean): a bare last component never names a
+-- protected declaration through its namespace or `open`; the qualified
+-- name does. Std.Bits and Std.HdlSpec both had `mul_two_pow`, and a
+-- file opening both got an ambiguous name (leeda).
+namespace A
+protected theorem two_eq : 1 + 1 = 2 := rfl
+theorem inside : 1 + 1 = 2 := A.two_eq
+end A
+
+namespace B
+theorem two_eq : 2 = 1 + 1 := rfl
+end B
+
+open A B
+
+-- Not ambiguous: the bare name is `B.two_eq` only.
+example : 2 = 1 + 1 := two_eq
+example : 1 + 1 = 2 := A.two_eq
