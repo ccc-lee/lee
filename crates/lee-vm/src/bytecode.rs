@@ -117,6 +117,10 @@ pub enum Prim {
     RawStore64,
     RawLoad8,
     RawStore8,
+    RawLoad16,
+    RawStore16,
+    RawLoad32,
+    RawStore32,
     Panic,
     /// A C function (`@[extern_c]`): its index in `ffi`'s table and arity.
     Ffi(u32),
@@ -242,6 +246,10 @@ impl Prim {
             "Raw.store64" => (Prim::RawStore64, 3),
             "Raw.load8" => (Prim::RawLoad8, 2),
             "Raw.store8" => (Prim::RawStore8, 3),
+            "Raw.load16" => (Prim::RawLoad16, 2),
+            "Raw.store16" => (Prim::RawStore16, 3),
+            "Raw.load32" => (Prim::RawLoad32, 2),
+            "Raw.store32" => (Prim::RawStore32, 3),
             "panic" => (Prim::Panic, 3),
             _ => return None,
         })

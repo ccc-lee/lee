@@ -28,3 +28,21 @@ opaque Raw.load8 (a : Nat) : IO Nat
 /-- Writes `v % 256` at `a`. -/
 @[extern "Raw.store8", unsafe]
 opaque Raw.store8 (a v : Nat) : IO Unit
+
+/-- The 16-bit value at `a`; aligned, it is one volatile access (device
+registers, leeos #9). -/
+@[extern "Raw.load16", unsafe]
+opaque Raw.load16 (a : Nat) : IO Nat
+
+/-- Writes `v % 2^16` at `a`. -/
+@[extern "Raw.store16", unsafe]
+opaque Raw.store16 (a v : Nat) : IO Unit
+
+/-- The 32-bit value at `a`; aligned, it is one volatile access
+(virtio-mmio registers must be read 32 bits at a time). -/
+@[extern "Raw.load32", unsafe]
+opaque Raw.load32 (a : Nat) : IO Nat
+
+/-- Writes `v % 2^32` at `a`. -/
+@[extern "Raw.store32", unsafe]
+opaque Raw.store32 (a v : Nat) : IO Unit

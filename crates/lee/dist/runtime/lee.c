@@ -1379,7 +1379,7 @@ rv lee_IO_exit(rv code, rv w) {
 static uint64_t g_io_code;
 static char g_io_msg[256];
 
-#ifndef LEE_NO_FS
+#if !defined(LEE_NO_FS) || defined(LEE_STDIO_FILES)
 static void io_ok(void) {
     g_io_code = 0;
     g_io_msg[0] = 0;
@@ -1409,7 +1409,12 @@ rv lee_IO_errmsg(rv w) {
     return mk_str(g_io_msg, strlen(g_io_msg));
 }
 
-#ifndef LEE_NO_FS
+/* Reading and writing file contents. On bare metal (`LEE_NO_FS`) they
+   are kept when `LEE_STDIO_FILES` is defined (`-DLEE_STDIO_FILES` in
+   `[ffi] build`): newlib's stdio then calls the operating system's
+   `_open`, `_read`, `_write`, `_lseek` and `_close` (leeos #13).
+   Directories, sockets and processes still fail with "no file system". */
+#if !defined(LEE_NO_FS) || defined(LEE_STDIO_FILES)
 /* Well-formed lead and continuation bytes (as Rust's `from_utf8`, but
    without its checks for overlong forms and surrogates). */
 static int utf8_ok(const unsigned char *s, size_t n) {
@@ -1430,12 +1435,14 @@ rv lee_IO_fsRead(rv path, rv w) {
     lee_dec(w);
     char *p = c_path(path);
     lee_dec(path);
+#ifndef LEE_NO_FS
     struct stat st;
     if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) {
         free(p);
         io_fail(EISDIR, NULL);
         return mk_str("", 0);
     }
+#endif
     FILE *f = fopen(p, "rb");
     free(p);
     if (!f) {
@@ -1576,6 +1583,9 @@ static rv fs_put(rv path, rv s, rv w, const char *mode) {
 rv lee_IO_fsWrite(rv path, rv s, rv w) { return fs_put(path, s, w, "wb"); }
 rv lee_IO_fsAppend(rv path, rv s, rv w) { return fs_put(path, s, w, "ab"); }
 
+#endif
+
+#ifndef LEE_NO_FS
 /* A call on a path: 0 on success, as unlink and the others. */
 static rv fs_call(rv path, rv w, int (*f)(const char *)) {
     lee_dec(w);
@@ -1654,12 +1664,14 @@ static rv fs_none(rv w) {
     io_fail(ENOSYS, "no file system");
     return LEE_UNIT;
 }
+#ifndef LEE_STDIO_FILES
 rv lee_IO_fsRead(rv path, rv w) { lee_dec(path); fs_none(w); return mk_str("", 0); }
 rv lee_IO_fsReadBytes(rv path, rv w) { lee_dec(path); fs_none(w); return (rv)mk_arr(0); }
 rv lee_IO_fsReadRange(rv path, rv off, rv len, rv w) { lee_dec(path); lee_dec(off); lee_dec(len); fs_none(w); return (rv)mk_arr(0); }
 rv lee_IO_fsWriteBytes(rv path, rv b, rv w) { lee_dec(path); lee_dec(b); fs_none(w); return LEE_UNIT; }
 rv lee_IO_fsWrite(rv path, rv s, rv w) { lee_dec(path); lee_dec(s); return fs_none(w); }
 rv lee_IO_fsAppend(rv path, rv s, rv w) { lee_dec(path); lee_dec(s); return fs_none(w); }
+#endif
 rv lee_IO_fsRemoveFile(rv path, rv w) { lee_dec(path); return fs_none(w); }
 rv lee_IO_fsRemoveDir(rv path, rv w) { lee_dec(path); return fs_none(w); }
 rv lee_IO_fsCreateDir(rv path, rv w) { lee_dec(path); return fs_none(w); }
@@ -2526,6 +2538,44 @@ rv lee_Raw_store8(rv a, rv v, rv w) {
     lee_dec(w);
     uint8_t *p = raw_at(a);
     *(volatile uint8_t *)p = (uint8_t)low64(v);
+    return LEE_UNIT;
+}
+
+/* 16- and 32-bit accesses for device registers (virtio-mmio wants
+   32-bit accesses; leeos #9): aligned ones are single volatile accesses. */
+rv lee_Raw_load16(rv a, rv w) {
+    lee_dec(w);
+    uint8_t *p = raw_at(a);
+    uint16_t v;
+    if (((uintptr_t)p & 1) == 0) v = *(volatile uint16_t *)p;
+    else memcpy(&v, p, 2);
+    return lee_ffi_ret(v);
+}
+
+rv lee_Raw_store16(rv a, rv v, rv w) {
+    lee_dec(w);
+    uint8_t *p = raw_at(a);
+    uint16_t x = (uint16_t)low64(v);
+    if (((uintptr_t)p & 1) == 0) *(volatile uint16_t *)p = x;
+    else memcpy(p, &x, 2);
+    return LEE_UNIT;
+}
+
+rv lee_Raw_load32(rv a, rv w) {
+    lee_dec(w);
+    uint8_t *p = raw_at(a);
+    uint32_t v;
+    if (((uintptr_t)p & 3) == 0) v = *(volatile uint32_t *)p;
+    else memcpy(&v, p, 4);
+    return lee_ffi_ret(v);
+}
+
+rv lee_Raw_store32(rv a, rv v, rv w) {
+    lee_dec(w);
+    uint8_t *p = raw_at(a);
+    uint32_t x = (uint32_t)low64(v);
+    if (((uintptr_t)p & 3) == 0) *(volatile uint32_t *)p = x;
+    else memcpy(p, &x, 4);
     return LEE_UNIT;
 }
 

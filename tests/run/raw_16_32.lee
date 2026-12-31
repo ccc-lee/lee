@@ -1,0 +1,25 @@
+-- sem: Std.Raw's memory operations are not in Sem.lee's IR semantics
+-- `Raw.load16`/`store16`/`load32`/`store32` (v2.49, leeos #9): values are
+-- taken modulo 2^16 / 2^32, little-endian, aligned or not.
+import Std.Raw
+
+@[unsafe] def main : IO Unit := do
+  let a ← Raw.alloc 16
+  Raw.store64 a 0
+  Raw.store32 a 0x1_2345_6789
+  IO.println (toString (← Raw.load32 a))
+  IO.println (toString (← Raw.load16 a))
+  IO.println (toString (← Raw.load16 (a + 2)))
+  Raw.store16 (a + 4) 0x1_beef
+  IO.println (toString (← Raw.load32 (a + 4)))
+  Raw.store32 (a + 9) 0xdead_beef
+  IO.println (toString (← Raw.load32 (a + 9)))
+  IO.println (toString (← Raw.load8 (a + 9)))
+  Raw.free a
+
+-- expect: 591751049
+-- expect: 26505
+-- expect: 9029
+-- expect: 48879
+-- expect: 3735928559
+-- expect: 239

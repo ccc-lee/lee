@@ -1498,11 +1498,16 @@ impl Machine {
                     }
                 }
             }
-            Prim::RawAlloc | Prim::RawFree | Prim::RawLoad64 | Prim::RawLoad8 => {
+            Prim::RawAlloc
+            | Prim::RawFree
+            | Prim::RawLoad64
+            | Prim::RawLoad8
+            | Prim::RawLoad16
+            | Prim::RawLoad32 => {
                 let a = self.u64_arg(base, 0)?;
                 raw(p, a, 0)?
             }
-            Prim::RawStore64 | Prim::RawStore8 => {
+            Prim::RawStore64 | Prim::RawStore8 | Prim::RawStore16 | Prim::RawStore32 => {
                 let a = self.u64_arg(base, 0)?;
                 let v = self.nat_arg(base, 1)?;
                 // the value modulo 2^64 (or 2^8)
@@ -1700,6 +1705,33 @@ fn raw(p: Prim, a: u64, v: u64) -> RResult<Value> {
             }
             Prim::RawStore8 if a != 0 => {
                 *at = v as u8;
+                Value::Tag(0)
+            }
+            // Aligned: one volatile access (device registers, leeos #9).
+            Prim::RawLoad16 if a != 0 => Value::Nat(if a.is_multiple_of(2) {
+                (at as *const u16).read_volatile() as u64
+            } else {
+                (at as *const u16).read_unaligned() as u64
+            }),
+            Prim::RawLoad32 if a != 0 => Value::Nat(if a.is_multiple_of(4) {
+                (at as *const u32).read_volatile() as u64
+            } else {
+                (at as *const u32).read_unaligned() as u64
+            }),
+            Prim::RawStore16 if a != 0 => {
+                if a.is_multiple_of(2) {
+                    (at as *mut u16).write_volatile(v as u16)
+                } else {
+                    (at as *mut u16).write_unaligned(v as u16)
+                }
+                Value::Tag(0)
+            }
+            Prim::RawStore32 if a != 0 => {
+                if a.is_multiple_of(4) {
+                    (at as *mut u32).write_volatile(v as u32)
+                } else {
+                    (at as *mut u32).write_unaligned(v as u32)
+                }
                 Value::Tag(0)
             }
             _ => return null(),

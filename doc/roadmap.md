@@ -668,6 +668,7 @@ flowchart LR
 | v2.46.0 ✅ | elaborator：let 區域變數 zeta 時先代入值，消除 `do` 區塊 let 個數的指數成長（leeai #5：26 → 0.24 秒）；修正 v2.44–v2.45 冷檢查 leeai 時卡住 | v2.46 |
 | v2.47.0 ✅ | 修正 v2.44–v2.46 的退步：拿掉 unifier 的洞修剪（leeai `rstat_tests` 冷檢查用完步數；leeos #4 重新打開）；`instantiate` 記住共用子項 | v2.47 |
 | v2.48.0 ✅ | leeos #4 重做：`Id.run` 的 `for` 裡 `return none`；unifier 只對 `Type` 的洞修剪 context；`protected` 實作（以前只解析不生效），`Std.HdlSpec` 的 `mul_two_pow` 改為 protected（leeda 同時 open `Hdl`、`Bits` 時名稱不再模糊） | v2.48 |
+| v2.49.0 ✅ | `Std.Raw` 的 16／32 位元存取（`load16`、`store16`、`load32`、`store32`，對齊時是單一 volatile 存取；leeos #9）；裸機 runtime 的 `-DLEE_STDIO_FILES`：檔案內容的讀寫經 newlib stdio（leeos #13） | v2.49 |
 
 ### M0：專案骨架
 
