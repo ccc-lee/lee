@@ -42,6 +42,7 @@ pub fn elab_source_all(st: &mut State, src: &str) -> Vec<Diagnostic> {
         }
     };
     let saved_src = std::mem::replace(&mut st.src, src.to_string());
+    let saved_digest = std::mem::replace(&mut st.src_digest, crate::cache::digest(src));
     let mut out = Vec::new();
     for (i, d) in decls.iter().enumerate() {
         st.decl_text = decl_text(src, &decls, i);
@@ -62,6 +63,7 @@ pub fn elab_source_all(st: &mut State, src: &str) -> Vec<Diagnostic> {
         }
     }
     st.src = saved_src;
+    st.src_digest = saved_digest;
     if let Some((_, n, _, _)) = st.blocks.last() {
         out.push(Diagnostic {
             file: st.file.clone(),
@@ -80,8 +82,10 @@ pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
         msg: e.msg,
     })?;
     let saved_src = std::mem::replace(&mut st.src, src.to_string());
+    let saved_digest = std::mem::replace(&mut st.src_digest, crate::cache::digest(src));
     let r = elab_decls(st, &decls);
     st.src = saved_src;
+    st.src_digest = saved_digest;
     r?;
     if let Some((_, n, _, _)) = st.blocks.last() {
         let n = n.clone();
@@ -925,8 +929,10 @@ fn contract(
         })
         .and_then(|decls| {
             let saved_src = std::mem::replace(&mut st.src, text.clone());
+            let saved_digest = std::mem::replace(&mut st.src_digest, crate::cache::digest(&text));
             let r = elab_decls(st, &decls);
             st.src = saved_src;
+            st.src_digest = saved_digest;
             r
         });
     r.or_else(|d| {
@@ -1584,6 +1590,7 @@ fn import_lee(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
         std::mem::take(&mut st.opens),
         std::mem::take(&mut st.blocks),
     );
+    st.loaded_digest = crate::cache::digest(&format!("{}\0{}", st.loaded_digest, src));
     st.importing.push(key.clone());
     let r = elab_source(st, &src);
     st.importing.pop();
@@ -1994,17 +2001,67 @@ fn elab_def_main(
                 ..
             })
         );
+    // Everything a declaration's elaboration sees: the files imported so
+    // far, its module's text and its own. An entry under a key with it was
+    // checked by this kernel in the same context, and is trusted
+    // (doc/trust.md, "trusted cache"; `LEE_RECHECK=1` checks it anyway).
+    let ctx = format!(
+        "{}\0{}\0{}\0{}",
+        st.phase, st.loaded_digest, st.src_digest, st.decl_text
+    );
+    let thm_ctx_key = cache_key
+        .as_ref()
+        .map(|_| crate::cache::key(full, &format!("thm\0{ctx}")));
+    let recheck = std::env::var_os("LEE_RECHECK").is_some();
+    let mut trusted = false;
     let cached = if kind == DefKind::Theorem {
-        cache_key
+        let in_ctx = thm_ctx_key
             .as_deref()
-            .and_then(|k| cached_proof(st, &spec, k, full))
+            .and_then(|k| match crate::cache::load(k, full)? {
+                Command::Theorem {
+                    lparams,
+                    ty,
+                    value,
+                    unfold,
+                    ..
+                } => Some((lparams, ty, value, unfold)),
+                _ => None,
+            });
+        if in_ctx.is_some() {
+            trusted = !recheck;
+            in_ctx
+        } else {
+            cache_key
+                .as_deref()
+                .and_then(|k| cached_proof(st, &spec, k, full))
+        }
     } else {
         None
     };
+    // The definition cache: a plain or structurally recursive definition's
+    // elaborated value (and runtime body), keyed by everything its
+    // elaboration sees: the files imported so far, its module's text and
+    // its own (`ctx`); trusted like a theorem's entry in context.
+    let def_key = (matches!(kind, DefKind::Def | DefKind::Abbrev | DefKind::Instance)
+        && !opaque_body
+        && spec.termination.is_none()
+        && !st.cache_off.get()
+        && st.goal_log.borrow().is_none()
+        && !st.decl_text.is_empty()
+        && crate::cache::dir().is_some())
+    .then(|| crate::cache::key(full, &format!("def\0{ctx}")));
+    let cached_def = def_key
+        .as_deref()
+        .and_then(|k| crate::cache::load_def(k, full));
     let (lps, kty, kval, runtime) = if let Some((lps, t, v, unfold)) = cached {
         from_cache = true;
         st.tac_unfold.borrow_mut().extend(unfold);
         (lps, t, v, None)
+    } else if let Some((lps, t, v, rt, unfold)) = cached_def {
+        from_cache = true;
+        trusted = !recheck;
+        st.tac_unfold.borrow_mut().extend(unfold);
+        (lps, t, v, rt)
     } else if opaque_body {
         let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
         (lps, t, v, None)
@@ -2138,6 +2195,16 @@ fn elab_def_main(
             }
         }
     };
+    // What the definition cache stores (taken before the steps below).
+    let def_entry = (def_key.is_some() && !from_cache).then(|| {
+        (
+            lps.clone(),
+            kty.clone(),
+            kval.clone(),
+            runtime.clone(),
+            st.tac_unfold.borrow().clone(),
+        )
+    });
     let fname: Name = full.into();
     let mut unfold_n: Vec<Name> = unfold
         .iter()
@@ -2228,7 +2295,18 @@ fn elab_def_main(
             });
     }
     unsafe_check(st, &fname, kind, mods, &kval, runtime.as_ref(), pos)?;
-    if let Err(e) = add(st, &cmd, pos) {
+    let added = if trusted {
+        lee_core::check::add_trusted(&mut st.env, &cmd)
+            .map(|_| ())
+            .map_err(|e| ElabError {
+                pos,
+                msg: format!("the kernel rejected `{}`: {}", cmd.name(), e.msg),
+                auto: None,
+            })
+    } else {
+        add(st, &cmd, pos)
+    };
+    if let Err(e) = added {
         if !from_cache {
             return Err(e);
         }
@@ -2249,14 +2327,29 @@ fn elab_def_main(
         st.cache_off.set(false);
         return r;
     }
+    if let (Some(k), Some((lps, t, v, rt, unfold))) = (&def_key, &def_entry) {
+        if axioms.is_empty() && st.messages.len() == msgs_before {
+            crate::cache::store_def(k, full, lps, t, v, rt.as_ref(), unfold);
+        }
+    }
     if from_cache {
         crate::cache::HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Checked by the kernel just now: in this context it is trusted.
+        if !trusted && axioms.is_empty() && st.messages.len() == msgs_before {
+            if let (Some(k2), Some(d)) = (&thm_ctx_key, st.env.get(full)) {
+                crate::cache::store(k2, &lee_core::print::decl_to_string(d));
+            }
+        }
     } else if let Some(k) = &cache_key {
         // Only proofs that said nothing (no warning to repeat) and took no
         // axiom from a tactic.
         if axioms.is_empty() && st.messages.len() == msgs_before {
             if let Some(d) = st.env.get(full) {
-                crate::cache::store(k, &lee_core::print::decl_to_string(d));
+                let text = lee_core::print::decl_to_string(d);
+                crate::cache::store(k, &text);
+                if let Some(k2) = &thm_ctx_key {
+                    crate::cache::store(k2, &text);
+                }
             }
         }
     }

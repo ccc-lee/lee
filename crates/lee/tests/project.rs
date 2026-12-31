@@ -128,6 +128,81 @@ fn standalone() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The trusted cache (doc/trust.md): a second run takes definitions from
+/// it (same output); a changed import changes the key; a garbage entry is
+/// elaborated afresh, and so, under `LEE_RECHECK=1`, is one whose value the
+/// kernel refuses.
+#[test]
+fn def_cache() {
+    let tmp = scratch("defcache");
+    let cache = tmp.join("cache");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run_with = |file: &str, recheck: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_lee"));
+        c.args(["run", file])
+            .current_dir(&tmp)
+            .env("LEE_PATH", root.join("lib"))
+            .env("LEE_CACHE_DIR", &cache)
+            .env("LEE_CACHE_STATS", "1");
+        if recheck {
+            c.env("LEE_RECHECK", "1");
+        }
+        c.output().expect("run lee")
+    };
+    let run = |file: &str| run_with(file, false);
+    let hits = |o: &Output| {
+        let e = String::from_utf8_lossy(&o.stderr);
+        let l = e.lines().find(|l| l.starts_with("cache: ")).unwrap_or("");
+        l.split_whitespace()
+            .nth(1)
+            .unwrap_or("0")
+            .parse::<usize>()
+            .unwrap()
+    };
+    std::fs::write(
+        tmp.join("D.lee"),
+        "def g : Nat → Nat\n  | 0 => 1\n  | n + 1 => 2 * g n\n\ndef h (n : Nat) : Nat := g n + 1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("u.lee"),
+        "import D\n\ndef main : IO Unit := IO.println (toString (h 10))\n",
+    )
+    .unwrap();
+    let first = run("u.lee");
+    assert_eq!(ok(&first), "1025\n");
+    let second = run("u.lee");
+    assert_eq!(ok(&second), "1025\n");
+    assert!(
+        hits(&second) >= hits(&first) + 3,
+        "no hits for g, h and main"
+    );
+    // A changed import: a new key, so the new definition.
+    std::fs::write(
+        tmp.join("D.lee"),
+        "def g : Nat → Nat\n  | 0 => 1\n  | n + 1 => 3 * g n\n\ndef h (n : Nat) : Nat := g n + 1\n",
+    )
+    .unwrap();
+    assert_eq!(ok(&run("u.lee")), "59050\n");
+    // Garbage, and (rechecked) a value of the wrong type: elaborated afresh.
+    let entries: Vec<PathBuf> = walk(&cache.join("proofs"));
+    let find = |head: &str| {
+        entries
+            .iter()
+            .filter(|p| std::fs::read_to_string(p).unwrap().starts_with(head))
+            .max_by_key(|p| std::fs::metadata(p).unwrap().modified().unwrap())
+            .unwrap()
+            .clone()
+    };
+    let (g, h) = (find("def g "), find("def h "));
+    std::fs::write(&g, "garbage").unwrap();
+    let h_text = std::fs::read_to_string(&h).unwrap();
+    let (h_head, _) = h_text.split_once(":=").unwrap();
+    std::fs::write(&h, format!("{h_head}:=\n  0\n")).unwrap();
+    assert_eq!(ok(&run_with("u.lee", true)), "59050\n");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// The proof cache: a second check takes proofs from it; a cached proof
 /// the kernel refuses, or a corrupt entry, is elaborated afresh; a changed
 /// definition is noticed.

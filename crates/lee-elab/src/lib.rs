@@ -264,6 +264,11 @@ pub struct State {
     pub decl_text: String,
     /// Set while a cached proof the kernel refused is elaborated afresh.
     pub cache_off: std::cell::Cell<bool>,
+    /// The digest of `src` (kept with it): part of a definition's cache key.
+    pub src_digest: String,
+    /// A running digest of every file imported so far, in order: with
+    /// `src_digest` it fixes everything a declaration's elaboration sees.
+    pub loaded_digest: String,
 }
 
 impl State {
@@ -468,6 +473,8 @@ impl Elaborator {
             local_log: std::cell::RefCell::new(Vec::new()),
             after_log: std::cell::RefCell::new(Vec::new()),
             decl_text: String::new(),
+            src_digest: String::new(),
+            loaded_digest: String::new(),
             cache_off: std::cell::Cell::new(false),
             vary_hint: std::cell::Cell::new(None),
             rec_used: std::cell::Cell::new(false),

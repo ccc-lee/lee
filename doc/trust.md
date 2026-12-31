@@ -11,6 +11,7 @@
 | 「商型別是一致的」 | `check.rs` 的 `init_quot`：確認 `Eq` 是通常的等式後，宣告 `Quot`、`Quot.mk`、`Quot.lift`、`Quot.ind`（型別固定，與 Lean 相同）；`tc.rs` 的 `reduce_quot`：`Quot.lift f h (Quot.mk r a) ↦ f a`、`Quot.ind p (Quot.mk r a) ↦ p a`。公理 `Quot.sound` 由 prelude 宣告，`lee-check` 預設接受，但 `--show` 會列出；`funext` 由它證明 | M8 |
 | 「這個定理說的是這段文字」 | `print.rs`（`--show` 的輸出）；`syntax.rs` 不被信任：kernel 檢查的是它讀出的項，`--show` 印出的也是那個項 | M1 完成 |
 | 「這段文字代表這個定理」 | elaborator（`lee-elab`），**不受任何檢查**；請用 `lee-check --show NAME` 閱讀陳述 | M2 完成 |
+| 「`lee check`／`lee run` 用快取接受的宣告是對的」 | v2.39 起：快取目錄的內容（見規則 4，信任的快取）；`LEE_RECHECK=1` 或 `lee-check` 不依賴它 | v2.39 |
 | 「從 Lean 匯入的定理成立」 | 只有 kernel：`lee-lean`（讀 `.olean`、翻譯）**不受信任**，翻出的每個宣告都由 `add_command` 檢查，輸出的 `.core` 可再交給 `lee-check`。Lean 的定義變成 `abbrev`；`unsafe`、`partial` 與 `propext`、`Classical.choice`、`Quot.sound` 以外的公理一律拒絕，依賴它們的宣告也拒絕；Lee prelude 已有的名稱（`Nat`、`Nat.add`…）不重新宣告，只比對型別（忽略隱式與次數標記）；`Nat.div`、`Nat.mod`（以及 `Nat.land`、`lor`、`xor`、`shiftLeft`、`shiftRight`）的 Lean 定義與 Lee 的不同時，以 `Lean.Builtin.Nat.div` 等名稱另外宣告並檢查（所以 Lean 關於 `/`、`%` 的定理說的是 Lean 的定義，不是 Lee 的；`Std.LeanNat` 證明兩者相等）。在 Lee 程式裡 `import Lean.…` 時，與 Lee 同名而內容不同的 Lean 宣告一律以 `Lean.n` 宣告，同名且相同（型別、值或建構子定義相等，由 kernel 比較）才當作同一個：認同只影響名稱，被認同的宣告仍是 Lee 那個已檢查過的。翻譯錯誤只會讓宣告被拒絕，或讓定理說的不是 Lean 的那一條：請用 `lee-check --show` 閱讀陳述 | M8 |
 | 「`by` 區塊證明了目標」 | 只有 kernel：tactic（`tactic.rs`）產生一般的證明項，與手寫的項一樣交給 kernel 檢查；tactic 寫錯只會讓證明被拒絕。`unfold` 會把定義加到宣告的 `unfolding` 清單，`--show` 會列出 | M8 |
 | 「`smt` 證明了目標」 | **z3**（外部 SMT 求解器）：`smt` 把目標與能翻譯的假設送給 z3，z3 回答 `unsat` 時，目標連同它用到的區域變數成為公理 `<定理>.smt_<k>`，在定理之前宣告。所以 z3 的每個宣稱都是具名公理：`lee-check` 預設拒絕公理（`--allow-axioms` 才接受），並列出它們；翻譯（`tactic.rs` 的 `smt_prop`／`smt_nat`）不必被信任，因為公理寫的是 Lee 的目標本身，信任的是「z3 對這個目標的判斷」 | v0.107 |
@@ -53,5 +54,9 @@ M14 用經過驗證的後端取代這一節的大部分內容。
 1. **整數溢位**：所有 profile 都開啟 `overflow-checks`（見根目錄 `Cargo.toml`）。kernel 中的計數器使用 `u64` 或 checked 運算。
 2. **`lee-check` 只依賴 `lee-core`**：它的 `Cargo.toml` 不得加入其他相依套件。
 3. **`lee-core` 不使用外部 crate。**
-4. **快取**：證明快取（`lee_elab::cache`，`~/.lee/cache/proofs/`，v0.130）以 版本＋定理名稱＋原始碼 的 SHA-256 為 key，內容是定理的 `.core` 文字，先寫暫存檔再 rename。它只省下 elaboration：命中時仍重新 elaborate 敘述並要求與快取的敘述逐字相同，證明照常交給 kernel 檢查；任一項不符就當作沒有快取。所以快取被竄改或過期只會變慢，**不會讓錯的定理通過**，信任基礎不變。要完全不用快取：`LEE_CACHE_DIR=` （空字串）。
+4. **快取**（v2.39 起是**信任的快取**，使用者決定）：快取目錄（`~/.lee/cache/proofs/`，或 `LEE_CACHE_DIR`）**必須可信**，只有自己能寫入。條目是宣告的 `.core` 文字（先寫暫存檔再 rename），有兩種 key：
+   - **依情境的 key**：版本＋宣告名稱＋已匯入檔案的雜湊（依匯入順序）＋所在模組全文的雜湊＋宣告的原始碼＋elaboration 階段。這些決定了 elaboration 看到的一切，所以命中的條目就是這個 kernel 在同樣的情境下檢查過的結果：定義（型別、值、執行期本體）與定理以 `lee_core::check::add_trusted` 加入環境，**kernel 不再檢查**（只檢查名稱未重複、項是封閉的）。只有 elaboration 沒有產生訊息、沒有用到 tactic 公理的宣告才會存。
+   - **只看文字的 key**（v0.130 的證明快取）：版本＋定理名稱＋原始碼。命中時仍重新 elaborate 敘述並要求與快取的敘述逐字相同，證明照常交給 kernel 檢查（例如匯入的定義改了，敘述文字不變而證明失效，kernel 會拒絕）；通過後才另存一份依情境的條目。
+   - 後果：快取被竄改時，依情境的條目可以讓錯的定義或證明被接受（例如把定義的值換成另一個同型別的函數），所以快取目錄與 Lee 的執行檔同樣屬於信任基礎；過期或損壞的條目（讀不出來）只會讓宣告重新 elaborate。
+   - 不信任快取時：`LEE_RECHECK=1`（用快取省下 elaboration，但每個條目照常由 kernel 檢查）、`LEE_CACHE_DIR=`（空字串，完全不用快取），或用 `lee-check`（不讀快取，每次從頭檢查；「沒有證出 ⊥」只依賴它）。
 5. **公理**：只能由專案以名稱開啟，並出現在 `lee report --json` 與 `lee-check --show` 的輸出中。唯一的例外是 `Quot.sound`（標準的商型別公理）：`lee-check` 預設接受它，`--show` 仍會列出。`propext` 與 `Classical.choice` 在 `lib/Std/Classical.lee`，要 `import Std.Classical` 才有，`lee-check` 需要 `--allow-axioms propext,Classical.choice`。

@@ -31,6 +31,59 @@ pub(crate) fn add_command_with(
     Ok(names)
 }
 
+/// Adds a definition or theorem **without checking its type or value**:
+/// only for work this kernel checked before, restored from a trusted
+/// cache (doc/trust.md, "trusted cache"). The name must be fresh and the
+/// terms closed; anything else is refused (`lee-check` never calls this).
+pub fn add_trusted(env: &mut Environment, cmd: &Command) -> Result<Vec<Name>> {
+    let decl = match cmd {
+        Command::Def {
+            name,
+            lparams,
+            ty,
+            value,
+            transparency,
+            unfold,
+        } => Decl {
+            name: name.clone(),
+            lparams: lparams.clone(),
+            ty: ty.clone(),
+            kind: DeclKind::Def {
+                value: value.clone(),
+                transparency: *transparency,
+                unfold: unfold.clone(),
+            },
+            builtin: false,
+        },
+        Command::Theorem {
+            name,
+            lparams,
+            ty,
+            value,
+            unfold,
+        } => Decl {
+            name: name.clone(),
+            lparams: lparams.clone(),
+            ty: ty.clone(),
+            kind: DeclKind::Theorem {
+                value: value.clone(),
+                unfold: unfold.clone(),
+            },
+            builtin: false,
+        },
+        _ => return refuse("only a definition or theorem can be restored unchecked"),
+    };
+    check_fresh(env, &decl.name)?;
+    check_lparams(&decl.lparams)?;
+    check_closed(&decl.ty, &decl.name)?;
+    if let DeclKind::Def { value, .. } | DeclKind::Theorem { value, .. } = &decl.kind {
+        check_closed(value, &decl.name)?;
+    }
+    let name = decl.name.clone();
+    env.insert_group(vec![decl]);
+    Ok(vec![name])
+}
+
 fn check_fresh(env: &Environment, name: &Name) -> Result<()> {
     if env.contains(name) {
         return refuse(format!("`{name}` is already declared"));

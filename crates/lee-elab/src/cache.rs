@@ -34,6 +34,11 @@ pub fn key(full: &str, text: &str) -> String {
     lee_core::sha256::hex(&lee_core::sha256::sha256(&data))
 }
 
+/// A hex SHA-256 of `text`.
+pub fn digest(text: &str) -> String {
+    lee_core::sha256::hex(&lee_core::sha256::sha256(text.as_bytes()))
+}
+
 fn path(key: &str) -> Option<PathBuf> {
     dir().map(|d| d.join(&key[..2]).join(format!("{key}.core")))
 }
@@ -76,4 +81,92 @@ pub fn store(key: &str, core: &str) {
     } else {
         let _ = std::fs::remove_file(&tmp);
     }
+}
+
+/// The runtime body's name in a definition entry.
+fn rt_name(full: &str) -> String {
+    format!("{full}._cached_runtime")
+}
+
+/// Stores a definition's elaborated type and value, its runtime body if
+/// any, and the definitions its tactics unfolded.
+pub fn store_def(
+    key: &str,
+    full: &str,
+    lparams: &[lee_core::Name],
+    ty: &lee_core::Expr,
+    value: &lee_core::Expr,
+    runtime: Option<&lee_core::Expr>,
+    unfold: &[lee_core::Name],
+) {
+    use lee_core::env::{Decl, DeclKind, Transparency};
+    let def = |name: String, value: &lee_core::Expr, unfold: Vec<lee_core::Name>| Decl {
+        name: name.as_str().into(),
+        lparams: lparams.to_vec(),
+        ty: ty.clone(),
+        kind: DeclKind::Def {
+            value: value.clone(),
+            transparency: Transparency::Opaque,
+            unfold,
+        },
+        builtin: false,
+    };
+    let mut text = lee_core::print::decl_to_string(&def(full.to_string(), value, unfold.to_vec()));
+    if let Some(rt) = runtime {
+        text.push_str(&lee_core::print::decl_to_string(&def(
+            rt_name(full),
+            rt,
+            vec![],
+        )));
+    }
+    // Only an entry that reads back as written.
+    if load_text(&text, full).is_some() {
+        store(key, &text);
+    }
+}
+
+type DefEntry = (
+    Vec<lee_core::Name>,
+    lee_core::Expr,
+    lee_core::Expr,
+    Option<lee_core::Expr>,
+    Vec<lee_core::Name>,
+);
+
+fn load_text(text: &str, full: &str) -> Option<DefEntry> {
+    let cmds = lee_core::syntax::parse_file(text).ok()?;
+    let mut it = cmds.into_iter();
+    let Some(Command::Def {
+        name,
+        lparams,
+        ty,
+        value,
+        unfold,
+        ..
+    }) = it.next()
+    else {
+        return None;
+    };
+    if &*name != full {
+        return None;
+    }
+    let rt = match it.next() {
+        None => None,
+        Some(Command::Def { name, value, .. }) if *name == *rt_name(full) => Some(value),
+        Some(_) => return None,
+    };
+    if it.next().is_some() {
+        return None;
+    }
+    Some((lparams, ty, value, rt, unfold))
+}
+
+/// A cached definition, if any (as `store_def` wrote it).
+pub fn load_def(key: &str, full: &str) -> Option<DefEntry> {
+    let p = path(key)?;
+    let text = std::fs::read_to_string(&p).ok()?;
+    if let Ok(f) = std::fs::File::options().append(true).open(&p) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+    load_text(&text, full)
 }
