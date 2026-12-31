@@ -652,6 +652,7 @@ flowchart LR
 | v2.30.0 ✅ | 執行期：新的小物件從大塊依序配置；json 0.07（Lean 0.09）、quicksort 0.13（=）、matmul 0.22（=）、mapfold 0.15（Lean 0.12） | v2.30 |
 | v2.31.0 ✅ | `@[extern_c]`：純量 `Float`、`Array Nat`／`Array UInt64`（leeai #2） | v2.31 |
 | v2.32.0 ✅ | 執行期：按頁的空閒串列；尾遞迴 `List.map`／`filter`（`@[csimp]`）；mapfold 0.12–0.13（Lean 0.13） | v2.32 |
+| v2.33.0 ✅ | `lee build` 快取預先編譯的執行期（每次建置省 0.22 秒；建置 0.3–0.6 秒，與 Lean 相當） | v2.33 |
 
 ### M0：專案骨架
 

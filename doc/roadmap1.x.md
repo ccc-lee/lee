@@ -66,7 +66,7 @@ flowchart LR
   - 重用只用在拆開之後、分支之前就建構的格子：放進分支裡（filter 留下的元素）時 mapfold 反而變成 0.55 秒，和 M9 記錄的一樣是格子在記憶體中的順序變差
   - [x] v2.24：只有一個建構子的 `case`（結構、序對）直接取欄位，不產生 switch 與 join；小 `Nat` 的 `match` 內聯（不呼叫 `lee_tag_slow`、`lee_proj_slow`）；`Nat.toFloat` 不經過 box；`Nat.repr` 不用 `printf`。mapfold 0.17、quicksort 0.14、json 0.10、floats 0.05 秒（Lean 0.15、0.13、0.09、0.03）
   - [x] v2.28：`FloatArray`（leeai #1、#2）：原生碼裡是一塊 C `double`，`get!` 直接給 double，`push`／`set!` 直接收 double，迴圈不配置；`@[extern_c]` 能收（`const double *` 加長度，不複製）與回傳（`malloc` 的 `double *`）。借用推論的第一步：`inc x` 緊接著只讀 `x` 的陣列操作（`size`、`get!`，`Array` 與 `FloatArray`）時改呼叫不消耗 `x` 的版本，省下一對 inc/dec；值是小數字的常數直接內嵌。新基準 `bench/matmul`（400×400）：Lee 0.25 秒、Lean 0.22、Rust 0.06（`Array Float` 版 0.64 → 0.41）
-  - [ ] 剩下的差距（v2.28 量）：mapfold 0.17／Lean 0.15、json 0.10／0.09、quicksort 0.14／0.13、matmul 0.25／0.22，其餘相當。mapfold 的熱迴圈已無配置以外的大成本，剩下的是每次迭代對被抹除參數（`LEE_TAG(0)`）的 `lee_dec`、小 Nat 的 inc/dec 檢查：可做「一律傳抹除值的參數刪掉」與一般的參數借用推論，預期各幾個百分點
+  - [x] 差距（v2.32，與 Lean 並排量）：mapfold 0.11–0.13／Lean 0.13、json 0.07–0.08／0.09、quicksort 0.12–0.13／0.13、matmul 0.22–0.25／0.22、floats、bintree 相當：基準程式上已與 Lean 相當
   - [ ] 需要使用者決定：前導快照（啟動 0.14 → 約 0.03 秒，但要在 `doc/trust.md` 加一條信任規則，見下）；JIT（要新增 Cranelift 依賴）
   - [x] v2.29：`@[csimp]`（像 Lean：定理 `f x₁ … xₙ = g x₁ … xₙ` 讓編譯後的程式執行 `g`，由核心檢查，不增加信任）；`ctorAt` 的重用在 C 裡內嵌（`lee_ctor_at1/2/3`），mapfold 約快 5–8%
   - [x] v2.30：新的小物件從 256 KB 大塊依序切出（以前每個都 `malloc`，位址分散）：json 0.11 → 0.07（Lean 0.09）、quicksort 0.15 → 0.13（Lean 0.13）、mapfold 0.18 → 0.15（Lean 0.12）、matmul 0.25 → 0.22（Lean 0.22）、floats 0.03
@@ -74,7 +74,8 @@ flowchart LR
   - [x] v2.31： leeai #2 的另一半：`@[extern_c]` 收發 `Array Nat`
   - [x] v2.31： `@[extern_c]` 的純量 `Float` 參數與結果：VM 以整數暫存器呼叫 C，double 要走浮點暫存器，需要另一條呼叫路徑
   - [ ] 還沒做：借用推論（唯讀參數不增減計數）、`List.range`／`map`／`filter` 的融合；~~Float 在非尾呼叫之間仍要 box~~（v2.26：每個回傳都是 Float 的函數有回傳 C `double` 的版本 `name_d`，結果只進 Float 運算的呼叫直接用它；互相遞迴的函數一起算。floats 0.05 → 0.04 秒，Lean 0.03–0.04）
-- [ ] 編譯速度：量 `lee check`／`lee build` 與 Lean 在同等檔案上的時間，找出熱點
+- [x] 編譯速度（v2.33 量）：`lee check` 0.14–0.18 秒／`lean` 0.13–0.21；`lee build` 0.32–0.57 秒／`lean -c` + `leanc` 0.35–0.53。v2.33 把執行期預先編成 LTO 目的檔放在快取（每次建置省 0.22 秒）
+  - [ ] 新版本第一次 `lee build` 要重建後端（約 15 秒）：可在安裝時（`release-mac.sh`／`cargo install` 之後第一次執行）先建好，或隨發行檔附上
   - [x] v2.22：遞迴定理的證明也進證明快取（結果同樣是一個核心項，核心照樣重新檢查）；定理不再產生執行期本體；核心的表格（運算式雜湊、`infer`／`whnf` 快取、環境）改用 Fx 雜湊（SipHash 原本是最大的單一成本）。`lib/Std/Int.lee` 快取熱時 5.5 → 1.9 秒；空檔案 0.25 → 0.22 秒（Lean 0.11）。`LEE_TIME=1` 印出前導各部分的時間
   - [x] v2.25：`lee` 用自己的全域配置器（16 位元組的大小類別、64 KiB 的區塊、一個行程共用一個池，以自旋鎖保護；沒有新的依賴）。系統的 malloc／free 原本約占前導載入時間的 40%。空檔案 0.22 → 0.14 秒（Lean 0.11）；`lib/Std/Int.lee` 快取熱時 1.8 → 1.0 秒；`tests/accept/bv_decide.lee` 14.4 → 5.3 秒；VM 執行 `tests/run/std_math.lee` 4.6 → 1.2 秒。小區塊不還給系統，峰值記憶體約多 5–13%
   - [ ] 剩下的時間：快取熱時約三分之二是核心重新檢查快取的證明（信任模型要求，見 `doc/trust.md`，不跳過）；啟動的 0.22 秒是每次重新展開前導與 `lib/core`（約 900 個宣告，都很小）。可做：把展開後的前導狀態存成快照（像 Lean 的 `.olean`，但要經核心重新檢查或以雜湊驗證，需先定信任規則）

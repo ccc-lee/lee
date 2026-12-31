@@ -598,7 +598,11 @@ fn build_with(o: &Opts, home: &std::path::Path, back: Option<&std::path::Path>) 
             &["-flto"]
         })
         .arg(&c_path)
-        .arg(rt.join("lee.c"))
+        .arg(if bare {
+            rt.join("lee.c")
+        } else {
+            runtime_object(&cc, &rt)
+        })
         .args(&o.ffi)
         .args(if o.backend { vec![] } else { deps::ffi_build() })
         .args(&virt)
@@ -861,6 +865,46 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
     }
     prog.flush();
     ExitCode::SUCCESS
+}
+
+/// The runtime compiled once (an LTO object, so it still inlines into the
+/// program at link time) and kept in the cache, keyed by the runtime's
+/// source and the C compiler: a build then compiles only the program.
+/// Falls back to the source when there is no cache or the compile fails.
+fn runtime_object(cc: &str, rt: &std::path::Path) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let src = rt.join("lee.c");
+    let (Ok(c), Ok(h), Some(dir)) = (
+        std::fs::read(&src),
+        std::fs::read(rt.join("lee.h")),
+        toolchain::cache_dir(),
+    ) else {
+        return src;
+    };
+    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    (c, h, cc, "-std=gnu11 -O2 -flto", env!("CARGO_PKG_VERSION")).hash(&mut hs);
+    let dir = dir.join("runtime");
+    let obj = dir.join(format!("lee-{:016x}.o", hs.finish()));
+    if obj.exists() {
+        return obj;
+    }
+    let tmp = dir.join(format!("lee-{}.o.tmp", std::process::id()));
+    let ok = std::fs::create_dir_all(&dir).is_ok()
+        && std::process::Command::new(cc)
+            .args(["-std=gnu11", "-O2", "-w", "-flto", "-c", "-I"])
+            .arg(rt)
+            .arg(&src)
+            .arg("-o")
+            .arg(&tmp)
+            .status()
+            .is_ok_and(|s| s.success())
+        && std::fs::rename(&tmp, &obj).is_ok();
+    if ok {
+        obj
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        src
+    }
 }
 
 /// What `main`'s type is: (takes the argument list, returns `UInt32`), or
