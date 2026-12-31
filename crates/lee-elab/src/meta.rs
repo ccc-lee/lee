@@ -477,9 +477,38 @@ impl<'e> Meta<'e> {
         if !e.has_mvar() {
             return e.clone();
         }
+        // Small terms: no memo table.
         match e.kind() {
             Kind::MVar(id) => match &self.mvars[*id as usize].val {
-                Some(v) => self.instantiate(v),
+                Some(v) => return self.instantiate(v),
+                None => return e.clone(),
+            },
+            Kind::Sort(l) => return Expr::sort(self.inst_level(l)),
+            Kind::Const(n, ls) => {
+                return Expr::cnst(n.clone(), ls.iter().map(|l| self.inst_level(l)).collect())
+            }
+            _ => {}
+        }
+        self.inst_go(e, &mut Default::default())
+    }
+
+    /// `instantiate`, with `seen` holding the results for the subterms
+    /// already done. Elaboration shares subterms (a hole's value is used at
+    /// each of its occurrences), and walking the term as a tree costs
+    /// exponentially more than the graph it is (leeai's rstat tests).
+    fn inst_go(&self, e: &Expr, seen: &mut lee_core::fxhash::FxHashMap<Expr, Expr>) -> Expr {
+        if !e.has_mvar() {
+            return e.clone();
+        }
+        let leaf = matches!(e.kind(), Kind::Sort(_) | Kind::Const(..));
+        if !leaf {
+            if let Some(r) = seen.get(e) {
+                return r.clone();
+            }
+        }
+        let r = match e.kind() {
+            Kind::MVar(id) => match &self.mvars[*id as usize].val {
+                Some(v) => self.inst_go(v, seen),
                 None => e.clone(),
             },
             Kind::Sort(l) => Expr::sort(self.inst_level(l)),
@@ -488,30 +517,38 @@ impl<'e> Meta<'e> {
             }
             Kind::App(..) => {
                 let (h, args) = e.unfold_apps();
-                let args: Vec<Expr> = args.iter().map(|a| self.instantiate(a)).collect();
+                let args: Vec<Expr> = args.iter().map(|a| self.inst_go(a, seen)).collect();
+                let mut done = None;
                 if let Kind::MVar(id) = h.kind() {
                     if let Some(v) = &self.mvars[*id as usize].val {
-                        let v = self.instantiate(v);
-                        return beta(&v, &args);
+                        let v = self.inst_go(v, seen);
+                        done = Some(beta(&v, &args));
                     }
                 }
-                Expr::apps(self.instantiate(&h), args)
+                match done {
+                    Some(x) => x,
+                    None => Expr::apps(self.inst_go(&h, seen), args),
+                }
             }
             Kind::Lam(b, t, body) => {
-                Expr::lam(b.clone(), self.instantiate(t), self.instantiate(body))
+                Expr::lam(b.clone(), self.inst_go(t, seen), self.inst_go(body, seen))
             }
             Kind::Pi(b, t, body) => {
-                Expr::pi(b.clone(), self.instantiate(t), self.instantiate(body))
+                Expr::pi(b.clone(), self.inst_go(t, seen), self.inst_go(body, seen))
             }
             Kind::Let(n, t, v, body) => Expr::let_(
                 n.clone(),
-                self.instantiate(t),
-                self.instantiate(v),
-                self.instantiate(body),
+                self.inst_go(t, seen),
+                self.inst_go(v, seen),
+                self.inst_go(body, seen),
             ),
-            Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, self.instantiate(x)),
+            Kind::Proj(s, i, x) => Expr::proj(s.clone(), *i, self.inst_go(x, seen)),
             _ => e.clone(),
+        };
+        if !leaf {
+            seen.insert(e.clone(), r.clone());
         }
+        r
     }
 
     /// The first unassigned metavariable in `e` (after instantiating).
@@ -1756,24 +1793,6 @@ impl<'e> Meta<'e> {
         let mut extra = Vec::new();
         collect_fvars(&t, &mut extra);
         extra.retain(|x| !ids.contains(x));
-        // A hole inside `t` applied to such a local only because it was
-        // made in a larger context (`?a xs y` for `none`'s type in a loop
-        // body) is pruned to `?a' xs` when it cannot depend on it (leeos
-        // #4); then the local is gone from `t`.
-        if !extra.is_empty() && t.has_mvar() {
-            let drop: Vec<u64> = extra
-                .iter()
-                .copied()
-                .filter(|x| self.locals.get(x).is_some_and(|d| d.val.is_none()))
-                .collect();
-            if !drop.is_empty() {
-                self.prune(&t, &drop);
-                t = self.instantiate(&t);
-                extra.clear();
-                collect_fvars(&t, &mut extra);
-                extra.retain(|x| !ids.contains(x));
-            }
-        }
         if !extra.is_empty() {
             let lets: Vec<u64> = extra
                 .iter()
