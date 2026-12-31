@@ -580,6 +580,23 @@ opaque IO.procRun (cmd : String) (args : List String) (input cwd : String) (env 
 opaque IO.procStatus : IO Nat
 @[extern "IO.procStderr"]
 opaque IO.procStderr : IO String
+-- A child process the program talks to (leeai #13): `procSpawn` starts
+-- `cmd` with `args` in `cwd` with `env` changed (as `procRun`), its
+-- standard input and output pipes to this program, its standard error
+-- this program's; the result is a handle (0 and an error when it cannot
+-- start). `procWrite` writes to its input, `procReadLine` reads a line of
+-- its output (with the `\n`; `""` at the end), `procCloseStdin` closes
+-- its input, `procWait` waits for it to end and gives its exit code.
+@[extern "IO.procSpawn"]
+opaque IO.procSpawn (cmd : String) (args : List String) (cwd : String) (env : List String) : IO Nat
+@[extern "IO.procWrite"]
+opaque IO.procWrite (h : Nat) (s : String) : IO Unit
+@[extern "IO.procReadLine"]
+opaque IO.procReadLine (h : Nat) : IO String
+@[extern "IO.procCloseStdin"]
+opaque IO.procCloseStdin (h : Nat) : IO Unit
+@[extern "IO.procWait"]
+opaque IO.procWait (h : Nat) : IO Nat
 @[extern "panic"]
 opaque panic {α : Type u} [Inhabited α] (msg : String) : α
 

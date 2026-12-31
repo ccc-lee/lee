@@ -671,6 +671,7 @@ flowchart LR
 | v2.49.0 ✅ | `Std.Raw` 的 16／32 位元存取（`load16`、`store16`、`load32`、`store32`，對齊時是單一 volatile 存取；leeos #9）；裸機 runtime 的 `-DLEE_STDIO_FILES`：檔案內容的讀寫經 stdio（leeos #13） | v2.49 |
 | v2.50.0 ✅ | `--target riscv64-virt` 的 libc：`fopen`／`fread`／`fwrite`／`fseek`／`fclose` 經作業系統的 `_open`、`_read`、`_write`、`_lseek`、`_close`（weak；`_write` 在 sys.c），配合 `-DLEE_STDIO_FILES` 讓 `IO.FS` 在 leeos 這類系統上讀寫檔（leeos #13 第二步；`tests/virt/stdio_files` 在 QEMU 上測） | v2.50 |
 | v2.51.0 ✅ | VM：呼叫全域函數不再先把 closure 推上堆疊（`CallG`／`TailCallG`：元數相符時直接進入或執行 primitive）；`lee run` mapfold 4.67 → 4.35 秒、quicksort 2.05 → 1.75、json 1.20 → 1.07、floats 1.38 → 1.07、matmul 17.0 → 11.3；riscv64-virt 的 weak `_open`／`_close`／`_lseek` 移到 libc.c（換掉 sys.c 的核心仍能連結，leeos 的回報） | v2.51 |
+| v2.52.0 ✅ | 可互動的子行程（leeai #13）：`IO.Process.spawn` 回傳 `Child`，`write`、`getLine`、`closeStdin`、`wait`；VM 與原生執行期都有 | v2.52 |
 
 ### M0：專案骨架
 

@@ -1,0 +1,23 @@
+-- sem: child processes are not in Sem.lee's IR semantics
+-- `IO.Process.spawn` (v2.52, leeai #13): a child whose standard input and
+-- output pipe to the program, driven a line at a time (`cat` echoes each
+-- line back as soon as it is written).
+-- expect: ping 1
+-- expect: ping 2
+-- expect: end: ""
+-- expect: exit 0
+-- expect: missing: true
+def main : IO Unit := do
+  match ← IO.Process.spawn { cmd := "cat" } with
+  | .error e => IO.println s!"error: {e}"
+  | .ok c =>
+    for i in [1, 2] do
+      let _ ← c.write s!"ping {i}\n"
+      let line ← c.getLine
+      IO.print line
+    c.closeStdin
+    let rest ← c.getLine
+    IO.println s!"end: {repr rest}"
+    IO.println s!"exit {← c.wait}"
+  let r ← IO.Process.spawn { cmd := "no-such-command-lee" }
+  IO.println s!"missing: {match r with | .error _ => true | .ok _ => false}"

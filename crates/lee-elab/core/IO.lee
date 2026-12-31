@@ -318,6 +318,42 @@ def exec (a : SpawnArgs) : IO (Except Error Nat) := do
   let code ← procStatus
   return .ok code
 
+/-- A running child process whose standard input and output pipe to this
+program (its standard error is this program's). -/
+structure Child where
+  handle : Nat
+
+/-- Starts the command (`stdin` and `timeoutMs` of `a` are not used) and
+returns it running, to talk to with `Child.write` and `Child.getLine`; an
+error when it cannot start. -/
+def spawn (a : SpawnArgs) : IO (Except Error Child) := do
+  let h ← procSpawn a.cmd a.args (a.cwd.getD "") (envList a)
+  let c ← errno
+  if c != 0 then
+    let d ← errmsg
+    return .error ⟨ErrorKind.ofCode c, "spawn", a.cmd, d⟩
+  return .ok ⟨h⟩
+
+/-- Writes to the child's standard input (at once, not buffered). -/
+def Child.write (c : Child) (s : String) : IO (Except Error Unit) := do
+  procWrite c.handle s
+  let k ← errno
+  if k != 0 then
+    let d ← errmsg
+    return .error ⟨ErrorKind.ofCode k, "write", "child", d⟩
+  return .ok ()
+
+/-- The next line of the child's standard output, with its `\n`; `""` when
+the output has ended. -/
+def Child.getLine (c : Child) : IO String := procReadLine c.handle
+
+/-- Closes the child's standard input (it then sees the end of its input). -/
+def Child.closeStdin (c : Child) : IO Unit := procCloseStdin c.handle
+
+/-- Closes its standard input, waits for the child to end, and returns its
+exit code (128 + n when signal n ended it). -/
+def Child.wait (c : Child) : IO Nat := procWait c.handle
+
 end Process
 end IO
 

@@ -41,6 +41,16 @@ pub struct Machine {
     pending: std::collections::HashMap<u64, (std::net::TcpStream, std::net::SocketAddr)>,
     next_sock: u64,
     peer: String,
+    /// Children started by `IO.procSpawn`, by handle (1, 2, …).
+    children: std::collections::HashMap<u64, Spawned>,
+    next_child: u64,
+}
+
+/// A child process the program talks to: its standard input and output.
+struct Spawned {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
 }
 
 /// A socket the program opened.
@@ -289,6 +299,8 @@ impl Machine {
             pending: std::collections::HashMap::new(),
             next_sock: 3,
             peer: String::new(),
+            children: std::collections::HashMap::new(),
+            next_child: 1,
         }
     }
 
@@ -1350,6 +1362,115 @@ impl Machine {
                         self.io_err = (io_code(&e), strip_os(&e.to_string()));
                         self.proc = (127, String::new());
                         Value::string("")
+                    }
+                }
+            }
+            Prim::ProcSpawn => {
+                use std::process::{Command, Stdio};
+                let cmd = self.str_arg(base, 0)?;
+                let args = self.str_list_arg(base, 1)?;
+                let cwd = self.str_arg(base, 2)?;
+                let env = self.str_list_arg(base, 3)?;
+                let _ = self.out.flush();
+                let mut c = Command::new(&cmd);
+                c.args(&args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::inherit());
+                if !cwd.is_empty() {
+                    c.current_dir(&cwd);
+                }
+                for kv in &env {
+                    match kv.split_once('=') {
+                        Some((k, v)) => c.env(k, v),
+                        None => c.env_remove(kv),
+                    };
+                }
+                match c.spawn() {
+                    Ok(mut child) => {
+                        let stdin = child.stdin.take();
+                        let Some(out) = child.stdout.take() else {
+                            return Err("runtime error: no pipe to the child".into());
+                        };
+                        let id = self.next_child;
+                        self.next_child += 1;
+                        self.children.insert(
+                            id,
+                            Spawned {
+                                child,
+                                stdin,
+                                stdout: std::io::BufReader::new(out),
+                            },
+                        );
+                        self.io_err = (0, String::new());
+                        Value::Nat(id)
+                    }
+                    Err(e) => {
+                        self.io_err = (io_code(&e), strip_os(&e.to_string()));
+                        Value::Nat(0)
+                    }
+                }
+            }
+            Prim::ProcWrite => {
+                let h = self.u64_arg(base, 0).unwrap_or(0);
+                let text = self.str_arg(base, 1)?;
+                let r = match self.children.get_mut(&h).and_then(|c| c.stdin.as_mut()) {
+                    Some(w) => w.write_all(text.as_bytes()).and_then(|_| w.flush()),
+                    None => Err(std::io::Error::other(
+                        "no such child, or its input is closed",
+                    )),
+                };
+                self.io_err = match r {
+                    Ok(()) => (0, String::new()),
+                    Err(e) => (io_code(&e), strip_os(&e.to_string())),
+                };
+                Value::Tag(0)
+            }
+            Prim::ProcReadLine => {
+                let h = self.u64_arg(base, 0).unwrap_or(0);
+                let mut line = Vec::new();
+                let r = match self.children.get_mut(&h) {
+                    Some(c) => c.stdout.read_until(b'\n', &mut line).map(|_| ()),
+                    None => Err(std::io::Error::other("no such child")),
+                };
+                self.io_err = match r {
+                    Ok(()) => (0, String::new()),
+                    Err(e) => (io_code(&e), strip_os(&e.to_string())),
+                };
+                Value::string(&String::from_utf8_lossy(&line))
+            }
+            Prim::ProcCloseStdin => {
+                let h = self.u64_arg(base, 0).unwrap_or(0);
+                if let Some(c) = self.children.get_mut(&h) {
+                    c.stdin = None;
+                }
+                Value::Tag(0)
+            }
+            Prim::ProcWait => {
+                let h = self.u64_arg(base, 0).unwrap_or(0);
+                match self.children.remove(&h) {
+                    Some(mut c) => {
+                        drop(c.stdin.take());
+                        match c.child.wait() {
+                            Ok(st) => {
+                                self.io_err = (0, String::new());
+                                Value::Nat(match st.code() {
+                                    Some(k) => k as u64,
+                                    None => {
+                                        use std::os::unix::process::ExitStatusExt as _;
+                                        128 + st.signal().unwrap_or(0) as u64
+                                    }
+                                })
+                            }
+                            Err(e) => {
+                                self.io_err = (io_code(&e), strip_os(&e.to_string()));
+                                Value::Nat(127)
+                            }
+                        }
+                    }
+                    None => {
+                        self.io_err = (7, "no such child".into());
+                        Value::Nat(127)
                     }
                 }
             }

@@ -2454,6 +2454,156 @@ rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv env, rv timeout, rv inhe
     free(obuf);
     return r;
 }
+
+/* Children the program talks to (`IO.procSpawn`, leeai #13): handle k is
+   g_kids[k - 1]. */
+typedef struct { pid_t pid; int in; FILE *out; } kid_t;
+static kid_t *g_kids;
+static size_t g_nkids;
+
+static kid_t *kid_at(rv h) {
+    uint64_t k = lee_ffi_arg(h);
+    lee_dec(h);
+    return k >= 1 && k <= g_nkids && g_kids[k - 1].pid > 0 ? &g_kids[k - 1] : NULL;
+}
+
+rv lee_IO_procSpawn(rv cmd, rv args, rv cwd, rv env, rv w) {
+    lee_dec(w);
+    size_t envc = 0;
+    for (rv p = env; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) envc++;
+    char **envv = xmalloc((envc + 1) * sizeof *envv);
+    envc = 0;
+    for (rv p = env; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) envv[envc++] = c_path(((ctor_t *)p)->f[0]);
+    lee_dec(env);
+    size_t argc = 1;
+    for (rv p = args; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) argc++;
+    char **argv = xmalloc((argc + 1) * sizeof *argv);
+    argv[0] = c_path(cmd);
+    size_t i = 1;
+    for (rv p = args; LEE_IS_PTR(p); p = ((ctor_t *)p)->f[1]) argv[i++] = c_path(((ctor_t *)p)->f[0]);
+    argv[argc] = NULL;
+    char *dir = c_path(cwd);
+    lee_dec(cmd);
+    lee_dec(args);
+    lee_dec(cwd);
+    int pin[2], pout[2], pexec[2];
+    fflush(stdout);
+    fflush(stderr);
+    int ok = pipe(pin) == 0 && pipe(pout) == 0 && pipe(pexec) == 0;
+    pid_t pid = ok ? fork() : -1;
+    if (pid == 0) {
+        dup2(pin[0], 0);
+        dup2(pout[1], 1);
+        for (size_t k = 0; k < envc; k++) {
+            char *eq = strchr(envv[k], '=');
+            if (eq) { *eq = 0; setenv(envv[k], eq + 1, 1); }
+            else unsetenv(envv[k]);
+        }
+        close(pin[0]); close(pin[1]); close(pout[0]); close(pout[1]); close(pexec[0]);
+        fcntl(pexec[1], F_SETFD, FD_CLOEXEC);
+        int e = 0;
+        if (dir[0] && chdir(dir) != 0) e = errno;
+        else { execvp(argv[0], argv); e = errno; }
+        ssize_t r = write(pexec[1], &e, sizeof e);
+        (void)r;
+        _exit(127);
+    }
+    for (size_t k = 0; k < argc; k++) free(argv[k]);
+    free(argv);
+    for (size_t k = 0; k < envc; k++) free(envv[k]);
+    free(envv);
+    free(dir);
+    if (pid < 0) {
+        io_fail(errno, NULL);
+        return LEE_NAT(0);
+    }
+    close(pin[0]); close(pout[1]); close(pexec[1]);
+    int e = 0;
+    ssize_t got = read(pexec[0], &e, sizeof e);
+    close(pexec[0]);
+    if (got == (ssize_t)sizeof e) {
+        close(pin[1]); close(pout[0]);
+        waitpid(pid, NULL, 0);
+        io_fail(e, NULL);
+        return LEE_NAT(0);
+    }
+    /* The child's end of its input must not leak into later children. */
+    fcntl(pin[1], F_SETFD, FD_CLOEXEC);
+    fcntl(pout[0], F_SETFD, FD_CLOEXEC);
+    g_kids = xrealloc(g_kids, (g_nkids + 1) * sizeof *g_kids);
+    g_kids[g_nkids] = (kid_t){pid, pin[1], fdopen(pout[0], "r")};
+    g_nkids++;
+    io_ok();
+    return lee_ffi_ret(g_nkids);
+}
+
+rv lee_IO_procWrite(rv h, rv s, rv w) {
+    lee_dec(w);
+    kid_t *k = kid_at(h);
+    str_t *t = as_str(s);
+    if (!k || k->in < 0) {
+        io_fail(EBADF, "no such child, or its input is closed");
+    } else {
+        void (*old)(int) = signal(SIGPIPE, SIG_IGN);
+        size_t off = 0;
+        int bad = 0;
+        while (off < t->len) {
+            ssize_t n = write(k->in, t->s + off, t->len - off);
+            if (n > 0) off += (size_t)n;
+            else if (n < 0 && errno == EINTR) continue;
+            else { bad = errno ? errno : EPIPE; break; }
+        }
+        signal(SIGPIPE, old);
+        if (bad) io_fail(bad, NULL); else io_ok();
+    }
+    lee_dec(s);
+    return LEE_UNIT;
+}
+
+rv lee_IO_procReadLine(rv h, rv w) {
+    lee_dec(w);
+    kid_t *k = kid_at(h);
+    if (!k || !k->out) {
+        io_fail(EBADF, "no such child");
+        return mk_str("", 0);
+    }
+    size_t len = 0, cap = 256;
+    char *buf = xmalloc(cap);
+    int c;
+    while ((c = getc(k->out)) != EOF) {
+        if (len == cap) buf = xrealloc(buf, cap *= 2);
+        buf[len++] = (char)c;
+        if (c == '\n') break;
+    }
+    io_ok();
+    rv r = mk_str(buf, len);
+    free(buf);
+    return r;
+}
+
+rv lee_IO_procCloseStdin(rv h, rv w) {
+    lee_dec(w);
+    kid_t *k = kid_at(h);
+    if (k && k->in >= 0) { close(k->in); k->in = -1; }
+    return LEE_UNIT;
+}
+
+rv lee_IO_procWait(rv h, rv w) {
+    lee_dec(w);
+    kid_t *k = kid_at(h);
+    if (!k) {
+        io_fail(EBADF, "no such child");
+        return LEE_NAT(127);
+    }
+    if (k->in >= 0) { close(k->in); k->in = -1; }
+    int st = 0;
+    while (waitpid(k->pid, &st, 0) < 0 && errno == EINTR) {}
+    if (k->out) { fclose(k->out); k->out = NULL; }
+    k->pid = 0;
+    io_ok();
+    return lee_ffi_ret(WIFEXITED(st) ? (uint64_t)WEXITSTATUS(st)
+                       : WIFSIGNALED(st) ? 128 + (uint64_t)WTERMSIG(st) : 127);
+}
 #else
 rv lee_IO_envGet(rv name, rv w) {
     lee_dec(name);
@@ -2466,6 +2616,15 @@ rv lee_IO_currentDir(rv w) { lee_dec(w); return mk_str("", 0); }
 rv lee_IO_monoNanos(rv w) { lee_dec(w); return LEE_NAT(0); }
 rv lee_IO_unixNanos(rv w) { lee_dec(w); return LEE_NAT(0); }
 rv lee_IO_sleep(rv ms, rv w) { lee_dec(ms); lee_dec(w); return LEE_UNIT; }
+rv lee_IO_procSpawn(rv cmd, rv args, rv cwd, rv env, rv w) {
+    lee_dec(cmd); lee_dec(args); lee_dec(cwd); lee_dec(env); lee_dec(w);
+    io_fail(ENOSYS, "no processes");
+    return LEE_NAT(0);
+}
+rv lee_IO_procWrite(rv h, rv s, rv w) { lee_dec(h); lee_dec(s); lee_dec(w); io_fail(ENOSYS, "no processes"); return LEE_UNIT; }
+rv lee_IO_procReadLine(rv h, rv w) { lee_dec(h); lee_dec(w); io_fail(ENOSYS, "no processes"); return mk_str("", 0); }
+rv lee_IO_procCloseStdin(rv h, rv w) { lee_dec(h); lee_dec(w); return LEE_UNIT; }
+rv lee_IO_procWait(rv h, rv w) { lee_dec(h); lee_dec(w); io_fail(ENOSYS, "no processes"); return LEE_NAT(127); }
 rv lee_IO_procRun(rv cmd, rv args, rv input, rv cwd, rv env, rv timeout, rv inherit, rv w) {
     lee_dec(cmd); lee_dec(args); lee_dec(input); lee_dec(cwd); lee_dec(w);
     lee_dec(env); lee_dec(timeout); lee_dec(inherit);
