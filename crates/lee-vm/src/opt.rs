@@ -265,6 +265,144 @@ impl Opt {
     /// Common subexpression elimination over a definition (see the
     /// module documentation). `seen` maps a pure call (its printed form,
     /// after `sub`) to the variable holding its value.
+    /// Drops the parameters of definitions this run added (specializations)
+    /// that every call passes `erased` (type arguments): each costs a push,
+    /// a slot and a drop per call on the VM. Only a definition used fully
+    /// applied everywhere qualifies (nothing outside the run names it), and
+    /// it keeps at least one parameter (with none it would become a
+    /// constant, evaluated once).
+    pub fn drop_erased_params(&mut self) {
+        let mut keep: HashMap<Name, Vec<bool>> = HashMap::new();
+        for n in &self.added {
+            if let Some(Ir::Lam(ps, _)) = self.defs.get(n) {
+                keep.insert(n.clone(), vec![false; ps.len()]);
+            }
+        }
+        fn scan(ir: &Ir, keep: &mut HashMap<Name, Vec<bool>>, bad: &mut HashSet<Name>) {
+            match ir {
+                Ir::App(f, args) => {
+                    if let Ir::Global(g) = &**f {
+                        if let Some(k) = keep.get_mut(g) {
+                            if k.len() != args.len() {
+                                bad.insert(g.clone());
+                            } else {
+                                for (i, a) in args.iter().enumerate() {
+                                    if !matches!(a, Ir::Erased) {
+                                        k[i] = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        scan(f, keep, bad);
+                    }
+                    for a in args {
+                        scan(a, keep, bad);
+                    }
+                }
+                Ir::Global(g) => {
+                    bad.insert(g.clone());
+                }
+                Ir::Lam(_, b) => scan(b, keep, bad),
+                Ir::Let(_, x, b) => {
+                    scan(x, keep, bad);
+                    scan(b, keep, bad);
+                }
+                Ir::Ctor(_, fs) => fs.iter().for_each(|x| scan(x, keep, bad)),
+                Ir::Case(sc, arms) => {
+                    scan(sc, keep, bad);
+                    arms.iter().for_each(|(_, b)| scan(b, keep, bad));
+                }
+                _ => {}
+            }
+        }
+        let mut bad = HashSet::new();
+        for ir in self.defs.values() {
+            scan(ir, &mut keep, &mut bad);
+        }
+        keep.retain(|n, k| !bad.contains(n) && k.contains(&false) && k.contains(&true));
+        if keep.is_empty() {
+            return;
+        }
+        fn subst_erased(ir: &Ir, vs: &[Var]) -> Ir {
+            match ir {
+                Ir::Var(v) if vs.contains(v) => Ir::Erased,
+                Ir::Lam(ps, b) => Ir::Lam(ps.clone(), Box::new(subst_erased(b, vs))),
+                Ir::App(f, a) => Ir::App(
+                    Box::new(subst_erased(f, vs)),
+                    a.iter().map(|x| subst_erased(x, vs)).collect(),
+                ),
+                Ir::Let(v, x, b) => Ir::Let(
+                    *v,
+                    Box::new(subst_erased(x, vs)),
+                    Box::new(subst_erased(b, vs)),
+                ),
+                Ir::Ctor(t, fs) => Ir::Ctor(*t, fs.iter().map(|x| subst_erased(x, vs)).collect()),
+                Ir::Case(sc, arms) => Ir::Case(
+                    Box::new(subst_erased(sc, vs)),
+                    arms.iter()
+                        .map(|(fs, b)| (fs.clone(), subst_erased(b, vs)))
+                        .collect(),
+                ),
+                other => other.clone(),
+            }
+        }
+        fn rewrite(ir: &Ir, keep: &HashMap<Name, Vec<bool>>) -> Ir {
+            match ir {
+                Ir::App(f, args) => {
+                    let args: Vec<Ir> = args.iter().map(|a| rewrite(a, keep)).collect();
+                    if let Ir::Global(g) = &**f {
+                        if let Some(k) = keep.get(g) {
+                            let args = args
+                                .into_iter()
+                                .zip(k)
+                                .filter(|(_, k)| **k)
+                                .map(|(a, _)| a)
+                                .collect();
+                            return Ir::App(f.clone(), args);
+                        }
+                    }
+                    Ir::App(Box::new(rewrite(f, keep)), args)
+                }
+                Ir::Lam(ps, b) => Ir::Lam(ps.clone(), Box::new(rewrite(b, keep))),
+                Ir::Let(v, x, b) => {
+                    Ir::Let(*v, Box::new(rewrite(x, keep)), Box::new(rewrite(b, keep)))
+                }
+                Ir::Ctor(t, fs) => Ir::Ctor(*t, fs.iter().map(|x| rewrite(x, keep)).collect()),
+                Ir::Case(sc, arms) => Ir::Case(
+                    Box::new(rewrite(sc, keep)),
+                    arms.iter()
+                        .map(|(fs, b)| (fs.clone(), rewrite(b, keep)))
+                        .collect(),
+                ),
+                other => other.clone(),
+            }
+        }
+        let names: Vec<Name> = self.defs.keys().cloned().collect();
+        for n in names {
+            let ir = rewrite(&self.defs[&n], &keep);
+            let ir = match (keep.get(&n), ir) {
+                (Some(k), Ir::Lam(ps, b)) => {
+                    let gone: Vec<Var> = ps
+                        .iter()
+                        .zip(k)
+                        .filter(|(_, k)| !**k)
+                        .map(|(p, _)| *p)
+                        .collect();
+                    let ps = ps
+                        .iter()
+                        .zip(k)
+                        .filter(|(_, k)| **k)
+                        .map(|(p, _)| *p)
+                        .collect();
+                    Ir::Lam(ps, Box::new(subst_erased(&b, &gone)))
+                }
+                (_, ir) => ir,
+            };
+            self.defs.insert(n, ir);
+        }
+    }
+
     pub fn cse(&mut self, ir: &Ir) -> Ir {
         self.cse_in(ir, &mut HashMap::new(), &HashMap::new())
     }

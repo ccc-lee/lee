@@ -773,6 +773,22 @@ impl Machine {
                     self.stack[base + s as usize] = v;
                     None
                 }
+                Op::Case(t) if matches!(self.stack.last(), Some(Value::Nat(_))) => {
+                    // Fast path: `zero` or `succ (n - 1)` on a machine word.
+                    let Some(Value::Nat(n)) = self.stack.pop() else {
+                        unreachable!()
+                    };
+                    let tag = (n != 0) as usize;
+                    let Some(arm) = self.codes[code].tables[t as usize].get(tag) else {
+                        return Err("runtime error: constructor out of range".into());
+                    };
+                    let (apc, dst, nf) = (arm.pc, base + arm.base as usize, arm.nfields);
+                    if n != 0 && nf > 0 {
+                        self.stack[dst] = Value::Nat(n - 1);
+                    }
+                    pc = apc;
+                    None
+                }
                 Op::Case(t)
                     if matches!(self.stack.last(), Some(Value::Ctor(_) | Value::Tag(_))) =>
                 {

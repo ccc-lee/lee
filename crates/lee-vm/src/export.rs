@@ -174,6 +174,9 @@ pub fn optimized(
                 opt.defs.insert(n, ir);
             }
         }
+        if std::env::var_os("LEE_NO_DROP_ERASED").is_none() {
+            opt.drop_erased_params();
+        }
         if std::env::var_os("LEE_NO_CLOSED").is_none() {
             let mut names: Vec<Name> = opt.defs.keys().cloned().collect();
             names.sort();
