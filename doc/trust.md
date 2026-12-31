@@ -54,9 +54,9 @@ M14 用經過驗證的後端取代這一節的大部分內容。
 1. **整數溢位**：所有 profile 都開啟 `overflow-checks`（見根目錄 `Cargo.toml`）。kernel 中的計數器使用 `u64` 或 checked 運算。
 2. **`lee-check` 只依賴 `lee-core`**：它的 `Cargo.toml` 不得加入其他相依套件。
 3. **`lee-core` 不使用外部 crate。**
-4. **快取**（v2.39 起是**信任的快取**，使用者決定）：快取目錄（`~/.lee/cache/proofs/`，或 `LEE_CACHE_DIR`）**必須可信**，只有自己能寫入。條目是宣告的 `.core` 文字（先寫暫存檔再 rename），有兩種 key：
+4. **快取**（v2.39 起是**信任的快取**，使用者決定）：快取目錄（`~/.lee/cache/proofs/`，或 `LEE_CACHE_DIR`）**必須可信**，只有自己能寫入。條目是宣告的二進位形式（v2.40 起，`lee_elab::cache_bin`：名稱、universe、項各一張表，共用的子項只存一次；讀取時檢查每個索引，格式不對就當作沒有條目；舊的 `.core` 文字條目仍可讀），先寫暫存檔再 rename。有兩種 key：
    - **依情境的 key**：版本＋宣告名稱＋已匯入檔案的雜湊（依匯入順序）＋所在模組全文的雜湊＋宣告的原始碼＋elaboration 階段。這些決定了 elaboration 看到的一切，所以命中的條目就是這個 kernel 在同樣的情境下檢查過的結果：定義（型別、值、執行期本體）與定理以 `lee_core::check::add_trusted` 加入環境，**kernel 不再檢查**（只檢查名稱未重複、項是封閉的）。只有 elaboration 沒有產生訊息、沒有用到 tactic 公理的宣告才會存。
    - **只看文字的 key**（v0.130 的證明快取）：版本＋定理名稱＋原始碼。命中時仍重新 elaborate 敘述並要求與快取的敘述逐字相同，證明照常交給 kernel 檢查（例如匯入的定義改了，敘述文字不變而證明失效，kernel 會拒絕）；通過後才另存一份依情境的條目。
    - 後果：快取被竄改時，依情境的條目可以讓錯的定義或證明被接受（例如把定義的值換成另一個同型別的函數），所以快取目錄與 Lee 的執行檔同樣屬於信任基礎；過期或損壞的條目（讀不出來）只會讓宣告重新 elaborate。
-   - 不信任快取時：`LEE_RECHECK=1`（用快取省下 elaboration，但每個條目照常由 kernel 檢查）、`LEE_CACHE_DIR=`（空字串，完全不用快取），或用 `lee-check`（不讀快取，每次從頭檢查；「沒有證出 ⊥」只依賴它）。
+   - 不信任快取時：`LEE_RECHECK=1`（不讀依情境的條目，只用只看文字的條目：敘述重新 elaborate 並比對、證明由 kernel 檢查，即 v2.39 以前的保證）、`LEE_CACHE_DIR=`（空字串，完全不用快取），或用 `lee-check`（不讀快取，每次從頭檢查；「沒有證出 ⊥」只依賴它）。
 5. **公理**：只能由專案以名稱開啟，並出現在 `lee report --json` 與 `lee-check --show` 的輸出中。唯一的例外是 `Quot.sound`（標準的商型別公理）：`lee-check` 預設接受它，`--show` 仍會列出。`propext` 與 `Classical.choice` 在 `lib/Std/Classical.lee`，要 `import Std.Classical` 才有，`lee-check` 需要 `--allow-axioms propext,Classical.choice`。

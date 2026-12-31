@@ -3,7 +3,8 @@
 //! `lee` command sets it to `~/.lee/cache`).
 //!
 //! An entry is keyed by the theorem's name and its source text, and holds
-//! the theorem as `.core` text. It is only a hint: the statement is always
+//! the theorem in the binary form of `cache_bin` (older entries: `.core`
+//! text, still read). It is only a hint: the statement is always
 //! elaborated afresh and must print the same as the entry's, and the
 //! kernel checks the proof as it checks every other; when either fails the
 //! proof is elaborated as if there were no entry. So a stale or corrupt
@@ -45,12 +46,25 @@ fn path(key: &str) -> Option<PathBuf> {
 
 /// The cached theorem, if any: a `Command::Theorem` named `full`.
 pub fn load(key: &str, full: &str) -> Option<Command> {
-    let p = path(key)?;
-    let text = std::fs::read_to_string(&p).ok()?;
-    // Used now: `lee cache prune` removes what has not been used for long.
-    if let Ok(f) = std::fs::File::options().append(true).open(&p) {
-        let _ = f.set_modified(std::time::SystemTime::now());
+    let bytes = read(key)?;
+    if bytes.starts_with(crate::cache_bin::MAGIC) {
+        let mut es = crate::cache_bin::decode(&bytes)?;
+        if es.len() != 1 {
+            return None;
+        }
+        let e = es.pop()?;
+        if !e.theorem || &*e.name != full || e.runtime.is_some() {
+            return None;
+        }
+        return Some(Command::Theorem {
+            name: e.name,
+            lparams: e.lparams,
+            ty: e.ty,
+            value: e.value,
+            unfold: e.unfold,
+        });
     }
+    let text = String::from_utf8(bytes).ok()?;
     let mut cmds = lee_core::syntax::parse_file(&text).ok()?;
     if cmds.len() != 1 {
         return None;
@@ -62,10 +76,40 @@ pub fn load(key: &str, full: &str) -> Option<Command> {
     }
 }
 
+/// An entry's bytes, marking it used (`lee cache prune` removes what has
+/// not been used for long).
+fn read(key: &str) -> Option<Vec<u8>> {
+    let p = path(key)?;
+    let bytes = std::fs::read(&p).ok()?;
+    if let Ok(f) = std::fs::File::options().append(true).open(&p) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+    Some(bytes)
+}
+
+/// Stores a checked theorem (binary form; see `cache_bin`).
+pub fn store_theorem(key: &str, d: &lee_core::Decl) {
+    let lee_core::DeclKind::Theorem { value, unfold } = &d.kind else {
+        return;
+    };
+    let e = crate::cache_bin::Entry {
+        name: d.name.clone(),
+        theorem: true,
+        lparams: d.lparams.clone(),
+        ty: d.ty.clone(),
+        value: value.clone(),
+        runtime: None,
+        unfold: unfold.clone(),
+    };
+    if let Some(b) = crate::cache_bin::encode(&[e]) {
+        store(key, &b);
+    }
+}
+
 /// Stores `.core` text for the key; written to a temporary file and
 /// renamed, so a reader never sees half an entry. Errors are ignored: the
 /// cache is an optimization.
-pub fn store(key: &str, core: &str) {
+pub fn store(key: &str, core: &[u8]) {
     let Some(p) = path(key) else {
         return;
     };
@@ -99,29 +143,20 @@ pub fn store_def(
     runtime: Option<&lee_core::Expr>,
     unfold: &[lee_core::Name],
 ) {
-    use lee_core::env::{Decl, DeclKind, Transparency};
-    let def = |name: String, value: &lee_core::Expr, unfold: Vec<lee_core::Name>| Decl {
-        name: name.as_str().into(),
+    let e = crate::cache_bin::Entry {
+        name: full.into(),
+        theorem: false,
         lparams: lparams.to_vec(),
         ty: ty.clone(),
-        kind: DeclKind::Def {
-            value: value.clone(),
-            transparency: Transparency::Opaque,
-            unfold,
-        },
-        builtin: false,
+        value: value.clone(),
+        runtime: runtime.cloned(),
+        unfold: unfold.to_vec(),
     };
-    let mut text = lee_core::print::decl_to_string(&def(full.to_string(), value, unfold.to_vec()));
-    if let Some(rt) = runtime {
-        text.push_str(&lee_core::print::decl_to_string(&def(
-            rt_name(full),
-            rt,
-            vec![],
-        )));
-    }
-    // Only an entry that reads back as written.
-    if load_text(&text, full).is_some() {
-        store(key, &text);
+    // Only an entry that reads back.
+    if let Some(b) = crate::cache_bin::encode(&[e]) {
+        if crate::cache_bin::decode(&b).is_some() {
+            store(key, &b);
+        }
     }
 }
 
@@ -163,10 +198,17 @@ fn load_text(text: &str, full: &str) -> Option<DefEntry> {
 
 /// A cached definition, if any (as `store_def` wrote it).
 pub fn load_def(key: &str, full: &str) -> Option<DefEntry> {
-    let p = path(key)?;
-    let text = std::fs::read_to_string(&p).ok()?;
-    if let Ok(f) = std::fs::File::options().append(true).open(&p) {
-        let _ = f.set_modified(std::time::SystemTime::now());
+    let bytes = read(key)?;
+    if bytes.starts_with(crate::cache_bin::MAGIC) {
+        let mut es = crate::cache_bin::decode(&bytes)?;
+        if es.len() != 1 {
+            return None;
+        }
+        let e = es.pop()?;
+        if e.theorem || &*e.name != full {
+            return None;
+        }
+        return Some((e.lparams, e.ty, e.value, e.runtime, e.unfold));
     }
-    load_text(&text, full)
+    load_text(&String::from_utf8(bytes).ok()?, full)
 }

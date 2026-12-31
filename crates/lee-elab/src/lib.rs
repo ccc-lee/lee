@@ -12,6 +12,7 @@
 
 pub mod auxgen;
 pub mod cache;
+mod cache_bin;
 pub mod decls;
 pub mod derive;
 pub mod elab;

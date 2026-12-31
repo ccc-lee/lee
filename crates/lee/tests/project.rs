@@ -130,8 +130,8 @@ fn standalone() {
 
 /// The trusted cache (doc/trust.md): a second run takes definitions from
 /// it (same output); a changed import changes the key; a garbage entry is
-/// elaborated afresh, and so, under `LEE_RECHECK=1`, is one whose value the
-/// kernel refuses.
+/// elaborated afresh; a tampered one is believed, except under
+/// `LEE_RECHECK=1`.
 #[test]
 fn def_cache() {
     let tmp = scratch("defcache");
@@ -184,21 +184,18 @@ fn def_cache() {
     )
     .unwrap();
     assert_eq!(ok(&run("u.lee")), "59050\n");
-    // Garbage, and (rechecked) a value of the wrong type: elaborated afresh.
-    let entries: Vec<PathBuf> = walk(&cache.join("proofs"));
-    let find = |head: &str| {
-        entries
-            .iter()
-            .filter(|p| std::fs::read_to_string(p).unwrap().starts_with(head))
-            .max_by_key(|p| std::fs::metadata(p).unwrap().modified().unwrap())
-            .unwrap()
-            .clone()
-    };
-    let (g, h) = (find("def g "), find("def h "));
-    std::fs::write(&g, "garbage").unwrap();
-    let h_text = std::fs::read_to_string(&h).unwrap();
-    let (h_head, _) = h_text.split_once(":=").unwrap();
-    std::fs::write(&h, format!("{h_head}:=\n  0\n")).unwrap();
+    // Garbage: elaborated afresh.
+    for p in entries_of(&cache, "g") {
+        std::fs::write(&p, "garbage").unwrap();
+    }
+    assert_eq!(ok(&run("u.lee")), "59050\n");
+    // The cache is trusted (doc/trust.md, rule 4): an entry for `h` with
+    // another value of its type is taken as it is. `LEE_RECHECK=1` reads no
+    // such entry.
+    for p in entries_of(&cache, "h") {
+        std::fs::write(&p, "def h : (n : Nat) → Nat :=\n  fun (n : Nat) => 7\n").unwrap();
+    }
+    assert_eq!(ok(&run("u.lee")), "7\n");
     assert_eq!(ok(&run_with("u.lee", true)), "59050\n");
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -240,22 +237,32 @@ fn proof_cache() {
     let second = check("t.lee");
     ok(&second);
     assert!(hits(&second) >= hits(&first) + 2, "no hits for a and b");
-    // b's entry: b's statement with a's proof; a's entry: garbage.
-    let entries: Vec<PathBuf> = walk(&cache.join("proofs"));
-    let find = |head: &str| {
-        entries
-            .iter()
-            .find(|p| std::fs::read_to_string(p).unwrap().starts_with(head))
-            .unwrap()
-            .clone()
-    };
-    let (a, b) = (find("theorem a "), find("theorem b "));
-    let a_text = std::fs::read_to_string(&a).unwrap();
-    let (_, a_value) = a_text.split_once(":=").unwrap();
-    let b_text = std::fs::read_to_string(&b).unwrap();
-    let (b_stmt, _) = b_text.split_once(":=").unwrap();
-    std::fs::write(&b, format!("{b_stmt}:={a_value}")).unwrap();
-    std::fs::write(&a, "garbage").unwrap();
+    // b's entries: a's entry renamed (a proof of `2 + 2 = 4`); a's: garbage.
+    // Under `LEE_RECHECK=1` only proofs come from the cache, checked
+    // against statements elaborated afresh: both are elaborated again.
+    let a_entry = entries_of(&cache, "a")
+        .into_iter()
+        .map(|p| std::fs::read(p).unwrap())
+        .find(|b| b.starts_with(b"LEEC"))
+        .unwrap();
+    let at = a_entry.windows(2).position(|w| w == b"\x01a").unwrap();
+    let mut as_b = a_entry.clone();
+    as_b[at + 1] = b'b';
+    for p in entries_of(&cache, "b") {
+        std::fs::write(&p, &as_b).unwrap();
+    }
+    for p in entries_of(&cache, "a") {
+        std::fs::write(&p, "garbage").unwrap();
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_lee"))
+        .args(["check", "t.lee"])
+        .current_dir(&tmp)
+        .env("LEE_PATH", root.join("lib"))
+        .env("LEE_CACHE_DIR", &cache)
+        .env("LEE_RECHECK", "1")
+        .output()
+        .expect("run lee");
+    ok(&o);
     ok(&check("t.lee"));
     // The statement reads the same but means something else now.
     std::fs::write(tmp.join("D.lee"), "def f (n : Nat) : Nat := n\n").unwrap();
@@ -284,6 +291,39 @@ fn proof_cache() {
     assert!(cache_cmd(&["cache", "prune", "--days", "0"]).starts_with(&format!("removed {n} ")));
     assert!(cache_cmd(&["cache", "stats"]).contains("entries      0"));
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The cache entries of declaration `name`: binary ones (`LEEC`, then the
+/// name table, whose first name is the declaration's) and text ones.
+fn entries_of(cache: &Path, name: &str) -> Vec<PathBuf> {
+    fn varint(b: &[u8], i: &mut usize) -> Option<usize> {
+        let mut n = 0usize;
+        for shift in (0..35).step_by(7) {
+            let x = *b.get(*i)?;
+            *i += 1;
+            n |= ((x & 0x7f) as usize) << shift;
+            if x & 0x80 == 0 {
+                return Some(n);
+            }
+        }
+        None
+    }
+    let first_name = |b: &[u8]| -> Option<String> {
+        let mut i = 5;
+        if !b.starts_with(b"LEEC") {
+            let t = std::str::from_utf8(b).ok()?;
+            let w: Vec<&str> = t.split_whitespace().take(2).collect();
+            return Some(w.get(1)?.split(".{").next()?.to_string());
+        }
+        varint(b, &mut i)?;
+        varint(b, &mut i)?;
+        let n = varint(b, &mut i)?;
+        Some(String::from_utf8(b.get(i..i + n)?.to_vec()).ok()?)
+    };
+    walk(&cache.join("proofs"))
+        .into_iter()
+        .filter(|p| first_name(&std::fs::read(p).unwrap()).as_deref() == Some(name))
+        .collect()
 }
 
 fn walk(d: &Path) -> Vec<PathBuf> {

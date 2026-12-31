@@ -2004,7 +2004,8 @@ fn elab_def_main(
     // Everything a declaration's elaboration sees: the files imported so
     // far, its module's text and its own. An entry under a key with it was
     // checked by this kernel in the same context, and is trusted
-    // (doc/trust.md, "trusted cache"; `LEE_RECHECK=1` checks it anyway).
+    // (doc/trust.md, rule 4). `LEE_RECHECK=1` reads none of these: then only
+    // proofs are taken from the cache, under statements elaborated afresh.
     let ctx = format!(
         "{}\0{}\0{}\0{}",
         st.phase, st.loaded_digest, st.src_digest, st.decl_text
@@ -2027,8 +2028,8 @@ fn elab_def_main(
                 } => Some((lparams, ty, value, unfold)),
                 _ => None,
             });
-        if in_ctx.is_some() {
-            trusted = !recheck;
+        if in_ctx.is_some() && !recheck {
+            trusted = true;
             in_ctx
         } else {
             cache_key
@@ -2052,6 +2053,7 @@ fn elab_def_main(
     .then(|| crate::cache::key(full, &format!("def\0{ctx}")));
     let cached_def = def_key
         .as_deref()
+        .filter(|_| !recheck)
         .and_then(|k| crate::cache::load_def(k, full));
     let (lps, kty, kval, runtime) = if let Some((lps, t, v, unfold)) = cached {
         from_cache = true;
@@ -2059,7 +2061,7 @@ fn elab_def_main(
         (lps, t, v, None)
     } else if let Some((lps, t, v, rt, unfold)) = cached_def {
         from_cache = true;
-        trusted = !recheck;
+        trusted = true;
         st.tac_unfold.borrow_mut().extend(unfold);
         (lps, t, v, rt)
     } else if opaque_body {
@@ -2337,7 +2339,7 @@ fn elab_def_main(
         // Checked by the kernel just now: in this context it is trusted.
         if !trusted && axioms.is_empty() && st.messages.len() == msgs_before {
             if let (Some(k2), Some(d)) = (&thm_ctx_key, st.env.get(full)) {
-                crate::cache::store(k2, &lee_core::print::decl_to_string(d));
+                crate::cache::store_theorem(k2, d);
             }
         }
     } else if let Some(k) = &cache_key {
@@ -2345,10 +2347,9 @@ fn elab_def_main(
         // axiom from a tactic.
         if axioms.is_empty() && st.messages.len() == msgs_before {
             if let Some(d) = st.env.get(full) {
-                let text = lee_core::print::decl_to_string(d);
-                crate::cache::store(k, &text);
+                crate::cache::store_theorem(k, d);
                 if let Some(k2) = &thm_ctx_key {
-                    crate::cache::store(k2, &text);
+                    crate::cache::store_theorem(k2, d);
                 }
             }
         }
