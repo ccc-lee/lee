@@ -1867,7 +1867,11 @@ impl<'e> Meta<'e> {
         Ok(Some(true))
     }
 
-    /// Replaces let-bound locals by their values.
+    /// Replaces let-bound locals by their values. The values are
+    /// instantiated first: a raw value's holes carry the earlier locals in
+    /// their spines, so substituting raw values again and again grew the
+    /// term exponentially in a chain of lets (leeai #5: a `do` block with
+    /// six `let`s and two `let mut`s took 26 s, now 0.24 s).
     fn zeta_fvars(&self, e: &Expr) -> Expr {
         let mut ids = Vec::new();
         collect_fvars(e, &mut ids);
@@ -1880,7 +1884,7 @@ impl<'e> Meta<'e> {
         }
         let vals: Vec<Expr> = lets
             .iter()
-            .map(|x| self.locals[x].val.clone().unwrap())
+            .map(|x| self.instantiate(self.locals[x].val.as_ref().unwrap()))
             .collect();
         let r = e.abstract_fvars(&lets).instantiate(&vals);
         self.zeta_fvars(&r)

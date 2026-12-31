@@ -665,6 +665,7 @@ flowchart LR
 | v2.43.0 ✅ | elaborator 的 `is_def_eq` 對無洞的項記住答案（`unfold_all` 時不記）；kernel 記住判定相等的項對；冷檢查 Leeai 匯入 5.4 → 4.4 秒 | v2.43 |
 | v2.44.0 ✅ | `do`：`while`、`repeat`、`for x in ← e`、`let some x ← e \| alt`、行尾 `else` 接續區塊；`Id.run` 的 `for` 裡 `return none` 可推型別（hole 修剪）；`IO.exit : IO α`；`Std.DecEq` 加 `DecidableEq String`（姊妹專案需求） | v2.44 |
 | v2.45.0 ✅ | 相互遞迴：`where` 輔助函式呼叫外層函式、`mutual` 裡的一般 `def`（以內嵌 arms 化為結構遞迴）；roadmap 過時項目更新（前導快照由信任快取涵蓋，啟動 0.05 秒） | v2.45 |
+| v2.46.0 ✅ | elaborator：let 區域變數 zeta 時先代入值，消除 `do` 區塊 let 個數的指數成長（leeai #5：26 → 0.24 秒）；修正 v2.44–v2.45 冷檢查 leeai 時卡住 | v2.46 |
 
 ### M0：專案骨架
 
