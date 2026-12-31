@@ -1,7 +1,8 @@
 /* A freestanding C library for Lee programs on QEMU `virt`: what the
    runtime needs, with no newlib. Output goes to the UART through `_write`
-   (sys.c), memory comes from `_sbrk`. There is no file system: `fopen`
-   fails and stdin is at its end.
+   (sys.c), memory comes from `_sbrk`. Files go through `_open`, `_read`,
+   `_write`, `_lseek` and `_close`, weak in sys.c (no files, stdin at its
+   end) and given by an operating system's user runtime (leeos #13).
 
    Floating point: conversions (`%e`, `strtod`) and the math functions
    compute in `long double`, which on RISC-V is IEEE quad (113-bit
@@ -19,6 +20,9 @@
 
 int _write(int fd, const char *buf, int n);
 int _read(int fd, char *buf, int n);
+int _open(const char *path, int flags, int mode);
+int _close(int fd);
+long _lseek(int fd, long off, int whence);
 void *_sbrk(intptr_t inc);
 void _exit(int code) __attribute__((noreturn));
 
@@ -613,24 +617,39 @@ int sprintf(char *s, const char *fmt, ...) {
 /* ---- streams: stdout and stderr are the UART ---- */
 
 struct LEE_FILE {
-    int fd;
+    int fd, err;
 };
-static struct LEE_FILE files[3] = {{0}, {1}, {2}};
+static struct LEE_FILE files[3] = {{0, 0}, {1, 0}, {2, 0}};
 FILE *stdin = &files[0], *stdout = &files[1], *stderr = &files[2];
+
+/* stdin is read through `_read(0, …)`; stdout and stderr only written. A
+   file from fopen reads and writes through its own descriptor. */
+static int can_write(FILE *f) { return f->fd != 0; }
+static int can_read(FILE *f) { return f->fd != 1 && f->fd != 2; }
 
 int fputc(int c, FILE *f) {
     char ch = (char)c;
-    if (f->fd == 0) return EOF;
-    _write(f->fd, &ch, 1);
+    if (!can_write(f) || _write(f->fd, &ch, 1) != 1) {
+        f->err = 1;
+        return EOF;
+    }
     return (unsigned char)c;
 }
 int putc(int c, FILE *f) { return fputc(c, f); }
 int putchar(int c) { return fputc(c, stdout); }
 
 size_t fwrite(const void *p, size_t size, size_t n, FILE *f) {
-    if (f->fd == 0 || !size) return 0;
-    _write(f->fd, p, (int)(size * n));
-    return n;
+    if (!can_write(f) || !size) return 0;
+    size_t want = size * n, put = 0;
+    while (put < want) {
+        int r = _write(f->fd, (const char *)p + put, (int)(want - put));
+        if (r <= 0) {
+            f->err = 1;
+            break;
+        }
+        put += (size_t)r;
+    }
+    return put / size;
 }
 
 int fputs(const char *s, FILE *f) {
@@ -664,10 +683,11 @@ int printf(const char *fmt, ...) {
 }
 
 size_t fread(void *p, size_t size, size_t n, FILE *f) {
-    if (f->fd != 0 || !size) return 0;
+    if (!can_read(f) || !size) return 0;
     size_t want = size * n, got = 0;
     while (got < want) {
-        int r = _read(0, (char *)p + got, (int)(want - got));
+        int r = _read(f->fd, (char *)p + got, (int)(want - got));
+        if (r < 0) f->err = 1;
         if (r <= 0) break;
         got += (size_t)r;
     }
@@ -675,14 +695,43 @@ size_t fread(void *p, size_t size, size_t n, FILE *f) {
 }
 int fflush(FILE *f) { (void)f; return 0; }
 FILE *fopen(const char *path, const char *mode) {
-    (void)path, (void)mode;
-    errno = ENOENT;
-    return NULL;
+    int flags;
+    switch (mode[0]) {
+    case 'r': flags = 0; break;
+    case 'w': flags = 1 | 0x200 | 0x400; break;
+    case 'a': flags = 1 | 0x200 | 0x8; break;
+    default: errno = EINVAL; return NULL;
+    }
+    for (const char *m = mode + 1; *m; m++)
+        if (*m == '+') flags = (flags & ~3) | 2;
+    struct LEE_FILE *f = malloc(sizeof *f);
+    if (!f) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    int fd = _open(path, flags, 0644);
+    if (fd < 0) {
+        free(f);
+        if (!errno) errno = ENOENT;
+        return NULL;
+    }
+    f->fd = fd;
+    f->err = 0;
+    return f;
 }
-int fclose(FILE *f) { (void)f; return 0; }
+int fclose(FILE *f) {
+    if (f == stdin || f == stdout || f == stderr) return 0;
+    int r = _close(f->fd);
+    free(f);
+    return r < 0 ? EOF : 0;
+}
+int fseek(FILE *f, long off, int whence) {
+    return _lseek(f->fd, off, whence) < 0 ? -1 : 0;
+}
+long ftell(FILE *f) { return _lseek(f->fd, 0, SEEK_CUR); }
 int fgetc(FILE *f) {
     char c;
-    if (f->fd != 0 || _read(0, &c, 1) != 1) return EOF;
+    if (!can_read(f) || _read(f->fd, &c, 1) != 1) return EOF;
     return (unsigned char)c;
 }
 int getchar(void) { return fgetc(stdin); }
@@ -690,7 +739,7 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size) {
     (void)f, (void)buf, (void)mode, (void)size;
     return 0;
 }
-int ferror(FILE *f) { (void)f; return 0; }
+int ferror(FILE *f) { return f->err; }
 
 /* ---- math ---- */
 

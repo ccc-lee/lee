@@ -260,6 +260,7 @@ Lee 這邊只做：
 - v1.6 的 freestanding、`volatile`、inline assembly、QEMU 執行等語言與工具鏈功能
 - v1.8 穩定的 `Models.RiscV`、`models/platform` API；v1.9 的定理 ②④（編譯器與 RTL 的語意保持）
 - leeos 的需求清單（`leeos/doc/lee-requests.md`）中屬於 Lee 的項目
+  - [x] v2.50：#13 第二步：leeos 用的是 `--target riscv64-virt` 自帶的 libc，它的 `fopen` 一律失敗；改為經 weak 的 `_open`／`_read`／`_write`／`_lseek`／`_close`
   - [x] v2.49：#9 `Raw.load16`／`store16`／`load32`／`store32`；#13 裸機 runtime 加 `-DLEE_STDIO_FILES`（放進 `[ffi] build`），`IO.FS` 的讀寫檔經 newlib 的 stdio，由作業系統提供 `_open` 等系統呼叫；目錄、socket、行程仍回 "no file system"。#14（`s!` 插值裡的字串字面值）早已可用
   - [x] v2.44：`while`、`repeat`、`for x in ← e`、`let some x ← e | alt`、行尾 `else`、`IO.exit : IO α`、`DecidableEq String`；`s!"{← g}"` 在 `do` 裡本來就可以
   - [x] v2.48：`protected` 生效（以前只解析）；發布前冷檢查姊妹專案的測試時找到 leeda `tests/proofs.lee` 的模糊名稱（`Std.Bits` 與 `Std.HdlSpec` 都有 `mul_two_pow`），HdlSpec 的改為 protected

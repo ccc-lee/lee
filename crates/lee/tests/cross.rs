@@ -157,8 +157,18 @@ fn riscv64_programs_boot_on_qemu() {
     for src in &srcs {
         let name = src.file_stem().unwrap().to_string_lossy().into_owned();
         let out = tmp.join(&name);
+        // A `tests/virt/NAME.c` beside the program is its operating
+        // system's side (system calls), built with `-DLEE_STDIO_FILES`.
+        let c = src.with_extension("c");
+        let mut ffi: Vec<std::ffi::OsString> = Vec::new();
+        if c.exists() {
+            ffi.extend(["--ffi".into(), c.into_os_string()]);
+            ffi.extend(["--ffi".into(), "-DLEE_STDIO_FILES".into()]);
+        }
         let built = Command::new(env!("CARGO_BIN_EXE_lee"))
-            .args(["build", "--target", "riscv64-virt", "-o"])
+            .args(["build", "--target", "riscv64-virt"])
+            .args(&ffi)
+            .arg("-o")
             .arg(&out)
             .arg(src)
             .env("LEE_PATH", root.join("lib"))

@@ -18,7 +18,9 @@ static void putc_uart(char c) {
     *UART = (uint8_t)c;
 }
 
-int _write(int fd, const char *buf, int n) {
+/* Output: every descriptor goes to the UART. Weak, so an operating
+   system's user runtime gives its own (files from fopen write through it). */
+__attribute__((weak)) int _write(int fd, const char *buf, int n) {
     (void)fd;
     for (int i = 0; i < n; i++) {
         if (buf[i] == '\n') putc_uart('\r');
@@ -43,6 +45,24 @@ void *_sbrk(intptr_t inc) {
 __attribute__((weak)) int _read(int fd, char *buf, int n) {
     (void)fd, (void)buf, (void)n;
     return 0;
+}
+
+/* Files (fopen, fread, fwrite, fseek, fclose in libc.c; Lee's IO.FS with
+   -DLEE_STDIO_FILES): none by default, so fopen fails with ENOENT. Weak,
+   so an operating system's user runtime gives its own system calls
+   (leeos #13). Flags are newlib's: O_RDONLY 0, O_WRONLY 1, O_RDWR 2,
+   O_APPEND 0x8, O_CREAT 0x200, O_TRUNC 0x400. */
+__attribute__((weak)) int _open(const char *path, int flags, int mode) {
+    (void)path, (void)flags, (void)mode;
+    return -1;
+}
+__attribute__((weak)) int _close(int fd) {
+    (void)fd;
+    return 0;
+}
+__attribute__((weak)) long _lseek(int fd, long off, int whence) {
+    (void)fd, (void)off, (void)whence;
+    return -1;
 }
 
 void _exit(int code) {

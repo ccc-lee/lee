@@ -1,0 +1,26 @@
+-- Bare metal on QEMU `virt` with `-DLEE_STDIO_FILES` (v2.49, leeos #13):
+-- `IO.FS` reads and writes files through libc.c's stdio and the system
+-- calls an operating system gives (here stdio_files.c, a file system in
+-- memory). Directories still fail with "no file system".
+-- expect: hi from the OS
+-- expect: written
+-- expect: written, appended
+-- expect: [119, 114, 105]
+-- expect: missing: true
+-- expect: dir: true
+def render {α : Type} (r : Except IO.Error α) (f : α → String) : String :=
+  match r with
+  | .ok v => f v
+  | .error e => s!"error: {e}"
+
+def main : IO Unit := do
+  IO.println (render (← IO.FS.readFile "hello.txt") String.trimRight)
+  let _ ← IO.FS.writeFile "new.txt" "written"
+  IO.println (render (← IO.FS.readFile "new.txt") id)
+  let _ ← IO.FS.appendFile "new.txt" ", appended"
+  IO.println (render (← IO.FS.readFile "new.txt") id)
+  IO.println (render (← IO.FS.readBinFileRange "new.txt" 0 3) (fun a => toString a.toList))
+  let r ← IO.FS.readFile "absent.txt"
+  IO.println s!"missing: {match r with | .error _ => true | .ok _ => false}"
+  let d ← IO.FS.readDir "."
+  IO.println s!"dir: {match d with | .error _ => true | .ok _ => false}"

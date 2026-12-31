@@ -18,4 +18,5 @@ extern int errno;
 #define ERANGE 34
 #define ENOSYS 38
 #define ENOTEMPTY 39
+#define EILSEQ 84
 #endif

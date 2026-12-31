@@ -1,5 +1,6 @@
 /* Freestanding C library for Lee on QEMU `virt` (no newlib): just what
-   the runtime uses. Output goes to the UART; there is no file system. */
+   the runtime uses. Output goes to the UART; files go through the weak `_open`, `_read`,
+   `_write`, `_lseek` and `_close` an operating system provides (sys.c). */
 #ifndef LEE_FREE_STDIO_H
 #define LEE_FREE_STDIO_H
 #include <stddef.h>
@@ -31,4 +32,9 @@ int getchar(void);
 int fgetc(FILE *f);
 int setvbuf(FILE *f, char *buf, int mode, size_t size);
 int ferror(FILE *f);
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+int fseek(FILE *f, long off, int whence);
+long ftell(FILE *f);
 #endif
