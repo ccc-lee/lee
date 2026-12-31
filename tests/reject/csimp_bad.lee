@@ -1,0 +1,6 @@
+-- `@[csimp]` only takes `f x₁ … xₙ = g x₁ … xₙ` over the theorem's variables.
+def f (n : Nat) : Nat := n + 1
+def g (n : Nat) : Nat := n
+
+@[csimp] theorem t (n : Nat) : f n = g n + 1 := by unfold f g; rfl
+-- error: `@[csimp]` needs a theorem

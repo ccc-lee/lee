@@ -68,6 +68,10 @@ flowchart LR
   - [x] v2.28：`FloatArray`（leeai #1、#2）：原生碼裡是一塊 C `double`，`get!` 直接給 double，`push`／`set!` 直接收 double，迴圈不配置；`@[extern_c]` 能收（`const double *` 加長度，不複製）與回傳（`malloc` 的 `double *`）。借用推論的第一步：`inc x` 緊接著只讀 `x` 的陣列操作（`size`、`get!`，`Array` 與 `FloatArray`）時改呼叫不消耗 `x` 的版本，省下一對 inc/dec；值是小數字的常數直接內嵌。新基準 `bench/matmul`（400×400）：Lee 0.25 秒、Lean 0.22、Rust 0.06（`Array Float` 版 0.64 → 0.41）
   - [ ] 剩下的差距（v2.28 量）：mapfold 0.17／Lean 0.15、json 0.10／0.09、quicksort 0.14／0.13、matmul 0.25／0.22，其餘相當。mapfold 的熱迴圈已無配置以外的大成本，剩下的是每次迭代對被抹除參數（`LEE_TAG(0)`）的 `lee_dec`、小 Nat 的 inc/dec 檢查：可做「一律傳抹除值的參數刪掉」與一般的參數借用推論，預期各幾個百分點
   - [ ] 需要使用者決定：前導快照（啟動 0.14 → 約 0.03 秒，但要在 `doc/trust.md` 加一條信任規則，見下）；JIT（要新增 Cranelift 依賴）
+  - [x] v2.29：`@[csimp]`（像 Lean：定理 `f x₁ … xₙ = g x₁ … xₙ` 讓編譯後的程式執行 `g`，由核心檢查，不增加信任）；`ctorAt` 的重用在 C 裡內嵌（`lee_ctor_at1/2/3`），mapfold 約快 5–8%
+  - [ ] 試過以 `@[csimp]` 把 `List.map`／`filter` 換成尾遞迴版（累積後反轉，像 Lean 的 `mapTR`）：mapfold 反而 0.18 → 0.9 秒。原因是記憶體位置：多兩次走訪，且 filter 釋放的格子經 LIFO 空閒串列被打散，硬體預取失效。Lean 的配置器保留了位置。要先改配置器（例如按頁的空閒串列、釋放時不打散順序），再回頭做；做好後長串列也不再需要深堆疊
+  - [ ] 一般函數的 `rfl` 不展開使用者定義（要 `unfold … ; rfl`），結構遞迴定義用 `simp only [f]` 會露出 `brecOn` 內部：寫證明時很不方便，值得查（elaborator 的 defeq 透明度）
+  - [ ] leeai #2 的另一半：`@[extern_c]` 收發 `Array Nat`
   - [ ] `@[extern_c]` 的純量 `Float` 參數與結果：VM 以整數暫存器呼叫 C，double 要走浮點暫存器，需要另一條呼叫路徑
   - [ ] 還沒做：借用推論（唯讀參數不增減計數）、`List.range`／`map`／`filter` 的融合；~~Float 在非尾呼叫之間仍要 box~~（v2.26：每個回傳都是 Float 的函數有回傳 C `double` 的版本 `name_d`，結果只進 Float 運算的呼叫直接用它；互相遞迴的函數一起算。floats 0.05 → 0.04 秒，Lean 0.03–0.04）
 - [ ] 編譯速度：量 `lee check`／`lee build` 與 Lean 在同等檔案上的時間，找出熱點

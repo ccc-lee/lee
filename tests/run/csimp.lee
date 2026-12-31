@@ -1,0 +1,24 @@
+-- `@[csimp]`: compiled code runs `g` where the program says `f`, given a
+-- theorem `f x₁ … xₙ = g x₁ … xₙ`; proofs still see `f`.
+-- sem: Sem.lee runs the definitions as written
+import Std.Arith
+def double (n : Nat) : Nat := 2 * n
+def double' (n : Nat) : Nat := n + n
+
+@[csimp] theorem double_eq (n : Nat) : double n = double' n := by
+  unfold double double'; omega
+
+-- With universe parameters and implicit arguments.
+def first {α : Type u} {β : Type v} (p : α × β) : α :=
+  match p with
+  | (a, _) => a
+def first' {α : Type u} {β : Type v} (p : α × β) : α := p.1
+
+@[csimp] theorem first_eq {α : Type u} {β : Type v} (p : α × β) : first p = first' p := by
+  cases p; unfold first first'; rfl
+
+def main : IO Unit := do
+  IO.println (toString (double 21))
+  IO.println (toString (first (7, "x")))
+-- expect: 42
+-- expect: 7

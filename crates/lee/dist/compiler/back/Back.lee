@@ -425,7 +425,10 @@ def cRhs (g : Globs) : Rhs → String
       "lee_ctor" ++ toString as.length ++ "(" ++ toString t ++ cArgs g as ++ ")"
     else "lee_ctor(" ++ toString t ++ ", " ++ toString as.length ++ cArgs g as ++ ")"
   | .proj x i => "lee_proj(" ++ cVar x ++ ", " ++ toString i ++ ")"
-  | .ctorAt t tag as => "lee_ctor_at(" ++ cVar t ++ ", " ++ toString tag ++ ", " ++ toString as.length ++ cArgs g as ++ ")"
+  | .ctorAt t tag as =>
+    if 1 ≤ as.length && as.length ≤ 3 && tag < 4096 then
+      "lee_ctor_at" ++ toString as.length ++ "(" ++ cVar t ++ ", " ++ toString tag ++ cArgs g as ++ ")"
+    else "lee_ctor_at(" ++ cVar t ++ ", " ++ toString tag ++ ", " ++ toString as.length ++ cArgs g as ++ ")"
 
 /-- Lines of C, newest first, and the next label. -/
 abbrev Out := List String × Nat

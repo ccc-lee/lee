@@ -265,6 +265,35 @@ static inline rv lee_ctor3(uint32_t t, rv a, rv b, rv d) {
     c->f[2] = d;
     return (rv)c;
 }
+/* Reuse (Back.lee's `ctorAt`, tag < 4096): the token's cell when it has
+   the same number of fields, else a new cell. */
+void lee_drop_token(rv t);
+static inline lee_ctor_t *lee_cell_at(rv t, uint32_t tag, uint32_t n) {
+    if (t && ((lee_obj *)t)->n == n) {
+        ((lee_obj *)t)->tag = tag;
+        return (lee_ctor_t *)t;
+    }
+    if (t) lee_drop_token(t);
+    return lee_cell(tag, n);
+}
+static inline rv lee_ctor_at1(rv t, uint32_t tag, rv a) {
+    lee_ctor_t *c = lee_cell_at(t, tag, 1);
+    c->f[0] = a;
+    return (rv)c;
+}
+static inline rv lee_ctor_at2(rv t, uint32_t tag, rv a, rv b) {
+    lee_ctor_t *c = lee_cell_at(t, tag, 2);
+    c->f[0] = a;
+    c->f[1] = b;
+    return (rv)c;
+}
+static inline rv lee_ctor_at3(rv t, uint32_t tag, rv a, rv b, rv d) {
+    lee_ctor_t *c = lee_cell_at(t, tag, 3);
+    c->f[0] = a;
+    c->f[1] = b;
+    c->f[2] = d;
+    return (rv)c;
+}
 static inline void lee_free_shell_i(rv v, uint64_t mask) {
     uint32_t n = ((lee_obj *)v)->n;
     if (n < 32 && mask == ((1ULL << n) - 1)) {

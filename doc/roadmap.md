@@ -648,6 +648,7 @@ flowchart LR
 | v2.26.0 ✅ | 原生碼：回傳 Float 的函數有 `double` 版本，呼叫之間不 box（floats 0.04 秒，Lean 0.03–0.04）；測試：yosys 跳過超過 1 MB 的模組、`hw` 單獨跑 | v2.26 |
 | v2.27.0 ✅ | 電路：`Circuit.verilog` 共用子電路（每個節點一條 `wire`），CPU 的 Verilog 14 MB → 0.35 MB、yosys 3 GB → 164 MB | v2.27 |
 | v2.28.0 ✅ | `FloatArray`（不裝箱的 double 陣列，FFI 可收發）；陣列唯讀操作借用參數、小常數內嵌；`bench/matmul`：Lee 0.25 秒、Lean 0.22 | v2.28 |
+| v2.29.0 ✅ | `@[csimp]`；建構子重用的 C 內嵌（mapfold 約快 5–8%） | v2.29 |
 
 ### M0：專案骨架
 

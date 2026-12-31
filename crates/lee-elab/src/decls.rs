@@ -2257,6 +2257,9 @@ fn elab_def_main(
         if let Some(prim) = a.strip_prefix("extern ") {
             st.externs.insert(fname.clone(), prim.trim().to_string());
         }
+        if a == "csimp" {
+            csimp(st, &fname, pos)?;
+        }
         if let Some(sym) = a.strip_prefix("extern_c ") {
             ffi_extern(st, &fname, sym.trim(), pos)?;
         }
@@ -2282,6 +2285,76 @@ fn elab_def_main(
     if mods.attrs.iter().any(|a| a == "class") {
         st.classes.insert(fname);
     }
+    Ok(())
+}
+
+/// `@[csimp] theorem t (x₁ … xₙ) : f x₁ … xₙ = g x₁ … xₙ`: compiled code
+/// runs `g` where the program says `f` (as Lean's `@[csimp]`). Proofs still
+/// use `f`; the theorem, checked by the kernel, is why running `g` gives
+/// the same results, so nothing is added to what a verdict trusts.
+fn csimp(st: &mut State, t: &Name, pos: Pos) -> EResult<()> {
+    let bad = || {
+        err(
+            pos,
+            format!("`@[csimp]` needs a theorem `f x₁ … xₙ = g x₁ … xₙ` over its own variables, in order, with `f` a definition: `{t}` is not one"),
+        )
+    };
+    let Some(d) = st.env.get(t) else {
+        return bad();
+    };
+    if !matches!(d.kind, DeclKind::Theorem { .. }) {
+        return bad();
+    }
+    let mut binders = Vec::new();
+    let mut body = d.ty.clone();
+    while let Kind::Pi(b, dom, rest) = body.kind() {
+        binders.push((b.clone(), dom.clone()));
+        body = rest.clone();
+    }
+    let (eq, xs) = body.unfold_apps();
+    if eq.const_name().map(|n| &**n) != Some("Eq") || xs.len() != 3 {
+        return bad();
+    }
+    let n = binders.len();
+    let (lhs, largs) = xs[1].unfold_apps();
+    let (rhs, rargs) = xs[2].unfold_apps();
+    let in_order = |args: &[Expr]| {
+        args.len() == n
+            && args.iter().enumerate().all(|(i, a)| match a.kind() {
+                Kind::BVar(k) => *k as usize == n - 1 - i,
+                _ => false,
+            })
+    };
+    let (Kind::Const(f, fls), Kind::Const(g, _)) = (lhs.kind(), rhs.kind()) else {
+        return bad();
+    };
+    if !in_order(&largs) || !in_order(&rargs) || f == g {
+        return bad();
+    }
+    // The universe parameters of `f`, as the theorem names them.
+    let mut lps = Vec::new();
+    for l in fls.iter() {
+        match l {
+            Level::Param(p) if !lps.contains(p) => lps.push(p.clone()),
+            _ => return bad(),
+        }
+    }
+    match st.env.get(f).map(|d| (&d.kind, d.lparams.len())) {
+        Some((DeclKind::Def { .. }, k)) if k == lps.len() => {}
+        _ => return bad(),
+    }
+    let mut value = xs[2].clone();
+    for (b, dom) in binders.into_iter().rev() {
+        value = Expr::lam(b, dom, value);
+    }
+    st.runtime.insert(
+        f.clone(),
+        RuntimeDef {
+            lparams: lps,
+            value,
+            recursive: true,
+        },
+    );
     Ok(())
 }
 
