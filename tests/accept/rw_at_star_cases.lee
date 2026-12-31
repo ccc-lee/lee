@@ -1,0 +1,16 @@
+-- `rw [h] at *` after `cases` (leecs #4, v2.53): it panicked ("not a
+-- local") on a name that `cases` had replaced by a term (`b` by `a + 1`).
+-- As in Lean, `h` itself is left alone, so the goal is rewritten too (and
+-- closed by `rfl`).
+inductive Step : Nat → Nat → Prop where
+  | inc {s : Nat} : s = 0 → Step s (s + 1)
+
+theorem t (a b : Nat) (h : Step a b) (i : a + 1 = 1) : b = 1 := by
+  cases h with
+  | inc hp =>
+    rw [hp] at *
+
+theorem t2 (a b : Nat) (h : Step a b) : b = 1 := by
+  cases h with
+  | inc hp =>
+    rw [hp] at *

@@ -425,8 +425,20 @@ impl<'a> Elab<'a> {
                 let g = self.main_goal(goals, pos)?;
                 self.enter(&g);
                 let mut names = Vec::new();
+                // `rw [h] at *` leaves `h` itself alone, as Lean does (it
+                // would become `a = a` and rewrite nothing after it).
+                let rules: Vec<String> = match &at_h.kind {
+                    TacticKind::Rw(rs, _) => rs
+                        .iter()
+                        .filter_map(|r| match &r.e.kind {
+                            ast::ExprKind::Ident(n, _) => Some(n.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 for (n, x) in g.scope.clone() {
-                    if n.contains('✝') {
+                    if n.contains('✝') || rules.contains(&n) {
                         continue;
                     }
                     // Hypotheses only: their types are propositions.
@@ -914,7 +926,7 @@ impl<'a> Elab<'a> {
                 self.enter(g);
                 let mut h = h.clone();
                 let mut named_var: Option<u64> = None;
-                if let Some(x) = self.lookup_local(&h) {
+                if let Some(x) = self.lookup_hyp(&h) {
                     let id = Meta::fvar_id(&x);
                     let ty = self.m.instantiate(&self.m.locals[&id].ty.clone());
                     let ty = self.m.whnf(&ty).unwrap_or(ty);
@@ -951,7 +963,7 @@ impl<'a> Elab<'a> {
                 // As Lean: revert what mentions `x`, rewrite, reintroduce;
                 // the term `e` stays as written.
                 self.enter(g);
-                if let Some(hx) = self.lookup_local(&h) {
+                if let Some(hx) = self.lookup_hyp(&h) {
                     let hid = Meta::fvar_id(&hx);
                     let ty = self.m.instantiate(&self.m.locals[&hid].ty.clone());
                     let ty = self.m.whnf(&ty).unwrap_or(ty);
@@ -1074,7 +1086,7 @@ impl<'a> Elab<'a> {
                 let mut cur = g.clone();
                 for n in names {
                     self.enter(&cur);
-                    let Some(x) = self.lookup_local(n) else {
+                    let Some(x) = self.lookup_hyp(n) else {
                         return err(pos, format!("unknown hypothesis `{n}`"));
                     };
                     let id = Meta::fvar_id(&x);
@@ -3326,7 +3338,7 @@ impl<'a> Elab<'a> {
         alts: &[TacAlt],
         pos: Pos,
     ) -> EResult<Vec<Goal>> {
-        let Some(x) = self.lookup_local(xname) else {
+        let Some(x) = self.lookup_hyp(xname) else {
             return err(pos, format!("unknown variable `{xname}`"));
         };
         let xid = Meta::fvar_id(&x);
@@ -3547,7 +3559,7 @@ impl<'a> Elab<'a> {
     }
 
     fn revert1(&mut self, g: &Goal, n: &str, pos: Pos) -> EResult<Goal> {
-        let Some(x) = self.lookup_local(n) else {
+        let Some(x) = self.lookup_hyp(n) else {
             return err(pos, format!("unknown hypothesis `{n}`"));
         };
         let id = Meta::fvar_id(&x);
@@ -3913,7 +3925,7 @@ impl<'a> Elab<'a> {
         let iff = std::mem::replace(&mut self.rw_iff, false);
         let (target, hyp) = match at {
             Some(h) => {
-                let Some(x) = self.lookup_local(h) else {
+                let Some(x) = self.lookup_hyp(h) else {
                     return err(pos, format!("unknown hypothesis `{h}`"));
                 };
                 let t = self
@@ -4302,7 +4314,7 @@ impl<'a> Elab<'a> {
                 Ok(ng)
             }
             Some(h) => {
-                let Some(x) = self.lookup_local(h) else {
+                let Some(x) = self.lookup_hyp(h) else {
                     return err(pos, format!("unknown hypothesis `{h}`"));
                 };
                 let ty = self
@@ -5376,7 +5388,7 @@ impl<'a> Elab<'a> {
                 let saved = self.scope.clone();
                 self.scope = g.scope.clone();
                 let r = self
-                    .lookup_local(h)
+                    .lookup_hyp(h)
                     .map(|x| {
                         self.m
                             .instantiate(&self.m.locals[&Meta::fvar_id(&x)].ty.clone())

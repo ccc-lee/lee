@@ -1387,6 +1387,14 @@ impl<'a> Elab<'a> {
 
     // ---- names ----------------------------------------------------------------
 
+    /// The hypothesis `n` when it is a local of the context: after `cases`
+    /// or `subst` a name may stand for a term instead (`b` for `a + 1`),
+    /// which cannot be rewritten, cleared or changed in place.
+    pub fn lookup_hyp(&self, n: &str) -> Option<Expr> {
+        self.lookup_local(n)
+            .filter(|x| matches!(x.kind(), Kind::FVar(_)))
+    }
+
     pub fn lookup_local(&self, n: &str) -> Option<Expr> {
         self.scope
             .iter()
