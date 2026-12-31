@@ -122,6 +122,7 @@ v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接
 - [ ] 完整的 Presburger：`omega` 的 dark shadow 與係數不是 ±1 時的消去（Omega test 的 σ 技巧）
   - 現況（v1.2 檢查）：v0.93 的 branch and bound、gcd 矛盾（`omega_mod`）與等式消去（`omega_elim`）已能證明 Pugh 論文的例子（有理解、無整數解，`tests/accept/omega_pugh.lee`）；dark shadow 留給無界變數的情形
   - v2.14：`omega` 支援 `Int`（正負部分的轉換、符號分割），並加上收緊（係數的 gcd 除下去、常數取整，`Omega.tighten`）；dark shadow 與 σ 技巧仍未做，無界又需要它們的問題還證不出來
+- [ ] 巢狀與互相的結構遞迴（v2.52 後評估，量大、暫不做）：`inductive Tree | node : List Tree → Tree` 的 `size`／`sizes` 現在報「no `Tree.brecOn`」；kernel 已有多 motive 的 `Tree.rec`。可行做法：遞迴呼叫只在建構子的直接欄位上時，直接用 `T.rec`（每個函數一個 motive，minor 拿到的 IH 取代遞迴呼叫，iota 可化簡，`rfl` 可用），執行期用 arms 的版本；完整做法是為巢狀／mutual 型別產生 `below_k`／`brecOn_k` 並讓 `struct_rec` 處理一組函數。目前沒有姊妹專案提出這個需求
 - [ ] 匯入 Lean 證明項：沿用 ruolean 讀 `.olean`，翻成 `.core`，由 Lee 的 kernel 重新檢查（Lee 不信任 Lean）；需要時補上 kernel 的 nested／mutual inductive
 - [x] 證明快取的跨專案共用（`~/.lee/cache` 已是全域；加上統計與清理策略）：`lee cache stats`、`lee cache prune [--days N]`（命中時更新檔案時間，依最後使用時間清理）
 
