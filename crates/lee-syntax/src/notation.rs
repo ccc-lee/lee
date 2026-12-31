@@ -106,6 +106,24 @@ pub fn lookup_prefix(sym: &str) -> Option<Infix> {
 }
 
 /// The longest operator that `rest` starts with.
+/// Whether `cs` starts with the characters of `sym`.
+pub fn chars_start_with(cs: &[char], sym: &str) -> bool {
+    sym.chars().enumerate().all(|(k, c)| cs.get(k) == Some(&c))
+}
+
+/// The longest user operator at the start of `cs` (no allocation: the
+/// lexer asks at every symbol).
+pub fn longest_prefix_chars(cs: &[char]) -> Option<&'static str> {
+    let first = *cs.first()?;
+    INFIX
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|i| i.sym)
+        .filter(|s| s.starts_with(first) && chars_start_with(cs, s))
+        .max_by_key(|s| s.chars().count())
+}
+
 pub fn longest_prefix(rest: &str) -> Option<&'static str> {
     INFIX
         .lock()

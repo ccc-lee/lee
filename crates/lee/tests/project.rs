@@ -348,7 +348,7 @@ fn entries_of(cache: &Path, name: &str) -> Vec<PathBuf> {
         varint(b, &mut i)?;
         varint(b, &mut i)?;
         let n = varint(b, &mut i)?;
-        Some(String::from_utf8(b.get(i..i + n)?.to_vec()).ok()?)
+        String::from_utf8(b.get(i..i + n)?.to_vec()).ok()
     };
     walk(&cache.join("proofs"))
         .into_iter()

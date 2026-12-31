@@ -84,6 +84,9 @@ pub struct Meta<'e> {
     pub reducible_only: bool,
     /// With `unfold_all`: the definitions unfolded only because of it.
     pub unfold_log: std::cell::RefCell<Vec<Name>>,
+    /// Values of constants with their universe arguments, already
+    /// instantiated (keyed by the constant node, whose hash is stored).
+    inst_values: std::cell::RefCell<lee_core::fxhash::FxHashMap<Expr, Expr>>,
     whnf_depth: u32,
     /// Let-bound locals that weak head normalization must not unfold.
     pub opaque: HashSet<u64>,
@@ -118,6 +121,7 @@ impl<'e> Meta<'e> {
             unfold_all: false,
             reducible_only: false,
             unfold_log: std::cell::RefCell::new(Vec::new()),
+            inst_values: Default::default(),
             whnf_depth: 0,
             opaque: HashSet::new(),
             postponed: Vec::new(),
@@ -826,7 +830,19 @@ impl<'e> Meta<'e> {
             if ps.len() != ls.len() {
                 return None;
             }
-            return Some(beta(&v.instantiate_levels(&ps, ls), &args));
+            if ps.is_empty() {
+                return Some(beta(&v, &args));
+            }
+            let cached = self.inst_values.borrow().get(&h).cloned();
+            let v = match cached {
+                Some(v) => v,
+                None => {
+                    let v = v.instantiate_levels(&ps, ls);
+                    self.inst_values.borrow_mut().insert(h.clone(), v.clone());
+                    v
+                }
+            };
+            return Some(beta(&v, &args));
         }
         None
     }

@@ -371,32 +371,42 @@ impl Expr {
         if ps.is_empty() || !self.0.has_level_param {
             return self.clone();
         }
+        // `f.{u, v}` inside `f`'s own value: nothing changes.
+        if ps.len() == ls.len()
+            && ps
+                .iter()
+                .zip(ls)
+                .all(|(p, l)| matches!(l, Level::Param(q) if q == p))
+        {
+            return self.clone();
+        }
+        self.inst_levels(ps, ls)
+    }
+
+    fn inst_levels(&self, ps: &[Name], ls: &[Level]) -> Expr {
+        if !self.0.has_level_param {
+            return self.clone();
+        }
         match self.kind() {
             Kind::Sort(l) => Expr::sort(l.instantiate(ps, ls)),
             Kind::Const(n, us) => Expr::cnst(
                 n.clone(),
                 us.iter().map(|u| u.instantiate(ps, ls)).collect(),
             ),
-            Kind::App(f, a) => {
-                Expr::app(f.instantiate_levels(ps, ls), a.instantiate_levels(ps, ls))
+            Kind::App(f, a) => Expr::app(f.inst_levels(ps, ls), a.inst_levels(ps, ls)),
+            Kind::Lam(b, t, body) => {
+                Expr::lam(b.clone(), t.inst_levels(ps, ls), body.inst_levels(ps, ls))
             }
-            Kind::Lam(b, t, body) => Expr::lam(
-                b.clone(),
-                t.instantiate_levels(ps, ls),
-                body.instantiate_levels(ps, ls),
-            ),
-            Kind::Pi(b, t, body) => Expr::pi(
-                b.clone(),
-                t.instantiate_levels(ps, ls),
-                body.instantiate_levels(ps, ls),
-            ),
+            Kind::Pi(b, t, body) => {
+                Expr::pi(b.clone(), t.inst_levels(ps, ls), body.inst_levels(ps, ls))
+            }
             Kind::Let(x, t, v, body) => Expr::let_(
                 x.clone(),
-                t.instantiate_levels(ps, ls),
-                v.instantiate_levels(ps, ls),
-                body.instantiate_levels(ps, ls),
+                t.inst_levels(ps, ls),
+                v.inst_levels(ps, ls),
+                body.inst_levels(ps, ls),
             ),
-            Kind::Proj(s, i, e) => Expr::proj(s.clone(), *i, e.instantiate_levels(ps, ls)),
+            Kind::Proj(s, i, e) => Expr::proj(s.clone(), *i, e.inst_levels(ps, ls)),
             _ => self.clone(),
         }
     }

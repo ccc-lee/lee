@@ -138,6 +138,10 @@ pub struct TypeChecker<'a> {
     /// and the form does not depend on when it was computed. Cleared when it
     /// grows large.
     whnf_cache: crate::fxhash::FxHashMap<Expr, Expr>,
+    /// Values of constants instantiated at their universe arguments, keyed
+    /// by the constant node (environment and unfold set are fixed for the
+    /// checker's life).
+    delta_cache: std::cell::RefCell<crate::fxhash::FxHashMap<Expr, Expr>>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -152,6 +156,7 @@ impl<'a> TypeChecker<'a> {
             native_nat: true,
             infer_cache: Default::default(),
             whnf_cache: Default::default(),
+            delta_cache: Default::default(),
         }
     }
 
@@ -412,7 +417,21 @@ impl<'a> TypeChecker<'a> {
             return None;
         };
         let (ps, v) = self.can_unfold(n)?;
-        Some(Expr::apps(v.instantiate_levels(&ps, ls), args))
+        if ps.is_empty() {
+            return Some(Expr::apps(v, args));
+        }
+        let cached = self.delta_cache.borrow().get(&head).cloned();
+        let v = match cached {
+            Some(v) => v,
+            None => {
+                let v = v.instantiate_levels(&ps, ls);
+                self.delta_cache
+                    .borrow_mut()
+                    .insert(head.clone(), v.clone());
+                v
+            }
+        };
+        Some(Expr::apps(v, args))
     }
 
     /// Weak head normal form without unfolding definitions.

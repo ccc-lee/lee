@@ -147,6 +147,10 @@ pub struct RuntimeDef {
 }
 
 /// The elaborator's state across declarations.
+/// An instance-search cache key: fingerprint, abstracted goal (with the
+/// types of its locals), the declaration's `unfolding`.
+pub type SynthKey = (u64, lee_core::Expr, Vec<Name>);
+
 pub struct State {
     pub env: Environment,
     /// The current namespace, `""` at the root.
@@ -159,6 +163,9 @@ pub struct State {
     pub opens: Vec<String>,
     pub universes: Vec<String>,
     pub instances: HashMap<Name, Vec<Name>>,
+    /// Instances found for closed goals at the top of a search, keyed by
+    /// a fingerprint of everything the search reads (see `Elab::synth`).
+    pub synth_cache: std::cell::RefCell<HashMap<SynthKey, lee_core::Expr>>,
     /// `instance (priority := n)`; absent means 1000.
     pub inst_prio: HashMap<Name, u32>,
     /// Accessors a structure inherits from a parent (`D.inv`, an `abbrev`
@@ -437,6 +444,7 @@ impl Elaborator {
             opens: vec![],
             universes: vec![],
             instances: HashMap::new(),
+            synth_cache: Default::default(),
             inst_scoped: HashMap::new(),
             var_prefix: 0,
             def_vars: HashMap::new(),

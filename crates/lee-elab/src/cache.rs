@@ -90,10 +90,7 @@ fn read(key: &str) -> Option<Vec<u8>> {
     let stale = f
         .metadata()
         .and_then(|m| m.modified())
-        .map(|t| {
-            now.duration_since(t)
-                .map_or(false, |d| d.as_secs() > 86_400)
-        })
+        .map(|t| now.duration_since(t).is_ok_and(|d| d.as_secs() > 86_400))
         .unwrap_or(false);
     if stale {
         let _ = f.set_modified(now);

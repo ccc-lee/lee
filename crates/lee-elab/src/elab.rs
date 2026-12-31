@@ -2657,6 +2657,98 @@ impl<'a> Elab<'a> {
         if depth > 16 {
             return Ok(None);
         }
+        // A goal without holes at the top of a search, with no local that
+        // could answer it, has the same answer as long as the instances and
+        // what selects among them (scoping, priorities, opens, the
+        // namespace, the declaration's `unfolding`) are unchanged. Locals
+        // in the goal (`Decidable (x < y)`) are abstracted: the search
+        // treats a local with a closed type and no value as opaque, so the
+        // answer for other such locals of the same types is the same term
+        // with them in place. The key holds those types.
+        if depth == 0 && !self.synth_out_fresh {
+            let g = self.m.instantiate(goal);
+            if !g.has_mvar() {
+                let mut ids = Vec::new();
+                crate::meta::collect_fvars(&g, &mut ids);
+                let mut tys = Vec::with_capacity(ids.len());
+                let mut ok = true;
+                for id in &ids {
+                    match self.m.locals.get(id) {
+                        Some(d) if d.val.is_none() => {
+                            let t = self.m.instantiate(&d.ty);
+                            if t.has_fvar() || t.has_mvar() {
+                                ok = false;
+                                break;
+                            }
+                            tys.push(t);
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                let class = g.head().const_name().cloned();
+                let local = ctx.iter().any(|id| {
+                    let d = &self.m.locals[id];
+                    d.info == BinderInfo::Instance
+                        || (class.is_some() && d.ty.head().const_name() == class.as_ref())
+                });
+                if ok && !local {
+                    let abs = g.abstract_fvars(&ids);
+                    tys.push(abs);
+                    let key = (
+                        self.synth_fingerprint(),
+                        Expr::apps(Expr::bvar(u32::MAX >> 1), tys),
+                        self.m.unfold.clone(),
+                    );
+                    let xs: Vec<Expr> = ids.iter().map(|i| Expr::fvar(*i)).collect();
+                    if let Some(v) = self.st.synth_cache.borrow().get(&key) {
+                        return Ok(Some(v.instantiate(&xs)));
+                    }
+                    let r = self.synth_search(&g, ctx, depth, pos)?;
+                    if let Some(v) = &r {
+                        let v = self.m.instantiate(v);
+                        let va = v.abstract_fvars(&ids);
+                        if !va.has_mvar() && !va.has_fvar() {
+                            self.st.synth_cache.borrow_mut().insert(key, va);
+                            return Ok(Some(v));
+                        }
+                    }
+                    return Ok(r);
+                }
+            }
+        }
+        self.synth_search(goal, ctx, depth, pos)
+    }
+
+    /// Everything about the instance state an instance search reads.
+    fn synth_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let st = &self.st;
+        let mut h = lee_core::fxhash::FxHasher::default();
+        st.instances
+            .values()
+            .map(|v| v.len())
+            .sum::<usize>()
+            .hash(&mut h);
+        st.instances.len().hash(&mut h);
+        st.inst_prio.len().hash(&mut h);
+        st.inst_scoped.len().hash(&mut h);
+        st.classes.len().hash(&mut h);
+        st.out_params.len().hash(&mut h);
+        st.opens.hash(&mut h);
+        st.ns.hash(&mut h);
+        h.finish()
+    }
+
+    fn synth_search(
+        &mut self,
+        goal: &Expr,
+        ctx: &[u64],
+        depth: usize,
+        pos: Pos,
+    ) -> EResult<Option<Expr>> {
         let goal = self.m.instantiate(goal);
         let mut class = goal.head().const_name().cloned();
         if !class
