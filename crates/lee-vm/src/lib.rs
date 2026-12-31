@@ -39,6 +39,8 @@ pub struct Program<'a> {
     todo: Vec<(Name, u32)>,
     /// Optimized IR (`optimize`), used in place of a global's own.
     opt: HashMap<Name, Ir>,
+    /// Optimizer runs so far (each tags the names it adds).
+    runs: u32,
 }
 
 impl Linker for Program<'_> {
@@ -75,6 +77,7 @@ impl<'a> Program<'a> {
             index: HashMap::new(),
             todo: Vec::new(),
             opt: HashMap::new(),
+            runs: 0,
         }
     }
 
@@ -141,8 +144,14 @@ impl<'a> Program<'a> {
         if std::env::var_os("LEE_NO_OPT").is_some() {
             return Ok(());
         }
-        let (defs, _) = export::optimized(&self.src, roots, false)?;
-        self.opt = defs;
+        self.runs += 1;
+        let tag = format!("v{}_", self.runs);
+        let (defs, _) = export::optimized(&self.src, roots, false, &tag)?;
+        for (n, d) in defs {
+            if !self.index.contains_key(&n) {
+                self.opt.insert(n, d);
+            }
+        }
         Ok(())
     }
 
@@ -153,6 +162,23 @@ impl<'a> Program<'a> {
         let ir = er.erase_arg(e)?;
         if std::env::var("LEE_VMDEBUG").is_ok() {
             eprintln!("eval ir: {ir:?}");
+        }
+        // The globals it reaches that are neither built nor optimized yet
+        // are optimized first (as `optimize`).
+        if std::env::var_os("LEE_NO_OPT").is_none() {
+            let mut gs = Vec::new();
+            export::write_ir(&ir, &mut String::new(), &mut gs);
+            gs.retain(|g| !self.index.contains_key(g) && !self.opt.contains_key(g));
+            if !gs.is_empty() {
+                self.runs += 1;
+                let tag = format!("v{}_", self.runs);
+                let (defs, _) = export::optimized(&self.src, &gs, false, &tag)?;
+                for (n, d) in defs {
+                    if !self.index.contains_key(&n) {
+                        self.opt.entry(n).or_insert(d);
+                    }
+                }
+            }
         }
         let code = compile_fn(self, "#eval", &[], &[], &ir)?;
         self.link()?;

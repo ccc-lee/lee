@@ -125,6 +125,7 @@ pub fn optimized(
     src: &Source,
     roots: &[Name],
     world: bool,
+    tag: &str,
 ) -> RResult<(HashMap<Name, Ir>, HashMap<Name, String>)> {
     // Everything reachable, as IR.
     let mut defs: HashMap<Name, Ir> = HashMap::new();
@@ -150,6 +151,7 @@ pub fn optimized(
     }
     if std::env::var_os("LEE_NO_OPT").is_none() {
         let mut opt = crate::opt::Opt::new(defs, prims.keys().cloned().collect());
+        opt.tag = tag.to_string();
         opt.prim_arity = prims
             .iter()
             .filter_map(|(n, p)| Some((n.clone(), Prim::lookup(p)?.1 as usize)))
@@ -187,7 +189,7 @@ pub fn optimized(
 }
 
 pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
-    let (defs, prims) = optimized(src, roots, true)?;
+    let (defs, prims) = optimized(src, roots, true, "")?;
     // Emit what is still reachable, in order of first reach.
     let mut out = String::new();
     let mut seen: HashSet<Name> = roots.iter().cloned().collect();

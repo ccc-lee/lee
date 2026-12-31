@@ -55,6 +55,9 @@ pub struct Opt {
     recursive: HashMap<Name, bool>,
     /// Arities of primitives (with the world for `IO` ones).
     pub prim_arity: HashMap<Name, usize>,
+    /// Put in the names of the globals this run adds (`._specTN`,
+    /// `._cTN`), so that separate runs never reuse a name.
+    pub tag: String,
 }
 
 fn size(ir: &Ir) -> usize {
@@ -197,6 +200,7 @@ impl Opt {
             added: Vec::new(),
             recursive: HashMap::new(),
             prim_arity: HashMap::new(),
+            tag: String::new(),
         }
     }
 
@@ -389,7 +393,7 @@ impl Opt {
         if !worth {
             return ir;
         }
-        let name: Name = format!("{base}._c{n}").as_str().into();
+        let name: Name = format!("{base}._c{}{n}", self.tag).as_str().into();
         *n += 1;
         self.defs.insert(name.clone(), ir);
         self.added.push(name.clone());
@@ -876,7 +880,9 @@ impl Opt {
                 if self.specs.len() >= MAX_SPECS {
                     return None;
                 }
-                let name: Name = format!("{g}._spec{}", self.specs.len()).as_str().into();
+                let name: Name = format!("{g}._spec{}{}", self.tag, self.specs.len())
+                    .as_str()
+                    .into();
                 self.specs.insert(key, name.clone());
                 // Parameters: the others, then the function's free variables.
                 let extra: Vec<Var> = fvs.iter().map(|_| self.fresh()).collect();
