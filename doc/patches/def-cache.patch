@@ -1,0 +1,332 @@
+diff --git a/crates/lee-elab/src/cache.rs b/crates/lee-elab/src/cache.rs
+index fc4bf30..55129e7 100644
+--- a/crates/lee-elab/src/cache.rs
++++ b/crates/lee-elab/src/cache.rs
+@@ -34,6 +34,11 @@ pub fn key(full: &str, text: &str) -> String {
+     lee_core::sha256::hex(&lee_core::sha256::sha256(&data))
+ }
+ 
++/// A hex SHA-256 of `text`.
++pub fn digest(text: &str) -> String {
++    lee_core::sha256::hex(&lee_core::sha256::sha256(text.as_bytes()))
++}
++
+ fn path(key: &str) -> Option<PathBuf> {
+     dir().map(|d| d.join(&key[..2]).join(format!("{key}.core")))
+ }
+@@ -77,3 +82,91 @@ pub fn store(key: &str, core: &str) {
+         let _ = std::fs::remove_file(&tmp);
+     }
+ }
++
++/// The runtime body's name in a definition entry.
++fn rt_name(full: &str) -> String {
++    format!("{full}._cached_runtime")
++}
++
++/// Stores a definition's elaborated type and value, its runtime body if
++/// any, and the definitions its tactics unfolded.
++pub fn store_def(
++    key: &str,
++    full: &str,
++    lparams: &[lee_core::Name],
++    ty: &lee_core::Expr,
++    value: &lee_core::Expr,
++    runtime: Option<&lee_core::Expr>,
++    unfold: &[lee_core::Name],
++) {
++    use lee_core::env::{Decl, DeclKind, Transparency};
++    let def = |name: String, value: &lee_core::Expr, unfold: Vec<lee_core::Name>| Decl {
++        name: name.as_str().into(),
++        lparams: lparams.to_vec(),
++        ty: ty.clone(),
++        kind: DeclKind::Def {
++            value: value.clone(),
++            transparency: Transparency::Opaque,
++            unfold,
++        },
++        builtin: false,
++    };
++    let mut text = lee_core::print::decl_to_string(&def(full.to_string(), value, unfold.to_vec()));
++    if let Some(rt) = runtime {
++        text.push_str(&lee_core::print::decl_to_string(&def(
++            rt_name(full),
++            rt,
++            vec![],
++        )));
++    }
++    // Only an entry that reads back as written.
++    if load_text(&text, full).is_some() {
++        store(key, &text);
++    }
++}
++
++type DefEntry = (
++    Vec<lee_core::Name>,
++    lee_core::Expr,
++    lee_core::Expr,
++    Option<lee_core::Expr>,
++    Vec<lee_core::Name>,
++);
++
++fn load_text(text: &str, full: &str) -> Option<DefEntry> {
++    let cmds = lee_core::syntax::parse_file(text).ok()?;
++    let mut it = cmds.into_iter();
++    let Some(Command::Def {
++        name,
++        lparams,
++        ty,
++        value,
++        unfold,
++        ..
++    }) = it.next()
++    else {
++        return None;
++    };
++    if &*name != full {
++        return None;
++    }
++    let rt = match it.next() {
++        None => None,
++        Some(Command::Def { name, value, .. }) if *name == *rt_name(full) => Some(value),
++        Some(_) => return None,
++    };
++    if it.next().is_some() {
++        return None;
++    }
++    Some((lparams, ty, value, rt, unfold))
++}
++
++/// A cached definition, if any (as `store_def` wrote it).
++pub fn load_def(key: &str, full: &str) -> Option<DefEntry> {
++    let p = path(key)?;
++    let text = std::fs::read_to_string(&p).ok()?;
++    if let Ok(f) = std::fs::File::options().append(true).open(&p) {
++        let _ = f.set_modified(std::time::SystemTime::now());
++    }
++    load_text(&text, full)
++}
+diff --git a/crates/lee-elab/src/decls.rs b/crates/lee-elab/src/decls.rs
+index ba4a091..c3a2e8c 100644
+--- a/crates/lee-elab/src/decls.rs
++++ b/crates/lee-elab/src/decls.rs
+@@ -42,6 +42,7 @@ pub fn elab_source_all(st: &mut State, src: &str) -> Vec<Diagnostic> {
+         }
+     };
+     let saved_src = std::mem::replace(&mut st.src, src.to_string());
++    let saved_digest = std::mem::replace(&mut st.src_digest, crate::cache::digest(src));
+     let mut out = Vec::new();
+     for (i, d) in decls.iter().enumerate() {
+         st.decl_text = decl_text(src, &decls, i);
+@@ -62,6 +63,7 @@ pub fn elab_source_all(st: &mut State, src: &str) -> Vec<Diagnostic> {
+         }
+     }
+     st.src = saved_src;
++    st.src_digest = saved_digest;
+     if let Some((_, n, _, _)) = st.blocks.last() {
+         out.push(Diagnostic {
+             file: st.file.clone(),
+@@ -80,8 +82,10 @@ pub fn elab_source(st: &mut State, src: &str) -> Result<(), Diagnostic> {
+         msg: e.msg,
+     })?;
+     let saved_src = std::mem::replace(&mut st.src, src.to_string());
++    let saved_digest = std::mem::replace(&mut st.src_digest, crate::cache::digest(src));
+     let r = elab_decls(st, &decls);
+     st.src = saved_src;
++    st.src_digest = saved_digest;
+     r?;
+     if let Some((_, n, _, _)) = st.blocks.last() {
+         let n = n.clone();
+@@ -925,8 +929,10 @@ fn contract(
+         })
+         .and_then(|decls| {
+             let saved_src = std::mem::replace(&mut st.src, text.clone());
++            let saved_digest = std::mem::replace(&mut st.src_digest, crate::cache::digest(&text));
+             let r = elab_decls(st, &decls);
+             st.src = saved_src;
++            st.src_digest = saved_digest;
+             r
+         });
+     r.or_else(|d| {
+@@ -1584,6 +1590,7 @@ fn import_lee(st: &mut State, m: &str, pos: Pos) -> EResult<()> {
+         std::mem::take(&mut st.opens),
+         std::mem::take(&mut st.blocks),
+     );
++    st.loaded_digest = crate::cache::digest(&format!("{}\0{}", st.loaded_digest, src));
+     st.importing.push(key.clone());
+     let r = elab_source(st, &src);
+     st.importing.pop();
+@@ -2001,10 +2008,37 @@ fn elab_def_main(
+     } else {
+         None
+     };
++    // The definition cache: a plain or structurally recursive definition's
++    // elaborated value (and runtime body), keyed by everything its
++    // elaboration sees: the files imported so far, its module's text and
++    // its own. The kernel checks the value as always.
++    let def_key = (matches!(kind, DefKind::Def | DefKind::Abbrev | DefKind::Instance)
++        && !opaque_body
++        && spec.termination.is_none()
++        && !st.cache_off.get()
++        && st.goal_log.borrow().is_none()
++        && !st.decl_text.is_empty()
++        && crate::cache::dir().is_some())
++    .then(|| {
++        crate::cache::key(
++            full,
++            &format!(
++                "def\0{}\0{}\0{}\0{}",
++                st.phase, st.loaded_digest, st.src_digest, st.decl_text
++            ),
++        )
++    });
++    let cached_def = def_key
++        .as_deref()
++        .and_then(|k| crate::cache::load_def(k, full));
+     let (lps, kty, kval, runtime) = if let Some((lps, t, v, unfold)) = cached {
+         from_cache = true;
+         st.tac_unfold.borrow_mut().extend(unfold);
+         (lps, t, v, None)
++    } else if let Some((lps, t, v, rt, unfold)) = cached_def {
++        from_cache = true;
++        st.tac_unfold.borrow_mut().extend(unfold);
++        (lps, t, v, rt)
+     } else if opaque_body {
+         let (lps, t, v) = elab_defn(st, &spec, Mode::Plain)?;
+         (lps, t, v, None)
+@@ -2138,6 +2172,16 @@ fn elab_def_main(
+             }
+         }
+     };
++    // What the definition cache stores (taken before the steps below).
++    let def_entry = (def_key.is_some() && !from_cache).then(|| {
++        (
++            lps.clone(),
++            kty.clone(),
++            kval.clone(),
++            runtime.clone(),
++            st.tac_unfold.borrow().clone(),
++        )
++    });
+     let fname: Name = full.into();
+     let mut unfold_n: Vec<Name> = unfold
+         .iter()
+@@ -2249,6 +2293,11 @@ fn elab_def_main(
+         st.cache_off.set(false);
+         return r;
+     }
++    if let (Some(k), Some((lps, t, v, rt, unfold))) = (&def_key, &def_entry) {
++        if axioms.is_empty() && st.messages.len() == msgs_before {
++            crate::cache::store_def(k, full, lps, t, v, rt.as_ref(), unfold);
++        }
++    }
+     if from_cache {
+         crate::cache::HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+     } else if let Some(k) = &cache_key {
+diff --git a/crates/lee-elab/src/lib.rs b/crates/lee-elab/src/lib.rs
+index 5df0ea7..612f502 100644
+--- a/crates/lee-elab/src/lib.rs
++++ b/crates/lee-elab/src/lib.rs
+@@ -264,6 +264,11 @@ pub struct State {
+     pub decl_text: String,
+     /// Set while a cached proof the kernel refused is elaborated afresh.
+     pub cache_off: std::cell::Cell<bool>,
++    /// The digest of `src` (kept with it): part of a definition's cache key.
++    pub src_digest: String,
++    /// A running digest of every file imported so far, in order: with
++    /// `src_digest` it fixes everything a declaration's elaboration sees.
++    pub loaded_digest: String,
+ }
+ 
+ impl State {
+@@ -468,6 +473,8 @@ impl Elaborator {
+             local_log: std::cell::RefCell::new(Vec::new()),
+             after_log: std::cell::RefCell::new(Vec::new()),
+             decl_text: String::new(),
++            src_digest: String::new(),
++            loaded_digest: String::new(),
+             cache_off: std::cell::Cell::new(false),
+             vary_hint: std::cell::Cell::new(None),
+             rec_used: std::cell::Cell::new(false),
+diff --git a/crates/lee/tests/project.rs b/crates/lee/tests/project.rs
+index a60dffc..2513fdf 100644
+--- a/crates/lee/tests/project.rs
++++ b/crates/lee/tests/project.rs
+@@ -128,6 +128,77 @@ fn standalone() {
+     let _ = std::fs::remove_dir_all(&tmp);
+ }
+ 
++/// The definition cache: a second run takes definitions from it (same
++/// output); a changed import changes the key; a garbage entry, or one whose
++/// value the kernel refuses, is elaborated afresh.
++#[test]
++fn def_cache() {
++    let tmp = scratch("defcache");
++    let cache = tmp.join("cache");
++    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
++    let run = |file: &str| {
++        Command::new(env!("CARGO_BIN_EXE_lee"))
++            .args(["run", file])
++            .current_dir(&tmp)
++            .env("LEE_PATH", root.join("lib"))
++            .env("LEE_CACHE_DIR", &cache)
++            .env("LEE_CACHE_STATS", "1")
++            .output()
++            .expect("run lee")
++    };
++    let hits = |o: &Output| {
++        let e = String::from_utf8_lossy(&o.stderr);
++        let l = e.lines().find(|l| l.starts_with("cache: ")).unwrap_or("");
++        l.split_whitespace()
++            .nth(1)
++            .unwrap_or("0")
++            .parse::<usize>()
++            .unwrap()
++    };
++    std::fs::write(
++        tmp.join("D.lee"),
++        "def g : Nat → Nat\n  | 0 => 1\n  | n + 1 => 2 * g n\n\ndef h (n : Nat) : Nat := g n + 1\n",
++    )
++    .unwrap();
++    std::fs::write(
++        tmp.join("u.lee"),
++        "import D\n\ndef main : IO Unit := IO.println (toString (h 10))\n",
++    )
++    .unwrap();
++    let first = run("u.lee");
++    assert_eq!(ok(&first), "1025\n");
++    let second = run("u.lee");
++    assert_eq!(ok(&second), "1025\n");
++    assert!(
++        hits(&second) >= hits(&first) + 3,
++        "no hits for g, h and main"
++    );
++    // A changed import: a new key, so the new definition.
++    std::fs::write(
++        tmp.join("D.lee"),
++        "def g : Nat → Nat\n  | 0 => 1\n  | n + 1 => 3 * g n\n\ndef h (n : Nat) : Nat := g n + 1\n",
++    )
++    .unwrap();
++    assert_eq!(ok(&run("u.lee")), "59050\n");
++    // Garbage, and a value of the wrong type (`h := g`): elaborated afresh.
++    let entries: Vec<PathBuf> = walk(&cache.join("proofs"));
++    let find = |head: &str| {
++        entries
++            .iter()
++            .filter(|p| std::fs::read_to_string(p).unwrap().starts_with(head))
++            .max_by_key(|p| std::fs::metadata(p).unwrap().modified().unwrap())
++            .unwrap()
++            .clone()
++    };
++    let (g, h) = (find("def g "), find("def h "));
++    std::fs::write(&g, "garbage").unwrap();
++    let h_text = std::fs::read_to_string(&h).unwrap();
++    let (h_head, _) = h_text.split_once(":=").unwrap();
++    std::fs::write(&h, format!("{h_head}:=\n  g\n")).unwrap();
++    assert_eq!(ok(&run("u.lee")), "59050\n");
++    let _ = std::fs::remove_dir_all(&tmp);
++}
++
+ /// The proof cache: a second check takes proofs from it; a cached proof
+ /// the kernel refuses, or a corrupt entry, is elaborated afresh; a changed
+ /// definition is noticed.
