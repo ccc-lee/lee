@@ -958,6 +958,11 @@ enum FfiTy {
     /// length; as a result a `malloc`ed buffer, its length written through
     /// a last `uint64_t *` argument (Lee copies it and frees it). leedb #1.
     Bytes,
+    /// `FloatArray`: as an argument a `const double *` and a `uint64_t`
+    /// length (in native code the array's own storage, not a copy); as a
+    /// result a `malloc`ed buffer, its length written through a last
+    /// `uint64_t *` argument (Lee copies it and frees it). leeai #2.
+    Floats,
     /// A function of numbers to a number (an argument only): C gets a
     /// handle, valid during the call, and calls it with `lee_callback`
     /// (leegui #4). The argument types, then the result type.
@@ -996,6 +1001,7 @@ impl FfiTy {
             FfiTy::Str => 's',
             FfiTy::Unit => 'u',
             FfiTy::Bytes => 'b',
+            FfiTy::Floats => 'd',
             FfiTy::Fn(..) => 'f',
             FfiTy::Struct(..) => 'p',
         }
@@ -1003,7 +1009,7 @@ impl FfiTy {
 
     /// The C words the value takes as an argument.
     fn words(&self) -> usize {
-        if *self == FfiTy::Bytes {
+        if *self == FfiTy::Bytes || *self == FfiTy::Floats {
             2
         } else {
             1
@@ -1017,6 +1023,7 @@ impl FfiTy {
             FfiTy::Ptr => "Ptr".into(),
             FfiTy::Unit => "Unit".into(),
             FfiTy::Bytes => "(Array UInt8)".into(),
+            FfiTy::Floats => "FloatArray".into(),
             FfiTy::Fn(a, r) => format!(
                 "({})",
                 a.iter()
@@ -1036,6 +1043,7 @@ impl FfiTy {
             FfiTy::Str => "String".into(),
             FfiTy::Unit => "Unit".into(),
             FfiTy::Bytes => "(Array Nat)".into(),
+            FfiTy::Floats => "FloatArray".into(),
             FfiTy::Fn(a, _) => format!(
                 "({} → Nat)",
                 a.iter().map(|_| "Nat").collect::<Vec<_>>().join(" → ")
@@ -1050,7 +1058,7 @@ impl FfiTy {
             FfiTy::Num(t) if t == "Bool" => format!("(if {x} then 1 else 0)"),
             FfiTy::Num(_) => format!("({x}).toNat"),
             FfiTy::Ptr => format!("({x}).addr.toNat"),
-            FfiTy::Str | FfiTy::Unit => format!("({x})"),
+            FfiTy::Str | FfiTy::Unit | FfiTy::Floats => format!("({x})"),
             FfiTy::Bytes => format!("(Array.map (fun (b : UInt8) => b.toNat) ({x}))"),
             FfiTy::Fn(a, r) => {
                 let ys: Vec<String> = (0..a.len()).map(|i| format!("y{i}")).collect();
@@ -1115,7 +1123,7 @@ impl FfiTy {
             FfiTy::Num(t) if t == "Bool" => format!("(({x}) % 256 != 0)"),
             FfiTy::Num(t) => format!("{t}.ofNat ({x})"),
             FfiTy::Ptr => format!("Ptr.mk (UInt64.ofNat ({x}))"),
-            FfiTy::Str | FfiTy::Unit => format!("({x})"),
+            FfiTy::Str | FfiTy::Unit | FfiTy::Floats => format!("({x})"),
             FfiTy::Bytes => format!("(Array.map UInt8.ofNat ({x}))"),
             FfiTy::Fn(..) | FfiTy::Struct(..) => format!("({x})"),
         }
@@ -1180,6 +1188,9 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
             && xs[0].const_name().is_some_and(|n| &**n == "UInt8")
         {
             return Some(FfiTy::Bytes);
+        }
+        if full && xs.is_empty() && h.const_name().is_some_and(|n| &**n == "FloatArray") {
+            return Some(FfiTy::Floats);
         }
         // A non-dependent function of numbers to a number (leegui #4).
         if full {
@@ -1258,12 +1269,12 @@ fn ffi_sig(st: &State, f: &Name, attr: &str, pos: Pos) -> EResult<FfiSig> {
         return bad();
     }
     let min = if io && full { 0 } else { 1 };
-    let words: usize =
-        args.iter().map(FfiTy::words).sum::<usize>() + (ret == FfiTy::Bytes) as usize;
+    let words: usize = args.iter().map(FfiTy::words).sum::<usize>()
+        + (ret == FfiTy::Bytes || ret == FfiTy::Floats) as usize;
     if args.len() < min || words > lee_vm_max_args() {
         return err(
             pos,
-            format!("`@[{attr}]` needs {min} to {} arguments (an `Array UInt8` counts as two, and as a result adds one)", lee_vm_max_args()),
+            format!("`@[{attr}]` needs {min} to {} arguments (an `Array UInt8` or a `FloatArray` counts as two, and as a result adds one)", lee_vm_max_args()),
         );
     }
     Ok(FfiSig { args, ret, io })
@@ -1326,6 +1337,7 @@ fn ffi_extern(st: &mut State, f: &Name, sym: &str, pos: Pos) -> EResult<()> {
         let default = match sig.ret {
             FfiTy::Str => "\"\"",
             FfiTy::Bytes => "#[]",
+            FfiTy::Floats => "FloatArray.empty",
             _ => "0",
         };
         format!(

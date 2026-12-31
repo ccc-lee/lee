@@ -65,6 +65,7 @@ flowchart LR
 - [x] 串列與樹的程式（mapfold、quicksort、json）慢約 2 倍：v2.23 把配置器的快速路徑內聯到產生的 C（1–3 個欄位的建構子直接從大小類別的空閒串列取格子，欄位全部移出的格子直接放回），並加入建構子重用（拆開的唯一格子在同一條直線路徑上的建構子中重建）。mapfold 0.26 → 0.18 秒（Lean 0.15）、quicksort 0.22 → 0.15 秒（Lean 0.13）、json 0.13 → 0.12 秒（Lean 0.09）
   - 重用只用在拆開之後、分支之前就建構的格子：放進分支裡（filter 留下的元素）時 mapfold 反而變成 0.55 秒，和 M9 記錄的一樣是格子在記憶體中的順序變差
   - [x] v2.24：只有一個建構子的 `case`（結構、序對）直接取欄位，不產生 switch 與 join；小 `Nat` 的 `match` 內聯（不呼叫 `lee_tag_slow`、`lee_proj_slow`）；`Nat.toFloat` 不經過 box；`Nat.repr` 不用 `printf`。mapfold 0.17、quicksort 0.14、json 0.10、floats 0.05 秒（Lean 0.15、0.13、0.09、0.03）
+  - [x] v2.28：`FloatArray`（leeai #1、#2）：原生碼裡是一塊 C `double`，`get!` 直接給 double，`push`／`set!` 直接收 double，迴圈不配置；`@[extern_c]` 能收（`const double *` 加長度，不複製）與回傳（`malloc` 的 `double *`）。借用推論的第一步：`inc x` 緊接著只讀 `x` 的陣列操作（`size`、`get!`，`Array` 與 `FloatArray`）時改呼叫不消耗 `x` 的版本，省下一對 inc/dec；值是小數字的常數直接內嵌。新基準 `bench/matmul`（400×400）：Lee 0.25 秒、Lean 0.22、Rust 0.06（`Array Float` 版 0.64 → 0.41）
   - [ ] 還沒做：借用推論（唯讀參數不增減計數）、`List.range`／`map`／`filter` 的融合；~~Float 在非尾呼叫之間仍要 box~~（v2.26：每個回傳都是 Float 的函數有回傳 C `double` 的版本 `name_d`，結果只進 Float 運算的呼叫直接用它；互相遞迴的函數一起算。floats 0.05 → 0.04 秒，Lean 0.03–0.04）
 - [ ] 編譯速度：量 `lee check`／`lee build` 與 Lean 在同等檔案上的時間，找出熱點
   - [x] v2.22：遞迴定理的證明也進證明快取（結果同樣是一個核心項，核心照樣重新檢查）；定理不再產生執行期本體；核心的表格（運算式雜湊、`infer`／`whnf` 快取、環境）改用 Fx 雜湊（SipHash 原本是最大的單一成本）。`lib/Std/Int.lee` 快取熱時 5.5 → 1.9 秒；空檔案 0.25 → 0.22 秒（Lean 0.11）。`LEE_TIME=1` 印出前導各部分的時間

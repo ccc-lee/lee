@@ -18,6 +18,8 @@ fields free of binders; a projection is `fun ps => case p_k of (fs) => f_j`. -/
 structure Known where
   ctors : HashMap String (List Nat × List Ir)
   projs : HashMap String (Nat × Nat × Nat)
+  -- Constants that are a number small enough for an immediate value.
+  lits : HashMap String Nat
 
 partial def simpleIr : Ir → Bool
   | .lam _ _ => false
@@ -39,6 +41,7 @@ def indexOf (x : Nat) : List Nat → Nat → Option Nat
   | y :: ys, i => if x == y then some i else indexOf x ys (i + 1)
 
 def knownItem (kn : Known) : Item → Known
+  | .defn n (.nat k) => if k < 4611686018427387904 then { kn with lits := kn.lits.insert n k } else kn
   | .defn n (.ctor _ fs) =>
     if fs.all simpleIr then { kn with ctors := kn.ctors.insert n ([], fs) } else kn
   | .defn n (.lam ps (.ctor _ fs)) =>
@@ -71,6 +74,10 @@ partial def simp (kn : Known) (e : Ir) : Ir :=
   | .elet x v b => .elet x (simp kn v) (simp kn b)
   | .ctor t fs => .ctor t (fs.map (simp kn))
   | .cas s arms => .cas (simp kn s) (arms.map (fun a => (a.1, simp kn a.2)))
+  | .glob c =>
+    match kn.lits.get? c with
+    | some k => .nat k
+    | none => e
   | e => e
 
 /-- `f as`, with `f` and `as` simplified. -/
@@ -537,11 +544,22 @@ def isFloatOp : Rhs → Bool
   | .call c (.small _ :: _) => c == floatBin || c == floatUn
   | _ => false
 
+def faGet : String := "lee_FloatArray_get_x"
+def faPush : String := "lee_FloatArray_push"
+def faSet : String := "lee_FloatArray_set_x"
+
 /-- A call whose result is a Float without a box. -/
 def floatProducer0 : Rhs → Bool
   | .call c (.small op :: _) => (c == floatBin && !(op == 6 || op == 7 || op == 8)) || c == floatUn
-  | .call c _ => c == "lee_Float_ofSciPos" || c == "lee_Float_ofSciNeg"
+  | .call c _ => c == "lee_Float_ofSciPos" || c == "lee_Float_ofSciNeg" || c == faGet
   | _ => false
+
+/-- A float array operation that takes its Float argument as a double: its
+other arguments, and the Float. -/
+def faStore : Rhs → Option (List Atom × Atom)
+  | .call c [a, v] => if c == faPush then some ([a], v) else none
+  | .call c [a, i, v] => if c == faSet then some ([a, i], v) else none
+  | _ => none
 
 /-- A call whose result is a Float without a box: also a call, not in tail
 position, of a function `fr` that has a double variant. -/
@@ -569,12 +587,15 @@ partial def nonFloatUses (me : String × List Nat) (fp : List Nat) (acc : List N
   | .ret _ => acc
   | .elet x r k =>
     let here := if isFloatOp r then [] else
-      match r, selfTail me x r k with
-      | _, some as =>
+      match faStore r, selfTail me x r k with
+      | some (others, _), _ => others.foldr (fun a l => atomVar a ++ l) []
+      | none, some as =>
         ((me.2.zip as).filter (fun p => !fp.contains p.1)).foldr (fun p l => atomVar p.2 ++ l) []
-      | .proj y _, none => [y]
-      | .atom (.var _), none => []
-      | _, none => (rhsArgs r).foldr (fun a l => atomVar a ++ l) []
+      | none, none =>
+        match r with
+        | .proj y _ => [y]
+        | .atom (.var _) => []
+        | _ => (rhsArgs r).foldr (fun a l => atomVar a ++ l) []
     nonFloatUses me fp (here ++ acc) k
   | .join _ c k => nonFloatUses me fp (nonFloatUses me fp acc c) k
   | .cas x arms => arms.foldl (nonFloatUses me fp) (x :: acc)
@@ -646,7 +667,12 @@ partial def doublesFix (fr : List String) (me : String × List Nat) (calls : Lis
 
 /-- A parameter is a double candidate only if some Float operation uses it. -/
 partial def floatOperands (acc : List Nat) : Code → List Nat
-  | .elet _ r k => floatOperands (if isFloatOp r then (rhsArgs r).foldr (fun a l => atomVar a ++ l) acc else acc) k
+  | .elet _ r k =>
+    let acc := if isFloatOp r then (rhsArgs r).foldr (fun a l => atomVar a ++ l) acc else
+      match faStore r with
+      | some (_, v) => atomVar v ++ acc
+      | none => acc
+    floatOperands acc k
   | .join _ c k => floatOperands (floatOperands acc c) k
   | .cas _ arms => arms.foldl floatOperands acc
   | .inc _ k => floatOperands acc k
@@ -735,7 +761,7 @@ def fOperand (g : Globs) (d : List Nat) (a : Atom) : String :=
 
 /-- A Float operation in C on doubles: the expression and whether it is a
 double (else a Lee value). -/
-def floatExpr0 (g : Globs) (d : List Nat) : Rhs → Option (String × Bool)
+def floatExpr1 (g : Globs) (d : List Nat) : Rhs → Option (String × Bool)
   | .call c [.small op, a, b] =>
     if c == floatBin then
       if op == 6 || op == 7 || op == 8 then
@@ -750,12 +776,49 @@ def floatExpr0 (g : Globs) (d : List Nat) : Rhs → Option (String × Bool)
     else none
   | _ => none
 
+def floatExpr0 (g : Globs) (d : List Nat) (r : Rhs) : Option (String × Bool) :=
+  match faStore r, r with
+  | some (others, v), .call c _ =>
+    let name := if c == faPush then "lee_FloatArray_push_d(" else "lee_FloatArray_set_d("
+    some (name ++ ", ".intercalate (others.map (cAtom g)) ++ ", " ++ fOperand g d v ++ ")", false)
+  | _, .call c [a, i] =>
+    if c == faGet then some ("lee_FloatArray_get_d(" ++ cAtom g a ++ ", " ++ cAtom g i ++ ")", true)
+    else floatExpr1 g d r
+  | _, _ => floatExpr1 g d r
+
 def floatExpr (g : Globs) (d : List Nat) (fr : List String) (tail : Bool) (r : Rhs) : Option (String × Bool) :=
   match r with
   | .call c as =>
     if fr.contains c && !tail then some (c ++ "_d(" ++ ", ".intercalate (as.map (cAtom g)) ++ ")", true)
     else floatExpr0 g d r
   | _ => floatExpr0 g d r
+
+/-! ### Borrowed reads
+
+`inc x` right before a read of an array that consumes `x` (its size, an
+element) is a borrow: a variant that leaves `x` alone is called and the
+`inc` dropped. Arguments other than the array and the index must not be
+variables (they are types and instances, erased or global). -/
+
+def notVar (a : Atom) : Bool := (atomVar a).isEmpty
+
+/-- The borrowing read of `x` in `r`, as C, and whether it is a double. -/
+def borrowRead (g : Globs) (x : Nat) (r : Rhs) : Option (String × Bool) :=
+  let isX := fun (a : Atom) => match a with
+    | .var y => y == x
+    | _ => false
+  match r with
+  | .call c [a, i] =>
+    if c == faGet && isX a && !isX i then some ("lee_FloatArray_get_b(" ++ cVar x ++ ", " ++ cAtom g i ++ ")", true)
+    else if c == "lee_Array_size" && notVar a && isX i then some ("lee_Array_size_b(" ++ cVar x ++ ")", false)
+    else none
+  | .call c [a] =>
+    if c == "lee_FloatArray_size" && isX a then some ("lee_FloatArray_size_b(" ++ cVar x ++ ")", false) else none
+  | .call c [t, n, a, i] =>
+    if c == "lee_Array_get_x" && notVar t && notVar n && isX a && !isX i then
+      some ("lee_Array_get_b(" ++ cVar x ++ ", " ++ cAtom g i ++ ")", false)
+    else none
+  | _ => none
 
 partial def emit (g : Globs) (d : List Nat) (fx : List String × Bool) (me : String × List Nat) (dest : Option (Nat × Nat)) (o : Out) : Code → Out
   | .elet x (.proj y i) k =>
@@ -814,6 +877,12 @@ partial def emit (g : Globs) (d : List Nat) (fx : List String × Bool) (me : Str
       let o := line st.1 ("  case " ++ toString st.2 ++ ": {")
       (line (emit g d fx me dest o a) "  }", st.2 + 1)) (o, 0)
     line (line o "  default: lee_panic(\"no such constructor\");") "  }"
+  | .inc x (.elet y r k) =>
+    match borrowRead g x r with
+    | some (ex, dbl) =>
+      let rhs := if dbl && !d.contains y then "lee_f_box(" ++ ex ++ ")" else ex
+      emit g d fx me dest (line o ("  " ++ cVar y ++ " = " ++ rhs ++ ";")) k
+    | none => emit g d fx me dest (line o ("  lee_inc(" ++ cVar x ++ ");")) (.elet y r k)
   | .inc x k => emit g d fx me dest (line o ("  lee_inc(" ++ cVar x ++ ");")) k
   | .dec x k => emit g d fx me dest (line o ("  lee_dec(" ++ cVar x ++ ");")) k
   | .panic m => line o ("  lee_panic(" ++ (cString m).1 ++ ");")
@@ -930,6 +999,7 @@ def cArgTys (c : Char) : List String :=
   else if c == 'r' then ["void *"]
   else if c == 's' then ["const char *"]
   else if c == 'b' then ["const uint8_t *", "uint64_t"]
+  else if c == 'd' then ["const double *", "uint64_t"]
   else if c == 'p' then ["const void *"]
   else ["uint64_t"]
 
@@ -942,6 +1012,7 @@ def cRetTy (c : Char) : String :=
   else if c == 'r' then "void *"
   else if c == 's' then "const char *"
   else if c == 'b' then "uint8_t *"
+  else if c == 'd' then "double *"
   else if c == 'u' then "void"
   else "uint64_t"
 
@@ -968,18 +1039,22 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
     ++ String.join (byts.map (fun p =>
       "uint64_t n" ++ toString p.1 ++ "; uint8_t *b" ++ toString p.1 ++ " = lee_ffi_bytes_arg("
         ++ a p.1 ++ ", &n" ++ toString p.1 ++ "); "))
-    ++ (if ret == 'b' then "uint64_t rn = 0; " else "")
+    ++ String.join ((ks.filter (fun p => p.2 == 'd')).map (fun p =>
+      "uint64_t n" ++ toString p.1 ++ "; const double *d" ++ toString p.1 ++ " = lee_ffi_floats_arg("
+        ++ a p.1 ++ ", &n" ++ toString p.1 ++ "); "))
+    ++ (if ret == 'b' || ret == 'd' then "uint64_t rn = 0; " else "")
   -- `Array UInt8`: a pointer and a length; as a result, the length's address last.
   let cargs := ks.foldr (fun p acc =>
     if p.2 == 's' then ("s" ++ toString p.1) :: acc
     else if p.2 == 'f' then ("(uint64_t)" ++ a p.1) :: acc
     else if p.2 == 'p' then ("b" ++ toString p.1) :: acc
     else if p.2 == 'b' then ("b" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
+    else if p.2 == 'd' then ("d" ++ toString p.1) :: ("n" ++ toString p.1) :: acc
     else if p.2 == 'r' then ("(void *)(uintptr_t)lee_ffi_arg(" ++ a p.1 ++ ")") :: acc
     else if p.2 == 'o' then ("lee_ffi_arg(" ++ a p.1 ++ ") != 0") :: acc
     else ("lee_ffi_arg(" ++ a p.1 ++ ")") :: acc)
-    (if ret == 'b' then ["&rn"] else [])
-  let ctys := (argc.map cArgTys).foldr (· ++ ·) (if ret == 'b' then ["uint64_t *"] else [])
+    (if ret == 'b' || ret == 'd' then ["&rn"] else [])
+  let ctys := (argc.map cArgTys).foldr (· ++ ·) (if ret == 'b' || ret == 'd' then ["uint64_t *"] else [])
   -- Lee does not know what a pointer argument points to (`uint64_t *`,
   -- `struct point *`): such a function is declared without a parameter
   -- list, which its definition is compatible with whatever the pointers'
@@ -989,16 +1064,17 @@ def ffiWrapper (o : Out) (sym codes : String) : Out :=
   let cname := sym
   let post := String.join (strs.map (fun p => "free(s" ++ toString p.1 ++ "); "))
     ++ String.join (byts.map (fun p => "free(b" ++ toString p.1 ++ "); "))
-    ++ String.join ((ks.filter (fun p => p.2 == 'f')).map (fun p => "lee_dec(" ++ a p.1 ++ "); "))
+    ++ String.join ((ks.filter (fun p => p.2 == 'f' || p.2 == 'd')).map (fun p => "lee_dec(" ++ a p.1 ++ "); "))
   let result :=
     if ret == 's' then "lee_ffi_str_ret(r)"
     else if ret == 'b' then "lee_ffi_bytes_ret(r, rn)"
+    else if ret == 'd' then "lee_ffi_floats_ret(r, rn)"
     else if ret == 'u' then "((void)r, LEE_UNIT)"
     else "lee_ffi_ret(r)"
   let callE := cname ++ "(" ++ ", ".intercalate cargs ++ ")"
   let callS :=
     if ret == 'u' then callE ++ "; uint64_t r = 0; "
-    else if ret == 's' || ret == 'b' || ret == 'r' then "uint64_t r = (uint64_t)(uintptr_t)" ++ callE ++ "; "
+    else if ret == 's' || ret == 'b' || ret == 'd' || ret == 'r' then "uint64_t r = (uint64_t)(uintptr_t)" ++ callE ++ "; "
     else "uint64_t r = (uint64_t)" ++ callE ++ "; "
   let o := line o ("extern " ++ cRetTy ret ++ " " ++ cname ++ "(" ++ proto ++ ")"
     ++ ";")
@@ -1031,7 +1107,7 @@ def ffiExport (o : Out) (sym c : String) (n : Nat) (codes : String) : Out :=
 
 def compile (items0 : List Item) (exports : List (String × String × Nat × String))
     (shape : Bool × Bool) : String :=
-  let kn := items0.foldl knownItem ⟨HashMap.empty, HashMap.empty⟩
+  let kn := items0.foldl knownItem ⟨HashMap.empty, HashMap.empty, HashMap.empty⟩
   let items := items0.map (fun it => match it with
     | .defn n b => Item.defn n (simp kn b)
     | p => p)

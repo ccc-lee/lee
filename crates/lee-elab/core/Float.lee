@@ -192,3 +192,111 @@ instance : Hashable Float := ⟨fun a => a.toBits⟩
 
 -- The nearest double to `n`.
 def Nat.toFloat (n : Nat) : Float := Float.ofNat n
+
+/-! ## Float arrays -/
+
+/-- An array of doubles without a box: the kernel sees an `Array Float`;
+native code stores a block of C doubles (`get!` gives a double, `push` and
+`set!` take one, so a loop over them allocates nothing), the VM a vector.
+Updated in place when nothing else refers to it. `⟨a⟩` and `.data`
+convert from and to `Array Float` (a copy in native code). -/
+structure FloatArray where
+  data : Array Float
+
+namespace FloatArray
+
+-- The float array of the elements of `a`.
+@[extern "FloatArray.ofArray"]
+def ofArray (a : Array Float) : FloatArray := ⟨a⟩
+
+-- The elements as an `Array Float`.
+@[extern "FloatArray.toArray"]
+def toArray (a : FloatArray) : Array Float := a.data
+
+-- The array with no elements.
+def empty : FloatArray := ofArray Array.empty
+
+-- The array with no elements (the capacity is a hint).
+def mkEmpty (_c : Nat) : FloatArray := empty
+
+-- The number of elements.
+@[extern "FloatArray.size"]
+def size (a : FloatArray) : Nat := a.data.size
+
+-- Element `i` (from 0); panics when `i` is out of range.
+@[extern "FloatArray.get!"]
+def get! (a : FloatArray) (i : Nat) : Float := a.data.get! i
+
+-- Out of bounds leaves the array as it is.
+@[extern "FloatArray.set!"]
+def set! (a : FloatArray) (i : Nat) (v : Float) : FloatArray := ⟨a.data.set! i v⟩
+
+-- `a` with `v` added at the end.
+@[extern "FloatArray.push"]
+def push (a : FloatArray) (v : Float) : FloatArray := ⟨a.data.push v⟩
+
+-- `a` without its last element; the empty array stays empty.
+@[extern "FloatArray.pop"]
+def pop (a : FloatArray) : FloatArray := ⟨a.data.pop⟩
+
+-- Element `i`, or `d` when `i` is out of range.
+def getD (a : FloatArray) (i : Nat) (d : Float) : Float := if i < a.size then a.get! i else d
+
+-- Element `i`, or `none` when `i` is out of range.
+def get? (a : FloatArray) (i : Nat) : Option Float := if i < a.size then some (a.get! i) else none
+
+-- Whether the array has no elements.
+def isEmpty (a : FloatArray) : Bool := a.size == 0
+
+-- Element `i` replaced by `f` of it; out of range leaves the array as it is.
+def modify (a : FloatArray) (i : Nat) (f : Float → Float) : FloatArray :=
+  if i < a.size then a.set! i (f (a.get! i)) else a
+
+def foldlAux {β : Type v} (f : β → Float → β) (a : FloatArray) : Nat → Nat → β → β
+  | 0, _, b => b
+  | fuel + 1, i, b => foldlAux f a fuel (i + 1) (f b (a.get! i))
+
+-- Folds from the left, from index 0 up.
+def foldl {β : Type v} (f : β → Float → β) (init : β) (a : FloatArray) : β :=
+  foldlAux f a a.size 0 init
+
+-- The elements in order.
+def toList (a : FloatArray) : List Float := (a.foldl (fun l x => x :: l) []).reverse
+
+-- The float array of the elements of `l`, in order.
+def ofList (l : List Float) : FloatArray := l.foldl (fun a x => a.push x) empty
+
+def replicateAux (v : Float) : Nat → FloatArray → FloatArray
+  | 0, a => a
+  | n + 1, a => replicateAux v n (a.push v)
+
+-- The array of `n` copies of `v`.
+def replicate (n : Nat) (v : Float) : FloatArray := replicateAux v n empty
+
+-- `f` applied to every element.
+def map (f : Float → Float) (a : FloatArray) : FloatArray :=
+  a.foldl (fun b x => b.push (f x)) (mkEmpty a.size)
+
+def forInAux {m : Type u → Type v} [Monad m] {β : Type u}
+    (a : FloatArray) (f : Float → β → m (ForInStep β)) : Nat → Nat → β → m β
+  | 0, _, b => pure b
+  | fuel + 1, i, b =>
+    Monad.bind (f (a.get! i) b) (fun r => (match r with
+      | .done b => pure b
+      | .yield b => forInAux a f fuel (i + 1) b : m β))
+
+-- Runs `f` on each element in order, for `for x in a do`; stops early on `.done`.
+def forIn {m : Type u → Type v} [Monad m] {β : Type u}
+    (a : FloatArray) (b : β) (f : Float → β → m (ForInStep β)) : m β :=
+  forInAux a f a.size 0 b
+
+end FloatArray
+
+-- The float array of the elements, in order.
+def List.toFloatArray (l : List Float) : FloatArray := FloatArray.ofList l
+
+-- The float array of the elements, in order.
+def Array.toFloatArray (a : Array Float) : FloatArray := FloatArray.ofArray a
+
+instance : Inhabited FloatArray := ⟨FloatArray.empty⟩
+instance : ToString FloatArray := ⟨fun a => "#f" ++ toString a.toList⟩

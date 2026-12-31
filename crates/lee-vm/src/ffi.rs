@@ -51,21 +51,21 @@ impl Sig {
         if !args.iter().all(|c| {
             matches!(
                 c,
-                b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'b' | b'f' | b'p'
+                b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'b' | b'd' | b'f' | b'p'
             )
         }) {
             return None;
         }
         let ret = match r.as_bytes() {
-            [c @ (b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'u' | b'b')] => *c,
+            [c @ (b'n' | b'1' | b'2' | b'4' | b'o' | b'r' | b's' | b'u' | b'b' | b'd')] => *c,
             _ => return None,
         };
         // A byte array takes two words, and as a result a third (`len *`).
         let words = args
             .iter()
-            .map(|&c| 1 + (c == b'b') as usize)
+            .map(|&c| 1 + (c == b'b' || c == b'd') as usize)
             .sum::<usize>()
-            + (ret == b'b') as usize;
+            + (ret == b'b' || ret == b'd') as usize;
         if words > MAX_ARGS {
             return None;
         }
@@ -123,6 +123,8 @@ pub enum Arg {
     Bytes(Vec<u8>),
     /// `const void *` to these bytes (a structure), no length.
     Ptr(Vec<u8>),
+    /// `const double *`, then the length.
+    Floats(Vec<f64>),
 }
 
 /// A C function's result, by its signature.
@@ -131,6 +133,7 @@ pub enum Ret {
     Str(String),
     Unit,
     Bytes(Vec<u8>),
+    Floats(Vec<f64>),
 }
 
 extern "C" {
@@ -150,11 +153,15 @@ pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
                 words.push(b.len() as u64);
             }
             Arg::Ptr(b) => words.push(b.as_ptr() as u64),
+            Arg::Floats(f) => {
+                words.push(f.as_ptr() as u64);
+                words.push(f.len() as u64);
+            }
         }
     }
     // A byte-array result: its length comes back through this word.
     let mut out_len: u64 = 0;
-    if sig.ret == b'b' {
+    if sig.ret == b'b' || sig.ret == b'd' {
         words.push(&mut out_len as *mut u64 as u64);
     }
     let r = call(i, &words)?;
@@ -189,6 +196,19 @@ pub fn call_with(i: u32, args: &[Arg]) -> Result<Ret, String> {
                 let v = unsafe { std::slice::from_raw_parts(p, out_len as usize) }.to_vec();
                 unsafe { free(p as *mut c_void) };
                 Ret::Bytes(v)
+            }
+        }
+        b'd' => {
+            if r == 0 {
+                Ret::Floats(Vec::new())
+            } else {
+                let p = r as usize as *mut f64;
+                // SAFETY: the declaration states that the function returns a
+                // `malloc`ed buffer of `out_len` doubles (or NULL); it is
+                // copied, then freed, as the convention says.
+                let v = unsafe { std::slice::from_raw_parts(p, out_len as usize) }.to_vec();
+                unsafe { free(p as *mut c_void) };
+                Ret::Floats(v)
             }
         }
         // A narrower C result leaves the register's upper bits unspecified.

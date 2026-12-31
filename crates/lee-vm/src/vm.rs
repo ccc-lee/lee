@@ -906,6 +906,36 @@ impl Machine {
                 Rc::make_mut(&mut a).push(v);
                 Value::Array(a)
             }
+            Prim::FArrOfArray | Prim::FArrToArray => Value::Array(self.array_arg(base, 0)?),
+            Prim::FArrSize => Value::Nat(self.array_arg(base, 0)?.len() as u64),
+            Prim::FArrGet => {
+                let a = self.array_arg(base, 0)?;
+                match self.index_arg(base, 1).and_then(|i| a.get(i)) {
+                    Some(v) => v.clone(),
+                    None => return Err("panic: FloatArray.get!: index out of bounds".into()),
+                }
+            }
+            Prim::FArrSet => {
+                let mut a = self.array_arg(base, 0)?;
+                let v = self.take(base, 2);
+                if let Some(i) = self.index_arg(base, 1) {
+                    if i < a.len() {
+                        Rc::make_mut(&mut a)[i] = v;
+                    }
+                }
+                Value::Array(a)
+            }
+            Prim::FArrPush => {
+                let mut a = self.array_arg(base, 0)?;
+                let v = self.take(base, 1);
+                Rc::make_mut(&mut a).push(v);
+                Value::Array(a)
+            }
+            Prim::FArrPop => {
+                let mut a = self.array_arg(base, 0)?;
+                Rc::make_mut(&mut a).pop();
+                Value::Array(a)
+            }
             Prim::ArrayPop => {
                 let mut a = self.array_arg(base, 1)?;
                 Rc::make_mut(&mut a).pop();
@@ -1345,6 +1375,21 @@ impl Machine {
                         args.push(crate::ffi::Arg::Num(fns.len() as u64));
                         continue;
                     }
+                    if *c == b'd' {
+                        let items = self.stack[base + k]
+                            .clone()
+                            .into_array()
+                            .ok_or_else(|| "runtime error: expected a float array".to_string())?;
+                        let mut fs = Vec::with_capacity(items.len());
+                        for v in items.iter() {
+                            let n = v
+                                .to_big()
+                                .ok_or_else(|| "runtime error: expected a float".to_string())?;
+                            fs.push(f64::from_bits(n.low_u64()));
+                        }
+                        args.push(crate::ffi::Arg::Floats(fs));
+                        continue;
+                    }
                     if *c == b'b' || *c == b'p' {
                         let items = self.stack[base + k]
                             .clone()
@@ -1432,6 +1477,18 @@ impl Machine {
                     crate::ffi::Ret::Unit => Value::Tag(0),
                     crate::ffi::Ret::Bytes(b) => Value::Array(std::rc::Rc::new(
                         b.into_iter().map(|x| Value::Nat(x as u64)).collect(),
+                    )),
+                    // A float array is a `Value::Array` of Floats (their bits).
+                    crate::ffi::Ret::Floats(f) => Value::Array(std::rc::Rc::new(
+                        f.into_iter()
+                            .map(|x| {
+                                Value::Nat(if x.is_nan() {
+                                    0x7ff8_0000_0000_0000
+                                } else {
+                                    x.to_bits()
+                                })
+                            })
+                            .collect(),
                     )),
                 }
             }

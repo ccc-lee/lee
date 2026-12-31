@@ -96,9 +96,9 @@ fn type_like(tc: &mut TypeChecker, ty: &Expr) -> bool {
 /// non-recursive inductive type with one constructor, one relevant field
 /// and no indices (`Char`, `UInt8`…`UInt64`, `Float`, `Fin n`, `Subtype`,
 /// newtypes). Its constructor is the identity and a `case` on it a `let`.
-/// `String` and `Array` have their own run-time form.
+/// `String`, `Array` and `FloatArray` have their own run-time form.
 pub fn unboxed(env: &Environment, ind: &str) -> bool {
-    if matches!(ind, "String" | "Array") {
+    if matches!(ind, "String" | "Array" | "FloatArray") {
         return false;
     }
     match env.get(ind).map(|d| &d.kind) {
@@ -117,6 +117,10 @@ pub fn unboxed(env: &Environment, ind: &str) -> bool {
         _ => false,
     }
 }
+
+/// The conversions of a float array from and to its `Array Float`.
+const FA_OF: &str = "FloatArray.ofArray";
+const FA_TO: &str = "FloatArray.toArray";
 
 /// Binds the variables of dropped fields to `Erased` where `body` uses them.
 fn bind_erased(ids: &[Var], mask: &[bool], body: Ir) -> Ir {
@@ -327,6 +331,12 @@ impl<'a> Eraser<'a> {
                 return Ok(Ir::App(Box::new(Ir::Global("String.ofList".into())), a));
             }
         }
+        // A float array is not a constructor value at run time (native
+        // code stores doubles): its constructor and its cases convert.
+        if &**c == "FloatArray.mk" && args.len() == 1 && self.env.get(FA_OF).is_some() {
+            let a = self.args(&args)?;
+            return Ok(Ir::App(Box::new(Ir::Global(FA_OF.into())), a));
+        }
         let Some(decl) = self.env.get(c) else {
             return Err(format!("erasure: unknown constant `{c}`"));
         };
@@ -420,7 +430,12 @@ impl<'a> Eraser<'a> {
         if args.len() < n {
             return self.eta(e, n - args.len());
         }
-        let major = self.erase_arg(&args[nparams + 1 + nindices])?;
+        let mut major = self.erase_arg(&args[nparams + 1 + nindices])?;
+        let mut unbox = unbox;
+        if ctors.len() == 1 && &*ctors[0] == "FloatArray.mk" && self.env.get(FA_TO).is_some() {
+            major = Ir::App(Box::new(Ir::Global(FA_TO.into())), vec![major]);
+            unbox = true;
+        }
         let mut arms = Vec::new();
         for (k, ctor) in ctors.iter().enumerate() {
             let nf = match self.env.get(ctor).map(|d| &d.kind) {
@@ -483,6 +498,19 @@ impl<'a> Eraser<'a> {
             arms.push((keep_relevant(fields, &mask), Ir::App(Box::new(rhs), a)));
         }
         let body = match all.first() {
+            Some(ind)
+                if &**ind == "FloatArray" && arms.len() == 1 && self.env.get(FA_TO).is_some() =>
+            {
+                let (mut fields, rhs) = arms.pop().unwrap();
+                Ir::Let(
+                    fields.pop().unwrap(),
+                    Box::new(Ir::App(
+                        Box::new(Ir::Global(FA_TO.into())),
+                        vec![Ir::Var(major)],
+                    )),
+                    Box::new(rhs),
+                )
+            }
             Some(ind) if unboxed(self.env, ind) && arms.len() == 1 => {
                 let (mut fields, rhs) = arms.pop().unwrap();
                 Ir::Let(

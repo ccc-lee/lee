@@ -37,6 +37,7 @@ typedef struct { lee_obj h; lee_fn fn; uint32_t arity, n; rv a[]; } clos_t;
 typedef struct { lee_obj h; uint32_t len; uint32_t d[]; } big_t;
 typedef struct { lee_obj h; size_t len, cap; char *s; } str_t;
 typedef struct { lee_obj h; size_t size, cap; rv *a; } arr_t;
+typedef struct { lee_obj h; size_t size, cap; double *a; } farr_t;
 
 #define OBJ(v) ((lee_obj *)(v))
 #define KIND(v) (OBJ(v)->kind)
@@ -109,6 +110,7 @@ static size_t obj_size(rv v) {
     case LEE_CLOS: return sizeof(clos_t) + ((clos_t *)v)->n * sizeof(rv);
     case LEE_BIG: return sizeof(big_t) + ((big_t *)v)->len * sizeof(uint32_t);
     case LEE_STR: return sizeof(str_t);
+    case LEE_FARR: return sizeof(farr_t);
     default: return sizeof(arr_t);
     }
 }
@@ -148,6 +150,9 @@ static void free_one(rv v) {
         free(a->a);
         break;
     }
+    case LEE_FARR:
+        free(((farr_t *)v)->a);
+        break;
     default:
         break;
     }
@@ -1933,6 +1938,101 @@ static rv f_ret(double d) {
 double lee_f_of(rv v) { return f_of(v); }
 rv lee_f_box(double d) { return f_ret(d); }
 
+/* ---------------------------------------------------------------------------
+ * Float arrays: doubles without a box, updated in place when unshared. */
+
+static farr_t *mk_farr(size_t cap) {
+    farr_t *a = alloc_obj(sizeof(farr_t), LEE_FARR, 0);
+    a->size = 0;
+    a->cap = cap;
+    a->a = xmalloc((cap ? cap : 1) * sizeof(double));
+    return a;
+}
+
+static farr_t *as_farr(rv v) {
+    if (!LEE_IS_PTR(v) || KIND(v) != LEE_FARR) lee_panic("runtime error: expected a float array");
+    return (farr_t *)v;
+}
+
+static farr_t *farr_unique(rv v) {
+    farr_t *a = as_farr(v);
+    if (a->h.rc == 1) return a;
+    farr_t *c = mk_farr(a->size);
+    memcpy(c->a, a->a, a->size * sizeof(double));
+    c->size = a->size;
+    lee_dec(v);
+    return c;
+}
+
+rv lee_FloatArray_ofArray(rv v) {
+    arr_t *x = as_arr(v);
+    farr_t *a = mk_farr(x->size);
+    for (size_t i = 0; i < x->size; i++) {
+        lee_inc(x->a[i]);
+        a->a[i] = f_of(x->a[i]);
+    }
+    a->size = x->size;
+    lee_dec(v);
+    return (rv)a;
+}
+
+rv lee_FloatArray_toArray(rv v) {
+    farr_t *a = as_farr(v);
+    arr_t *x = mk_arr(a->size);
+    for (size_t i = 0; i < a->size; i++) x->a[i] = f_ret(a->a[i]);
+    x->size = a->size;
+    lee_dec(v);
+    return (rv)x;
+}
+
+rv lee_FloatArray_size(rv v) {
+    size_t n = as_farr(v)->size;
+    lee_dec(v);
+    return LEE_NAT(n);
+}
+
+double lee_FloatArray_get_d_slow(rv v, rv i) {
+    farr_t *a = as_farr(v);
+    size_t k = to_index(i);
+    if (k >= a->size) lee_panic("FloatArray.get!: index out of bounds");
+    double d = a->a[k];
+    lee_dec(v);
+    lee_dec(i);
+    return d;
+}
+
+rv lee_FloatArray_get_x(rv v, rv i) { return f_ret(lee_FloatArray_get_d_slow(v, i)); }
+
+rv lee_FloatArray_set_d_slow(rv v, rv i, double d) {
+    size_t k = to_index(i);
+    lee_dec(i);
+    if (k >= as_farr(v)->size) return v;
+    farr_t *a = farr_unique(v);
+    a->a[k] = d;
+    return (rv)a;
+}
+
+rv lee_FloatArray_set_x(rv v, rv i, rv d) { return lee_FloatArray_set_d_slow(v, i, f_of(d)); }
+
+rv lee_FloatArray_push_d(rv v, double d) {
+    farr_t *a = farr_unique(v);
+    if (a->size == a->cap) a->a = xrealloc(a->a, (a->cap = a->cap * 2 + 4) * sizeof(double));
+    a->a[a->size++] = d;
+    return (rv)a;
+}
+
+rv lee_FloatArray_push(rv v, rv d) { return lee_FloatArray_push_d(v, f_of(d)); }
+
+rv lee_FloatArray_pop(rv v) {
+    farr_t *a = farr_unique(v);
+    if (a->size > 0) a->size--;
+    return (rv)a;
+}
+
+/* For C code (`@[extern_c]`): the doubles of a float array, valid while
+   the array is alive and not updated. */
+double *lee_FloatArray_data(rv v) { return as_farr(v)->a; }
+
 static rv f_of_sci(rv m, rv e, int neg) {
     /* Clinger's fast path: m and 10^e exact in a double, one rounding. */
     uint64_t mu, eu;
@@ -2455,6 +2555,26 @@ rv lee_ffi_bytes_ret(uint64_t p, uint64_t len) {
     uint8_t *b = (uint8_t *)(uintptr_t)p;
     arr_t *t = mk_arr(b ? len : 0);
     for (uint64_t i = 0; b && i < len; i++) t->a[t->size++] = LEE_NAT(b[i]);
+    free(b);
+    return (rv)t;
+}
+
+/* A float array's doubles for C, not copied: valid during the call (the
+   wrapper drops the array after it). */
+const double *lee_ffi_floats_arg(rv a, uint64_t *len) {
+    farr_t *t = as_farr(a);
+    *len = t->size;
+    return t->a;
+}
+
+/* A C function's `malloc`ed buffer of `len` doubles as a float array; frees it. */
+rv lee_ffi_floats_ret(uint64_t p, uint64_t len) {
+    double *b = (double *)(uintptr_t)p;
+    farr_t *t = mk_farr(b ? len : 0);
+    if (b) {
+        for (uint64_t i = 0; i < len; i++) t->a[i] = isnan(b[i]) ? NAN : b[i];
+        t->size = len;
+    }
     free(b);
     return (rv)t;
 }

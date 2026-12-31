@@ -29,7 +29,7 @@ typedef uintptr_t rv;
 #define LEE_IS_SMALL(v) (((v) & 3) == 1)
 #define LEE_SMALL_MAX ((((uint64_t)1) << 62) - 1)
 
-enum { LEE_CTOR, LEE_CLOS, LEE_BIG, LEE_STR, LEE_ARR };
+enum { LEE_CTOR, LEE_CLOS, LEE_BIG, LEE_STR, LEE_ARR, LEE_FARR };
 
 /* The header is one word, so that a cons cell is three: the count, the
  * kind and constructor tag (at most 4096 constructors), and a
@@ -76,6 +76,8 @@ char *lee_ffi_str_arg(rv a);
 rv lee_ffi_str_ret(uint64_t p);
 uint8_t *lee_ffi_bytes_arg(rv a, uint64_t *len);
 rv lee_ffi_bytes_ret(uint64_t p, uint64_t len);
+const double *lee_ffi_floats_arg(rv a, uint64_t *len);
+rv lee_ffi_floats_ret(uint64_t p, uint64_t len);
 /* Calls a Lee function handed to C (`@[extern_c]` argument of type
    `UInt64 → … → UInt64`) with `n` numbers; the handle is valid during
    the call that received it. */
@@ -330,6 +332,18 @@ static inline rv lee_Nat_ble(rv a, rv b) {
    into Float operations in a C double). */
 double lee_f_of(rv v);
 rv lee_f_box(double d);
+/* FloatArray: a block of doubles; `_d` variants give or take a double. */
+rv lee_FloatArray_ofArray(rv a);
+rv lee_FloatArray_toArray(rv a);
+rv lee_FloatArray_size(rv a);
+rv lee_FloatArray_get_x(rv a, rv i);
+double lee_FloatArray_get_d_slow(rv a, rv i);
+rv lee_FloatArray_set_x(rv a, rv i, rv v);
+rv lee_FloatArray_set_d_slow(rv a, rv i, double v);
+rv lee_FloatArray_push(rv a, rv v);
+rv lee_FloatArray_push_d(rv a, double v);
+rv lee_FloatArray_pop(rv a);
+double *lee_FloatArray_data(rv a);
 double lee_f_un_d(uint64_t op, double x);
 double lee_f_bin_d(uint64_t op, double x, double y);
 double lee_f_sci_d(rv m, rv e, int neg);
@@ -344,6 +358,61 @@ static inline double lee_f_bin_i(uint64_t op, double x, double y) {
 }
 static inline int lee_f_cmp(uint64_t op, double x, double y) {
     return op == 6 ? x < y : op == 7 ? x <= y : x == y;
+}
+
+/* FloatArray fast paths: an index in range (and, to set, an unshared array). */
+typedef struct { lee_obj h; size_t size, cap; double *a; } lee_farr_t;
+
+static inline double lee_FloatArray_get_d(rv v, rv i) {
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->kind == LEE_FARR && LEE_IS_SMALL(i) &&
+        LEE_V(i) < ((lee_farr_t *)v)->size) {
+        double d = ((lee_farr_t *)v)->a[LEE_V(i)];
+        lee_dec(v);
+        return d;
+    }
+    return lee_FloatArray_get_d_slow(v, i);
+}
+
+/* Borrowing reads (compiler/back/Back.lee): the array is not consumed. */
+static inline double lee_FloatArray_get_b(rv v, rv i) {
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->kind == LEE_FARR && LEE_IS_SMALL(i) &&
+        LEE_V(i) < ((lee_farr_t *)v)->size)
+        return ((lee_farr_t *)v)->a[LEE_V(i)];
+    lee_inc(v);
+    return lee_FloatArray_get_d_slow(v, i);
+}
+
+static inline rv lee_FloatArray_size_b(rv v) {
+    lee_inc(v);
+    return lee_FloatArray_size(v);
+}
+
+typedef struct { lee_obj h; size_t size, cap; rv *a; } lee_arr_t;
+
+static inline rv lee_Array_get_b(rv v, rv i) {
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->kind == LEE_ARR && LEE_IS_SMALL(i) &&
+        LEE_V(i) < ((lee_arr_t *)v)->size) {
+        rv r = ((lee_arr_t *)v)->a[LEE_V(i)];
+        lee_inc(r);
+        return r;
+    }
+    lee_inc(v);
+    return lee_Array_get_x(LEE_TAG(0), LEE_TAG(0), v, i);
+}
+
+static inline rv lee_Array_size_b(rv v) {
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->kind == LEE_ARR) return LEE_NAT(((lee_arr_t *)v)->size);
+    lee_inc(v);
+    return lee_Array_size(LEE_TAG(0), v);
+}
+
+static inline rv lee_FloatArray_set_d(rv v, rv i, double d) {
+    if (LEE_IS_PTR(v) && ((lee_obj *)v)->kind == LEE_FARR && ((lee_obj *)v)->rc == 1 &&
+        LEE_IS_SMALL(i) && LEE_V(i) < ((lee_farr_t *)v)->size) {
+        ((lee_farr_t *)v)->a[LEE_V(i)] = d;
+        return v;
+    }
+    return lee_FloatArray_set_d_slow(v, i, d);
 }
 
 #endif

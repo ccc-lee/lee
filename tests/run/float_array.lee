@@ -1,0 +1,60 @@
+-- FloatArray: doubles without a box in native code (`get!` gives a
+-- double, `push` and `set!` take one); a shared array is copied on update.
+-- sem: Sem.lee has no floating-point primitives
+def sumTo (a : FloatArray) : Nat → Float → Float
+  | 0, acc => acc
+  | k + 1, acc => sumTo a k (acc + a.get! k * 2.0)
+
+def fill (a : FloatArray) : Nat → FloatArray
+  | 0 => a
+  | k + 1 => fill (a.set! k (a.get! k + Float.ofNat k)) k
+
+def main : IO Unit := do
+  let a := FloatArray.empty
+  let a := a.push 1.5
+  let a := a.push 2.25
+  let a := a.push (-3.0)
+  IO.println (toString a)
+  IO.println (toString a.size)
+  IO.println (toString (a.get! 1))
+  let b := a.set! 0 10.0
+  IO.println (toString b)
+  IO.println (toString a)
+  IO.println (toString (b.foldl (fun s x => s + x) 0.0))
+  let c : FloatArray := ⟨#[0.5, 0.25]⟩
+  IO.println (toString c)
+  IO.println (toString c.data)
+  match c with
+  | ⟨d⟩ => IO.println (toString d.size)
+  IO.println (toString (FloatArray.replicate 3 7.0))
+  IO.println (toString a.pop)
+  IO.println (toString (a.get? 5))
+  IO.println (toString ([1.0, 2.0].toFloatArray.map (· * 2.0)))
+  let mut s := 0.0
+  for x in a do
+    s := s + x
+  IO.println (toString s)
+  let d := a.push 9.0
+  IO.println (toString a.size ++ " " ++ toString d.size)
+  IO.println (toString (sumTo d d.size 0.0))
+  IO.println (toString (fill (FloatArray.replicate 4 0.5) 4))
+  let arr := #[1, 2, 3]
+  IO.println (toString (arr.get! 2 + arr.size))
+-- expect: #f[1.5, 2.25, -3.0]
+-- expect: 3
+-- expect: 2.25
+-- expect: #f[10.0, 2.25, -3.0]
+-- expect: #f[1.5, 2.25, -3.0]
+-- expect: 9.25
+-- expect: #f[0.5, 0.25]
+-- expect: #[0.5, 0.25]
+-- expect: 2
+-- expect: #f[7.0, 7.0, 7.0]
+-- expect: #f[1.5, 2.25]
+-- expect: none
+-- expect: #f[2.0, 4.0]
+-- expect: 0.75
+-- expect: 3 4
+-- expect: 19.5
+-- expect: #f[0.5, 1.5, 2.5, 3.5]
+-- expect: 6

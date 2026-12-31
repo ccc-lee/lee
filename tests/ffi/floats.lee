@@ -1,0 +1,33 @@
+-- `FloatArray` across the FFI (leeai #2): C gets `const double *` and a
+-- length, and returns a `malloc`ed buffer with its length written through a
+-- last `uint64_t *` (tests/ffi/floats.c).
+
+@[extern_c "lee_test_fscale"]
+def fscale (a : FloatArray) (k : UInt64) : FloatArray := a.map (· * Float.ofNat k.toNat)
+
+def faddGo (a b : FloatArray) (c : FloatArray) : Nat → Nat → FloatArray
+  | 0, _ => c
+  | fuel + 1, i => faddGo a b (c.push (a.get! i + b.get! i)) fuel (i + 1)
+
+@[extern_c "lee_test_fadd"]
+def fadd (a b : FloatArray) : FloatArray :=
+  let n := Nat.min a.size b.size
+  faddGo a b FloatArray.empty n 0
+
+@[extern_c "lee_test_flen"]
+def flen (a : FloatArray) : UInt64 := UInt64.ofNat a.size
+
+def main : IO Unit := do
+  let a := [1.5, 2.0, -0.25].toFloatArray
+  IO.println (toString (fscale a (UInt64.ofNat 4)))
+  IO.println (toString (fadd a [10.0, 20.0].toFloatArray))
+  IO.println (toString (fscale FloatArray.empty (UInt64.ofNat 2)))
+  IO.println (toString (flen a).toNat)
+  -- The argument is still usable after the call.
+  IO.println (toString a)
+
+-- expect: #f[6.0, 8.0, -1.0]
+-- expect: #f[11.5, 22.0]
+-- expect: #f[]
+-- expect: 3
+-- expect: #f[1.5, 2.0, -0.25]
