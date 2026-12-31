@@ -92,7 +92,7 @@ flowchart LR
   - [x] v2.34：`lee run -O`：VM 比 `lean --run` 慢 2–5 倍（Lean 的直譯器呼叫預先編譯的核心函式庫）；`-O` 原生編譯後執行，含編譯時間仍比 `lean --run` 快 1.5–5 倍
   - [x] v2.35：VM 快 20–28%（floats 8.6 → 6.3、quicksort 6.8 → 4.9、json 4.6 → 3.7 秒）
   - [x] v2.36：VM 原本執行未最佳化的定義（型別類別字典在執行期查表）：floats 一輪 9.7 億個指令，換成最佳化後的 IR 後 2.5 億。user 秒數 VM／`lean --run`：floats 1.61／1.85、json 1.37／1.28、bintree 0.27／0.23、quicksort 2.32／1.34、mapfold 5.26／2.29
-  - [ ] VM 與原生比對的 golden 測試現在兩邊都經過最佳化器；最佳化器本身的語意由 `Sem.lee` 測試與 `LEE_NO_OPT` 檢查，可考慮在 CI 加一輪 `LEE_NO_OPT=1` 的 VM 測試
+  - [x] v2.52 之後：CI 加 `unoptimized` 工作，以 `LEE_NO_OPT=1` 跑 golden 測試（本機 13 項全過，約 18 分鐘）。原文：VM 與原生比對的 golden 測試現在兩邊都經過最佳化器；最佳化器本身的語意由 `Sem.lee` 測試與 `LEE_NO_OPT` 檢查，可考慮在 CI 加一輪 `LEE_NO_OPT=1` 的 VM 測試
   - [x] v2.51：全域函數的呼叫不推 closure（`CallG`）：VM 各基準快 7–33%（mapfold 4.35 秒，`lean --run` 2.52；quicksort 1.75 對 1.51；json 1.07 對 1.40）。量過、沒有效果：把目前函數的指令放在區域變數（少一次索引）。mapfold 的 4 億個指令中 168M 是 `Move`、86M 是呼叫，每個指令約 11 ns：差距在直譯器本身（`Rc` 值、堆疊式），要再縮小得改暫存器式位元組碼或 JIT
   - [x] 量過、價值低（v2.51）：暖檢查 leeai 的 attention.lee 0.35–0.42 秒，其中核心加入宣告 76 ms（1505 個，各 < 1.3 ms），其餘是逐宣告的解析與快取命中；與 Lean 啟動（0.35 秒）相當，每個模組一個快照的改寫（elaborator 的狀態表都要序列化）暫不做
   - [ ] VM 仍比 `lean --run` 慢的部分（mapfold、quicksort）：核心函式庫在 VM 裡直譯（Lean 呼叫預先編譯的程式）；暫存器式位元組碼或 JIT（新依賴，需使用者同意）
