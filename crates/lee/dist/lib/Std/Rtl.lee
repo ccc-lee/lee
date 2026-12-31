@@ -3,6 +3,7 @@
 -- trusted (see doc/trust.md); tests compare a simulator's run of its output
 -- with `Circuit.run`, cycle by cycle.
 import Std.Hw
+import Std.HashMap
 
 namespace Rtl
 
@@ -131,6 +132,49 @@ def Gate.verilog : Gate → String
   | .or a b => "(" ++ a.verilog ++ " | " ++ b.verilog ++ ")"
   | .xor a b => "(" ++ a.verilog ++ " ^ " ++ b.verilog ++ ")"
 
+/-- Shared subcircuits: every node other than a port, register or constant
+is a wire `wk` defined once, by its expression over other wires (the
+key); a subcircuit used twice is printed once. Scalar wires, not one
+vector: a simulator re-evaluates every reader of a vector when any of its
+bits changes. -/
+structure Net where
+  ids : HashMap String Nat
+  defs : Array String
+
+def Net.node (n : Net) (e : String) : Net × String :=
+  match n.ids.get? e with
+  | some k => (n, "w" ++ toString k)
+  | none =>
+    let k := n.defs.size
+    (⟨n.ids.insert e k, n.defs.push e⟩, "w" ++ toString k)
+
+def Gate.share (n : Net) : Gate → Net × String
+  | .inp k => (n, "in[" ++ toString k ++ "]")
+  | .reg k => (n, "r[" ++ toString k ++ "]")
+  | .lit b => (n, if b then "1'b1" else "1'b0")
+  | .not a =>
+    let (n, x) := a.share n
+    n.node ("~" ++ x)
+  | .and a b =>
+    let (n, x) := a.share n
+    let (n, y) := b.share n
+    n.node (x ++ " & " ++ y)
+  | .or a b =>
+    let (n, x) := a.share n
+    let (n, y) := b.share n
+    n.node (x ++ " | " ++ y)
+  | .xor a b =>
+    let (n, x) := a.share n
+    let (n, y) := b.share n
+    n.node (x ++ " ^ " ++ y)
+
+def shareAll (n : Net) : List Gate → Net × List String
+  | [] => (n, [])
+  | g :: gs =>
+    let (n, x) := g.share n
+    let (n, xs) := shareAll n gs
+    (n, x :: xs)
+
 def bitsLit (bs : List Bool) : String :=
   toString bs.length ++ "'b" ++ String.join (bs.reverse.map (fun b => if b then "1" else "0"))
 
@@ -146,14 +190,18 @@ def Circuit.verilog (c : Circuit) (name : String) : String :=
     " in, output " ++ range no ++ " out);\n"
   let unused := "  /* verilator lint_off UNUSEDSIGNAL */\n  wire unused = clk | rst;\n  /* verilator lint_on UNUSEDSIGNAL */\n"
   let regDecl := if nr == 0 then unused else "  reg " ++ range nr ++ " r;\n"
-  let outs := String.join ((List.enum c.outs).map (fun p =>
-    "  assign out[" ++ toString p.1 ++ "] = " ++ p.2.verilog ++ ";\n"))
-  let nexts := String.join ((List.enum c.regs).map (fun p =>
-    "      r[" ++ toString p.1 ++ "] <= " ++ p.2.2.verilog ++ ";\n"))
+  let (net, os) := shareAll ⟨HashMap.empty, #[]⟩ c.outs
+  let (net, ns) := shareAll net (c.regs.map (fun r => r.2))
+  let wires := String.join ((List.enum net.defs.toList).map (fun p =>
+    "  wire w" ++ toString p.1 ++ " = " ++ p.2 ++ ";\n"))
+  let outs := String.join ((List.enum os).map (fun p =>
+    "  assign out[" ++ toString p.1 ++ "] = " ++ p.2 ++ ";\n"))
+  let nexts := String.join ((List.enum ns).map (fun p =>
+    "      r[" ++ toString p.1 ++ "] <= " ++ p.2 ++ ";\n"))
   let always := if nr == 0 then "" else
     "  always @(posedge clk)\n    if (rst) r <= " ++ bitsLit (c.regs.map (fun r => r.1)) ++
     ";\n    else begin\n" ++ nexts ++ "    end\n"
-  header ++ regDecl ++ outs ++ always ++ "endmodule\n"
+  header ++ regDecl ++ wires ++ outs ++ always ++ "endmodule\n"
 
 /-- A testbench that resets the circuit, then applies one input vector per
 cycle and prints the outputs (most significant bit first) before each
