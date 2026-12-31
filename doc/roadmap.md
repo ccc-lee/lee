@@ -662,6 +662,7 @@ flowchart LR
 | v2.40.0 ✅ | 快取條目改成共用子項的二進位形式（小 10–20 倍）；匯入 Leeai 0.93 → 0.64 秒；`LEE_RECHECK=1` 回到 v2.39 以前的保證 | v2.40 |
 | v2.41.0 ✅ | `partial def`／`opaque` 也進快取；命中只開一次檔；`Meta` 不再每次建整個環境的高度表（`Environment::position`）；匯入 Leeai 0.64 → 0.37 秒 | v2.41 |
 | v2.42.0 ✅ | 冷展開：instance 搜尋結果快取（無洞的目標；區域變數抽象化）、elaborator 與 kernel 的展開記住實例化後的值；冷檢查 Leeai 匯入 8.2 → 5.4 秒 | v2.42 |
+| v2.43.0 ✅ | elaborator 的 `is_def_eq` 對無洞的項記住答案（`unfold_all` 時不記）；kernel 記住判定相等的項對；冷檢查 Leeai 匯入 5.4 → 4.4 秒 | v2.43 |
 
 ### M0：專案骨架
 

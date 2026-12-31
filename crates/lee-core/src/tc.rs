@@ -142,6 +142,10 @@ pub struct TypeChecker<'a> {
     /// by the constant node (environment and unfold set are fixed for the
     /// checker's life).
     delta_cache: std::cell::RefCell<crate::fxhash::FxHashMap<Expr, Expr>>,
+    /// Pairs found definitionally equal (local ids are never reused, the
+    /// environment is fixed, `set_unfold` clears it): only successes, so a
+    /// remembered answer is one this checker derived.
+    eq_cache: std::collections::HashSet<(Expr, Expr), crate::fxhash::FxBuild>,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -157,12 +161,16 @@ impl<'a> TypeChecker<'a> {
             infer_cache: Default::default(),
             whnf_cache: Default::default(),
             delta_cache: Default::default(),
+            eq_cache: Default::default(),
         }
     }
 
     /// Definitions that unfold besides abbreviations.
     pub fn set_unfold(&mut self, unfold: Vec<Name>) {
         self.unfold = unfold;
+        self.whnf_cache.clear();
+        self.delta_cache.borrow_mut().clear();
+        self.eq_cache.clear();
     }
 
     pub fn set_fuel(&mut self, fuel: u64) {
@@ -747,6 +755,18 @@ impl<'a> TypeChecker<'a> {
         if a == b {
             return Ok(true);
         }
+        let key = (a.clone(), b.clone());
+        if self.eq_cache.contains(&key) {
+            return Ok(true);
+        }
+        let r = self.is_def_eq_impl(a, b)?;
+        if r {
+            self.eq_cache.insert(key);
+        }
+        Ok(r)
+    }
+
+    fn is_def_eq_impl(&mut self, a: &Expr, b: &Expr) -> Result<bool> {
         // Before `whnf_core` turns `x + k` into `succ (x + (k - 1))`.
         if let Some(r) = self.offset_def_eq(a, b)? {
             return Ok(r);

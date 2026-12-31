@@ -87,6 +87,9 @@ pub struct Meta<'e> {
     /// Values of constants with their universe arguments, already
     /// instantiated (keyed by the constant node, whose hash is stored).
     inst_values: std::cell::RefCell<lee_core::fxhash::FxHashMap<Expr, Expr>>,
+    /// Results of `is_def_eq` on terms without holes, under the
+    /// transparency settings in the key (see `is_def_eq_impl`).
+    defeq_cache: lee_core::fxhash::FxHashMap<(Expr, Expr, u64), bool>,
     whnf_depth: u32,
     /// Let-bound locals that weak head normalization must not unfold.
     pub opaque: HashSet<u64>,
@@ -122,6 +125,7 @@ impl<'e> Meta<'e> {
             reducible_only: false,
             unfold_log: std::cell::RefCell::new(Vec::new()),
             inst_values: Default::default(),
+            defeq_cache: Default::default(),
             whnf_depth: 0,
             opaque: HashSet::new(),
             postponed: Vec::new(),
@@ -1225,6 +1229,35 @@ impl<'e> Meta<'e> {
             (Kind::Nat(x), Kind::Nat(y)) => return Ok(x == y),
             _ => {}
         }
+        // Without holes the answer depends only on the terms and on what may
+        // unfold; not while unfolding is logged (`unfold_all` records the
+        // names a proof needs, which a remembered answer would skip).
+        if !self.unfold_all && !a.has_mvar() && !b.has_mvar() {
+            let key = (a.clone(), b.clone(), self.defeq_settings());
+            if let Some(r) = self.defeq_cache.get(&key) {
+                return Ok(*r);
+            }
+            let r = self.is_def_eq_core(&a, &b)?;
+            self.defeq_cache.insert(key, r);
+            return Ok(r);
+        }
+        self.is_def_eq_core(&a, &b)
+    }
+
+    /// What `is_def_eq` may unfold, as a key for its cache.
+    fn defeq_settings(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = lee_core::fxhash::FxHasher::default();
+        (self.approx, self.reducible_only).hash(&mut h);
+        self.unfold.hash(&mut h);
+        let mut op: Vec<u64> = self.opaque.iter().copied().collect();
+        op.sort_unstable();
+        op.hash(&mut h);
+        h.finish()
+    }
+
+    fn is_def_eq_core(&mut self, a: &Expr, b: &Expr) -> MResult<bool> {
+        let (a, b) = (a.clone(), b.clone());
         // Flexible terms.
         let af = is_flex(&a);
         let bf = is_flex(&b);
