@@ -95,7 +95,6 @@ pub struct Meta<'e> {
     pub cur_pos: (u32, u32),
     fuel: u64,
     /// Declaration order, for lazy delta: later definitions unfold first.
-    height: HashMap<Name, usize>,
     /// Weak head normal forms of terms without holes (and with none in
     /// their result): valid while `unfold` and `opaque` are what they were
     /// when it was filled (`whnf_cache_for`) and no assignment is undone.
@@ -106,12 +105,6 @@ pub struct Meta<'e> {
 
 impl<'e> Meta<'e> {
     pub fn new(env: &'e Environment, unfold: Vec<Name>) -> Self {
-        let height = env
-            .order()
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.clone(), i))
-            .collect();
         Meta {
             approx: false,
             env,
@@ -132,7 +125,6 @@ impl<'e> Meta<'e> {
             lpostponed: Vec::new(),
             cur_pos: (0, 0),
             fuel: 20_000_000,
-            height,
             whnf_cache: HashMap::new(),
             whnf_cache_for: (Vec::new(), 0),
         }
@@ -1548,7 +1540,7 @@ impl<'e> Meta<'e> {
     fn height(&self, e: &Expr) -> Option<usize> {
         let n = e.head().const_name()?;
         self.can_unfold(n)?;
-        self.height.get(n).copied()
+        self.env.position(n)
     }
 
     /// A builtin Nat operation on a large offset (over 2^24) such as `A + 2147483648`,

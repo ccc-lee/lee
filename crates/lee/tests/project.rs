@@ -200,6 +200,36 @@ fn def_cache() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// `partial def` and `opaque` come from the cache too, with their runtime
+/// bodies: the second run prints the same.
+#[test]
+fn partial_cache() {
+    let tmp = scratch("partialcache");
+    let cache = tmp.join("cache");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_lee"))
+            .args(["run", "p.lee"])
+            .current_dir(&tmp)
+            .env("LEE_PATH", root.join("lib"))
+            .env("LEE_CACHE_DIR", &cache)
+            .env("LEE_CACHE_STATS", "1")
+            .output()
+            .expect("run lee")
+    };
+    std::fs::write(
+        tmp.join("p.lee"),
+        "partial def collatz (n steps : Nat) : Nat :=\n  if n ≤ 1 then steps\n  else if n % 2 = 0 then collatz (n / 2) (steps + 1)\n  else collatz (3 * n + 1) (steps + 1)\n\nopaque seed : Nat := 27\n\ndef main : IO Unit := IO.println (toString (collatz 27 0))\n",
+    )
+    .unwrap();
+    assert_eq!(ok(&run()), "111\n");
+    let second = run();
+    assert_eq!(ok(&second), "111\n");
+    let e = String::from_utf8_lossy(&second.stderr);
+    assert!(e.contains(", 0 stored"), "everything from the cache: {e}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// The proof cache: a second check takes proofs from it; a cached proof
 /// the kernel refuses, or a corrupt entry, is elaborated afresh; a changed
 /// definition is noticed.

@@ -104,7 +104,8 @@ impl Decl {
 /// inductive block with its constructors and recursors.
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
-    decls: crate::fxhash::FxHashMap<Name, Decl>,
+    /// Each declaration with its position in `order`.
+    decls: crate::fxhash::FxHashMap<Name, (usize, Decl)>,
     order: Vec<Name>,
     /// Groups in the order they were added; an inductive block is one group.
     groups: Vec<Vec<Name>>,
@@ -112,7 +113,12 @@ pub struct Environment {
 
 impl Environment {
     pub fn get(&self, n: &str) -> Option<&Decl> {
-        self.decls.get(n)
+        self.decls.get(n).map(|(_, d)| d)
+    }
+    /// Where `n` is in `order` (later declarations may mention earlier ones,
+    /// never the reverse).
+    pub fn position(&self, n: &str) -> Option<usize> {
+        self.decls.get(n).map(|(i, _)| *i)
     }
     pub fn contains(&self, n: &str) -> bool {
         self.decls.contains_key(n)
@@ -140,8 +146,9 @@ impl Environment {
                 "duplicate declaration {}",
                 d.name
             );
-            self.order.push(d.name.clone());
-            self.decls.insert(d.name.clone(), d);
+            let name = d.name.clone();
+            self.decls.insert(name.clone(), (self.order.len(), d));
+            self.order.push(name);
         }
         self.groups.push(names);
     }

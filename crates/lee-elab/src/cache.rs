@@ -77,12 +77,26 @@ pub fn load(key: &str, full: &str) -> Option<Command> {
 }
 
 /// An entry's bytes, marking it used (`lee cache prune` removes what has
-/// not been used for long).
+/// not been used for long): one open, and the time is set only when it is
+/// more than a day old (a hit costs a few system calls, and imports make
+/// thousands).
 fn read(key: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
     let p = path(key)?;
-    let bytes = std::fs::read(&p).ok()?;
-    if let Ok(f) = std::fs::File::options().append(true).open(&p) {
-        let _ = f.set_modified(std::time::SystemTime::now());
+    let mut f = std::fs::File::open(&p).ok()?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    let now = std::time::SystemTime::now();
+    let stale = f
+        .metadata()
+        .and_then(|m| m.modified())
+        .map(|t| {
+            now.duration_since(t)
+                .map_or(false, |d| d.as_secs() > 86_400)
+        })
+        .unwrap_or(false);
+    if stale {
+        let _ = f.set_modified(now);
     }
     Some(bytes)
 }

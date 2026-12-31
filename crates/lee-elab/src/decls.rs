@@ -2039,13 +2039,14 @@ fn elab_def_main(
     } else {
         None
     };
-    // The definition cache: a plain or structurally recursive definition's
-    // elaborated value (and runtime body), keyed by everything its
+    // The definition cache: a plain, structurally recursive, `partial` or
+    // `opaque` definition's elaborated value (and runtime body), keyed by everything its
     // elaboration sees: the files imported so far, its module's text and
     // its own (`ctx`); trusted like a theorem's entry in context.
-    let def_key = (matches!(kind, DefKind::Def | DefKind::Abbrev | DefKind::Instance)
-        && !opaque_body
-        && spec.termination.is_none()
+    let def_key = (matches!(
+        kind,
+        DefKind::Def | DefKind::Abbrev | DefKind::Instance | DefKind::Partial | DefKind::Opaque
+    ) && spec.termination.is_none()
         && !st.cache_off.get()
         && st.goal_log.borrow().is_none()
         && !st.decl_text.is_empty()
