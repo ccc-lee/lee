@@ -565,6 +565,22 @@ impl Machine {
         });
     }
 
+    /// Enters the code of a closed closure (a global function: no free
+    /// variables, so the frame needs no environment).
+    fn enter_code(&mut self, code: u32, base: usize, after: Vec<Value>) {
+        let n = self.codes[code as usize].nslots as usize;
+        if self.stack.len() < base + n {
+            self.stack.resize(base + n, Value::Erased);
+        }
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            base,
+            env: None,
+            after,
+        });
+    }
+
     /// The primitive a code consists of (`build` makes one per prim).
     fn prim_body(&self, code: u32) -> Option<Prim> {
         match self.codes[code as usize].ops.as_slice() {
@@ -740,6 +756,72 @@ impl Machine {
                         self.enter(c, fr.base, fr.after);
                         dirty = true;
                         None
+                    }
+                }
+                Op::CallG { g, n } | Op::TailCallG { g, n } => {
+                    let tail = matches!(op, Op::TailCallG { .. });
+                    let n = n as usize;
+                    let fpos = self.stack.len() - n;
+                    let known = match &self.globals[g as usize] {
+                        Global::Ready(Value::Closure(c))
+                            if self.codes[c.code as usize].arity as usize == n =>
+                        {
+                            Some(c.code)
+                        }
+                        _ => None,
+                    };
+                    match known {
+                        Some(cid) => match (self.prim_body(cid), tail) {
+                            (Some(p), false) => {
+                                self.frames[fi].pc = pc;
+                                let v = self.prim(p, fpos)?;
+                                self.stack.truncate(fpos);
+                                self.stack.push(v);
+                                None
+                            }
+                            (Some(p), true) => {
+                                let v = self.prim(p, fpos)?;
+                                let fr = self.frames.pop().unwrap();
+                                self.stack.truncate(fr.base);
+                                dirty = true;
+                                Some((v, fr.after, true))
+                            }
+                            (None, false) => {
+                                self.frames[fi].pc = pc;
+                                self.enter_code(cid, fpos, Vec::new());
+                                dirty = true;
+                                None
+                            }
+                            (None, true) => {
+                                let fr = self.frames.pop().unwrap();
+                                for i in 0..n {
+                                    self.stack.swap(fr.base + i, fpos + i);
+                                }
+                                self.stack.truncate(fr.base + n);
+                                self.enter_code(cid, fr.base, fr.after);
+                                dirty = true;
+                                None
+                            }
+                        },
+                        None => {
+                            self.frames[fi].pc = pc;
+                            let f = self.global(g)?;
+                            let args = self.stack.split_off(fpos);
+                            if tail {
+                                let fr = self.frames.pop().unwrap();
+                                self.stack.truncate(fr.base);
+                                dirty = true;
+                                self.apply(f, args, fr.after)?
+                                    .map(|v| (v, Vec::new(), true))
+                            } else {
+                                if let Some(v) = self.apply(f, args, Vec::new())? {
+                                    self.stack.push(v);
+                                } else {
+                                    dirty = true;
+                                }
+                                None
+                            }
+                        }
                     }
                 }
                 Op::Call(n) => {

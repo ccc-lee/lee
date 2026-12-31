@@ -277,6 +277,17 @@ pub enum Op {
     },
     Call(u32),
     TailCall(u32),
+    /// A call of global `g` with `n` arguments on the stack (the function
+    /// is not pushed): when the global is a closure of arity `n`, it is
+    /// entered (or its primitive run) without touching its value.
+    CallG {
+        g: u32,
+        n: u32,
+    },
+    TailCallG {
+        g: u32,
+        n: u32,
+    },
     Ret,
     Store(u32),
     /// Pops the scrutinee and jumps by its constructor.
@@ -503,6 +514,20 @@ impl Fn<'_> {
                     nfree: fv.len() as u32,
                 });
                 self.ret(tail);
+            }
+            Ir::App(f, args) if matches!(&**f, Ir::Global(_)) => {
+                let Ir::Global(name) = &**f else {
+                    unreachable!()
+                };
+                let es: Vec<&Ir> = args.iter().collect();
+                self.exprs(&es)?;
+                let g = self.linker.global(name);
+                let n = args.len() as u32;
+                self.ops.push(if tail {
+                    Op::TailCallG { g, n }
+                } else {
+                    Op::CallG { g, n }
+                });
             }
             Ir::App(f, args) => {
                 let mut es: Vec<&Ir> = vec![f];

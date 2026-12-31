@@ -1,8 +1,8 @@
 /* A freestanding C library for Lee programs on QEMU `virt`: what the
    runtime needs, with no newlib. Output goes to the UART through `_write`
    (sys.c), memory comes from `_sbrk`. Files go through `_open`, `_read`,
-   `_write`, `_lseek` and `_close`, weak in sys.c (no files, stdin at its
-   end) and given by an operating system's user runtime (leeos #13).
+   `_write`, `_lseek` and `_close`, weak defaults here and in sys.c (no
+   files, stdin at its end) and given by an operating system's user runtime (leeos #13).
 
    Floating point: conversions (`%e`, `strtod`) and the math functions
    compute in `long double`, which on RISC-V is IEEE quad (113-bit
@@ -612,6 +612,25 @@ int sprintf(char *s, const char *fmt, ...) {
     int r = vsnprintf(s, (size_t)INT_MAX, fmt, ap);
     va_end(ap);
     return r;
+}
+
+/* Files (fopen, fread, fwrite, fseek, fclose below; Lee's IO.FS with
+   -DLEE_STDIO_FILES): none by default, so fopen fails with ENOENT. Weak,
+   so an operating system's runtime gives its own system calls (leeos
+   #13); kept here rather than in sys.c, so a kernel that replaces sys.c
+   still links. Flags are newlib's: O_RDONLY 0, O_WRONLY 1, O_RDWR 2,
+   O_APPEND 0x8, O_CREAT 0x200, O_TRUNC 0x400. */
+__attribute__((weak)) int _open(const char *path, int flags, int mode) {
+    (void)path, (void)flags, (void)mode;
+    return -1;
+}
+__attribute__((weak)) int _close(int fd) {
+    (void)fd;
+    return 0;
+}
+__attribute__((weak)) long _lseek(int fd, long off, int whence) {
+    (void)fd, (void)off, (void)whence;
+    return -1;
 }
 
 /* ---- streams: stdout and stderr are the UART ---- */
