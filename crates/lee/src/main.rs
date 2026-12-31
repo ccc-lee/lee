@@ -863,7 +863,8 @@ fn run(o: &Opts, prog_args: Vec<String>) -> ExitCode {
         // `main`: `None` on success, else the exit status.
         let run_main = |prog: &mut lee_vm::Program| -> Option<u8> {
             let r = prog
-                .eval(&lee_core::Expr::cnst("main".into(), vec![]))
+                .optimize(&["main".into()])
+                .and_then(|_| prog.eval(&lee_core::Expr::cnst("main".into(), vec![])))
                 .and_then(|v| {
                     if shape.0 {
                         let args = lee_vm::value::Value::list(

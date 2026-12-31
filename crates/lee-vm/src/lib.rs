@@ -37,6 +37,8 @@ pub struct Program<'a> {
     pub m: Machine,
     index: HashMap<Name, u32>,
     todo: Vec<(Name, u32)>,
+    /// Optimized IR (`optimize`), used in place of a global's own.
+    opt: HashMap<Name, Ir>,
 }
 
 impl Linker for Program<'_> {
@@ -72,6 +74,7 @@ impl<'a> Program<'a> {
             m: Machine::new(out),
             index: HashMap::new(),
             todo: Vec::new(),
+            opt: HashMap::new(),
         }
     }
 
@@ -117,7 +120,10 @@ impl<'a> Program<'a> {
                 Global::Ready(Value::Closure(Rc::new(Closure { code, env: vec![] })));
             return Ok(());
         }
-        let ir = global_ir(&self.src, n)?;
+        let ir = match self.opt.get(n) {
+            Some(ir) => ir.clone(),
+            None => global_ir(&self.src, n)?,
+        };
         self.set(g, ir, n)
     }
 
@@ -125,6 +131,18 @@ impl<'a> Program<'a> {
         while let Some((n, g)) = self.todo.pop() {
             self.build(&n, g)?;
         }
+        Ok(())
+    }
+
+    /// Optimizes everything reachable from `roots` as the native backend
+    /// does (inlining, specialization; not its world-passing `IO`): globals
+    /// built from now on use it. Off with `LEE_NO_OPT`.
+    pub fn optimize(&mut self, roots: &[Name]) -> RResult<()> {
+        if std::env::var_os("LEE_NO_OPT").is_some() {
+            return Ok(());
+        }
+        let (defs, _) = export::optimized(&self.src, roots, false)?;
+        self.opt = defs;
         Ok(())
     }
 

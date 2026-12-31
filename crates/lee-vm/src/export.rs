@@ -118,7 +118,14 @@ pub(crate) fn write_ir(ir: &Ir, out: &mut String, globals: &mut Vec<Name>) {
 
 /// The program reachable from `roots`, optimized (`crate::opt`) unless
 /// `LEE_NO_OPT` is set.
-pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
+/// Everything reachable from `roots` as IR, optimized (unless
+/// `LEE_NO_OPT`), and the primitives among them. `world` turns on the
+/// world-passing rewrite of `IO` (the native backend's form).
+pub fn optimized(
+    src: &Source,
+    roots: &[Name],
+    world: bool,
+) -> RResult<(HashMap<Name, Ir>, HashMap<Name, String>)> {
     // Everything reachable, as IR.
     let mut defs: HashMap<Name, Ir> = HashMap::new();
     let mut prims: HashMap<Name, String> = HashMap::new();
@@ -154,7 +161,7 @@ pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
             }
         }
         order.extend(opt.added.iter().cloned());
-        if std::env::var_os("LEE_NO_WORLD").is_none() {
+        if world && std::env::var_os("LEE_NO_WORLD").is_none() {
             opt.raise_io();
         }
         if std::env::var_os("LEE_NO_CSE").is_none() {
@@ -176,6 +183,11 @@ pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
         }
         defs = opt.defs;
     }
+    Ok((defs, prims))
+}
+
+pub fn export(src: &Source, roots: &[Name]) -> RResult<String> {
+    let (defs, prims) = optimized(src, roots, true)?;
     // Emit what is still reachable, in order of first reach.
     let mut out = String::new();
     let mut seen: HashSet<Name> = roots.iter().cloned().collect();
