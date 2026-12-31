@@ -548,6 +548,41 @@ impl Machine {
         });
     }
 
+    /// Enters closure `c` whose arguments are already on the stack from
+    /// `base` on (no argument vector).
+    fn enter(&mut self, c: Rc<Closure>, base: usize, after: Vec<Value>) {
+        let code = c.code;
+        let n = self.codes[code as usize].nslots as usize;
+        if self.stack.len() < base + n {
+            self.stack.resize(base + n, Value::Erased);
+        }
+        self.frames.push(Frame {
+            code,
+            pc: 0,
+            base,
+            env: Some(c),
+            after,
+        });
+    }
+
+    /// The primitive a code consists of (`build` makes one per prim).
+    fn prim_body(&self, code: u32) -> Option<Prim> {
+        match self.codes[code as usize].ops.as_slice() {
+            [Op::Prim(p)] => Some(*p),
+            _ => None,
+        }
+    }
+
+    /// The closure `n` arguments below the top of the stack when it takes
+    /// exactly `n` arguments.
+    fn exact_closure(&self, n: usize) -> Option<usize> {
+        let fpos = self.stack.len().checked_sub(n + 1)?;
+        match &self.stack[fpos] {
+            Value::Closure(c) if self.codes[c.code as usize].arity as usize == n => Some(fpos),
+            _ => None,
+        }
+    }
+
     /// Applies `f`. `Some(v)` when the result is at hand, `None` when a frame
     /// was pushed and the result will be returned to the current one.
     fn apply(
@@ -608,14 +643,20 @@ impl Machine {
     }
 
     fn exec(&mut self, floor: usize) -> RResult<Value> {
+        // The current frame's code, pc and base live in locals; `pc` is
+        // saved to the frame before a call, and the locals are reloaded
+        // (`dirty`) whenever the top frame may have changed.
+        let (mut fi, mut code, mut pc, mut base) = (0usize, 0usize, 0u32, 0usize);
+        let mut dirty = true;
         loop {
-            let fi = self.frames.len() - 1;
-            let (code, pc, base) = {
-                let f = &mut self.frames[fi];
-                f.pc += 1;
-                (f.code as usize, f.pc - 1, f.base)
-            };
+            if dirty {
+                fi = self.frames.len() - 1;
+                let f = &self.frames[fi];
+                (code, pc, base) = (f.code as usize, f.pc, f.base);
+                dirty = false;
+            }
             let op = self.codes[code].ops[pc as usize];
+            pc += 1;
             let ret = match op {
                 Op::Local(s) => {
                     let v = self.stack[base + s as usize].clone();
@@ -656,11 +697,59 @@ impl Machine {
                     self.stack.push(Value::ctor(tag, fields));
                     None
                 }
+                Op::Call(n) if self.exact_closure(n as usize).is_some() => {
+                    // Fast path: the arguments stay where they are.
+                    let fpos = self.stack.len() - n as usize - 1;
+                    let Value::Closure(c) = self.stack.remove(fpos) else {
+                        unreachable!()
+                    };
+                    if let Some(p) = self.prim_body(c.code) {
+                        // A primitive runs on its arguments in place.
+                        self.frames[fi].pc = pc;
+                        let v = self.prim(p, fpos)?;
+                        self.stack.truncate(fpos);
+                        self.stack.push(v);
+                        continue;
+                    }
+                    self.frames[fi].pc = pc;
+                    self.enter(c, fpos, Vec::new());
+                    dirty = true;
+                    None
+                }
+                Op::TailCall(n) if self.exact_closure(n as usize).is_some() => {
+                    let n = n as usize;
+                    let fpos = self.stack.len() - n - 1;
+                    let Value::Closure(c) = std::mem::replace(&mut self.stack[fpos], Value::Erased)
+                    else {
+                        unreachable!()
+                    };
+                    if let Some(p) = self.prim_body(c.code) {
+                        let v = self.prim(p, fpos + 1)?;
+                        let fr = self.frames.pop().unwrap();
+                        self.stack.truncate(fr.base);
+                        dirty = true;
+                        Some((v, fr.after, true))
+                    } else {
+                        let fr = self.frames.pop().unwrap();
+                        // Move the arguments down to the frame's base (each
+                        // source lies above every earlier destination).
+                        for i in 0..n {
+                            self.stack.swap(fr.base + i, fpos + 1 + i);
+                        }
+                        self.stack.truncate(fr.base + n);
+                        self.enter(c, fr.base, fr.after);
+                        dirty = true;
+                        None
+                    }
+                }
                 Op::Call(n) => {
                     let args = self.stack.split_off(self.stack.len() - n as usize);
                     let f = self.stack.pop().unwrap();
+                    self.frames[fi].pc = pc;
                     if let Some(v) = self.apply(f, args, Vec::new())? {
                         self.stack.push(v);
+                    } else {
+                        dirty = true;
                     }
                     None
                 }
@@ -669,6 +758,7 @@ impl Machine {
                     let f = self.stack.pop().unwrap();
                     let fr = self.frames.pop().unwrap();
                     self.stack.truncate(fr.base);
+                    dirty = true;
                     self.apply(f, args, fr.after)?
                         .map(|v| (v, Vec::new(), true))
                 }
@@ -681,6 +771,35 @@ impl Machine {
                 Op::Store(s) => {
                     let v = self.stack.pop().unwrap();
                     self.stack[base + s as usize] = v;
+                    None
+                }
+                Op::Case(t)
+                    if matches!(self.stack.last(), Some(Value::Ctor(_) | Value::Tag(_))) =>
+                {
+                    // Fast path: fields go straight into their slots, moved
+                    // out of an unshared cell.
+                    let v = self.stack.pop().unwrap();
+                    let tag = match &v {
+                        Value::Ctor(c) => c.tag,
+                        Value::Tag(t) => *t,
+                        _ => unreachable!(),
+                    };
+                    let Some(arm) = self.codes[code].tables[t as usize].get(tag as usize) else {
+                        return Err("runtime error: constructor out of range".into());
+                    };
+                    let (apc, dst) = (arm.pc, base + arm.base as usize);
+                    if let Value::Ctor(mut rc) = v {
+                        if let Some(c) = Rc::get_mut(&mut rc) {
+                            for (i, f) in std::mem::take(&mut c.fields).into_iter().enumerate() {
+                                self.stack[dst + i] = f;
+                            }
+                        } else {
+                            for (i, f) in rc.fields.iter().enumerate() {
+                                self.stack[dst + i] = f.clone();
+                            }
+                        }
+                    }
+                    pc = apc;
                     None
                 }
                 Op::Case(t) => {
@@ -705,11 +824,11 @@ impl Machine {
                     for (i, f) in fields.into_iter().enumerate() {
                         self.stack[base + abase + i] = f;
                     }
-                    self.frames[fi].pc = apc;
+                    pc = apc;
                     None
                 }
                 Op::Jump(p) => {
-                    self.frames[fi].pc = p;
+                    pc = p;
                     None
                 }
                 Op::Panic(k) => {
@@ -728,6 +847,7 @@ impl Machine {
             // A frame returned `v`: apply it to pending arguments, then hand
             // it to the caller.
             if let Some((mut v, after, _)) = ret {
+                dirty = true;
                 if !after.is_empty() {
                     match self.apply(v, after, Vec::new())? {
                         Some(v2) => v = v2,
@@ -743,6 +863,9 @@ impl Machine {
     }
 
     fn u64_arg(&self, base: usize, i: usize) -> RResult<u64> {
+        if let Value::Nat(n) = &self.stack[base + i] {
+            return Ok(*n);
+        }
         self.nat_arg(base, i)?
             .to_u64()
             .ok_or_else(|| "runtime error: an address does not fit in 64 bits".to_string())
@@ -1135,11 +1258,17 @@ impl Machine {
             Prim::ProcStatus => Value::Nat(self.proc.0),
             Prim::ProcStderr => Value::string(&self.proc.1.clone()),
             Prim::FloatOfSciPos | Prim::FloatOfSciNeg => {
-                let m = self.nat_arg(base, 0)?;
-                let e = self.nat_arg(base, 1)?;
-                let e = e.to_u64().unwrap_or(u64::MAX).min(1_000_000);
+                let e = match &self.stack[base + 1] {
+                    Value::Nat(e) => *e,
+                    _ => self.nat_arg(base, 1)?.to_u64().unwrap_or(u64::MAX),
+                }
+                .min(1_000_000);
                 let neg = p == Prim::FloatOfSciNeg;
-                let x: f64 = match m.to_u64() {
+                let mw = match &self.stack[base] {
+                    Value::Nat(m) => Some(*m),
+                    _ => None,
+                };
+                let x: f64 = match mw {
                     // Clinger's fast path, as in the native runtime.
                     Some(mu) if mu < 1 << 53 && e <= 22 => {
                         let p10 = 10f64.powi(e as i32);
@@ -1150,6 +1279,7 @@ impl Machine {
                         }
                     }
                     _ => {
+                        let m = self.nat_arg(base, 0)?;
                         let sign = if neg { "-" } else { "" };
                         format!("{m}e{sign}{e}").parse().unwrap_or(f64::NAN)
                     }
