@@ -68,6 +68,7 @@ flowchart LR
   - [x] v2.28：`FloatArray`（leeai #1、#2）：原生碼裡是一塊 C `double`，`get!` 直接給 double，`push`／`set!` 直接收 double，迴圈不配置；`@[extern_c]` 能收（`const double *` 加長度，不複製）與回傳（`malloc` 的 `double *`）。借用推論的第一步：`inc x` 緊接著只讀 `x` 的陣列操作（`size`、`get!`，`Array` 與 `FloatArray`）時改呼叫不消耗 `x` 的版本，省下一對 inc/dec；值是小數字的常數直接內嵌。新基準 `bench/matmul`（400×400）：Lee 0.25 秒、Lean 0.22、Rust 0.06（`Array Float` 版 0.64 → 0.41）
   - [x] 差距（v2.32，與 Lean 並排量）：mapfold 0.11–0.13／Lean 0.13、json 0.07–0.08／0.09、quicksort 0.12–0.13／0.13、matmul 0.22–0.25／0.22、floats、bintree 相當：基準程式上已與 Lean 相當
   - [ ] 需要使用者決定：前導快照（啟動 0.14 → 約 0.03 秒，但要在 `doc/trust.md` 加一條信任規則，見下）；JIT（要新增 Cranelift 依賴）
+  - [ ] 同一個決定也管匯入的成本（v2.37 量）：leeai 每個測試檔都重新展開並由核心重新檢查 `import Leeai`（4108 行，連同 `Std.Int`、`Std.Json` 等）約 4.5 秒，37 個檔案就是 leeai 測試時間的大部分；`Std.Int` 一個匯入約 0.9 秒，分散在許多宣告上，核心已有 infer／whnf 快取。Lean 信任 `.olean` 而不重新檢查；Lee 若允許「已檢查模組的快照」（同前導快照的信任規則，推廣到每個模組，以內容雜湊為鍵），匯入可降到數十毫秒
   - [x] v2.29：`@[csimp]`（像 Lean：定理 `f x₁ … xₙ = g x₁ … xₙ` 讓編譯後的程式執行 `g`，由核心檢查，不增加信任）；`ctorAt` 的重用在 C 裡內嵌（`lee_ctor_at1/2/3`），mapfold 約快 5–8%
   - [x] v2.30：新的小物件從 256 KB 大塊依序切出（以前每個都 `malloc`，位址分散）：json 0.11 → 0.07（Lean 0.09）、quicksort 0.15 → 0.13（Lean 0.13）、mapfold 0.18 → 0.15（Lean 0.12）、matmul 0.25 → 0.22（Lean 0.22）、floats 0.03
   - [x] v2.32：小物件改為每頁（64 KB）一種大小、各頁有自己的空閒串列（像 mimalloc／Lean 的配置器），釋放的格子回到自己的頁，配置依頁進行，順序不再被打散；於是 `@[csimp]` 的尾遞迴 `List.map`／`filter`（`mapTR`／`filterTR`）變快：mapfold 0.15 → 0.12–0.13（Lean 0.13），長串列也不再需要深堆疊
