@@ -697,15 +697,59 @@ pub fn elab_decl(st: &mut State, d: &ast::Decl) -> EResult<()> {
                 )
             }) {
                 two_pass(st, ds)
+            } else if let Some(r) = mutual_inline(st, ds) {
+                r
             } else {
                 err(
                     *pos,
-                    "a `mutual` block takes inductive types, or `partial def`s; \
-                     mutual structural recursion arrives in M8",
+                    "a `mutual` block takes inductive types, `partial def`s, or `def`s whose \
+                     members after the first are given by arms (`def g : T → R | … => …`)",
                 )
             }
         }
     }
+}
+
+/// `mutual` with ordinary `def`s: when every member after the first is
+/// given by arms (no parameters before the `|`), the first gets their arms
+/// inline wherever it calls them, so its recursion is ordinary; then the
+/// others follow, calling it (as for `where` helpers, leeda #3). `None` when
+/// the block does not have that form.
+fn mutual_inline(st: &mut State, ds: &[ast::Decl]) -> Option<EResult<()>> {
+    let (first, rest) = ds.split_first()?;
+    if rest.is_empty()
+        || !matches!(
+            first,
+            ast::Decl::Def {
+                kind: DefKind::Def,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let mut tbl = HashMap::new();
+    for d in rest {
+        match d {
+            ast::Decl::Def {
+                kind: DefKind::Def,
+                name,
+                lparams,
+                binders,
+                body: DefBody::Arms(arms),
+                wheres,
+                ..
+            } if lparams.is_empty() && binders.is_empty() && wheres.is_empty() => {
+                tbl.insert(name.clone(), arms.clone());
+                tbl.insert(st.full_name(name), arms.clone());
+            }
+            _ => return None,
+        }
+    }
+    *st.inline_arms.borrow_mut() = tbl;
+    let r = elab_decl(st, first);
+    st.inline_arms.borrow_mut().clear();
+    Some(r.and_then(|()| rest.iter().try_for_each(|d| elab_decl(st, d))))
 }
 
 /// A module of a dependency: `LEE_PACKAGES` lists packages as
@@ -1879,10 +1923,42 @@ fn elab_def(
     }
     // `where` clauses are `f.g`, visible inside `f`'s namespace.
     let saved_ns = st.ns.clone();
+    let mut deferred: Vec<&ast::Decl> = Vec::new();
     if !wheres.is_empty() {
         st.ns = full.clone();
         for w in wheres {
             let mut r = elab_decl(st, w);
+            // A helper given by arms that calls the definition back: the
+            // definition gets its arms inline, and the helper comes after
+            // it (leeda #3).
+            if let (
+                Err(e),
+                ast::Decl::Def {
+                    kind: DefKind::Def,
+                    name: wn,
+                    lparams: wl,
+                    binders: wb,
+                    body: DefBody::Arms(arms),
+                    wheres: ww,
+                    ..
+                },
+            ) = (&r, w)
+            {
+                if e.msg.starts_with(&format!("unknown identifier `{name}`"))
+                    && wl.is_empty()
+                    && wb.is_empty()
+                    && ww.is_empty()
+                    && matches!(kind, DefKind::Def | DefKind::Abbrev)
+                {
+                    let mut tbl = st.inline_arms.borrow_mut();
+                    tbl.insert(wn.clone(), arms.clone());
+                    tbl.insert(format!("{name}.{wn}"), arms.clone());
+                    tbl.insert(format!("{full}.{wn}"), arms.clone());
+                    drop(tbl);
+                    deferred.push(w);
+                    continue;
+                }
+            }
             if let Err(e) = &mut r {
                 st.ns = saved_ns.clone();
                 // A helper calling the definition back: only `partial def`
@@ -1903,9 +1979,21 @@ fn elab_def(
             st.ns = full[..i].to_string();
         }
     }
-    let r = elab_def_main(
+    let mut r = elab_def_main(
         st, kind, &full, &name, lparams, binders, ty, unfold, body, mods, pos,
     );
+    if !deferred.is_empty() {
+        st.inline_arms.borrow_mut().clear();
+        if r.is_ok() {
+            st.ns = full.clone();
+            for w in deferred {
+                r = elab_decl(st, w);
+                if r.is_err() {
+                    break;
+                }
+            }
+        }
+    }
     st.ns = saved_ns;
     r
 }
@@ -1975,7 +2063,9 @@ fn elab_def_main(
         );
         return Ok(());
     }
-    let recursive = mentions(body, &[name, full, &short_last]);
+    // Inlined `where` helpers call the definition back.
+    let recursive =
+        mentions(body, &[name, full, &short_last]) || !st.inline_arms.borrow().is_empty();
     let mut wf = false;
     // The proof cache, for theorems (recursive ones too: the result is one
     // kernel term), while goals are not recorded (the language server shows

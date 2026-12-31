@@ -632,6 +632,36 @@ impl<'a> Elab<'a> {
                 self.elab_app(e, vec![], vec![], expected)
             }
             ExprKind::App(f, args) => {
+                if let ExprKind::Ident(n, None) = &f.kind {
+                    let arms = if self.lookup_local(n).is_none() {
+                        self.st.inline_arms.borrow().get(n.as_str()).cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(arms) = arms {
+                        let xs: Vec<ast::Expr> = args
+                            .iter()
+                            .filter_map(|a| match a {
+                                Arg::Pos(x) => Some(x.clone()),
+                                Arg::Named(..) => None,
+                            })
+                            .collect();
+                        if xs.len() == args.len()
+                            && arms.first().is_some_and(|a| a.pats.len() == xs.len())
+                        {
+                            let m = ast::Expr {
+                                pos,
+                                kind: ExprKind::Match(xs, None, arms),
+                            };
+                            // While a helper is expanded no helper is: a
+                            // helper calling itself is not inlined forever.
+                            let saved = self.st.inline_arms.take();
+                            let r = self.elab_inner(&m, expected);
+                            *self.st.inline_arms.borrow_mut() = saved;
+                            return r;
+                        }
+                    }
+                }
                 let mut pos_args = Vec::new();
                 let mut named = Vec::new();
                 for a in args {

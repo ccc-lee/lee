@@ -67,7 +67,7 @@ flowchart LR
   - [x] v2.24：只有一個建構子的 `case`（結構、序對）直接取欄位，不產生 switch 與 join；小 `Nat` 的 `match` 內聯（不呼叫 `lee_tag_slow`、`lee_proj_slow`）；`Nat.toFloat` 不經過 box；`Nat.repr` 不用 `printf`。mapfold 0.17、quicksort 0.14、json 0.10、floats 0.05 秒（Lean 0.15、0.13、0.09、0.03）
   - [x] v2.28：`FloatArray`（leeai #1、#2）：原生碼裡是一塊 C `double`，`get!` 直接給 double，`push`／`set!` 直接收 double，迴圈不配置；`@[extern_c]` 能收（`const double *` 加長度，不複製）與回傳（`malloc` 的 `double *`）。借用推論的第一步：`inc x` 緊接著只讀 `x` 的陣列操作（`size`、`get!`，`Array` 與 `FloatArray`）時改呼叫不消耗 `x` 的版本，省下一對 inc/dec；值是小數字的常數直接內嵌。新基準 `bench/matmul`（400×400）：Lee 0.25 秒、Lean 0.22、Rust 0.06（`Array Float` 版 0.64 → 0.41）
   - [x] 差距（v2.32，與 Lean 並排量）：mapfold 0.11–0.13／Lean 0.13、json 0.07–0.08／0.09、quicksort 0.12–0.13／0.13、matmul 0.22–0.25／0.22、floats、bintree 相當：基準程式上已與 Lean 相當
-  - [ ] 需要使用者決定：前導快照（啟動 0.14 → 約 0.03 秒，但要在 `doc/trust.md` 加一條信任規則，見下）；JIT（要新增 Cranelift 依賴）
+  - [x] 前導快照不再需要（v2.44 量）：v2.39 起已檢查的宣告由信任的快取還原（使用者決定「Trust module snapshots」），空檔案 `lee check` 0.05 秒（前導 9 ms、`lib/core` 約 30 ms），`lean` 同一檔案 0.35 秒以上。剩下需要使用者決定的只有 JIT（Cranelift 依賴）
   - [x] v2.39：同一個決定也管匯入的成本（v2.37 量）：leeai 每個測試檔都重新展開並由核心重新檢查 `import Leeai`（4108 行，連同 `Std.Int`、`Std.Json` 等）約 4.5 秒，37 個檔案就是 leeai 測試時間的大部分；`Std.Int` 一個匯入約 0.9 秒，分散在許多宣告上，核心已有 infer／whnf 快取。Lean 信任 `.olean` 而不重新檢查；Lee 若允許「已檢查模組的快照」（同前導快照的信任規則，推廣到每個模組，以內容雜湊為鍵），匯入可降到數十毫秒
   - [x] v2.39（使用者選擇信任快取）：試做了「定義快取」（`doc/patches/def-cache.patch`）：定義的展開結果（型別、值、執行期本體）以「已匯入檔案的雜湊＋模組全文＋宣告文字」為鍵存起來，命中時跳過展開、核心照樣檢查。匯入 Leeai 4.5 → 2.7 秒，leeai 測試檔各快約 40%。但它的測試顯示它需要新的信任：被改過的快取條目只要值的型別對（例如把 `h` 的值換成另一個同型別的函數），核心就接受，於是檢查過的環境和原始碼不一樣（證明快取沒有這個問題，因為證明可以互換）。所以它屬於同一個信任決定，等使用者同意後再套用（並在 `doc/trust.md` 寫明：快取目錄必須可信）
   - [x] 量過、價值低（v2.37）：結構遞迴依序試每個引數，失敗的嘗試只佔匯入 Leeai 的 3.4%（0.15／4.5 秒），記住成功的引數不值得；展開其餘時間分散在各宣告；核心已有 infer／whnf 快取、雜湊預先算好。原生程式在全部基準上已與 Lean 相當，借用推論、單態化、unboxing 的剩餘收益小（v2.28 手動實驗：移除抹除參數無增益）
@@ -80,7 +80,7 @@ flowchart LR
   - [ ] 等使用者決定：instance 搜尋現在逐一以完整 unification（預設透明度）比對每個 instance，所以以 `Nat.lt` 寫的 instance 也能匹配 `<` 的目標。像 Lean 那樣只在 reducible 透明度下匹配、並依目標結構建索引（discrimination tree），可以讓這 0.59 秒的大部分消失，但會改變哪些 instance 匹配、選到哪一個（語言語意的改變，v2.x 只能新增，所以要作為選項或等 v3）
   - 冷檢查 Leeai 匯入：v2.41 8.2 秒 → v2.43 4.4 秒；暖（有快取）0.37 秒；leeai 測試檔暖 0.4–1 秒、冷 5–9 秒
   - [ ] 剩下的 0.37 秒：structure 60 ms（產生投影與輔助定義，每次重做）、約 4000 個快取命中各約 50 µs（讀檔與解碼）；可改成每個模組一個快取檔
-  - [ ] 前導快照（啟動 0.14 → 約 0.03 秒）：可用同一條信任規則；JIT 仍等使用者同意新依賴
+  - [x] 前導快照：由 v2.39 的信任快取涵蓋，啟動 0.05 秒（v2.44 量）；JIT 仍等使用者同意新依賴
   - [x] v2.29：`@[csimp]`（像 Lean：定理 `f x₁ … xₙ = g x₁ … xₙ` 讓編譯後的程式執行 `g`，由核心檢查，不增加信任）；`ctorAt` 的重用在 C 裡內嵌（`lee_ctor_at1/2/3`），mapfold 約快 5–8%
   - [x] v2.30：新的小物件從 256 KB 大塊依序切出（以前每個都 `malloc`，位址分散）：json 0.11 → 0.07（Lean 0.09）、quicksort 0.15 → 0.13（Lean 0.13）、mapfold 0.18 → 0.15（Lean 0.12）、matmul 0.25 → 0.22（Lean 0.22）、floats 0.03
   - [x] v2.32：小物件改為每頁（64 KB）一種大小、各頁有自己的空閒串列（像 mimalloc／Lean 的配置器），釋放的格子回到自己的頁，配置依頁進行，順序不再被打散；於是 `@[csimp]` 的尾遞迴 `List.map`／`filter`（`mapTR`／`filterTR`）變快：mapfold 0.15 → 0.12–0.13（Lean 0.13），長串列也不再需要深堆疊
@@ -97,7 +97,7 @@ flowchart LR
     - 量過（v2.43）：`lee run -O` 已經涵蓋需要速度的情況：mapfold 第一次（含原生建置）1.22 秒、之後 0.57 秒（含檢查），`lean --run` 2.29 秒、VM 4.7 秒。所以暫存器式 VM（重寫位元組碼編譯器，收益不確定）價值低；剩下的是 JIT（需使用者同意新依賴）。VM 的時間大多在指令分派，其次是建構子配置
   - [x] v2.22：遞迴定理的證明也進證明快取（結果同樣是一個核心項，核心照樣重新檢查）；定理不再產生執行期本體；核心的表格（運算式雜湊、`infer`／`whnf` 快取、環境）改用 Fx 雜湊（SipHash 原本是最大的單一成本）。`lib/Std/Int.lee` 快取熱時 5.5 → 1.9 秒；空檔案 0.25 → 0.22 秒（Lean 0.11）。`LEE_TIME=1` 印出前導各部分的時間
   - [x] v2.25：`lee` 用自己的全域配置器（16 位元組的大小類別、64 KiB 的區塊、一個行程共用一個池，以自旋鎖保護；沒有新的依賴）。系統的 malloc／free 原本約占前導載入時間的 40%。空檔案 0.22 → 0.14 秒（Lean 0.11）；`lib/Std/Int.lee` 快取熱時 1.8 → 1.0 秒；`tests/accept/bv_decide.lee` 14.4 → 5.3 秒；VM 執行 `tests/run/std_math.lee` 4.6 → 1.2 秒。小區塊不還給系統，峰值記憶體約多 5–13%
-  - [ ] 剩下的時間：快取熱時約三分之二是核心重新檢查快取的證明（信任模型要求，見 `doc/trust.md`，不跳過）；啟動的 0.22 秒是每次重新展開前導與 `lib/core`（約 900 個宣告，都很小）。可做：把展開後的前導狀態存成快照（像 Lean 的 `.olean`，但要經核心重新檢查或以雜湊驗證，需先定信任規則）
+  - [x] ~~剩下的時間：快取熱時約三分之二是核心重新檢查快取的證明~~（v2.39 起改為信任快取，`LEE_RECHECK=1` 才重新檢查；`lee-check` 永遠完整檢查，見 `doc/trust.md`）；啟動 0.22 → 0.05 秒
 
 v1.0 的 `lee run` 與 `lee build` 是正確優先。這一版讓原生程式接近 Rust。
 
@@ -260,7 +260,7 @@ Lee 這邊只做：
 - v1.8 穩定的 `Models.RiscV`、`models/platform` API；v1.9 的定理 ②④（編譯器與 RTL 的語意保持）
 - leeos 的需求清單（`leeos/doc/lee-requests.md`）中屬於 Lee 的項目
   - [x] v2.44：`while`、`repeat`、`for x in ← e`、`let some x ← e | alt`、行尾 `else`、`Id.run` 的 `for` 裡 `return none`、`IO.exit : IO α`、`DecidableEq String`；`s!"{← g}"` 在 `do` 裡本來就可以
-  - [ ] 相互結構遞迴：`where` 輔助函式呼叫外層函式（leeda）、`mutual` 裡的非 `partial` `def`。現在只有 `partial def` 可以；計畫：整組編成一個以標籤分派的函式，用 `sizeOf` 量度的良基遞迴，再為每個成員產生定義與方程式。Lee 還沒有 `sizeOf`，所以成本高；目前的需求只是方便（`partial def` 可以跑），等有證明需求時再做
+  - [x] v2.45 相互遞迴（leeda #3）：`where` 輔助函式以 arms 定義（`|` 前沒有參數）且呼叫外層函式時，外層函式在呼叫處內嵌它的 arms（`g a` 變成 `match a with …`），遞迴成為外層函式自己的結構遞迴，輔助函式之後再定義；`mutual` 裡的一般 `def` 同樣處理（第一個以外的成員要以 arms 定義）。輔助函式呼叫自己時不內嵌（報 unknown identifier）；一般情形（標籤分派＋良基遞迴）仍未做，等有需求
   - 不做（v2.44）：`ByteArray`。Lee 的二進位檔 API 是 `IO.FS.readBinFile`／`writeBinFile`，用 `Array UInt8`，結果是 `Except`
 
 既有的 `lib/Os`、`runtime/virt` 與 `tests/virt` 留在 Lee 當作範例與回歸測試，不再擴充；leeos 需要時可搬過去。

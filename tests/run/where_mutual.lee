@@ -1,0 +1,42 @@
+-- v2.45: a `where` helper given by arms may call its definition back, and
+-- a `mutual` block may hold ordinary `def`s whose members after the first
+-- are given by arms: the first gets their arms inline, so its recursion is
+-- structural, and the rest are defined after it (leeda #3).
+def even : Nat → Bool
+  | 0 => true
+  | n + 1 => odd n
+where
+  odd : Nat → Bool
+    | 0 => false
+    | n + 1 => even n
+
+theorem even_ten : even 10 = true := by decide
+theorem odd_seven : even.odd 7 = true := by decide
+
+def size : List Nat → Nat
+  | [] => 0
+  | x :: xs => x + rest xs
+where
+  rest : List Nat → Nat
+    | [] => 1
+    | y :: ys => y * 2 + size ys
+
+mutual
+def isEven : Nat → Bool
+  | 0 => true
+  | n + 1 => isOdd n
+def isOdd : Nat → Bool
+  | 0 => false
+  | n + 1 => isEven n
+end
+
+theorem isOdd_five : isOdd 5 = true := by decide
+
+def main : IO Unit := do
+  IO.println (toString (even 10, even.odd 7, even 7))
+  IO.println (toString (size [1, 2, 3, 4]))
+  IO.println (toString (isEven 4, isOdd 4))
+
+-- expect: (true, true, false)
+-- expect: 16
+-- expect: (true, false)

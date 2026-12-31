@@ -186,6 +186,10 @@ pub struct State {
     pub simp_lemmas: Vec<String>,
     /// Definitions a tactic unfolded in the current declaration.
     pub tac_unfold: std::cell::RefCell<Vec<Name>>,
+    /// `where` helpers that call their definition back, by the names a
+    /// call may use: inside the definition, `g a b` is `match a, b with`
+    /// and `g`'s arms (leeda #3).
+    pub inline_arms: std::cell::RefCell<HashMap<String, Vec<lee_syntax::ast::Arm>>>,
     /// Namespaces of definitions whose equations `simp`/`rw` are using:
     /// their right-hand sides were written there, so names that do not
     /// resolve here are looked up there too.
@@ -453,6 +457,7 @@ impl Elaborator {
             failed_decls: std::collections::HashSet::new(),
             simp_lemmas: Vec::new(),
             tac_unfold: std::cell::RefCell::new(Vec::new()),
+            inline_arms: std::cell::RefCell::new(HashMap::new()),
             eq_ns: std::cell::RefCell::new(Vec::new()),
             tac_axioms: std::cell::RefCell::new(Vec::new()),
             cur_decl: std::cell::RefCell::new(String::new()),
