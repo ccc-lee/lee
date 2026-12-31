@@ -76,7 +76,9 @@ flowchart LR
   - [x] v2.41：剩下的 0.64 秒依宣告種類量：structure 159 ms（`Meta::new` 每次把整個環境的名稱建成高度表；改由 `Environment::position` 查，structure 降到 60 ms，未快取的展開也受益）、`partial def` 114 ms（未快取；改成也進快取）、快取讀取 21%（兩次 open 加設定時間；改成一次 open，超過一天才更新時間）。匯入 Leeai 0.64 → 0.37 秒，leeai 測試檔 0.4–1 秒
   - [x] v2.42：冷展開（沒有快取，或改了被匯入的模組之後）：`is_def_eq` 佔 64%，instance 搜尋 38%。28000 次頂層搜尋中 87% 沒有洞，只有 390 種：記住答案（指紋涵蓋 instance、優先序、scoping、opens、namespace、`unfolding`；目標中型別封閉、無值的區域變數抽象成束縛變數，例如 `Decidable (x < y)` 每次 3 ms）；elaborator 的 `unfold_head` 與 kernel 的 `delta` 記住常數依 universe 引數實例化後的值。冷檢查 Leeai 匯入 8.2 → 5.4 秒
   - [x] v2.43：`is_def_eq` 快取（elaborator：無洞的項，key 含透明度設定；kernel：只記相等）。冷檢查 5.4 → 4.4 秒（v2.38 時 8.2 秒）
-  - [ ] 冷展開剩下的：unification 的 `lazy_delta` 仍是大宗；instance 依目標結構建索引（像 Lean 的 discrimination tree）會改變匹配的語意（現在靠完整 unification），要先界定 instance 匹配的透明度
+  - [x] 量過、價值低（v2.43）：instance 快取放寬（`let` 區域變數、依賴型別的區域變數一起抽象、與目標無關的 instance 參數不擋快取）沒有可見的收益：剩下的 2700 次未命中是各不相同的算術條件（`Decidable (a + b * c < d)`），每次約 220 µs，共 0.59 秒；詞法分析的符號比對改成不配置：約 1%
+  - [ ] 等使用者決定：instance 搜尋現在逐一以完整 unification（預設透明度）比對每個 instance，所以以 `Nat.lt` 寫的 instance 也能匹配 `<` 的目標。像 Lean 那樣只在 reducible 透明度下匹配、並依目標結構建索引（discrimination tree），可以讓這 0.59 秒的大部分消失，但會改變哪些 instance 匹配、選到哪一個（語言語意的改變，v2.x 只能新增，所以要作為選項或等 v3）
+  - 冷檢查 Leeai 匯入：v2.41 8.2 秒 → v2.43 4.4 秒；暖（有快取）0.37 秒；leeai 測試檔暖 0.4–1 秒、冷 5–9 秒
   - [ ] 剩下的 0.37 秒：structure 60 ms（產生投影與輔助定義，每次重做）、約 4000 個快取命中各約 50 µs（讀檔與解碼）；可改成每個模組一個快取檔
   - [ ] 前導快照（啟動 0.14 → 約 0.03 秒）：可用同一條信任規則；JIT 仍等使用者同意新依賴
   - [x] v2.29：`@[csimp]`（像 Lean：定理 `f x₁ … xₙ = g x₁ … xₙ` 讓編譯後的程式執行 `g`，由核心檢查，不增加信任）；`ctorAt` 的重用在 C 裡內嵌（`lee_ctor_at1/2/3`），mapfold 約快 5–8%
